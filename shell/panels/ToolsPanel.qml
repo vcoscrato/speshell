@@ -67,7 +67,7 @@ Card {
             secondaryIcon: row.dictation !== null ? "close"
                 : (row.modelData.screenMode && row.recording === null ? "display" : "")
             secondaryText: row.dictation !== null ? "Discard" : "Whole screen"
-            onActivated: ToolsService.run(row.modelData.id, "", true)
+            onActivated: ToolsService.run(row.modelData.id, row.recording !== null ? "stop" : "", true)
             onSecondaryActivated: ToolsService.run(row.modelData.id, row.dictation !== null ? "cancel" : "screen", true)
         }
     }

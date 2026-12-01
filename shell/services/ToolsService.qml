@@ -9,7 +9,7 @@ import "Shell.js" as Shell
 // are installed, and running one, themed and with the [Tools] settings. Dictation is
 // DictationService's; the others are scripts in tools/. What runs shows as activities
 // with their chips' actions: dictation's from its service, and a recording from the
-// process list, read once at start, for one a Relaunch finds, and then whenever the
+// record tool, asked once at start, for one a Relaunch finds, and then whenever the
 // tools run `speshell activity refresh`, as they do at each start, step, and stop.
 Singleton {
     id: root
@@ -37,7 +37,7 @@ Singleton {
 
     // A recording running now: null, or its activity.
     readonly property var recording: root.activity("screen-recording")
-    // The scripts' activities in the process list, as last read.
+    // The recording's activity, as the record tool last reported it.
     property var detected: []
 
     // A tool asked for before the commands were known.
@@ -47,22 +47,19 @@ Singleton {
         return ActivityService.activities.find(activity => activity.id === id) || null;
     }
 
-    // Looks at the processes again.
+    // Asks the record tool again.
     function refresh() {
         probeProc.request();
     }
 
-    // The scripts' activities in `ps -e -o args=` output. Matching on argv[0] avoids false
-    // positives from editors or pagers that mention a tool.
-    function detect(psOutput) {
-        const recording = String(psOutput || "").split("\n").some(line => {
-            const command = line.trim().split(/\s+/)[0];
-            return command.substring(command.lastIndexOf("/") + 1) === "wf-recorder";
-        });
-        return recording ? [{
+    // The activities in `record status` output: how many seconds its recording has run, or
+    // nothing. Only a recording the tool started counts, since only that one its stop ends.
+    function detect(output) {
+        const seconds = parseInt(String(output || "").trim(), 10);
+        return isNaN(seconds) ? [] : [{
             id: "screen-recording", state: "active", label: "Recording", iconName: "screen-recording",
-            tone: "error", actions: [{ id: "stop", label: "Stop and save" }]
-        }] : [];
+            tone: "error", actions: [{ id: "stop", label: "Stop and save" }], startedAt: Date.now() - seconds * 1000
+        }];
     }
 
     function publish() {
@@ -94,12 +91,13 @@ Singleton {
         return environment;
     }
 
-    // Runs tool `id` with `mode` (screenshot and record: "region" or "screen"; dictate:
-    // "cancel" or nothing, which starts, stops, or types). Dictation types into the focused
-    // window, so the bar's dropdowns, which hold the keyboard, close first; so do they with
-    // `closePanels`, as from the Tools panel, which shouldn't capture itself. Otherwise they
-    // stay, so a screenshot can show them. When one was open, the tool waits for it to go.
-    // Returns whether the tool is known and installed.
+    // Runs tool `id` with `mode` (screenshot and record: "region" or "screen"; record also
+    // "stop", which never starts one; dictate: "cancel" or nothing, which starts, stops, or
+    // types). Dictation types into the focused window, so the bar's dropdowns, which hold
+    // the keyboard, close first; so do they with `closePanels`, as from the Tools panel,
+    // which shouldn't capture itself. Otherwise they stay, so a screenshot can show them.
+    // When one was open, the tool waits for it to go. Returns whether the tool is known and
+    // installed.
     function run(id, mode, closePanels) {
         if (!FeatureSupport.commandsKnown) {
             root.pendingRun = { id: id, mode: mode, closePanels: closePanels };
@@ -133,11 +131,11 @@ Singleton {
 
     Component.onCompleted: root.refresh()
 
-    // A request during a probe runs another after it, since that probe may have listed
-    // the processes before the change the caller is reporting.
+    // A request during a probe runs another after it, since that probe may have asked
+    // before the change the caller is reporting.
     QueuedProcess {
         id: probeProc
-        command: ["ps", "-e", "-o", "args="]
+        command: [Shell.appDir() + "/tools/record", "status"]
         stdout: StdioCollector {
             onStreamFinished: {
                 root.detected = root.detect(text);
@@ -159,7 +157,7 @@ Singleton {
 
         function onActionRequested(activityId, actionId) {
             if (activityId === "screen-recording" && actionId === "stop")
-                root.run("record", "");
+                root.run("record", "stop");
             else if (activityId === "dictation" && actionId === "finish")
                 DictationService.stop();
             else if (activityId === "dictation" && actionId === "type")

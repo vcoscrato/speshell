@@ -257,7 +257,7 @@ speshell panel list | open NAME | toggle NAME | close
 speshell theme list | get | set ID | shuffle [ID] | rescan | open | close | toggle
 speshell wallpaper get | set PATH | open | toggle
 speshell system [status] | apply | update | init | add MODULE PACKAGE... | remove PACKAGE... | enable MODULE | disable MODULE | adopt FILE | restore FILE | help
-speshell tool list | dictate [cancel] | ocr | screenshot [region|screen] | record [region|screen] | qr | color
+speshell tool list | dictate [cancel] | ocr | screenshot [region|screen] | record [region|screen|stop] | qr | color
 speshell timer get | start LENGTH [NAME] | add LENGTH [NAME] | pause|resume|toggle|stop [NAME]
 speshell activity set ID STATE LABEL [DETAIL] [ICON] [TONE]
 speshell activity list | clear ID | refresh

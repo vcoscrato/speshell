@@ -1,27 +1,49 @@
 #!/usr/bin/env bash
-# Usage: record [region|screen]
+# Usage: record [region|screen|stop|status]
 # Records an area the user drags out (region, the default) or the focused
 # monitor (screen), with audio, to Videos/Recordings. While its recording runs,
-# any call stops it; while its area is being picked, any call leaves it be.
+# any call but status stops it; while its area is being picked, any call leaves
+# it be. stop never starts one, and status prints how many seconds the
+# recording has run, or nothing.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/lib.sh"
 
+mode="${1:-region}"
+case "$mode" in
+  region|screen|stop|status) ;;
+  *)
+    printf 'usage: record [region|screen|stop|status]\n' >&2
+    exit 2
+    ;;
+esac
+
 # The recording this tool runs, by its wf-recorder's pid; another app's is left alone.
 pid_file="$runtime_dir/record.pid"
 pid="$(cat -- "$pid_file" 2>/dev/null || true)"
+if [[ ! "$pid" =~ ^[0-9]+$ || "$(ps -o comm= -p "$pid" 2>/dev/null)" != wf-recorder ]]; then
+  pid=""
+fi
+
+if [[ "$mode" == status ]]; then
+  if [[ -n "$pid" ]]; then
+    ps -o etimes= -p "$pid" | tr -d ' ' || true
+  fi
+  exit 0
+fi
 # SIGINT lets wf-recorder finish the file.
-if [[ "$pid" =~ ^[0-9]+$ && "$(ps -o comm= -p "$pid" 2>/dev/null)" == wf-recorder ]] && kill -INT "$pid" 2>/dev/null; then
+if [[ -n "$pid" ]] && kill -INT "$pid" 2>/dev/null; then
   refresh_activity
   exit 0
 fi
+[[ "$mode" != stop ]] || exit 0
 
 # Held from here until the recording ends, so a call while the area is being picked,
 # before there is a pid to stop, doesn't pick another; wf-recorder doesn't keep it.
 exec {lock}>"$runtime_dir/record.lock"
 flock -n "$lock" || exit 0
 
-case "${1:-region}" in
+case "$mode" in
   region)
     region="$(select_region)"
     [[ -n "$region" ]] || exit 0
@@ -29,10 +51,6 @@ case "${1:-region}" in
     ;;
   screen)
     target=(-o "$(focused_output)")
-    ;;
-  *)
-    printf 'usage: record [region|screen]\n' >&2
-    exit 2
     ;;
 esac
 
