@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Shared by Speshell's tools, which Speshell runs with its theme and [Tools]
-# settings in SPESHELL_* variables (see services/ToolsService.qml). Run by hand,
+# settings in SPESHELL_* variables (see tools/ToolsService.qml). Run by hand,
 # they fall back to plain defaults.
 
 # Their recordings and logs stay in the user's own runtime directory, never in a
@@ -68,7 +68,9 @@ timestamped_file() {
 notify_open() {
   if command -v xdg-open >/dev/null 2>&1; then
     if [[ "$(notify "$1" "$2" "open=Open")" == open ]]; then
-      setsid -f xdg-open "$3" >/dev/null 2>&1 || true
+      # In a scope of its own, outside Speshell's service, as the shell runs apps.
+      setsid -f systemd-run --user --scope --quiet --collect --unit="app-speshell-xdg_open-$$-$RANDOM" \
+        -- xdg-open "$3" >/dev/null 2>&1 || true
     fi
   else
     notify "$1" "$2"

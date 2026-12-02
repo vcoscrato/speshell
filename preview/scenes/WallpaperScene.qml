@@ -11,7 +11,7 @@ EffectScene {
     property bool switchedBack: false
 
     property var view: {
-        const component = Qt.createComponent("file://" + Quickshell.env("SPESHELL_DIR") + "/core/WallpaperView.qml");
+        const component = Qt.createComponent("file://" + Quickshell.env("SPESHELL_DIR") + "/themes/WallpaperView.qml");
         if (component.status !== Component.Ready) {
             console.error(component.errorString());
             return null;

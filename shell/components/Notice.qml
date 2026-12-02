@@ -1,5 +1,4 @@
 import QtQuick
-import qs.services
 
 // A warning or error inline: its icon, an optional bold heading, and its detail, with
 // the children under them (buttons, say) and `trailing` at the right. `progress`, from

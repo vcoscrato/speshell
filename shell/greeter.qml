@@ -6,8 +6,9 @@ import Quickshell.Services.Greetd
 import Quickshell.Wayland
 import qs.components
 import qs.core
-import qs.services
-import "services/Shell.js" as Shell
+import qs.lock
+import qs.themes
+import "core/Shell.js" as Shell
 
 // Speshell's login screen, greetd's greeter: greeter/hyprland.lua runs it. It wears the
 // theme the user last had, which speshell-greeter-theme copies out of their home, and
@@ -263,7 +264,7 @@ ShellRoot {
 
     Process {
         running: true
-        command: [Shell.localPath(Qt.resolvedUrl("greeter/sessions.sh"))]
+        command: Shell.script("greeter/sessions.sh")
         stdout: StdioCollector {
             onStreamFinished: root.readSessions(text)
         }

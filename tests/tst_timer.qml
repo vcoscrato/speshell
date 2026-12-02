@@ -1,6 +1,6 @@
 import QtQuick
 import QtTest
-import "../shell/services/Duration.js" as Duration
+import "../shell/clock/Duration.js" as Duration
 import "../shell/components/Format.js" as Format
 
 TestCase {

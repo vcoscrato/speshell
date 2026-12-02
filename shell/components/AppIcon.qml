@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Effects
-import qs.services
 import "Icons.js" as Icons
 
 // An icon from icons/ by its name in Icons.js, tinted `iconColor`.

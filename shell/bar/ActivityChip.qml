@@ -1,5 +1,4 @@
 import QtQuick
-import qs.services
 import "../components/Format.js" as Format
 
 // Something running, in the bar: its icon in its tone, its name, and how long it has

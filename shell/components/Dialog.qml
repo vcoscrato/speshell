@@ -1,5 +1,4 @@
 import QtQuick
-import qs.services
 
 // A card in the middle of the screen, rounded on every corner: an icon in its tone and a
 // title over a detail, then the children.

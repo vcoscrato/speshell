@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Controls as Controls
-import qs.services
+import qs.themes
 import "Keyboard.js" as Keyboard
 
 // A themed slider: the theme's knob, and the effects that follow the hand on it. The
@@ -10,8 +10,6 @@ Controls.Slider {
     id: root
 
     property color progressColor: Theme.accent
-    property real trackHeight: Theme.spacingSmall
-    property real handleSize: Theme.iconSizeMedium
     // Scrolled or keyed a step, to `nextValue`.
     signal stepped(real nextValue)
 
@@ -73,7 +71,7 @@ Controls.Slider {
         x: root.leftPadding
         y: root.topPadding + root.availableHeight / 2 - height / 2
         width: root.availableWidth
-        height: root.trackHeight
+        height: Theme.spacingSmall
         radius: height / 2
         color: Theme.trackFill
         clip: true
@@ -96,7 +94,7 @@ Controls.Slider {
 
     handle: Rectangle {
         // A touch larger under the hand.
-        readonly property real size: sliderMouse.containsMouse || root.pressed ? root.handleSize + Theme.spacingMicro : root.handleSize
+        readonly property real size: Theme.iconSizeMedium + (sliderMouse.containsMouse || root.pressed ? Theme.spacingMicro : 0)
 
         x: root.leftPadding + root.visualPosition * (root.availableWidth - width)
         y: root.topPadding + root.availableHeight / 2 - height / 2
@@ -115,7 +113,6 @@ Controls.Slider {
             NumberAnimation { duration: Theme.animDuration; easing.type: Theme.animEasing }
         }
 
-        // The theme effects' knob, when they have one.
         Loader {
             id: knob
             anchors.fill: parent

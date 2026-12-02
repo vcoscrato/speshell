@@ -4,8 +4,6 @@ qmllint := env("QMLLINT", if qt6_bin != "" { qt6_bin / "qmllint" } else { "qmlli
 qmltestrunner := env("QMLTESTRUNNER", if qt6_bin != "" { qt6_bin / "qmltestrunner" } else { "qmltestrunner" })
 qsb := env("QSB", if qt6_bin != "" { qt6_bin / "qsb" } else { "qsb" })
 
-# The shell the preview scenes host, as this checkout's WallpaperView and bar.
-export SPESHELL_DIR := justfile_directory() / "shell"
 # Where previews, shots, and paintings' compiled shaders go.
 export PREVIEW_OUT := env("PREVIEW_OUT", env("XDG_CACHE_HOME", env("HOME") / ".cache") / "speshell-preview")
 
@@ -14,15 +12,15 @@ default:
     @just --list
 
 # QML module directories under shell/, imported as `qs.<dir>`.
-modules := "bar components core panels services"
-python := "shell/system/speshell-system shell/services/dictation.py tests/*.py"
+modules := "audio bar clipboard clock components core display input launcher lock network notes notifications power themes tools weather"
+python := "shell/system/speshell-system shell/tools/dictation.py tests/*.py"
 
 # Lint every script, the Python, and every QML module and JavaScript file; any warning fails.
 lint:
     #!/bin/sh
     set -e
     shellcheck -x -P SCRIPTDIR shell/speshell shell/greeter/speshell-greeter shell/greeter/speshell-greeter-theme \
-        shell/greeter/sessions.sh packaging/speshell-greeter-theme.generator shell/tools/* shell/services/*.sh preview/*.sh
+        packaging/speshell-greeter-theme.generator shell/*/*.sh $(find shell/tools -maxdepth 1 -type f ! -name '*.*') preview/*.sh
     ruff check --quiet --select E,F,W,B,UP,SIM --ignore E501 {{ python }}
     ruff format --quiet --check --line-length 120 {{ python }}
     # One JavaScript: let and const, and arrows for functions passed as values.
@@ -66,16 +64,17 @@ test:
     QT_QPA_PLATFORM=offscreen QML_XHR_ALLOW_FILE_READ=1 {{ qmltestrunner }} -input tests
     python3 -m unittest discover --quiet --start-directory tests --pattern 'test_*.py'
 
-# Compile the effects' shaders that changed.
+# Compile the themes' effect shaders that changed.
 shaders:
     #!/bin/sh
     set -e
-    # <Name>.frag compiles to qsb/<Name>.qsb, and <Name>.vert to qsb/<Name>.vert.qsb.
-    for src in shell/effects/*/*.frag shell/effects/*/*.vert; do
+    # <Name>.frag compiles to qsb/<Name>.qsb, and <Name>.vert to qsb/<Name>.vert.qsb. Effect
+    # shaders are named in PascalCase; paintings, in lowercase, compile only for `paint`.
+    for src in shell/themes/*/[[:upper:]]*.frag shell/themes/*/[[:upper:]]*.vert; do
         [ -f "$src" ] || continue
         out="$(dirname "$src")/qsb/$(basename "$src" .frag).qsb"
         mkdir -p "$(dirname "$out")"
-        if [ ! -f "$out" ] || [ "$src" -nt "$out" ] || [ shell/effects/common/common.glsl -nt "$out" ] \
+        if [ ! -f "$out" ] || [ "$src" -nt "$out" ] || [ shell/themes/common/common.glsl -nt "$out" ] \
                 || [ -n "$(find "$(dirname "$src")" -maxdepth 1 -name "*.glsl" -newer "$out")" ]; then
             echo "qsb $src"
             {{ qsb }} --glsl "100 es,120,150" -o "$out" "$src"
@@ -91,7 +90,7 @@ paint theme="":
     frames=$(mktemp -d)
     trap 'rm -rf "$frames"' EXIT
     mkdir -p "$PREVIEW_OUT/paintings"
-    for frag in shell/themes/${theme:-*}/*.frag; do
+    for frag in shell/themes/${theme:-*}/[[:lower:]]*.frag; do
         [ -f "$frag" ] || continue
         painting=$(basename "$frag" .frag)
         out="${frag%.frag}.jpg"
@@ -105,15 +104,15 @@ paint theme="":
         rm -f "$frames"/*
     done
 
-# Render an effect's scene offscreen into ~/.cache/speshell-preview/<effect>-<scene>.mp4 (needs a Wayland session).
-preview effect="cosmos" scene="launcher": shaders
-    preview/preview.sh "{{ effect }}" "{{ scene }}"
+# Render a theme's effects in a scene offscreen into ~/.cache/speshell-preview/<theme>-<scene>.mp4 (needs a Wayland session).
+preview theme="cosmos" scene="launcher": shaders
+    preview/preview.sh "{{ theme }}" "{{ scene }}"
 
-# Render every effect and scene but picks; fail on QML errors, warnings, or a transition that never finishes.
+# Render every theme's effects in every scene but picks; fail on QML errors, warnings, or a transition that never finishes.
 check: shaders
     #!/bin/sh
     status=0
-    for effect in $(cd shell/effects && for d in */; do [ -f "$d/Effects.qml" ] && echo "${d%/}"; done); do
+    for effect in $(cd shell/themes && for d in */; do [ -f "$d/theme.ini" ] && ls "$d"*.qml >/dev/null 2>&1 && echo "${d%/}"; done); do
         for scene in launcher wallpaper controls clock; do
             preview/preview.sh "$effect" "$scene" >/dev/null 2>&1
             log="$PREVIEW_OUT/$effect-$scene.log"
@@ -147,7 +146,7 @@ shot theme="cosmos" *shots: shaders
 
 # Remove compiled shaders and the previews' output.
 clean:
-    rm -rf shell/effects/*/qsb "$PREVIEW_OUT"
+    rm -rf shell/themes/*/qsb "$PREVIEW_OUT"
 
 # Build and install a package from this checkout, uncommitted changes included.
 local-package-install:

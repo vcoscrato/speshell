@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Templates as T
-import qs.services
 
 // Thin scroll handle, shown while the content overflows; for ScrollBar.vertical.
 T.ScrollBar {

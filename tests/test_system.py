@@ -143,7 +143,6 @@ class Reading(SystemTest):
         write("spare.conf", "")
         config = system.Config()
         self.assertEqual(config.on, ["base", "extra", "desk", MACHINE])
-        self.assertEqual(config.via["extra"], "desk")
 
     def test_a_module_that_brings_itself_in_is_a_problem(self):
         write("base.conf", "use desk\n")

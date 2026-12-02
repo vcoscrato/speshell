@@ -1,8 +1,9 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
-import qs.services
 import qs.components
+import qs.core
+import qs.themes
 import "../components/Keyboard.js" as Keyboard
 
 // The bar's screen's Hyprland workspaces: those with windows and the active one. A
@@ -13,7 +14,7 @@ Row {
     property string screenName: ""
     property int itemSize: Theme.controlHeight
     // On a bottom bar: labels show above.
-    property bool labelAbove: false
+    property bool labelAbove: ConfigService.settings.bar.position === "bottom"
 
     spacing: Theme.spacingTiny
 

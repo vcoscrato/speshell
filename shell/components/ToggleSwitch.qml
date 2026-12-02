@@ -1,5 +1,5 @@
 import QtQuick
-import qs.services
+import qs.themes
 import "Keyboard.js" as Keyboard
 
 // An on/off switch with the theme's knob. It shows the requested state at once and

@@ -19,8 +19,9 @@ Type=exec
 ExecStart=/usr/bin/quickshell --no-duplicate --path /usr/share/speshell
 Restart=on-failure
 RestartSec=1
-# Apps opened from the launcher run in this unit's group: stopping or restarting
-# Speshell leaves them be.
+# Stopping or restarting Speshell leaves what it started running: Relaunch's script,
+# which restarts this unit from inside it, and a tool at work, such as a recording.
+# Apps it opens run in scopes of their own (Shell.appCommand() in core/Shell.js).
 KillMode=process
 TimeoutStopSec=5
 

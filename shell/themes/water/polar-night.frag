@@ -13,8 +13,8 @@ layout(std140, binding = 0) uniform buf {
     float qt_Opacity;
     vec2 resolution;
 } u;
-#include "../../effects/common/common.glsl"
-#include "../landscape.glsl"
+#include "../common/common.glsl"
+#include "../common/landscape.glsl"
 
 const float HORIZON = 0.34;
 const vec3 LAMP = vec3(1.0, 0.76, 0.46);

@@ -4,7 +4,6 @@ import QtQuick
 import QtQuick.Templates as T
 import Quickshell.Wayland
 import qs.components
-import qs.services
 
 // The window shown instead of the shell while config.ini is invalid: what is wrong,
 // with buttons to open the file, copy a report, retry, or quit. Once the file is open in

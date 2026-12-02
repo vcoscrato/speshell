@@ -1,5 +1,5 @@
 import QtQuick
-import qs.services
+import qs.themes
 import "Keyboard.js" as Keyboard
 
 // One tab of a row of them: an icon, a label, or both, filled in the accent while it's
@@ -10,13 +10,11 @@ Rectangle {
     property string text: ""
     property string iconName: ""
     property bool current: false
-    // Hide the label, as a row short of space does for the tabs that aren't current.
-    property bool showText: true
     // Room kept at the right end for a control of the tab's own, like a close button.
     property int trailingSpace: 0
     readonly property bool hovered: mouse.containsMouse
     readonly property bool pressed: mouse.pressed
-    readonly property bool labelShown: root.showText && root.text !== ""
+    readonly property bool labelShown: root.text !== ""
 
     signal clicked()
 

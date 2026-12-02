@@ -13,8 +13,8 @@ layout(std140, binding = 0) uniform buf {
     float qt_Opacity;
     vec2 resolution;
 } u;
-#include "../../effects/common/common.glsl"
-#include "../landscape.glsl"
+#include "../common/common.glsl"
+#include "../common/landscape.glsl"
 
 float PX;       // one pixel, in q
 vec2 MOON;

@@ -1,0 +1,111 @@
+pragma Singleton
+// Quickshell's type info leaves out BluetoothAdapter.
+// qmllint disable unresolved-type
+
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import "Shell.js" as Shell
+import Quickshell.Bluetooth
+import Quickshell.Services.UPower
+import qs.tools
+
+// What this machine has for Speshell: a battery, a backlight and a keyboard
+// backlight, Bluetooth, radios, and the commands Speshell runs; and
+// the setup problems worth telling the user about.
+Singleton {
+    id: root
+    property bool backlightProbeComplete: false
+    property var backlightDevices: []
+    // The first LED named *kbd_backlight, as dell::kbd_backlight, or "".
+    property string keyboardBacklightDeviceName: ""
+
+    // The commands Speshell may run: brightnessctl, power profiles, rfkill (airplane
+    // mode), hyprsunset (night light), Tailscale, the clipboard history's, hyprshutdown
+    // (logging out), and the tools'.
+    readonly property var wantedCommands: ["brightnessctl", "powerprofilesctl", "rfkill", "hyprsunset", "tailscale",
+        "cliphist", "wl-paste", "hyprshutdown"]
+        .concat(ToolsService.commands)
+        .filter((command, index, all) => command !== "" && all.indexOf(command) === index)
+
+    // Those found installed by the last probe, and the list it looked for.
+    property var installedCommands: []
+
+    property string probedCommands: ""
+
+    // Whether the last probe covered every command wanted now.
+    readonly property bool commandsKnown: root.probedCommands === root.wantedCommands.join(" ")
+
+    readonly property bool brightnessHelperAvailable: root.hasCommand("brightnessctl")
+    readonly property string configuredBacklightDevice: ConfigService.settings.backlight.device
+    readonly property string backlightDeviceName: {
+        if (root.configuredBacklightDevice !== ""
+                && root.backlightDevices.indexOf(root.configuredBacklightDevice) !== -1)
+            return root.configuredBacklightDevice;
+        return root.backlightDevices.length > 0 ? root.backlightDevices[0] : "";
+    }
+
+    readonly property var battery: UPower.displayDevice
+    readonly property bool supportsBattery: root.battery !== null
+        && root.battery.ready
+        && root.battery.isLaptopBattery
+        && root.battery.isPresent
+
+    readonly property bool supportsBrightness: root.backlightDevices.length > 0 && root.brightnessHelperAvailable
+    readonly property bool supportsKeyboardBacklight: root.keyboardBacklightDeviceName !== "" && root.brightnessHelperAvailable
+    readonly property bool supportsAirplaneMode: root.hasCommand("rfkill")
+    readonly property bool supportsBluetooth: Bluetooth.defaultAdapter !== null
+    // What is wrong with [Backlight] device, worth telling the user, once the probes
+    // can tell; else "".
+    readonly property string backlightIssue: {
+        const backlight = root.configuredBacklightDevice;
+        if (backlight === "" || !root.backlightProbeComplete)
+            return "";
+        if (root.backlightDevices.indexOf(backlight) === -1)
+            return "The configured backlight device '" + backlight + "' was not found.";
+        return root.commandsKnown && !root.brightnessHelperAvailable
+            ? "A backlight device is configured, but brightnessctl is not installed." : "";
+    }
+
+    function hasCommand(command) {
+        return root.installedCommands.indexOf(command) >= 0;
+    }
+
+    // Looks for the wanted commands again, so one installed since shows up.
+    function probeCommands() {
+        commandProbe.request();
+    }
+
+    onWantedCommandsChanged: root.probeCommands()
+
+    Component.onCompleted: root.probeCommands()
+
+    // The backlights, a line between them and the keyboard's.
+    Process {
+        running: true
+        command: Shell.script("core/feature.sh", ["backlights"])
+        stdout: StdioCollector { id: backlightOutput }
+        onExited: {
+            const parts = backlightOutput.text.split(/^--$/m);
+            const names = text => String(text || "").split("\n").map(line => line.trim()).filter(line => line !== "");
+            root.backlightDevices = names(parts[0]);
+            root.keyboardBacklightDeviceName = names(parts[1])[0] || "";
+            root.backlightProbeComplete = true;
+        }
+    }
+
+    QueuedProcess {
+        id: commandProbe
+
+        // The list this run looks for.
+        property string looking: ""
+
+        command: Shell.script("core/feature.sh", ["commands"].concat(root.wantedCommands))
+        stdout: StdioCollector { id: commandOutput }
+        onStarted: commandProbe.looking = root.wantedCommands.join(" ")
+        onExited: {
+            root.installedCommands = commandOutput.text.split("\n").filter(line => line !== "");
+            root.probedCommands = commandProbe.looking;
+        }
+    }
+}

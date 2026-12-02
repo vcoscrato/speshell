@@ -3,7 +3,12 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Services.Notifications
-import qs.services
+import qs.display
+import qs.input
+import qs.lock
+import qs.network
+import qs.notifications
+import qs.power
 
 // What runs whether or not config.ini is valid: the notification server, so no app's
 // notification is lost, the IPC targets behind the lock and the laptop's keys, and one

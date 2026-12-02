@@ -1,5 +1,5 @@
 import QtQuick
-import qs.services
+import qs.bar
 
 // A panel's body: an optional header with an icon, a title, and actions, then content
 // pinned at the top and the rest below.

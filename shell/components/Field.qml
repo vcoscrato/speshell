@@ -1,5 +1,4 @@
 import QtQuick
-import qs.services
 
 // A text field: an optional icon before the text, a placeholder, and with `confirmText`,
 // a button beside it that confirms (Connect, Save). Enter accepts. Escape clears a

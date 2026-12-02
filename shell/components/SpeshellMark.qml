@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import qs.services
 
 // The Speshell mark: an asterisk between a pair of brackets, drawn on a 29-unit
 // grid so it stays crisp at any multiple of 29 px.

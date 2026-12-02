@@ -1,5 +1,4 @@
 import QtQuick
-import qs.services
 
 // A transient card's entrance, as the OSD's and the toasts': `card` from a little
 // smaller and clear to whole, overshooting a touch.

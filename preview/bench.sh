@@ -1,8 +1,8 @@
 #!/bin/sh
-# usage: preview/bench.sh [-a REF] [-r RUNS] [-p PHASES] [-m] [EFFECT...]
+# usage: preview/bench.sh [-a REF] [-r RUNS] [-p PHASES] [-m] [THEME...]
 #
-# Measures the GPU time per frame of one 1080p instance of each effect (all of them by
-# default), phase by phase, and prints a table:
+# Measures the GPU time per frame of one 1080p instance of each theme's effects (all of
+# them by default), phase by phase, and prints a table:
 #   open       the launcher standing open
 #   motion     the launcher's exit and entrance (a second entrance, past shader compiles)
 #   wallpaper  the wallpaper transition
@@ -25,7 +25,7 @@
 #              the change; it counts only where the two spreads do not overlap
 #   -r RUNS    runs per phase
 #   -p PHASES  comma-separated phases to measure (default: all)
-#   -m         also print the README's Cost table, in Markdown
+#   -m         also print the table in Markdown
 #
 # On a laptop with NVIDIA graphics it renders on the NVIDIA GPU; BENCH_GPU=default leaves
 # the choice to the system. Progress goes to stderr.
@@ -52,7 +52,7 @@ while getopts a:r:p:m opt; do
     esac
 done
 shift $((OPTIND - 1))
-EFFECTS=${*:-$(cd "$ROOT/shell/effects" && for d in */; do [ -f "$d/Effects.qml" ] && printf '%s ' "${d%/}"; done)}
+EFFECTS=${*:-$(cd "$ROOT/shell/themes" && for d in */; do [ -f "$d/theme.ini" ] && ls "$d"*.qml >/dev/null 2>&1 && printf '%s ' "${d%/}"; done)}
 PHASES=$(echo "$PHASES" | tr , ' ')
 
 [ -f "$SAMPLES/a.jpg" ] || { echo "bench: run just preview once first, to make the sample wallpapers" >&2; exit 1; }
@@ -73,6 +73,9 @@ if [ -n "$REF" ]; then
     git -C "$ROOT" rev-parse --verify --quiet "$REF^{commit}" >/dev/null || { echo "bench: no commit $REF" >&2; exit 1; }
     mkdir "$WORK/ref"
     git -C "$ROOT" archive "$REF" | tar -x -C "$WORK/ref"
+    # The scenes here load a theme's effects and the wallpaper view from where they are
+    # now; a tree from before themes held their effects has them elsewhere.
+    [ ! -d "$WORK/ref/shell/effects" ] || { echo "bench: $REF is from before themes held their effects; compare it with a commit from then" >&2; exit 1; }
     echo "bench: compiling the shaders of $REF" >&2
     (cd "$WORK/ref" && just shaders >/dev/null)
     TREES="$ROOT $WORK/ref"
@@ -100,7 +103,7 @@ measure() {
     windows=${rest%%|*}; duration=${rest#*|}
     shift 4
     # shellcheck disable=SC2086 # settings is a list of VAR=value
-    env $settings "$@" EFFECTS_DIR="$tree/shell/effects/$effect" THEME_INI="$tree/shell/themes/$effect/theme.ini" \
+    env $settings "$@" EFFECTS_DIR="$tree/shell/themes/$effect" THEME_INI="$tree/shell/themes/$effect/theme.ini" \
         SCENE="$SCENES/PerfScene.qml" INNER="$SCENES/$(echo "$scene" | sed 's/./\U&/')Scene.qml" COPIES="$copies" \
         PERF="$windows" DURATION="$duration" OUT=/dev/null WALL_A="$SAMPLES/a.jpg" WALL_B="$SAMPLES/b.jpg" \
         SPESHELL_DIR="$tree/shell" QT_FORCE_STDERR_LOGGING=1 \
@@ -197,7 +200,7 @@ awk -v gpu="$GPU" -v heat="$heat" -v runs="$RUNS" -v ref="$REF" -v budget="$BUDG
         printf "\n%s\n", paint("Speshell effects: GPU time per frame of one 1080p instance, in ms", "1")
         printf "%s, a frame every %.1f ms at rest; median of %d runs, then their spread\n", gpu, period, runs
         if (heat != "") printf "%s\n", paint("Warning: " heat "; the ms run high and uneven, so compare against a ref.", "33")
-        printf "Budget: %s ms on an RTX 3070 (the README table). Other GPUs differ; compare against a ref.\n\n", budget
+        printf "Budget: %s ms on an RTX 3070. Other GPUs differ; compare against a ref.\n\n", budget
         if (ref == "") {
             printf "%-10s  %-10s  %-18s\n", "effect", "phase", "ms   spread"
             printf "%-10s  %-10s  %-18s\n", "──────────", "──────────", "──────────────────"

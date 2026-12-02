@@ -3,8 +3,12 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.bar
-import qs.services
-import "../services/Duration.js" as Duration
+import qs.clock
+import qs.launcher
+import qs.notifications
+import qs.themes
+import qs.tools
+import "../clock/Duration.js" as Duration
 import "../components/Format.js" as Format
 
 // The running shell, once config.ini is valid: the IPC targets behind `speshell` that
@@ -12,28 +16,17 @@ import "../components/Format.js" as Format
 Scope {
     id: root
 
-    property bool startupAssessmentComplete: false
-
-    function reportStartupIssues() {
-        if (root.startupAssessmentComplete || !FeatureSupport.issuesReady)
-            return;
-        root.startupAssessmentComplete = true;
-        const issues = FeatureSupport.issues || [];
-        if (issues.length === 0)
-            return;
-        NotificationService.addInternalNotification(
-            "configured-features",
-            "Some configured features are unavailable",
-            issues.map(issue => issue.detail).join("\n")
-        );
+    function reportBacklightIssue() {
+        if (FeatureSupport.backlightIssue !== "")
+            NotificationService.addInternalNotification("configured-features", "Backlight unavailable", FeatureSupport.backlightIssue);
     }
 
     Connections {
         target: FeatureSupport
-        function onIssuesReadyChanged() { Qt.callLater(root.reportStartupIssues); }
+        function onBacklightIssueChanged() { root.reportBacklightIssue(); }
     }
 
-    Component.onCompleted: root.reportStartupIssues()
+    Component.onCompleted: root.reportBacklightIssue()
 
     // An IPC action's reply: "" when it went through, else "error: " and why, which
     // `speshell` prints as it fails.

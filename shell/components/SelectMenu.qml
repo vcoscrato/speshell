@@ -1,7 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Templates as T
-import qs.services
+import qs.themes
 import "Keyboard.js" as Keyboard
 
 // Dropdown button that shows the current option's label ({ value, label }) and opens

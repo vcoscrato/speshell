@@ -1,7 +1,7 @@
 import QtQuick
 import QtTest
-import "../shell/services/AppProvider.js" as AppProvider
-import "../shell/services/BangProvider.js" as BangProvider
+import "../shell/launcher/AppProvider.js" as AppProvider
+import "../shell/launcher/BangProvider.js" as BangProvider
 
 TestCase {
     name: "Launcher"

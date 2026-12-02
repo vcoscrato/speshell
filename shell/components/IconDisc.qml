@@ -1,5 +1,4 @@
 import QtQuick
-import qs.services
 
 // An icon on a round, tinted disc, leading a row or an empty state: in its tone while
 // `lit`, quiet otherwise. `spinning` turns the icon while something is busy.

@@ -1,5 +1,4 @@
 import QtQuick
-import qs.services
 
 // The heading of a group of device rows: title, count, and an optional status on the
 // right, over a rule, with room below it before the rows.

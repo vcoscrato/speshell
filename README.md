@@ -30,7 +30,7 @@ Panels for missing hardware or tools hide themselves. Speshell runs on any Wayla
 
 Quickshell ≥ 0.3, PipeWire/WirePlumber, NetworkManager, BlueZ, libnotify, UPower, polkit, jq, sudo, and Python with pyalpm (`speshell system`).
 
-Optional: Hyprland (workspaces, the Displays panel), `hyprsunset` (night light), `hyprshutdown` (closing apps gracefully on logging out of Hyprland), `tailscale` (Tailscale in the Network panel), `brightnessctl`, `openconnect` (OpenConnect VPN logins), `libsecret` (remembering VPN passwords in the keyring), `greetd` (the login screen), `paru` or `yay` (AUR packages in `speshell system`), `power-profiles-daemon` (power profiles), `matugen` (app themes), `cliphist`, `wl-clipboard`, `xdg-utils`, and the tools' programs below.
+Optional: the `optdepends` in [`packaging/PKGBUILD`](packaging/PKGBUILD), each with what it adds, such as Hyprland for the workspaces and the Displays panel; the tools' programs are also under [Tools](#tools).
 
 ## Install
 
@@ -131,7 +131,7 @@ hl.device({ name = "hl-virtual-keyboard-wtype", keybinds = false, share_states =
 
 ## Power
 
-`[Power] mode` sets how much power the system and Speshell use: `maximum`, `balanced` (the default), or `saver` (see [Themes](#themes) for what each does to the effects). With `power-profiles-daemon`, the system's power profile follows: performance (balanced where there is none), balanced, or power-saver. `saverOnBattery` (on by default) switches to `saver` when the laptop is unplugged and back once it is plugged in; a mode picked in the Battery panel while unplugged lasts until then. A laptop sets both in the Battery panel; a desktop picks the mode in the Power panel.
+`[Power] mode` sets how much power the system and Speshell use, and `saverOnBattery` switches to saver while the laptop is unplugged; [`config.example.ini`](shell/config.example.ini) says what each mode does. A laptop sets both in the Battery panel; a desktop picks the mode in the Power panel.
 
 ## Lock, login, and passwords
 
@@ -218,11 +218,11 @@ The gallery fills the screen with the theme it previews: its wallpaper, its colo
 
 Each theme comes in behind with its own wallpaper transition, as it would on the desktop; a wallpaper of the same theme fades in, so running through them stays smooth. A quick run of moves, or a held key, waits for you to stop before playing one, and a move during a transition carries off whatever is on screen, so nothing jumps. Applying keeps what you are already looking at: the gallery's interface fades, any transition still playing finishes, and the desktop takes the theme underneath without playing it again, so only the bar comes back. Other screens play the transition as usual.
 
-Set `drawWallpaper = true` under `[Appearance]` to let Speshell draw the desktop background. It is off by default so another wallpaper tool can stay in charge. `launcherTransitionSpeed`, `wallpaperTransitionSpeed`, and `controlEffectsSpeed` (0–3, default 1) speed up or slow down each kind of effect, and 0 turns it off. `[Power] mode` sets their frame rate: `maximum` animates at the display's refresh rate, `balanced` (the default) at 60 fps, and `saver` turns the effects off along with the interface's own motion. `shuffleAtLaunch` picks at random each time Speshell starts: `wallpaper` (another wallpaper of the theme), `theme` (another theme), or `both`; the default is `off`.
+Speshell draws the desktop background only with `[Appearance] drawWallpaper` on, so another wallpaper tool can stay in charge. `[Appearance]` also sets each kind of effect's speed and a shuffle at launch, and `[Power] mode` the effects' frame rate, as [`config.example.ini`](shell/config.example.ini) describes.
 
 Each theme remembers the wallpaper last set for it, so switching back to a theme brings that wallpaper back; a theme you have not picked a wallpaper for starts with its first.
 
-A theme is a folder with an optional `theme.ini` and any images. Add your own under `~/.config/speshell/themes`; a folder named after a shipped theme adds wallpapers to it, and its `theme.ini` replaces the shipped one.
+A theme is a folder with an optional `theme.ini`, any images, and optionally effects of its own. Add your own under `~/.config/speshell/themes`; a folder named after a shipped theme adds wallpapers to it, and its `theme.ini` replaces the shipped one.
 
 ```ini
 # ~/.config/speshell/themes/sunset/theme.ini
@@ -237,7 +237,7 @@ text = #f3e3d3
 accent = #f0702f
 ```
 
-Colors use the keys of [`shell/themes/cosmos/theme.ini`](shell/themes/cosmos/theme.ini); missing ones come from Cosmos. Custom effects go in `~/.local/share/speshell/effects` (see [shell/effects](shell/effects/README.md)).
+Colors use the keys of [`shell/themes/cosmos/theme.ini`](shell/themes/cosmos/theme.ini); missing ones come from Cosmos. `effects` wears another theme's effects, and `effects = none` turns them off; a theme's folder can instead hold its own, as the shipped ones do (see [shell/themes](shell/themes/README.md)).
 
 ### App themes
 
@@ -249,21 +249,7 @@ The file is rewritten only when the palette changes, so restarting Speshell leav
 
 ## CLI
 
-```bash
-speshell launcher [open|close|toggle]
-speshell help
-speshell lock
-speshell panel list | open NAME | toggle NAME | close
-speshell theme list | get | set ID | shuffle [ID] | rescan | open | close | toggle
-speshell wallpaper get | set PATH | open | toggle
-speshell system [status] | apply | update | init | add MODULE PACKAGE... | remove PACKAGE... | enable MODULE | disable MODULE | adopt FILE | restore FILE | help
-speshell tool list | dictate [cancel] | ocr | screenshot [region|screen] | record [region|screen|stop] | qr | color
-speshell timer get | start LENGTH [NAME] | add LENGTH [NAME] | pause|resume|toggle|stop [NAME]
-speshell activity set ID STATE LABEL [DETAIL] [ICON] [TONE]
-speshell activity list | clear ID | refresh
-speshell brightness get | up | down | set PERCENT | keyboard
-speshell awake|touchpad|airplane|nightlight get | on | off | toggle
-```
+`speshell help` lists every command, and `speshell system help` the system's.
 
 ## Development
 
@@ -273,6 +259,6 @@ just shaders   # compile effect shaders; needed once in a checkout
 just shot fire # the bar in a theme with each panel open, offscreen, and a contact sheet
 ```
 
-`just lint` needs `shellcheck` and `ruff` besides Qt's tools, and `just format` formats the Python as it expects. `shell/speshell` runs the checkout it sits in. Making themes is in [shell/themes](shell/themes/README.md), the effects API in [shell/effects](shell/effects/README.md), and the offscreen previews in [preview/](preview/README.md); agent notes are in [AGENTS.md](AGENTS.md).
+`just lint` needs `shellcheck` and `ruff` besides Qt's tools, and `just format` formats the Python as it expects. `shell/speshell` runs the checkout it sits in. Making themes and their effects is in [shell/themes](shell/themes/README.md), and the offscreen previews in [preview/](preview/README.md); agent notes are in [AGENTS.md](AGENTS.md).
 
 Icons are a subset of [Tabler Icons](https://github.com/tabler/tabler-icons) (MIT), in `shell/icons/tabler/`, and a few of Speshell's own in their style, in `shell/icons/speshell/`.

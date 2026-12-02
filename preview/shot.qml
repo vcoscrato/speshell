@@ -2,8 +2,13 @@ import QtQuick
 import Quickshell
 import Quickshell.Wayland
 import qs.bar
+import qs.clock
+import qs.components
 import qs.core
-import qs.services
+import qs.launcher
+import qs.notifications
+import qs.themes
+import qs.tools
 
 // Renders Speshell's real bar offscreen over the theme's wallpaper, once with nothing
 // open (`bar`) and once with each panel in SHOTS open, the launcher (`launcher`), the
@@ -16,10 +21,9 @@ import qs.services
 // "crop <name> x y w h".
 //
 // A timer and a screen recording run throughout, so the bar's chips and the panels
-// that show them have something to show. Env: SHOTS (space-separated), OUT, SHOT_QUERY
-// (typed into the launcher or the theme gallery), SHOT_MEDIA=1 to show the playing track, SHOT_SAMPLES=1 to
-// fill the notifications with made-up ones; shot.sh
-// picks the theme in the data directory it gives.
+// that show them have something to show. shot.sh passes SHOTS (space-separated) and OUT,
+// and picks the theme in the data directory it gives; the other env options are in
+// preview/README.md.
 ShellRoot {
     id: shell
 
@@ -106,10 +110,10 @@ ShellRoot {
         if (name === "launcher") {
             // Shown first, as the launcher's keybinding does, so the service searches.
             LauncherService.shown = true;
-            shell.launcher = shell.create("core/LauncherOverlay.qml", { phase: "open" });
+            shell.launcher = shell.create("launcher/LauncherOverlay.qml", { phase: "open" });
             LauncherService.setQuery(Quickshell.env("SHOT_QUERY") || "");
         } else if (name === "themes" || name === "wallpapers") {
-            shell.gallery = shell.create("core/ThemeGallery.qml", {});
+            shell.gallery = shell.create("themes/ThemeGallery.qml", {});
             ThemeService.openGallery(name);
             typing.restart();
         } else if (name === "osd") {
@@ -141,7 +145,7 @@ ShellRoot {
     // The OSD where it shows on a screen: centered, above the bottom edge.
     function showOsd() {
         const before = scene.children.length;
-        shell.osd = shell.create("core/OsdWindow.qml", {});
+        shell.osd = shell.create("notifications/OsdWindow.qml", {});
         shell.osdCard = scene.children.slice(before).find(item => shell.find(item, child => "pinnedContent" in child));
         const level = Quickshell.env("SHOT_OSD") || "output";
         if (["output", "input", "brightness", "keyboard"].includes(level))
@@ -160,7 +164,7 @@ ShellRoot {
     // Dictation's card where it docks with the bar at the top: under the bar's right end.
     function showDictation(ready) {
         const before = scene.children.length;
-        shell.dictation = shell.create("core/DictationWindow.qml", {});
+        shell.dictation = shell.create("tools/DictationWindow.qml", {});
         const card = scene.children.slice(before).find(item => shell.find(item, child => "pinnedContent" in child));
         const bar = ConfigService.settings.bar;
         card.x = Qt.binding(() => scene.width - card.width - Math.max(Theme.spacingSmall,
@@ -182,7 +186,7 @@ ShellRoot {
     // corner, the oldest nearest it.
     function showToasts() {
         const before = scene.children.length;
-        shell.toasts = shell.create("core/NotificationToastWindow.qml", {});
+        shell.toasts = shell.create("notifications/NotificationToastWindow.qml", {});
         const list = scene.children.slice(before).find(item => "verticalLayoutDirection" in item);
         list.anchors.fill = undefined;
         list.width = Theme.toastWidth;

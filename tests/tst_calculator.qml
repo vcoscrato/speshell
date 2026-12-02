@@ -1,6 +1,6 @@
 import QtQuick
 import QtTest
-import "../shell/services/CalculatorProvider.js" as Calculator
+import "../shell/launcher/CalculatorProvider.js" as Calculator
 
 TestCase {
     name: "Calculator"

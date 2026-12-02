@@ -1,5 +1,4 @@
 import QtQuick
-import qs.services
 
 // A short tag in its tone, as a count beside a heading or the displays' layout.
 Rectangle {

@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Templates as T
-import qs.services
 
 // A dropdown or context menu of PopupMenuItem, and rules between them. Submenus added
 // with insertMenu cascade beside it.

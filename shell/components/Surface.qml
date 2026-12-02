@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Shapes
-import qs.services
+import qs.themes
 
 // Speshell's floating surface: the theme's base color, rounded on the corners that
 // face the screen's center, a thin frame, and an accent edge. With `backdrop`, the theme
@@ -68,7 +68,7 @@ Item {
 
         ShapePath {
             strokeWidth: Theme.outlineWidth
-            strokeColor: Theme.surfaceFrame
+            strokeColor: Theme.mix(Theme.surface2, Theme.overlay, 0.12)
             fillColor: root.fillColor
             fillItem: material.visible ? materialTexture : null
             joinStyle: ShapePath.MiterJoin

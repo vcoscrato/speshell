@@ -1,9 +1,7 @@
 #!/bin/sh
-# usage: preview/preview.sh EFFECT SCENE  (SCENE: launcher | wallpaper | controls | picks | clock)
-# Renders offscreen into ~/.cache/speshell-preview/EFFECT-SCENE.mp4 and EFFECT-SCENE-strip.png, and prints
-# the transition's lifecycle log. Env: CLOSE_AT, REOPEN_AT, SWITCH_AT, SWITCH_AGAIN_AT, SPEED, WALL_A, WALL_B, THEME_INI,
-# SPESHELL_DIR, KEEP_FRAMES=1 to keep the frames in ~/.cache/speshell-preview/EFFECT-SCENE/ (about 700 MB per run), and
-# EVERY_FRAME=1 to capture at 60 fps instead of 30.
+# usage: preview/preview.sh THEME SCENE  (SCENE: launcher | wallpaper | controls | picks | clock)
+# Renders THEME's effects offscreen into ~/.cache/speshell-preview/THEME-SCENE.mp4 and THEME-SCENE-strip.png, and prints
+# the transition's lifecycle log. Its env options are in preview/README.md.
 set -e
 SCENES=$(cd "$(dirname "$0")/scenes" && pwd)
 PREVIEW_OUT=${PREVIEW_OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/speshell-preview}
@@ -27,8 +25,10 @@ WALL_A=${WALL_A:-$SAMPLES/a.jpg}
 WALL_B=${WALL_B:-$SAMPLES/b.jpg}
 # Speshell itself, from this checkout by default.
 export SPESHELL_DIR="${SPESHELL_DIR:-$(cd "$SCENES/../../shell" && pwd)}"
-# The palette: the theme of the same name unless THEME_INI names another theme.ini.
+# The palette: the theme's own unless THEME_INI names another theme.ini.
 THEME_INI=${THEME_INI:-$SPESHELL_DIR/themes/$EFFECT/theme.ini}
+# The effects it wears: its own folder's, or the theme's its theme.ini names.
+WORN=$(sed -n 's/^[[:space:]]*effects[[:space:]]*=[[:space:]]*\([A-Za-z0-9_-]*\).*/\1/p' "$SPESHELL_DIR/themes/$EFFECT/theme.ini" 2>/dev/null | head -n 1)
 
 case "$SCENE" in
     launcher) END=$(awk -v c="${CLOSE_AT:-2.2}" -v r="${REOPEN_AT:-0}" -v k="${SPEED:-1}" 'BEGIN { k = k > 0 ? k : 1; print (r > c ? r + 1.6 / k : c + 1.2 / k) }'); CROP="crop=1100:760:410:20," ;;
@@ -41,7 +41,7 @@ esac
 
 rm -rf "$OUT" && mkdir -p "$OUT"
 LOG="$PREVIEW_OUT/$NAME.log"
-EFFECTS_DIR="$SPESHELL_DIR/effects/$EFFECT" SCENE="$SCENES/$(echo "$SCENE" | sed 's/./\U&/')Scene.qml" \
+EFFECTS_DIR="$SPESHELL_DIR/themes/${WORN:-$EFFECT}" SCENE="$SCENES/$(echo "$SCENE" | sed 's/./\U&/')Scene.qml" \
     DURATION="$END" OUT="$OUT" EVERY_FRAME="${EVERY_FRAME:-}" THEME_INI="$THEME_INI" SPEED="${SPEED:-1}" WALL_A="$WALL_A" WALL_B="$WALL_B" \
     SWITCH_AGAIN_AT="${SWITCH_AGAIN_AT:-}" \
     QT_FORCE_STDERR_LOGGING=1 timeout 90 quickshell --no-color -p "$SCENES/shell.qml" >"$LOG" 2>&1 || true

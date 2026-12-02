@@ -1,6 +1,6 @@
 import QtQuick
 import QtTest
-import "../shell/panels/Markdown.js" as Markdown
+import "../shell/notes/Markdown.js" as Markdown
 
 TestCase {
     name: "Markdown"

@@ -1,5 +1,4 @@
 import QtQuick
-import qs.services
 
 // A no, as for a wrong password: `offset`, the Translate of what shakes, side to side.
 SequentialAnimation {

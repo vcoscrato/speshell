@@ -1,5 +1,5 @@
 import QtQuick
-import qs.services
+import qs.themes
 import "Keyboard.js" as Keyboard
 
 // A tile that runs something, in a tone: an icon disc, a title over a detail line, and

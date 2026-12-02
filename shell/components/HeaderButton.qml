@@ -1,5 +1,4 @@
 import QtQuick
-import qs.services
 
 // An icon action in a panel's header, like refreshing or clearing. `busy` spins its icon
 // in the accent while the action runs. `checked` marks one that turns something on, like

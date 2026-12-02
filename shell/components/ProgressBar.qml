@@ -1,5 +1,4 @@
 import QtQuick
-import qs.services
 
 // How far something has gone, `value` from 0 to 1, as a timer's time left or the
 // countdown along a toast's, a notice's, or a tile's foot: the fill over its track.

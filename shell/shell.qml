@@ -3,8 +3,14 @@
 pragma ComponentBehavior: Bound
 import Quickshell
 import QtQuick
-import qs.services
+import qs.components
 import qs.core
+import qs.display
+import qs.input
+import qs.lock
+import qs.network
+import qs.power
+import qs.themes
 
 ShellRoot {
     id: root

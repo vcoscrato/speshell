@@ -1,5 +1,4 @@
 import QtQuick
-import qs.services
 
 // The ring around a control while the keyboard is on it. Declare it last inside the
 // control, which takes focus with `activeFocusOnTab`; Speshell's controls take focus
@@ -15,7 +14,7 @@ Rectangle {
     radius: Theme.borderRadius
     color: "transparent"
     border.width: Theme.outlineWidth
-    border.color: Theme.focusRing
+    border.color: Theme.accent
 
     // A hairline in the surface's color inside it, so it reads on an accent fill too.
     Rectangle {

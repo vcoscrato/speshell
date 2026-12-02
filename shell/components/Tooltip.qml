@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Templates as T
-import qs.services
 
 // Hover text above a control, or `below` it, as under the items of a bar at the top,
 // centered on it but kept on screen. Declare it inside the control and drive `visible`.

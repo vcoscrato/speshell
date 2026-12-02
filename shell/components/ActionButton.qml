@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Shapes
-import qs.services
+import qs.themes
 import "Keyboard.js" as Keyboard
 
 // Speshell's text button, in one of four kinds:

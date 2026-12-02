@@ -1,6 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import qs.services
+import qs.themes
 import "Keyboard.js" as Keyboard
 
 // Mutually exclusive choice among a few short options ({ value, label }).

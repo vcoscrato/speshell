@@ -1,8 +1,8 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Templates as T
+import qs.clock
 import qs.components
-import qs.services
 
 // One panel under the bar button that opened it, or over it on a bottom bar, kept on
 // screen. The panel sets its own width (a Card is Theme.panelWidth wide) and scrolls
@@ -54,7 +54,7 @@ Item {
         // Cleared first, so another timer's panel loads anew.
         panelLoader.source = "";
         if (panel !== "") {
-            panelLoader.setSource(Qt.resolvedUrl("../panels/" + root.fileFor(panel) + ".qml"), root.propertiesFor(panel));
+            panelLoader.setSource(Qt.resolvedUrl("../" + PanelService.panels[panel].file), root.propertiesFor(panel));
             flickable.contentY = 0;
             // Tab starts at the panel again.
             focusScope.forceActiveFocus();
@@ -64,12 +64,6 @@ Item {
                 swap.restart();
         }
         Qt.callLater(() => root.followsContent = true);
-    }
-
-    // The speaker and the microphone share a panel.
-    function fileFor(panel) {
-        const name = panel === "microphone" ? "audio" : panel;
-        return name.charAt(0).toUpperCase() + name.slice(1) + "Panel";
     }
 
     // What a panel takes beyond its file: the microphone's side of the audio panel, and

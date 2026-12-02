@@ -1,6 +1,6 @@
 import QtQuick
 import QtTest
-import "../shell/services/ThemeProvider.js" as ThemeProvider
+import "../shell/themes/ThemeProvider.js" as ThemeProvider
 
 TestCase {
     name: "Themes"
@@ -13,14 +13,12 @@ TestCase {
         "ini\t[Theme]",
         "ini\tname = Fire",
         "ini\tdescription = Embers and ash.",
-        "ini\teffects = fire",
         "ini\t[Colors]",
         "ini\taccent = #e5482e",
         "ini\tbase = #1d1416",
         "theme\t" + shippedDir + "/cosmos",
         "ini\t[Theme]",
         "ini\tname = Cosmos",
-        "ini\teffects = cosmos",
         "theme\t" + themesDir + "/broken",
         "ini\t[Theme]",
         "ini\teffects = smoke",
@@ -30,21 +28,24 @@ TestCase {
         "theme\t" + themesDir + "/cosmos",
         "ini\t[Theme]",
         "ini\tname = My Cosmos",
+        "theme\t" + themesDir + "/ember",
+        "ini\t[Theme]",
+        "ini\teffects = fire",
+        "effects\t" + shippedDir + "/fire",
+        "effects\t" + shippedDir + "/cosmos",
+        "effects\t" + themesDir + "/fire",
         "wall\t" + shippedDir + "/fire/agni-kai.jpg",
         "wall\t" + shippedDir + "/cosmos/galaxy.jpg",
         "wall\t" + themesDir + "/fire/zuko/ember_island.png",
         "wall\t" + themesDir + "/cosmos/galaxy.jpg",
         "wall\t" + themesDir + "/nord/fjord.webp",
         "wall\t" + themesDir + "/loose.jpg",
-        "effects\t/usr/share/speshell/effects/fire",
-        "effects\t/usr/share/speshell/effects/cosmos",
-        "effects\t/home/me/.local/share/speshell/effects/fire",
         ""
     ].join("\n")
 
     function test_findsThemesAndWallpapers() {
         const parsed = ThemeProvider.parseScan(scan, themesDirs);
-        compare(parsed.themes.map(t => t.id), ["broken", "fire", "cosmos", "nord"]);
+        compare(parsed.themes.map(t => t.id), ["broken", "ember", "fire", "cosmos", "nord"]);
         compare(parsed.wallpapers.map(w => w.theme), ["cosmos", "fire", "fire", "nord"]);
         const fire = ThemeProvider.findTheme(parsed.themes, "fire");
         compare(fire.name, "Fire");
@@ -57,10 +58,11 @@ TestCase {
         // The user's theme.ini replaces the shipped one, keys and all.
         const cosmos = ThemeProvider.findTheme(parsed.themes, "cosmos");
         compare(cosmos.name, "My Cosmos");
-        compare(cosmos.effects, "");
-        // So do the user's effects of the same name.
-        compare(ThemeProvider.findTheme(parsed.themes, "fire").effectsDir,
-            "/home/me/.local/share/speshell/effects/fire");
+        // Its folder holds no effects, so the shipped ones stay.
+        compare(cosmos.effects, "cosmos");
+        compare(cosmos.effectsDir, shippedDir + "/cosmos");
+        // A user folder holding effects replaces the shipped ones of the same name.
+        compare(ThemeProvider.findTheme(parsed.themes, "fire").effectsDir, themesDir + "/fire");
         // Wallpapers from both folders add up; the user's copy replaces the shipped one.
         compare(parsed.wallpapers.filter(w => w.theme === "fire").length, 2);
         compare(parsed.wallpapers[0].path, themesDir + "/cosmos/galaxy.jpg");
@@ -70,11 +72,30 @@ TestCase {
         const broken = ThemeProvider.findTheme(ThemeProvider.parseScan(scan, themesDirs).themes, "broken");
         compare(broken.effectsDir, "");
         compare(broken.colors, ({}));
-        verify(broken.errors[0].indexOf("effects 'smoke' are not installed") >= 0, broken.errors[0]);
+        verify(broken.errors[0].indexOf("theme 'smoke' has no effects") >= 0, broken.errors[0]);
+    }
+
+    function test_themeBorrowsAnothersEffects() {
+        const parsed = ThemeProvider.parseScan(scan, themesDirs);
+        const ember = ThemeProvider.findTheme(parsed.themes, "ember");
+        compare(ember.effects, "fire");
+        compare(ember.effectsDir, themesDir + "/fire");
+        // A theme with neither effects of its own nor a key naming others has none.
+        compare(ThemeProvider.findTheme(parsed.themes, "nord").effectsDir, "");
+        compare(ThemeProvider.findTheme(parsed.themes, "nord").errors, []);
+    }
+
+    function test_effectsNoneTurnsThemOff() {
+        const theme = ThemeProvider.parseTheme("cosmos", "[Theme]\neffects = none", { cosmos: shippedDir + "/cosmos" });
+        compare(theme.effects, "");
+        compare(theme.effectsDir, "");
+        compare(theme.errors, []);
     }
 
     function test_effectsCannotLeaveTheirFolder() {
-        compare(ThemeProvider.parseTheme("x", "[Theme]\neffects = ../fire").effects, "");
+        const theme = ThemeProvider.parseTheme("x", "[Theme]\neffects = ../fire");
+        compare(theme.effects, "x");
+        verify(theme.errors[0].indexOf("effects must be") >= 0, theme.errors[0]);
     }
 
     function test_wallpaperBelongsToTheFolderItIsIn() {

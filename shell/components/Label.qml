@@ -1,5 +1,4 @@
 import QtQuick
-import qs.services
 
 // Speshell's text, in one of a few roles that set its size, weight, and color; set any
 // of them to differ. Plain text unless `textFormat` says otherwise.

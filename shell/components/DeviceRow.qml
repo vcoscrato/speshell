@@ -1,7 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import qs.services
+import qs.themes
 import "Keyboard.js" as Keyboard
 
 // A device or network: an icon disc, a title over a detail line, and its actions at the

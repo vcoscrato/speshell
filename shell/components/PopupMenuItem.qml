@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Templates as T
-import qs.services
 
 // A row of PopupMenu: an optional icon and the label, then a check on selectable rows or
 // an arrow when it opens a submenu. `selected` marks the current choice; a click never

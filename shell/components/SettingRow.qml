@@ -1,5 +1,4 @@
 import QtQuick
-import qs.services
 
 // One setting: a label, an optional hover explanation, and its control on the right.
 // A control too wide to share the row moves below the label and takes the full width.

@@ -1,6 +1,6 @@
 import QtQuick
 import qs.components
-import qs.services
+import qs.core
 import "../components/Keyboard.js" as Keyboard
 
 // A bar button, its content given by the user: square unless `text` makes it wider,
@@ -13,7 +13,7 @@ Item {
     // The bar's button size; wider with text.
     property int size: Theme.controlHeight
     // On a bottom bar: the label shows above.
-    property bool labelAbove: false
+    property bool labelAbove: ConfigService.settings.bar.position === "bottom"
     // The panel it opens, if any.
     property string panel: ""
     property bool open: false
@@ -51,7 +51,6 @@ Item {
     signal scrolled(int direction)
     signal rightClicked()
 
-    // Its width with text `textWidth` wide.
     function widthFor(textWidth) {
         if (textWidth <= 0)
             return root.size;

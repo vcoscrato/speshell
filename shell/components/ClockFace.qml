@@ -1,6 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import qs.services
+import qs.themes
 
 // A clock face showing the time: the theme effects' own, or a plain dial in the
 // theme's colors. It keeps time while `ticking`, each second, or each minute in power

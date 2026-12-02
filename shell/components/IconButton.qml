@@ -1,5 +1,4 @@
 import QtQuick
-import qs.services
 import "Keyboard.js" as Keyboard
 
 // A square button that shows only an icon, filled while hovered, and its tooltip, also

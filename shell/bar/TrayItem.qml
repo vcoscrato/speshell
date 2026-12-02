@@ -1,6 +1,6 @@
 import QtQuick
 import qs.components
-import qs.services
+import qs.core
 import "../components/Keyboard.js" as Keyboard
 
 // One app's system tray icon: left click activates it, or opens its menu when it
@@ -11,12 +11,9 @@ Item {
 
     required property var modelData
     // On a bottom bar: the menu and the label open above.
-    property bool above: false
+    property bool above: ConfigService.settings.bar.position === "bottom"
     readonly property bool menuOpen: menu.visible
     property bool pointerInside: false
-    readonly property bool containingWindowVisible: !!(root.Window
-        && root.Window.window
-        && root.Window.window.visible)
     readonly property string labelText: root.modelData.tooltipTitle
         || root.modelData.title
         || root.modelData.id
@@ -42,15 +39,6 @@ Item {
     width: Theme.controlHeight
     height: Theme.controlHeight
     activeFocusOnTab: true
-
-    Connections {
-        target: root.Window ? root.Window.window : null
-
-        function onVisibleChanged() {
-            if (!root.containingWindowVisible)
-                root.pointerInside = false;
-        }
-    }
 
     Accessible.role: Accessible.Button
     Accessible.name: root.labelText
@@ -95,8 +83,7 @@ Item {
     }
 
     Tooltip {
-        visible: root.containingWindowVisible
-            && (root.pointerInside || root.activeFocus)
+        visible: (root.pointerInside || root.activeFocus)
             && !root.menuOpen
             && root.labelText !== ""
         text: root.labelText

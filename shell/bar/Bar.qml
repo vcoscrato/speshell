@@ -6,8 +6,16 @@ import QtQml.Models
 import Quickshell
 import Quickshell.Services.SystemTray
 import Quickshell.Wayland
+import qs.audio
+import qs.clock
 import qs.components
-import qs.services
+import qs.core
+import qs.display
+import qs.launcher
+import qs.notifications
+import qs.power
+import qs.themes
+import qs.weather
 import "../components/Format.js" as Format
 
 // Speshell's bar, one per screen, along its top or bottom: the Speshell mark, which
@@ -50,7 +58,6 @@ PanelWindow {
     readonly property string openPanel: dropdown.panel
     readonly property Item dropdownButton: dropdown.button
     readonly property bool dropdownOpen: root.openPanel !== ""
-    // A tray item's menu is open.
     readonly property bool menuOpen: {
         for (let i = 0; i < trayRepeater.count; i++) {
             if ((trayRepeater.itemAt(i) as TrayItem)?.menuOpen)
@@ -114,7 +121,6 @@ PanelWindow {
             return layoutButton.visible ? layoutButton : null;
         if (panel === "media")
             return media.visible ? media.coverButton : null;
-        // The newest timer.
         if (panel === "timer")
             return timerChips.count > 0 ? timerChips.itemAt(timerChips.count - 1) : null;
         for (let i = 0; i < panelButtons.count; i++) {
@@ -262,7 +268,6 @@ PanelWindow {
                 BarButton {
                     id: markButton
                     size: root.itemSize
-                    labelAbove: !root.atTop
                     open: LauncherService.shown
                     label: "Launcher"
                     onClicked: pointer => {
@@ -288,7 +293,6 @@ PanelWindow {
                     anchors.verticalCenter: parent.verticalCenter
                     screenName: root.screenName
                     itemSize: root.itemSize
-                    labelAbove: !root.atTop
                     visible: WorkspaceService.available
                 }
             }
@@ -304,7 +308,6 @@ PanelWindow {
                 id: clockButton
 
                 size: root.itemSize
-                labelAbove: !root.atTop
                 x: Math.max(strip.middleStart + strip.beforeClock, Math.min(strip.middleEnd - strip.afterClock - width,
                     Math.round((strip.width - width) / 2)))
                 anchors.verticalCenter: parent.verticalCenter
@@ -322,7 +325,6 @@ PanelWindow {
             MediaControls {
                 id: media
                 itemSize: root.itemSize
-                labelAbove: !root.atTop
                 coverOpen: root.dropdownButton === media.coverButton
                 onCoverClicked: pointer => root.toggleDropdown("media", media.coverButton, pointer)
                 anchors.right: clockButton.left
@@ -340,7 +342,6 @@ PanelWindow {
                 BarButton {
                     id: weatherButton
                     size: root.itemSize
-                    labelAbove: !root.atTop
                     // Also with an unknown location, to open the panel that changes it, and
                     // while open, as a new location loads.
                     visible: WeatherService.ready || WeatherService.status === "unknown" || open
@@ -376,7 +377,6 @@ PanelWindow {
                                 timer: chip.modelData
                                 compact: strip.compact
                                 size: root.itemSize - Theme.spacingMicro * 2
-                                labelAbove: !root.atTop
                                 open: root.dropdownButton === chip
                                 onClicked: pointer => root.toggleDropdown("timer", chip, pointer)
                             }
@@ -392,7 +392,6 @@ PanelWindow {
                                 activity: modelData
                                 compact: strip.compact
                                 size: root.itemSize - Theme.spacingMicro * 2
-                                labelAbove: !root.atTop
                             }
                         }
                     }
@@ -427,7 +426,6 @@ PanelWindow {
                             delegate: TrayItem {
                                 width: root.itemSize - Theme.spacingTiny
                                 height: root.itemSize - Theme.spacingTiny
-                                above: !root.atTop
                             }
                         }
                     }
@@ -441,7 +439,6 @@ PanelWindow {
                     readonly property int active: HyprlandService.keyboardLayoutIndex
 
                     size: root.itemSize
-                    labelAbove: !root.atTop
                     visible: PanelService.isSupported("keyboard")
                     open: root.dropdownButton === layoutButton
                     label: PanelService.status("keyboard")
@@ -480,7 +477,6 @@ PanelWindow {
 
                                     AwakeButton {
                                         size: root.itemSize
-                                        labelAbove: !root.atTop
                                     }
                                 }
 
@@ -491,7 +487,6 @@ PanelWindow {
                                         required property string modelData
 
                                         size: root.itemSize
-                                        labelAbove: !root.atTop
                                         panel: button.modelData
                                         visible: PanelService.isSupported(button.modelData)
                                         open: root.dropdownButton === button

@@ -3,7 +3,7 @@ import Quickshell
 
 // Picks up close, in THEME_INI's colors: a bar's clock clicked near its end, a bar icon,
 // a panel's row clicked on its label, and a square button, each with the pointer drawn
-// where it pressed. The effects' interactions get pick(area, at) as bar/InteractionsLayer.qml
+// where it pressed. The effects' interactions get pick(area, at) as themes/InteractionsLayer.qml
 // calls it.
 EffectScene {
     id: root

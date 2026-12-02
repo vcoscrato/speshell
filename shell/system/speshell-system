@@ -160,13 +160,15 @@ def links_into_config(target):
     return pointed.startswith(f"{CONFIG}/")
 
 
-def describe_error(error):
-    """An OSError as a line: what failed, and on what."""
-    return f"{error.strerror or error}: {shown(error.filename)}" if error.filename else str(error)
+def report(error):
+    """Prints a Stop's lines, or an OSError as what failed and on what, as errors."""
+    if isinstance(error, OSError) and error.filename:
+        error = f"{error.strerror or error}: {shown(error.filename)}"
+    for line in str(error).splitlines():
+        print(f"speshell system: {line}", file=sys.stderr)
 
 
 def run(command, root=False, check=True, **options):
-    """Runs COMMAND, as root through sudo when ROOT."""
     if root:
         command = ["sudo", *command]
     result = subprocess.run(command, **options)
@@ -175,30 +177,18 @@ def run(command, root=False, check=True, **options):
     return result
 
 
-def output(command):
-    return subprocess.run(command, capture_output=True, text=True).stdout
-
-
-def helper():
-    """pacman, paru, or yay: what installs and updates."""
-    return next((name for name in ("paru", "yay") if shutil.which(name)), "pacman")
-
-
 def packages(*args):
     """Runs pacman, or paru or yay when there is one."""
-    tool = helper()
-    if tool == "pacman":
-        run(["pacman", *args], root=True)
-    else:
-        run([tool, *args])
+    tool = next((name for name in ("paru", "yay") if shutil.which(name)), "pacman")
+    run([tool, *args], root=tool == "pacman")
 
 
 def step(text):
     """A heading for the steps after it: bold on a terminal, as pacman's own."""
     if sys.stdout.isatty():
-        print(f"\n\033[1m:: {text}\033[0m", flush=True)
+        print(f"\n\033[1m:: {text}\033[0m")
     else:
-        print(f"\n:: {text}", flush=True)
+        print(f"\n:: {text}")
 
 
 def confirmed(question):
@@ -291,15 +281,14 @@ class Config:
             for name, number in module.uses:
                 if name not in self.modules:
                     self.problem(f"{module.id}.conf", number, f"there is no {name}.conf")
-        # Hostnames don't mind case, and neither does the module named after one.
         self.machine = next((id for id in self.modules if id.lower() == HOST), "")
-        self.on, self.via = [], {}
+        self.on = []
         if self.machine:
             self.bring(self.machine, [])
 
     def bring(self, id, chain):
         """Puts ID in self.on after the modules it uses, through theirs: the order this
-        machine applies them in. self.via names the module each came with."""
+        machine applies them in."""
         if id in self.on:
             return
         if id in chain:
@@ -310,7 +299,6 @@ class Config:
             return
         for name, _ in self.modules[id].uses:
             if name in self.modules:
-                self.via.setdefault(name, id)
                 self.bring(name, [*chain, id])
         self.on.append(id)
 
@@ -467,7 +455,8 @@ def unit_states(scope, units):
     """systemctl's word for each unit, by unit."""
     if not units:
         return {}
-    words = output(["systemctl", *(["--user"] if scope == "user" else []), "is-enabled", "--", *units]).split()
+    command = ["systemctl", *(["--user"] if scope == "user" else []), "is-enabled", "--", *units]
+    words = subprocess.run(command, capture_output=True, text=True).stdout.split()
     return dict(zip(units, words, strict=False))
 
 
@@ -863,12 +852,6 @@ class Apply:
     def of(self, kind, user=None):
         return [s.subject for s in self.plan.steps if s.kind == kind and (user is None or s.user == user)]
 
-    def systemctl(self, user, *args):
-        if user:
-            run(["systemctl", "--user", *args])
-        else:
-            run(["systemctl", *args], root=True)
-
     def go(self):
         self.services("disable", "Disabling")
         self.groups("leave", "Leaving", ["gpasswd", "-d", USER])
@@ -895,14 +878,14 @@ class Apply:
             units = self.of(kind, user)
             if units:
                 step(f"{verb} {', '.join(units)}" + (" for you" if user else ""))
-                self.systemctl(user, kind, "--now", "--", *units)
+                run(["systemctl", *(["--user"] if user else []), kind, "--now", "--", *units], root=not user)
 
     def groups(self, kind, verb, command):
         for group in self.of(kind):
             step(f"{verb} the {group} group")
             run([*command, group], root=True)
             if kind == "join":
-                print(f"{USER} is in {group} from the next login.", flush=True)
+                print(f"{USER} is in {group} from the next login.")
 
     def packages(self):
         names = self.of("demote")
@@ -932,7 +915,7 @@ class Apply:
         kept = set()
         for item in steps:
             target, placed = item.subject, self.plan.files.get(item.subject)
-            print(f"  {item.text}", flush=True)
+            print(f"  {item.text}")
             changes = item.changes
             if item.keep and self.keep(target):
                 kept.add(target)
@@ -1015,7 +998,7 @@ class Apply:
         """Puts back what the first copy to TARGET replaced, as it was, owner and mode."""
         original = ORIGINALS / target.lstrip("/")
         if not root_exists(original):
-            print(f"  {original} is gone, so {target} stays as it is", flush=True)
+            print(f"  {original} is gone, so {target} stays as it is")
             return
         run(["mkdir", "-p", "--", os.path.dirname(target)], root=True)
         run(["mv", "-f", "--", str(original), target], root=True)
@@ -1081,14 +1064,10 @@ def run_command(hold, body, last=True):
                 raise Stop("another apply or update is running") from None
             body()
         failed = False
-    except Stop as stop:
-        for line in str(stop).splitlines():
-            print(f"speshell system: {line}", file=sys.stderr, flush=True)
-    except OSError as error:
-        print(f"speshell system: {describe_error(error)}", file=sys.stderr, flush=True)
+    except (Stop, OSError) as error:
+        report(error)
     except Exception:
         traceback.print_exc()
-        sys.stderr.flush()
     if hold and (failed or last):
         if failed:
             print("\nspeshell system: stopped by the error above; the steps after it did not run.")
@@ -1316,12 +1295,8 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(line_buffering=True)
     try:
         main(sys.argv[1:])
-    except Stop as stop:
-        for line in str(stop).splitlines():
-            print(f"speshell system: {line}", file=sys.stderr)
-        sys.exit(1)
-    except OSError as error:
-        print(f"speshell system: {describe_error(error)}", file=sys.stderr)
+    except (Stop, OSError) as error:
+        report(error)
         sys.exit(1)
     except KeyboardInterrupt:
         sys.exit(130)

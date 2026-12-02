@@ -1,5 +1,4 @@
 import QtQuick
-import qs.services
 
 // A level to set: what leads it (a mute button, a label), a slider, and the level as
 // text, as the speaker's volume or the screen's brightness show in their panels and in
