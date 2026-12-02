@@ -21,6 +21,8 @@ Item {
     // leaving the wallpaper as the desktop shows it; then departed() follows. Cleared again
     // before that, the card comes back.
     property bool leaving: false
+    // False while the display is off (DPMS), so clock and shader timers pause.
+    property bool active: true
     default property alias content: cardColumn.data
 
     signal departed()
@@ -70,7 +72,7 @@ Item {
                 // As wide as the card under it, on a screen tall enough.
                 width: Math.round(Math.min(Theme.panelWidth, root.height * 0.32))
                 height: width
-                ticking: root.visible
+                ticking: root.visible && root.active
             }
 
             Label {
@@ -138,7 +140,7 @@ Item {
     TransitionHost {
         id: transitionHost
         z: 1
-        active: card.visible && EffectsService.launcherTransition !== null
+        active: root.active && card.visible && EffectsService.launcherTransition !== null
         sourceComponent: EffectsService.launcherTransition
         panel: card
         panelRect: Qt.rect(layout.x + card.x, layout.y + card.y, card.width, card.height)

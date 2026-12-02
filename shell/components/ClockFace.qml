@@ -84,7 +84,7 @@ Item {
     Binding {
         target: faceLoader.item
         property: "running"
-        value: Theme.motion
+        value: root.ticking && Theme.motion
         when: faceLoader.item !== null
     }
 

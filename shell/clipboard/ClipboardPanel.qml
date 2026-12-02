@@ -4,6 +4,7 @@ import QtQuick.Effects
 import QtQuick.Templates as T
 import qs.bar
 import qs.components
+import "../core/Shell.js" as Shell
 
 // Clipboard history to search and copy back from, by keyboard: the search takes the
 // typing, Up and Down pick an item, and Enter copies it and closes. A click copies too,
@@ -186,7 +187,7 @@ Card {
                 Image {
                     id: thumbnail
                     anchors.fill: parent
-                    source: clipRow.modelData.thumbnail ? "file://" + clipRow.modelData.thumbnail : ""
+                    source: Shell.fileUrl(clipRow.modelData.thumbnail)
                     sourceSize: Qt.size(thumbnailFrame.width * 2, thumbnailFrame.height * 2)
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true

@@ -6,6 +6,7 @@ import qs.bar
 import qs.components
 import qs.core
 import qs.launcher
+import qs.power
 import qs.themes
 
 // The session lock: every screen covered by the gate, each with a password field
@@ -36,6 +37,7 @@ Scope {
                 failures: LockService.failures
                 footnote: HyprlandService.keyboardLayouts > 1 ? HyprlandService.keyboardLayout : ""
                 leaving: LockService.phase === "unlocking"
+                active: !IdleService.screenOff
                 // Each screen's gate departs; the first one unlocks.
                 onDeparted: if (LockService.phase === "unlocking") LockService.unlock()
 

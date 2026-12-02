@@ -6,20 +6,12 @@ import "../common"
 // it moves, burning hotter while held or hovered, when a flame rises off it.
 KnobStage {
     id: root
+    animated: true
 
     // Lags the knob, so the gap between them is its motion.
     property real trail: root.travel
-    property real glow: root.pressed || root.hovered ? 1 : 0
 
     Behavior on trail { NumberAnimation { duration: 140 } }
-    Behavior on glow { NumberAnimation { duration: 150 } }
-
-    // The flame flickers only while it shows.
-    Loader {
-        id: flicker
-        active: root.glow > 0 && root.checked
-        sourceComponent: Component { EffectClock {} }
-    }
 
     ShaderEffect {
         anchors.centerIn: parent
@@ -33,7 +25,7 @@ KnobStage {
         property real glow: root.glow
         property real dim: root.checked ? 0 : 1
         property real lean: Math.max(-1, Math.min(1, (root.trail - root.travel) / 12))
-        property real time: flicker.item ? flicker.item.clock : 0
+        property real time: root.time
         property color cCore: Flame.core(root.theme)
         property color cMid: Flame.mid(root.theme)
         property color cOuter: Flame.outer(root.theme)

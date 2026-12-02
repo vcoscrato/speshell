@@ -19,7 +19,8 @@ Singleton {
     property bool parkedRead: false
 
     function follow() {
-        if (!HyprlandService.running || !root.parkedRead || DisplayService.busy || DisplayService.hasPending)
+        if (!HyprlandService.running || !root.parkedRead || !SessionService.lidKnown
+                || !DisplayService.monitorsLoaded || DisplayService.busy || DisplayService.hasPending)
             return;
         const monitors = DisplayService.monitors;
         const internal = monitors.find(monitor => DisplayService.isInternal(monitor) && !monitor.disabled);
@@ -59,6 +60,7 @@ Singleton {
         target: SessionService
 
         function onLidClosedChanged() { DisplayService.refresh(); }
+        function onLidKnownChanged() { Qt.callLater(root.follow); }
     }
 
     Connections {

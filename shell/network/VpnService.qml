@@ -33,6 +33,8 @@ Singleton {
 
     // The running attempt; plain JS, nothing binds to it.
     property var session: null
+    // Incremented on each new attempt or cancel, so a stale exit cannot abort a new one.
+    property int sessionGeneration: 0
     // A launch waiting for the previous attempt's process to exit.
     property var pendingLaunch: null
 
@@ -107,6 +109,7 @@ Singleton {
     function connect(uuid, fresh) {
         if (root.operation)
             return;
+        root.sessionGeneration++;
         root.operation = { uuid: uuid, kind: "connect" };
         root.error = null;
         root.prompt = null;
@@ -137,6 +140,7 @@ Singleton {
     }
 
     function cancel() {
+        root.sessionGeneration++;
         root.pendingLaunch = null;
         root.finish();
         sessionProc.running = false;
@@ -144,11 +148,13 @@ Singleton {
 
     function launch(command, firstLine) {
         root.session.transcript = "";
+        const generation = root.sessionGeneration;
         if (sessionProc.running) {
-            root.pendingLaunch = { command: command, firstLine: firstLine };
+            root.pendingLaunch = { command: command, firstLine: firstLine, generation: generation };
             sessionProc.running = false;
             return;
         }
+        sessionProc.generation = generation;
         sessionProc.command = command;
         sessionProc.firstLine = firstLine;
         sessionProc.running = true;
@@ -239,7 +245,7 @@ Singleton {
     // after which the program goes quiet.
     function read(chunk) {
         const s = root.session;
-        if (!s || root.pendingLaunch)
+        if (!s || root.pendingLaunch || sessionProc.generation !== root.sessionGeneration)
             return;
         s.transcript += chunk;
         if (/:\s?$/.test(s.transcript.slice(s.transcript.lastIndexOf("\n") + 1)))
@@ -250,7 +256,7 @@ Singleton {
 
     function promptReady() {
         const s = root.session;
-        if (!s || !sessionProc.running)
+        if (!s || !sessionProc.running || sessionProc.generation !== root.sessionGeneration)
             return;
         const lastBreak = s.transcript.lastIndexOf("\n");
         const tail = s.transcript.slice(lastBreak + 1);
@@ -289,7 +295,7 @@ Singleton {
             kind: "question",
             message: message,
             label: tail.trim().replace(/:$/, ""),
-            masked: false
+            masked: !/user|name|group|realm/i.test(tail)
         };
     }
 
@@ -391,7 +397,7 @@ Singleton {
     // when it stops, and the list is read again then.
     Watcher {
         watching: true
-        command: ["nmcli", "monitor"]
+        command: Shell.pdeathsig(["nmcli", "monitor"])
         stdout: SplitParser {
             onRead: refreshDebounce.restart()
         }
@@ -425,6 +431,7 @@ Singleton {
     Process {
         id: sessionProc
         property var firstLine: null
+        property int generation: 0
         stdinEnabled: true
         stdout: SplitParser {
             splitMarker: ""
@@ -439,12 +446,14 @@ Singleton {
             const next = root.pendingLaunch;
             root.pendingLaunch = null;
             if (next) {
+                sessionProc.generation = next.generation;
                 sessionProc.command = next.command;
                 sessionProc.firstLine = next.firstLine;
                 sessionProc.running = true;
                 return;
             }
-            root.finishSession(exitCode);
+            if (sessionProc.generation === root.sessionGeneration)
+                root.finishSession(exitCode);
         }
     }
 

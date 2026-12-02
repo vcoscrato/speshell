@@ -50,8 +50,6 @@ LauncherStage {
     // The rear tires, about a fifth of the way along the panel.
     readonly property real rear: panelRect.x + driveX + panelRect.width * 0.2
 
-    function span(x, a, b) { return Math.max(0, Math.min(1, (x - a) / (b - a))); }
-
     // Where the drive puts the panel, from rest, for the current progress.
     function position() {
         if (root.leave > 0)

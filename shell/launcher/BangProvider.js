@@ -58,7 +58,9 @@ function configuredBangResults(prefix, bangs) {
 
 // `commands`: commandResult()s available right now.
 function bangResults(query, launcherConfig, commands) {
-    const raw = String(query || "").trim();
+    // Keep trailing space so "!bang " (from Tab/Enter completion) moves past suggestions.
+    const raw = String(query || "").replace(/^\s+/, "");
+    const trimmed = raw.trim();
     const config = launcherConfig || ({});
     const bangs = config.bangs || ({});
     const body = raw.substring(1);
@@ -90,10 +92,10 @@ function bangResults(query, launcherConfig, commands) {
     }
 
     return [webResult(
-        "bang:passthrough:" + body,
-        "Search “" + raw + "”",
+        "bang:passthrough:" + trimmed.substring(1),
+        "Search “" + trimmed + "”",
         "No shortcut by that name, so search the web for it",
-        urlFromTemplate(config.searchUrl, raw)
+        urlFromTemplate(config.searchUrl, trimmed)
     )];
 }
 

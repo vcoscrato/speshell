@@ -200,9 +200,5 @@ Scope {
 
     ThemeGallery {}
 
-    OsdWindow {}
-
-    NotificationToastWindow {}
-
     DictationWindow {}
 }

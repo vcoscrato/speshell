@@ -38,11 +38,13 @@ case "$ext" in
         fi
         ;;
 esac
-jq --arg wallpaper "$shown" '{ theme: .theme, colors: (.snapshot.colors // null), wallpaper: $wallpaper }' \
+jq --arg wallpaper "$shown" \
+    '{ theme: .theme, effects: (if (.snapshot | type) == "object" and (.snapshot | has("effects")) then .snapshot.effects else .theme end), colors: (.snapshot.colors // null), wallpaper: $wallpaper }' \
     <<<"$state" > "$tmp/theme.json"
 chmod 0644 "$tmp"/*
 
-# The wallpaper shown, and no other: none when it was left out.
-find "$out" -maxdepth 1 -name 'wallpaper.*' ! -path "$shown" -delete
+# Place the new wallpaper and theme.json before removing stale wallpapers, so theme.json
+# never points at a deleted file.
 [ -z "$shown" ] || mv -f "$tmp/wallpaper.$ext" "$shown"
 mv -f "$tmp/theme.json" "$out/theme.json"
+find "$out" -maxdepth 1 -name 'wallpaper.*' ! -path "$shown" -delete

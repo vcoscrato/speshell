@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.core
+import "../core/Shell.js" as Shell
 
 // Tailscale, through its CLI: whether this device is on the tailnet. Switching it needs
 // the user to be tailscaled's operator (sudo tailscale set --operator=$USER). A login
@@ -130,7 +131,7 @@ Singleton {
     // tailscaled goes away, and the look then tells whether to start it again.
     Watcher {
         watching: root.available && root.daemonUp
-        command: ["tailscale", "debug", "watch-ipn"]
+        command: Shell.pdeathsig(["tailscale", "debug", "watch-ipn"])
         stdout: SplitParser {
             onRead: refreshDebounce.restart()
         }

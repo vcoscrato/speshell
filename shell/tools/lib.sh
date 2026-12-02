@@ -38,7 +38,7 @@ notify() {
   for action in "$@"; do
     args+=(-A "$action")
   done
-  notify-send "${args[@]}" "$summary" "$body" 2>/dev/null || true
+  notify-send "${args[@]}" -- "$summary" "$body" 2>/dev/null || true
 }
 
 # The text cut to one short line, for a toast.

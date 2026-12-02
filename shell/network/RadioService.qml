@@ -5,6 +5,7 @@ import Quickshell
 import Quickshell.Io
 import qs.core
 import qs.notifications
+import "../core/Shell.js" as Shell
 
 // Airplane mode: every radio (Wi-Fi, Bluetooth, mobile broadband) blocked through
 // rfkill, as the laptop's airplane key does. `rfkill event` lists each radio as it
@@ -46,7 +47,7 @@ Singleton {
     Watcher {
         watching: FeatureSupport.supportsAirplaneMode
         // A pipe would hold the events in rfkill's buffer.
-        command: ["stdbuf", "-oL", "rfkill", "event"]
+        command: Shell.pdeathsig(["stdbuf", "-oL", "rfkill", "event"])
         stdout: SplitParser {
             onRead: line => root.readEvent(line)
         }

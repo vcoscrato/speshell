@@ -18,7 +18,7 @@ WallpaperStage {
     readonly property real reach: Math.sqrt(Math.pow(width * 0.5, 2) + Math.pow(height * 0.55, 2)) + 120
 
     ShaderEffectSource {
-        id: incomingTex
+        id: incomingSource
         sourceItem: root.incoming
         hideSource: true
         live: false
@@ -27,7 +27,7 @@ WallpaperStage {
     ShaderEffect {
         anchors.fill: parent
         property var outgoingTex: root.outgoingTexture
-        property var incomingTex: incomingTex
+        property var incomingTex: incomingSource
         property size resolution: Qt.size(width, height)
         property point center: root.center
         // Ripples slow as they spread.

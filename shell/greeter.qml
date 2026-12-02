@@ -30,8 +30,14 @@ ShellRoot {
     property string session: ""
     // What was picked last time, until the accounts and sessions are known.
     property var remembered: ({})
-    // The user's theme: { theme, colors, wallpaper }.
+    // The user's theme: { theme, effects, colors, wallpaper }.
     property var theme: null
+    readonly property string effectsDir: {
+        if (!root.theme)
+            return Quickshell.shellDir + "/themes/cosmos";
+        const name = root.theme.effects !== undefined ? root.theme.effects : (root.theme.theme || "cosmos");
+        return /^[A-Za-z0-9_-]+$/.test(name) ? Quickshell.shellDir + "/themes/" + name : "";
+    }
     property string draft: ""
     // Where greetd's conversation is, as LockService's: "idle", waiting for the password;
     // "checking", at work; "prompt", PAM asked something more and waits for what's typed;
@@ -180,14 +186,15 @@ ShellRoot {
     Binding {
         target: Theme
         property: "paletteOverride"
-        value: root.theme ? root.theme.colors : ThemeService.colors
+        value: root.theme ? root.theme.colors : null
     }
 
-    // The theme's effects, from the shipped themes; ThemeService scans them itself.
+    // The theme's effects from the shipped themes; bypasses ThemeService so the login
+    // screen starts none of the desktop's services.
     Binding {
-        target: ThemeService
-        property: "themeId"
-        value: root.theme && root.theme.theme ? root.theme.theme : "cosmos"
+        target: EffectsService
+        property: "effectsDir"
+        value: root.effectsDir
     }
 
     Connections {
@@ -293,7 +300,7 @@ ShellRoot {
                 failures: root.failures
                 footnote: HyprlandService.keyboardLayouts > 1 ? HyprlandService.keyboardLayout : ""
                 leaving: root.phase === "starting" || root.phase === "launching"
-                onDeparted: root.launch()
+                onDeparted: if (window.primary) root.launch()
 
                 Item {
                     visible: window.primary

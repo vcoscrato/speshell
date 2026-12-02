@@ -30,8 +30,6 @@ LauncherStage {
     // Which way the package tilts as it lifts.
     property real tilt: 1
 
-    function span(x, a, b) { return Math.max(0, Math.min(1, (x - a) / (b - a))); }
-
     // A count of pieces about target px long over length px, kept while each stays
     // within 0.7..1.45 times the target, so the lights don't rearrange as it resizes.
     function held(n, length, target, least) {
@@ -96,12 +94,12 @@ LauncherStage {
         property color cWireLit: Christmas.pine(root.theme)
         property color cSocket: Christmas.pineDeep(root.theme)
         property color cSocketLit: Christmas.pineLight(root.theme)
-        readonly property var palette: Christmas.bulbs(root.theme)
-        property color cBulb0: palette[0]
-        property color cBulb1: palette[1]
-        property color cBulb2: palette[2]
-        property color cBulb3: palette[3]
-        property color cBulb4: palette[4]
+        readonly property var bulbColors: Christmas.bulbs(root.theme)
+        property color cBulb0: bulbColors[0]
+        property color cBulb1: bulbColors[1]
+        property color cBulb2: bulbColors[2]
+        property color cBulb3: bulbColors[3]
+        property color cBulb4: bulbColors[4]
         property color cGlint: root.theme.text
         property color cDark: root.theme.crust
         property color cSnow: Christmas.snow(root.theme)

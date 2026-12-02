@@ -3,7 +3,7 @@ import qs.themes
 import "Keyboard.js" as Keyboard
 
 // One tab of a row of them: an icon, a label, or both, filled in the accent while it's
-// the current one. A tab without its label names itself in a tooltip.
+// the current one.
 Rectangle {
     id: root
 
@@ -89,11 +89,6 @@ Rectangle {
                 EffectsService.picked(root, mouse);
             root.clicked();
         }
-    }
-
-    Tooltip {
-        visible: !root.labelShown && root.text !== "" && (mouse.containsMouse || root.activeFocus)
-        text: root.text
     }
 
     FocusRing {}

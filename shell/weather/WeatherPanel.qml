@@ -18,7 +18,7 @@ Card {
         .slice(1, 9)
 
     readonly property var days: WeatherService.days
-        .filter(day => day.date.getTime() + 24 * 3600 * 1000 > root.now.getTime())
+        .filter(day => day.endsAt > root.now.getTime())
         .slice(0, 7)
 
     readonly property var today: root.days.length > 0 ? root.days[0] : null
@@ -33,8 +33,8 @@ Card {
         }
         return null;
     }
-    readonly property real weekLow: Math.min.apply(null, root.days.map(day => day.low))
-    readonly property real weekHigh: Math.max.apply(null, root.days.map(day => day.high))
+    readonly property real weekLow: root.days.length > 0 ? Math.min.apply(null, root.days.map(day => day.low)) : 0
+    readonly property real weekHigh: root.days.length > 0 ? Math.max.apply(null, root.days.map(day => day.high)) : 0
     // Each column of the days as wide as its widest entry, so the ranges line up at any
     // text scale.
     readonly property real dayNameWidth: root.widest(root.days.map((day, index) => index === 0 ? "Today" : Format.weekday(day.date)))
@@ -399,8 +399,10 @@ Card {
                     Rectangle {
                         readonly property real span: Math.max(1, root.weekHigh - root.weekLow)
 
-                        x: parent.width * (day.modelData.low - root.weekLow) / span
-                        width: Math.max(height, parent.width * (day.modelData.high - day.modelData.low) / span)
+                        x: Math.min(Math.max(0, parent.width - height),
+                            Math.max(0, parent.width * (day.modelData.low - root.weekLow) / span))
+                        width: Math.min(parent.width - x,
+                            Math.max(height, parent.width * (day.modelData.high - day.modelData.low) / span))
                         height: parent.height
                         radius: height / 2
                         gradient: Gradient {

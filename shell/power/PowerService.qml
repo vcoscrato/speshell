@@ -119,8 +119,8 @@ Singleton {
         root.relaunching = true;
         NotesService.flush(true);
         const shellPath = Quickshell.shellDir || Quickshell.shellRoot;
-        Quickshell.execDetached(Shell.script("power/system.sh", ["relaunch", String(Quickshell.processId)]
-            .concat(shellPath !== "" ? ["-p", shellPath] : [])));
+        Quickshell.execDetached(Shell.appCommand("relaunch", Shell.script("power/system.sh",
+            ["relaunch", String(Quickshell.processId)].concat(shellPath !== "" ? ["-p", shellPath] : []))));
         Qt.quit();
     }
 

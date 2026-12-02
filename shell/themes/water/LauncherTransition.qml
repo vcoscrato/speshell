@@ -19,9 +19,7 @@ LauncherStage {
     readonly property real reach: Math.sqrt(panelRect.width * panelRect.width + panelRect.height * panelRect.height) / 2
     readonly property real pad: 40
 
-    function ease(x) { return 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3); }
-    function span(x, a, b) { return Math.max(0, Math.min(1, (x - a) / (b - a))); }
-    function smooth(x) { return x * x * (3 - 2 * x); }
+    function smoothCurve(x) { return x * x * (3 - 2 * x); }
 
     readonly property real grow: leave > 0 ? 1 - ease(span(leave, 0.25, 0.75)) : ease(span(enter, 0.36, 0.75))
     // Streams circling the open launcher: drawn out of the sheet as it clears, and
@@ -45,8 +43,8 @@ LauncherStage {
         th0: 2.4
         spin: 1
         // Eased in and out only gently, so it never races or stalls.
-        head: (0.5 * root.span(root.enter, 0, 0.46) + 0.5 * root.smooth(root.span(root.enter, 0, 0.46))) * arrive
-        len: fullLen * (1 - root.smooth(root.span(root.enter, 0.4, 0.68)))
+        head: (0.5 * root.span(root.enter, 0, 0.46) + 0.5 * root.smoothCurve(root.span(root.enter, 0, 0.46))) * arrive
+        len: fullLen * (1 - root.smoothCurve(root.span(root.enter, 0.4, 0.68)))
         tubeWidth: 24
     }
 

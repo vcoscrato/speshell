@@ -95,7 +95,7 @@ Singleton {
     // nmcli -t lines of SIGNAL:SECURITY:SSID; it escapes ':' and '\' in the SSID, which
     // comes last. Hidden networks have no name and stay out.
     function parseList(text, now) {
-        const byName = {};
+        const byName = Object.create(null);
         const lines = String(text || "").split("\n");
         for (let i = 0; i < lines.length; i++) {
             const fields = lines[i].split(":");
@@ -188,10 +188,10 @@ Singleton {
             return "open";
         if (/802\.1X|WEP/.test(security))
             return "";
-        if (/WPA1|WPA2/.test(security))
-            return "wpa-psk";
         if (/WPA3/.test(security))
             return "sae";
+        if (/WPA1|WPA2/.test(security))
+            return "wpa-psk";
         return /OWE/.test(security) ? "owe" : "";
     }
 
@@ -300,7 +300,7 @@ Singleton {
 
     function finishJoin(exitCode, output) {
         const joined = root.operation;
-        if (root.joiningName === "")
+        if (root.joiningName === "" || !root.wifiOn)
             return;
         if (exitCode !== 0)
             root.operation = { kind: joined.secured ? "password" : "failed", name: joined.name,
@@ -334,8 +334,9 @@ Singleton {
             root.accessPoints = [];
             root.scannedAtMs = 0;
             root.scanError = "";
-            if (root.joiningName === "")
-                root.operation = null;
+            if (joinProc.running)
+                joinProc.running = false;
+            root.operation = null;
         }
     }
 

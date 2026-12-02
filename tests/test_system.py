@@ -5,9 +5,11 @@ import importlib.machinery
 import importlib.util
 import io
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRATCH = tempfile.TemporaryDirectory()
 HOME = Path(SCRATCH.name)
@@ -392,6 +394,32 @@ class Applying(SystemTest):
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(OSError):
             system.Apply(plan).files()
         self.assertEqual(system.load_state()["files"], {str(HOME / "placed"): {"module": "base", "kind": "link"}})
+
+    def test_corrupt_state_stops(self):
+        system.STATE.parent.mkdir(parents=True, exist_ok=True)
+        system.STATE.write_text("{broken")
+        with self.assertRaises(system.Stop):
+            system.load_state()
+        system.STATE.write_text("[]")
+        with self.assertRaises(system.Stop):
+            system.load_state()
+
+    def test_unit_states_stops_on_systemctl_error(self):
+        failed = subprocess.CompletedProcess(["systemctl"], 1, stdout="", stderr="Failed to connect to bus\n")
+        with mock.patch.object(system.subprocess, "run", return_value=failed), self.assertRaises(system.Stop):
+            system.unit_states("user", ["speshell.service"])
+
+    def test_etc_sudoers_gets_440_and_visudo_check(self):
+        write("base.conf", "file /etc/sudoers sudoers\n")
+        write("files/base/sudoers", "bad syntax\n")
+        bad = subprocess.CompletedProcess(["visudo"], 1)
+        with mock.patch.object(system.subprocess, "run", return_value=bad):
+            plan = self.plan(Machine())
+        self.assertTrue(any("visudo rejects" in p.message for p in plan.problems))
+        ok = subprocess.CompletedProcess(["visudo"], 0)
+        with mock.patch.object(system.subprocess, "run", return_value=ok):
+            plan = self.plan(Machine())
+        self.assertEqual([(s.kind, s.subject, s.mode) for s in plan.steps], [("copy", "/etc/sudoers", "440")])
 
 
 if __name__ == "__main__":

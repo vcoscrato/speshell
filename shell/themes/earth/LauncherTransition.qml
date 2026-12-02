@@ -22,7 +22,6 @@ LauncherStage {
     readonly property real depth: panelRect.height + 24
     readonly property real pad: 30
 
-    function span(x, a, b) { return Math.max(0, Math.min(1, (x - a) / (b - a))); }
     // Overshoots slightly before settling, like a slab punched up.
     function backOut(x) { const c = 1.9; return 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2); }
 

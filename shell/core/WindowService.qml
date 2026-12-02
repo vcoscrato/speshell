@@ -19,6 +19,8 @@ Singleton {
     // The desktop entries of apps running in the tray with no window. Electron apps
     // name their tray item "<app>_status_icon_<n>".
     readonly property var hiddenApps: {
+        if (!WorkspaceService.available)
+            return [];
         const hidden = [];
         for (const item of root.trayItems(SystemTray)) {
             const entry = root.entryFor(String(item.id || "").replace(/_status_icon_\d+$/, ""))

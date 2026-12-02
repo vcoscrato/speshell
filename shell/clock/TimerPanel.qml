@@ -12,8 +12,6 @@ Card {
     id: root
 
     property var timer: null
-    // The timer last shown, to throw away if it was left unset.
-    property var held: null
     readonly property bool isSet: root.timer !== null && root.timer.isSet
     readonly property bool paused: root.isSet && root.timer.paused
     readonly property var typed: Duration.parseTimer(lengthField.text)
@@ -39,15 +37,13 @@ Card {
     }
 
     onTimerChanged: {
-        root.discard(root.held);
-        root.held = root.timer;
         nameField.text = "";
         lengthField.text = "";
         nameInput.text = root.timer ? root.timer.name : "";
         if (root.timer !== null && !root.timer.isSet)
             Qt.callLater(() => nameField.focusInput());
     }
-    Component.onDestruction: root.discard(root.held)
+    Component.onDestruction: root.discard(root.timer)
 
     Connections {
         target: TimerService

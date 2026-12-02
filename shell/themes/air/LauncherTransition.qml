@@ -16,9 +16,6 @@ LauncherStage {
     readonly property real reach: Math.sqrt(panelRect.width * panelRect.width + panelRect.height * panelRect.height) / 2
     readonly property real spin: 1
 
-    function ease(x) { return 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3); }
-    function span(x, a, b) { return Math.max(0, Math.min(1, (x - a) / (b - a))); }
-
     // The panel is wound up while the wind arrives, and unwinds as it settles.
     readonly property real wind: Math.max(1 - ease(span(enter, 0.3, 1)), ease(span(leave, 0, 0.8)))
 

@@ -65,7 +65,7 @@ Singleton {
         root.draft = "";
         root.locked = true;
         if (root.markerPath !== "")
-            Quickshell.execDetached(["touch", root.markerPath]);
+            marker.setText("locked\n");
         SessionService.setLockedHint(true);
     }
 
@@ -111,7 +111,7 @@ Singleton {
         root.message = "";
         root.locked = false;
         if (root.markerPath !== "")
-            Quickshell.execDetached(["rm", "-f", root.markerPath]);
+            marker.setText("unlocked\n");
         SessionService.setLockedHint(false);
     }
 
@@ -214,12 +214,14 @@ Singleton {
         onTriggered: SessionService.releaseSleep()
     }
 
-    // A marker left by a Speshell that stopped locked, read at once rather than in the
-    // background, so `locked` is never false while it's there.
+    // A marker left by a Speshell that stopped locked, read and written synchronously so
+    // lock/unlock transitions never race, and `locked` is never false while it's set.
     FileView {
         id: marker
         path: root.markerPath
         blockLoading: true
+        blockWrites: true
+        atomicWrites: true
         printErrors: false
     }
 
@@ -238,8 +240,9 @@ Singleton {
     Component.onCompleted: {
         if (root.markerPath === "")
             return;
-        marker.text();
-        if (marker.loaded)
+        const state = marker.text().trim();
+        // An older empty file created by `touch` also counts as locked.
+        if (marker.loaded && state !== "unlocked")
             root.lock();
     }
 }

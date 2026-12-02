@@ -538,14 +538,29 @@ def keycodes_safe(chars):
 
 
 def runs(text):
-    """text in runs of words whose keycodes are safe, each word followed by a space."""
+    """text in runs whose keycodes are safe, each word followed by a space."""
     found, run, chars = [], "", ""
     for word in text.split():
-        grown = chars + "".join(c for c in dict.fromkeys(word + " ") if c not in chars)
-        if run and not keycodes_safe(grown):
+        piece = word + " "
+        grown = chars + "".join(c for c in dict.fromkeys(piece) if c not in chars)
+        if keycodes_safe(grown):
+            run, chars = run + piece, grown
+            continue
+        if run:
             found.append(run)
-            run, grown = "", "".join(dict.fromkeys(word + " "))
-        run, chars = run + word + " ", grown
+            run, chars = "", ""
+        distinct = "".join(dict.fromkeys(piece))
+        if keycodes_safe(distinct):
+            run, chars = piece, distinct
+            continue
+        # A single word can itself exceed safe keycodes (e.g. 13 distinct letters + space).
+        for ch in piece:
+            next_chars = chars if ch in chars else chars + ch
+            if run and not keycodes_safe(next_chars):
+                found.append(run)
+                run, chars = ch, ch
+            else:
+                run, chars = run + ch, next_chars
     return found + [run] if run else found
 
 

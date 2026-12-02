@@ -190,6 +190,7 @@ Singleton {
         const daily = body.daily;
         root.days = daily.time.map((date, i) => ({
             date: placeDate(date),
+            endsAt: (date + 24 * 3600) * 1000,
             high: daily.temperature_2m_max[i],
             low: daily.temperature_2m_min[i],
             icon: root.icon(daily.weather_code[i], true),

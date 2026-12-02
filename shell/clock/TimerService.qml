@@ -159,8 +159,8 @@ Singleton {
             let next = 1000;
             for (const timer of root.timers.slice()) {
                 root.update(timer);
-                if (timer.isSet && !timer.paused)
-                    next = Math.min(next, (timer.endsAtMs - now) % 1000);
+                if (root.timers.indexOf(timer) >= 0 && timer.isSet && !timer.paused)
+                    next = Math.min(next, Math.max(0, (timer.endsAtMs - now) % 1000));
             }
             ticker.interval = Math.max(0, next) + 20;
         }

@@ -92,4 +92,44 @@ TestCase {
         compare(BangProvider.bangResults("!unknown cats", config, [])[0].payload.url,
             "https://example.com/?q=!unknown%20cats");
     }
+
+    function test_matchesAccentedNames() {
+        const accented = entries.concat([{
+            id: "org.example.Settings.desktop",
+            name: "Configurações",
+            genericName: "",
+            comment: "",
+            categories: [],
+            keywords: [],
+            noDisplay: false,
+            icon: "settings"
+        }]);
+        const index = AppProvider.buildIndex(accented);
+        compare(AppProvider.search(index, "configuracoes", {}, 10)[0].title, "Configurações");
+        compare(AppProvider.search(index, "configurações", {}, 10)[0].title, "Configurações");
+    }
+
+    function test_initialsOutrankKeyword() {
+        const withKeyword = entries.concat([{
+            id: "org.example.Other.desktop",
+            name: "Other Tool",
+            genericName: "",
+            comment: "",
+            categories: [],
+            keywords: ["vsc"],
+            noDisplay: false,
+            icon: "other"
+        }]);
+        const index = AppProvider.buildIndex(withKeyword);
+        compare(AppProvider.search(index, "vsc", {}, 10)[0].title, "Visual Studio Code");
+    }
+
+    function test_trailingSpaceAdvancesBangCompletion() {
+        const bare = BangProvider.bangResults("!docs", config, []);
+        compare(bare[0].completeOnActivate, true);
+        const completed = BangProvider.bangResults("!docs ", config, []);
+        compare(completed.length, 1);
+        compare(completed[0].completeOnActivate, undefined);
+        compare(completed[0].title, "Search !docs");
+    }
 }

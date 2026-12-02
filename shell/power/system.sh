@@ -24,10 +24,18 @@ relaunch() {
   pid=$1
   shift
   launcher=$(readlink -f "/proc/$pid/exe" 2>/dev/null || command -v quickshell || echo quickshell)
-  while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
+  in_unit=0
+  if grep -q '/speshell\.service$' "/proc/$pid/cgroup" 2>/dev/null \
+    || [ "$(systemctl --user show -p ExecMainPID --value speshell.service 2>/dev/null)" = "$pid" ]; then
+    in_unit=1
+  fi
+  waited=0
+  while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt 200 ]; do
+    sleep 0.05
+    waited=$((waited + 1))
+  done
   sleep 0.1
-  # This script runs in the unit's group, as Speshell's child, which the unit leaves be.
-  if grep -q '/speshell\.service$' /proc/self/cgroup 2>/dev/null; then
+  if [ "$in_unit" -eq 1 ]; then
     exec systemctl --user restart speshell.service
   fi
   exec "$launcher" --daemonize "$@"

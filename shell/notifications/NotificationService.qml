@@ -17,9 +17,8 @@ Singleton {
     property var notificationHistory: []
     property var activePopups: []
     property int popupCounter: 0
-    // While the pointer rests on the toasts, none expires; the time held is added back.
+    // While the pointer rests on the toasts, none expires; each toast keeps its remaining time.
     property bool popupsHeld: false
-    property double heldSince: 0
     readonly property string statePath: ConfigService.dataDir !== ""
         ? ConfigService.dataDir + "/notifications.json"
         : ""
@@ -37,6 +36,8 @@ Singleton {
     }
 
     function pushPopup(popup) {
+        if (root.popupsHeld && popup.expiresAt >= 0)
+            popup.remainingMs = Math.max(0, popup.expiresAt - Date.now());
         const popups = root.activePopups.slice();
         popups.push(popup);
         while (root.maxVisible > 0 && popups.length > root.maxVisible) {
@@ -51,14 +52,20 @@ Singleton {
     function setPopupsHeld(held) {
         if (held === root.popupsHeld)
             return;
+        const now = Date.now();
         if (held) {
-            root.heldSince = Date.now();
-            popupExpiryTimer.stop();
-        } else {
-            const paused = Date.now() - root.heldSince;
             for (const popup of root.activePopups) {
                 if (popup.expiresAt >= 0)
-                    popup.expiresAt += paused;
+                    popup.remainingMs = Math.max(0, popup.expiresAt - now);
+            }
+            popupExpiryTimer.stop();
+        } else {
+            for (const popup of root.activePopups) {
+                if (popup.expiresAt >= 0) {
+                    const remaining = popup.remainingMs !== undefined ? popup.remainingMs : Math.max(0, popup.expiresAt - now);
+                    popup.expiresAt = now + remaining;
+                    delete popup.remainingMs;
+                }
             }
         }
         root.popupsHeld = held;
@@ -290,6 +297,8 @@ Singleton {
                 const timeout = root.timeoutForNotification(notification);
                 popup.duration = timeout;
                 popup.expiresAt = timeout < 0 ? -1 : Date.now() + timeout;
+                if (root.popupsHeld && timeout >= 0)
+                    popup.remainingMs = timeout;
                 root.schedulePopupExpiry();
                 break;
             }

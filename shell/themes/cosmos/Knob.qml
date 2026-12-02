@@ -7,10 +7,6 @@ import "../common/Colors.js" as Colors
 KnobStage {
     id: root
 
-    property real glow: root.pressed || root.hovered ? 1 : 0
-
-    Behavior on glow { NumberAnimation { duration: 150 } }
-
     ShaderEffect {
         anchors.centerIn: parent
         width: root.size * 2.4

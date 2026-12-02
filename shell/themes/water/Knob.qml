@@ -5,21 +5,13 @@ import "../common"
 // its motion and wobbles back, ringed by a ripple while held or hovered.
 KnobStage {
     id: root
+    animated: true
 
     // Lags the knob, overshooting a little, so the gap between them is its motion and
     // the wobble after it.
     property real trail: root.travel
-    property real glow: root.pressed || root.hovered ? 1 : 0
 
     Behavior on trail { SpringAnimation { spring: 6; damping: 0.25 } }
-    Behavior on glow { NumberAnimation { duration: 150 } }
-
-    // The ripple swells only while it shows.
-    Loader {
-        id: swell
-        active: root.glow > 0 && root.checked
-        sourceComponent: Component { EffectClock {} }
-    }
 
     ShaderEffect {
         anchors.centerIn: parent
@@ -30,7 +22,7 @@ KnobStage {
         property real stretch: Math.max(-1, Math.min(1, (root.travel - root.trail) / 14))
         property real glow: root.glow
         property real dim: root.checked ? 0 : 1
-        property real time: swell.item ? swell.item.clock : 0
+        property real time: root.time
         property color cWater: root.theme.accent
         property color cLight: root.theme.sky
         property color cFoam: root.theme.text

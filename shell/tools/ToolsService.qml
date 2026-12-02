@@ -114,7 +114,7 @@ Singleton {
         const action = id === "dictate"
             ? () => mode === "cancel" ? DictationService.cancel() : DictationService.toggle(!closePanels)
             : () => Quickshell.execDetached({
-                command: Shell.script("tools/" + id, mode ? [mode] : []),
+                command: Shell.appCommand("tool-" + id, Shell.script("tools/" + id, mode ? [mode] : [])),
                 environment: root.environment()
             });
         if ((closePanels || id === "dictate") && PanelService.dismiss()) {

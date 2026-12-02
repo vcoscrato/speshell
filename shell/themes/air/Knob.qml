@@ -5,17 +5,7 @@ import "../common"
 // spin as it travels, with wisps circling it while held or hovered.
 KnobStage {
     id: root
-
-    property real glow: root.pressed || root.hovered ? 1 : 0
-
-    Behavior on glow { NumberAnimation { duration: 150 } }
-
-    // The wisps circle only while they show.
-    Loader {
-        id: breeze
-        active: root.glow > 0 && root.checked
-        sourceComponent: Component { EffectClock {} }
-    }
+    animated: true
 
     ShaderEffect {
         anchors.centerIn: parent
@@ -27,7 +17,7 @@ KnobStage {
         property real turn: root.travel / Math.max(1, root.size / 4)
         property real glow: root.glow
         property real dim: root.checked ? 0 : 1
-        property real time: breeze.item ? breeze.item.clock : 0
+        property real time: root.time
         property color cBody: root.theme.bg
         property color cWind: root.theme.text
         property color cAccent: root.theme.accent

@@ -1,9 +1,6 @@
 pragma Singleton
 import QtQuick
 import Quickshell
-import qs.core
-import qs.notifications
-import qs.power
 import "ThemeProvider.js" as ThemeProvider
 
 // Loads the active theme's effects: the parts its folder holds, or the folder of the
@@ -21,19 +18,24 @@ Singleton {
     // those the theme gallery previews. A transition from the last active ones may still
     // be playing, such as the launcher's exit after picking a theme.
     readonly property var loaded: ({})
-    readonly property var current: root.effectsIn(ThemeService.activeEffectsDir)
+    // Bound by shell.qml (and greeter.qml / shot.qml), so EffectsService itself pulls
+    // in no desktop services on the login screen.
+    property string effectsDir: ""
+    readonly property var current: root.effectsIn(root.effectsDir)
 
     // Power saver turns every moving part off; the still backdrop and clock face stay.
-    readonly property bool enabled: PowerService.mode !== "saver"
+    property bool enabled: true
 
     // Speeds from config, one per kind of effect: a multiple of normal speed; 0 turns
     // that kind off. Hosts pass them on as `timeScale`, which EffectClock follows.
-    readonly property real launcherSpeed: ConfigService.settings.appearance.launcherTransitionSpeed
-    readonly property real wallpaperSpeed: ConfigService.settings.appearance.wallpaperTransitionSpeed
-    readonly property real controlsSpeed: ConfigService.settings.appearance.controlEffectsSpeed
+    property real launcherSpeed: 1
+    property real wallpaperSpeed: 1
+    property real controlsSpeed: 1
     // Frames per second of effects, passed on as `frameRate`: 0 ticks with every frame
     // the display shows. Balanced halves them on battery.
-    readonly property int frameRate: PowerService.mode === "maximum" ? 0 : (PowerService.onBattery ? 30 : 60)
+    property int frameRate: 60
+
+    signal loadFailed(string dir, var errors)
 
     readonly property Component launcherTransition: root.enabled && root.launcherSpeed > 0
         ? root.optional("launcherTransition") : null
@@ -98,8 +100,7 @@ Singleton {
                 errors.push(component.errorString().trim());
         }
         if (errors.length > 0)
-            NotificationService.addInternalNotification("effects", "Effects unavailable",
-                "Could not load the effects in " + dir + ":\n" + errors.join("\n"));
+            root.loadFailed(dir, errors);
         return effects;
     }
 

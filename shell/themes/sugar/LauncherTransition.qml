@@ -63,8 +63,6 @@ LauncherStage {
         return spots;
     }
 
-    function span(x, a, b) { return Math.max(0, Math.min(1, (x - a) / (b - a))); }
-
     // Cherry i: where it sits, the angle facing out there, and its way down (0..1).
     function cherry(i) {
         if (i >= root.cherrySpots.length)

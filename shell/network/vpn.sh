@@ -18,6 +18,8 @@
 # vpn.sh store UUID NAME
 #   Saves the field and value lines that stdin holds in pairs.
 
+export LC_MESSAGES=C
+
 prepare() {
   local uuid=$1
   show() { nmcli -e no -g "$1" connection show uuid "$uuid" 2>/dev/null; }
@@ -28,7 +30,7 @@ prepare() {
   echo "savedUser=$(saved user)"
   echo "savedAuthgroup=$(saved authgroup)"
   saved password >/dev/null && echo savedPassword=yes
-  echo "savedFields=$(secret-tool search --all speshell-vpn "$uuid" 2>/dev/null | grep -c '^label = .* · .*\..*')"
+  echo "savedFields=$(secret-tool search --all speshell-vpn "$uuid" 2>/dev/null | grep -c '^attribute\.field = .*\..*')"
 }
 
 openconnect_up() {
@@ -78,8 +80,11 @@ nmcli_up() {
   local uuid=$1 saved=''
   # shellcheck disable=SC2016 # awk's own variables.
   [ "$2" = 1 ] || saved=$(secret-tool search --all speshell-vpn "$uuid" 2>/dev/null | awk '
-    /^label = / { n = split($0, part, " · "); field = n > 1 ? part[n] : "" }
-    /^secret = / && field ~ /\./ { print field ":" substr($0, 10) }')
+    function flush() { if (field ~ /\./ && secret != "") print field ":" secret; field = ""; secret = "" }
+    /^\[/ { flush() }
+    /^secret = / { secret = substr($0, 10) }
+    /^attribute\.field = / { field = substr($0, 19) }
+    END { flush() }')
   nmcli --ask connection up uuid "$uuid" passwd-file <(printf '%s\n' "$saved") 2>&1
 }
 

@@ -347,6 +347,12 @@ ShellRoot {
         value: ThemeService.shownColors
     }
 
+    Binding {
+        target: EffectsService
+        property: "effectsDir"
+        value: ThemeService.activeEffectsDir
+    }
+
     Component.onCompleted: {
         ConfigService.load();
         begin.start();

@@ -9,20 +9,12 @@ import "../common/Colors.js" as Colors
 // runs along the decal and zaps flick out round the wheel.
 KnobStage {
     id: root
+    animated: true
 
-    property real glow: root.pressed || root.hovered ? 1 : 0
     // Lags the knob, so the gap between them is how fast it moves.
     property real trail: root.travel
 
-    Behavior on glow { NumberAnimation { duration: 150 } }
     Behavior on trail { SpringAnimation { spring: 9; damping: 1 } }
-
-    // The crackle runs only while it shows.
-    Loader {
-        id: crackle
-        active: root.glow > 0 && root.checked
-        sourceComponent: Component { EffectClock {} }
-    }
 
     // Reaches back along the track to its start, for the charge in the fill.
     ShaderEffect {
@@ -40,7 +32,7 @@ KnobStage {
         property real speed: Math.max(-1, Math.min(1, (root.travel - root.trail) / 24))
         property real glow: root.glow
         property real dim: root.checked ? 0 : 1
-        property real time: crackle.item ? crackle.item.clock : 0
+        property real time: root.time
         property color cTire: Bolt.rubber(root.theme)
         property color cWall: Colors.mix(root.theme.crust, root.theme.text, 0.22)
         property color cGold: Bolt.glow(root.theme)

@@ -155,7 +155,7 @@ Singleton {
             return;
         const trimmed = root.query.trim();
         if (trimmed.indexOf("!") === 0) {
-            root.results = BangProvider.bangResults(trimmed, root.launcherConfig, root.commandResults());
+            root.results = BangProvider.bangResults(root.query.replace(/^\s+/, ""), root.launcherConfig, root.commandResults());
             return;
         }
         if (trimmed.indexOf("?") === 0) {

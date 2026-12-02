@@ -153,13 +153,10 @@ Singleton {
     }
 
     function openConfig() {
-        if (openConfigProc.running)
-            return;
         const configHome = Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config");
         root.clearFeedback();
-        openConfigProc.command = Shell.appCommand("editor",
-            Shell.editFileCommand(root.configPath !== "" ? root.configPath : configHome + "/speshell/config.ini"));
-        openConfigProc.running = true;
+        Quickshell.execDetached(Shell.appCommand("editor",
+            Shell.editFileCommand(root.configPath !== "" ? root.configPath : configHome + "/speshell/config.ini")));
     }
 
     function copyErrorReport() {
@@ -197,14 +194,6 @@ Singleton {
             root.settings = Config.parseAndValidate(root.sourceText).config;
         }
         onSaveFailed: root.fail("Could not save settings to config.ini.")
-    }
-
-    Process {
-        id: openConfigProc
-        onExited: exitCode => {
-            if (exitCode !== 0)
-                root.fail("Could not open the configuration file.");
-        }
     }
 
     // Through ClipboardService's script, so a missing wl-copy fails rather than never starting.

@@ -9,6 +9,7 @@ README.md beside it describes the format.
 """
 
 import contextlib
+import errno
 import fcntl
 import fnmatch
 import grp
@@ -110,8 +111,11 @@ def same(a, b):
 def hidden(target):
     """Whether TARGET is in a directory only root may look in, as NetworkManager's
     connections are."""
-    parent = os.path.dirname(target)
-    return not os.path.exists(target) and os.path.exists(parent) and not os.access(parent, os.X_OK)
+    try:
+        os.lstat(target)
+        return False
+    except OSError as error:
+        return error.errno == errno.EACCES
 
 
 def write_atomically(path, text, like=None):
@@ -456,8 +460,13 @@ def unit_states(scope, units):
     if not units:
         return {}
     command = ["systemctl", *(["--user"] if scope == "user" else []), "is-enabled", "--", *units]
-    words = subprocess.run(command, capture_output=True, text=True).stdout.split()
-    return dict(zip(units, words, strict=False))
+    result = subprocess.run(command, capture_output=True, text=True)
+    words = result.stdout.split()
+    if len(words) != len(units):
+        detail = (result.stderr or result.stdout).strip().splitlines()
+        why = detail[-1] if detail else f"exit {result.returncode}"
+        raise Stop(f"systemctl is-enabled failed ({why})")
+    return dict(zip(units, words, strict=True))
 
 
 def members(group):
@@ -478,8 +487,12 @@ def load_state():
     lines it ran."""
     try:
         state = json.loads(STATE.read_text())
-    except (OSError, ValueError):
+    except FileNotFoundError:
         state = {}
+    except (OSError, ValueError) as error:
+        raise Stop(f"{shown(STATE)} could not be read: {error}") from None
+    if not isinstance(state, dict):
+        raise Stop(f"{shown(STATE)} is not a JSON object")
     for key, empty in (
         ("packages", []),
         ("services", []),
@@ -714,10 +727,9 @@ class Plan:
 
     def plan_root(self, placed):
         source, target, id = placed.source, placed.target, placed.module
-        # Unless its file line gives one: 755 for a program, 440 in sudoers.d, 644 otherwise.
-        mode = placed.mode or (
-            "755" if os.access(source, os.X_OK) else "440" if target.startswith("/etc/sudoers.d/") else "644"
-        )
+        sudoers = target == "/etc/sudoers" or target.startswith("/etc/sudoers.d/")
+        # Unless its file line gives one: 755 for a program, 440 in sudoers, 644 otherwise.
+        mode = placed.mode or ("755" if os.access(source, os.X_OK) else "440" if sudoers else "644")
         concealed = hidden(target)
         # What is there before a copy first lands is kept, to put back when its line goes.
         keep = target not in self.state["files"] and (os.path.lexists(target) or concealed)
@@ -731,12 +743,12 @@ class Plan:
             changed = not self.recorded_unchanged(source, target)
         if changed:
             # A sudoers file that doesn't parse would lock sudo out, so it never goes in.
-            if target.startswith("/etc/sudoers.d/") and subprocess.run(["visudo", "-cqf", str(source)]).returncode:
+            if sudoers and subprocess.run(["visudo", "-cqf", str(source)]).returncode:
                 self.problems.append(
                     Problem(
                         f"{id}.conf",
                         placed.line,
-                        f"visudo rejects {source.relative_to(CONFIG)}, so it stays out of /etc/sudoers.d",
+                        f"visudo rejects {source.relative_to(CONFIG)}, so it stays out of {target}",
                     )
                 )
                 return
@@ -930,7 +942,7 @@ class Apply:
                     changes = False
                 else:
                     owned = ["-m", item.mode, "-o", "root", "-g", "root"]
-                    run(["install", "-D", *owned, "--", source, target], root=True)
+                    run(["install", "-D", "-T", *owned, "--", source, target], root=True)
             elif item.kind == "mode":
                 self.own(target, item.mode)
             elif item.kind == "unlink":
@@ -1001,14 +1013,15 @@ class Apply:
             print(f"  {original} is gone, so {target} stays as it is")
             return
         run(["mkdir", "-p", "--", os.path.dirname(target)], root=True)
-        run(["mv", "-f", "--", str(original), target], root=True)
+        run(["mv", "-fT", "--", str(original), target], root=True)
 
     def reinstate(self, target, owner):
         """Puts back package OWNER's TARGET, from its archive in pacman's cache."""
         with tarfile.open(self.plan.machine.archive(owner)) as archive:
             member = archive.getmember(target.lstrip("/"))
             if member.issym():
-                run(["ln", "-sfn", "--", member.linkname, target], root=True)
+                run(["mkdir", "-p", "--", os.path.dirname(target)], root=True)
+                run(["ln", "-sfnT", "--", member.linkname, target], root=True)
                 return
             if not member.isfile():
                 raise Stop(f"{owner}'s {target} is not a file, so it can't be put back")
@@ -1018,7 +1031,7 @@ class Apply:
                     shutil.copyfileobj(archive.extractfile(member), file)
                 user, group = member.uname or str(member.uid), member.gname or str(member.gid)
                 mode = f"{member.mode & 0o7777:o}"
-                run(["install", "-m", mode, "-o", user, "-g", group, "--", temporary, target], root=True)
+                run(["install", "-D", "-T", "-m", mode, "-o", user, "-g", group, "--", temporary, target], root=True)
             finally:
                 os.unlink(temporary)
 
@@ -1286,6 +1299,8 @@ def main(argv):
     if command in ("-h", "--help", "help"):
         print(USAGE)
     elif command in commands:
+        if os.getuid() == 0:
+            raise Stop("run speshell system as your user, not as root (it uses sudo when needed)")
         commands[command]()
     else:
         usage()

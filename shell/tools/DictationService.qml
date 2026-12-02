@@ -245,7 +245,7 @@ Singleton {
 
     Process {
         id: helper
-        command: Shell.script("tools/dictation.py", ["serve"])
+        command: Shell.pdeathsig(Shell.script("tools/dictation.py", ["serve"]))
         stdinEnabled: true
         stdout: SplitParser {
             onRead: line => root.receive(line)

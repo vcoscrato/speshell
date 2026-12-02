@@ -12,6 +12,7 @@ depends=(
   'bluez'
   'coreutils'
   'curl'
+  'diffutils'
   'jq'
   'libnotify'
   'networkmanager'

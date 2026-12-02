@@ -11,8 +11,8 @@ Item {
     property real size: 20
     // Turns while something is busy, and stands upright again when it stops.
     property bool spinning: false
-    readonly property string iconFile: Icons.fileFor(root.name)
-    readonly property url iconSource: Qt.resolvedUrl("../icons/" + root.iconFile + ".svg")
+    readonly property string iconFile: root.name !== "" ? Icons.fileFor(root.name) : ""
+    readonly property url iconSource: root.iconFile !== "" ? Qt.resolvedUrl("../icons/" + root.iconFile + ".svg") : ""
 
     width: root.size
     height: root.size

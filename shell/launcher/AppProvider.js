@@ -1,7 +1,7 @@
 .pragma library
 
 function lower(value) {
-    return String(value || "").toLowerCase();
+    return String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 }
 
 function normalizeWords(value) {
@@ -111,12 +111,12 @@ function score(item, words) {
             wordScore = 5 + item.nameLower.length;
         else if (item.nameLower.indexOf(word) >= 0)
             wordScore = 30 + item.nameLower.indexOf(word);
+        else if (word.length >= 2 && item.initialsLower.indexOf(word) === 0)
+            wordScore = 60 + item.initialsLower.length;
         else if (item.genericLower.indexOf(word) >= 0)
             wordScore = 80 + item.genericLower.indexOf(word);
         else if (item.searchLower.indexOf(word) >= 0)
             wordScore = 140 + item.searchLower.indexOf(word);
-        else if (word.length >= 2 && item.initialsLower.indexOf(word) === 0)
-            wordScore = 60 + item.initialsLower.length;
         else if (word.length >= 3 && subsequenceSpread(item.nameLower, word) >= 0)
             wordScore = 400 + subsequenceSpread(item.nameLower, word);
         if (wordScore < 0)

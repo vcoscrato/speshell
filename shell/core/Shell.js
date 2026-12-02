@@ -5,9 +5,19 @@ function localPath(url) {
     return decodeURIComponent(String(url).replace(/^file:\/\//, ""));
 }
 
+// A file:// URL for a local path, encoding characters like '#', '?', and '%'.
+function fileUrl(path) {
+    return path ? "file://" + String(path).split("/").map(encodeURIComponent).join("/") : "";
+}
+
 // Where Speshell is: the folder of shell.qml.
 function appDir() {
     return localPath(Qt.resolvedUrl("..")).replace(/\/$/, "");
+}
+
+// Runs `argv` so the kernel sends it SIGTERM if Speshell dies unexpectedly.
+function pdeathsig(argv) {
+    return ["setpriv", "--pdeathsig", "TERM", "--"].concat(argv || []);
 }
 
 // The command that runs the script at `path` in Speshell, a feature's own (as

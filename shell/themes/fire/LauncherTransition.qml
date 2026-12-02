@@ -65,12 +65,12 @@ Item {
     // Slow to catch, then racing outward.
     readonly property real burnR: -20 + Math.pow(burn, 1.3) * (burnMax + 20)
     readonly property bool capturing: sweep < 1 || burn > 0
-    readonly property real phaseAge: clock.clock - phaseStart
+    readonly property real phaseAge: effectClock.clock - phaseStart
     // 0..1 how fully the flames simmer round the open panel.
     readonly property real simmering: root.active && !root.refill ? Math.max(0, Math.min(1, (root.sweep - 0.5) / 0.5)) : 0
 
     onActiveChanged: {
-        phaseStart = clock.clock;
+        phaseStart = effectClock.clock;
         exitDone = false;
         if (!active)
             closedOnce = true;
@@ -83,7 +83,7 @@ Item {
     }
 
     EffectClock {
-        id: clock
+        id: effectClock
         onAdvanced: dt => {
             root.glow += (root.simmering - root.glow) * Math.min(1, dt * 5);
             root.fuel = root.fuelTarget > root.fuel ? Math.min(1, root.fuel + dt / 0.4) : Math.max(0, root.fuel - dt / 0.3);
@@ -101,14 +101,14 @@ Item {
             } else if (root.refill) {
                 // Closed again while filling: the front sweeps back, then the hole burns on.
                 root.sweep = Math.max(0, root.sweep - 1.6 * dt / root.sweepTime);
-                root.phaseStart = clock.clock;
+                root.phaseStart = effectClock.clock;
                 if (root.sweep <= 0) {
                     root.refill = false;
                     root.sweep = 1;
                 }
             } else if (root.burn < 1) {
                 root.burn = Math.min(1, root.burn + dt / root.burnTime);
-                root.phaseStart = clock.clock;
+                root.phaseStart = effectClock.clock;
             } else if (!root.exitDone && root.phaseAge >= root.tailTime) {
                 root.exitDone = true;
                 // Speshell may destroy this item inside the signal, so nothing may follow it.
@@ -156,7 +156,7 @@ Item {
         property rect panel: Qt.rect(inset, reach, root.panelRect.width, root.panelRect.height)
         property real radius: root.panelRadius
         property real reach: 70
-        property real time: clock.simTime
+        property real time: effectClock.simTime
         property real strength: root.glow
         property color cGlow: Flame.glow(root.theme)
         fragmentShader: Qt.resolvedUrl("qsb/LauncherTransition.glow.qsb")
@@ -171,7 +171,7 @@ Item {
         width: Math.ceil((root.panelRect.x + root.panelRect.width + 200) / 4) * 4 - x
         height: parent.height
         readonly property bool exiting: root.burn > 0 && !root.refill
-        time: clock.simTime
+        time: effectClock.simTime
         emit: exiting ? (root.fuel > 0 ? 1 : 0) : root.fuel
         frontFuel: (root.sweep > 0 && root.sweep < 1) || (exiting && root.burn < 1) ? 1 : 0
         panelRect: root.panelRect

@@ -100,7 +100,7 @@ Singleton {
             // Keep decoded thumbnails, so a refresh doesn't blank the images.
             const thumbnails = {};
             root.history.forEach(entry => thumbnails[entry.id] = entry.thumbnail);
-            root.history = output.split("\n").map(line => line.trim()).filter(line => line.indexOf("\t") > 0)
+            root.history = output.split("\n").map(line => line.replace(/\r$/, "")).filter(line => line.indexOf("\t") > 0)
                 .map(line => {
                     const tab = line.indexOf("\t");
                     const entry = root.parseEntry(line.substring(0, tab), line.substring(tab + 1));
@@ -198,7 +198,7 @@ Singleton {
     Watcher {
         id: watchProc
         watching: root.installed
-        command: Shell.script("clipboard/clipboard.sh", ["watch"])
+        command: Shell.pdeathsig(Shell.script("clipboard/clipboard.sh", ["watch"]))
         stdout: SplitParser {
             onRead: {
                 root.historyDirty = true;

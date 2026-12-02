@@ -17,6 +17,15 @@ TestCase {
         verify(request.responseText.length > 0, "config.example.ini not read");
         const result = Config.parseAndValidate(request.responseText);
         verify(result.ok, messages(result));
+        const defaults = Config.defaults();
+        for (const section in defaults) {
+            for (const key in defaults[section]) {
+                if (section === "launcher" && key === "bangs")
+                    continue;
+                compare(result.config[section][key], defaults[section][key],
+                    section + "." + key + " in config.example.ini matches Config.defaults()");
+            }
+        }
     }
 
     function test_listSectionsKeepOrderAndCommas() {

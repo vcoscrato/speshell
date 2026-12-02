@@ -4,6 +4,7 @@
 #   key management (wpa-psk, sae, ...), and the first line of stdin holds the
 #   password of a wpa-psk or sae network. A profile that fails to connect is deleted.
 exec 2>&1
+export LC_MESSAGES=C
 
 ssid=$1 kind=$2
 uuid=$(cat /proc/sys/kernel/random/uuid)

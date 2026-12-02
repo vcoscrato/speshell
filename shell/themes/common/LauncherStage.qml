@@ -39,6 +39,9 @@ Item {
     // Emitted after each step but the last, with the time it took.
     signal advanced(real dt)
 
+    function ease(x) { return 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3); }
+    function span(x, a, b) { return Math.max(0, Math.min(1, (x - a) / (b - a))); }
+
     onActiveChanged: root.exitDone = false
 
     EffectClock {

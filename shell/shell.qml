@@ -9,6 +9,7 @@ import qs.display
 import qs.input
 import qs.lock
 import qs.network
+import qs.notifications
 import qs.power
 import qs.themes
 
@@ -46,6 +47,50 @@ ShellRoot {
         value: PowerService.mode !== "saver"
     }
 
+    Binding {
+        target: EffectsService
+        property: "effectsDir"
+        value: ThemeService.activeEffectsDir
+    }
+
+    Binding {
+        target: EffectsService
+        property: "enabled"
+        value: PowerService.mode !== "saver"
+    }
+
+    Binding {
+        target: EffectsService
+        property: "launcherSpeed"
+        value: ConfigService.settings.appearance.launcherTransitionSpeed
+    }
+
+    Binding {
+        target: EffectsService
+        property: "wallpaperSpeed"
+        value: ConfigService.settings.appearance.wallpaperTransitionSpeed
+    }
+
+    Binding {
+        target: EffectsService
+        property: "controlsSpeed"
+        value: ConfigService.settings.appearance.controlEffectsSpeed
+    }
+
+    Binding {
+        target: EffectsService
+        property: "frameRate"
+        value: PowerService.mode === "maximum" ? 0 : (PowerService.onBattery ? 30 : 60)
+    }
+
+    Connections {
+        target: EffectsService
+        function onLoadFailed(dir, errors) {
+            NotificationService.addInternalNotification("effects", "Effects unavailable",
+                "Could not load the effects in " + dir + ":\n" + errors.join("\n"));
+        }
+    }
+
     LazyLoader {
         active: ConfigService.valid
 
@@ -56,9 +101,13 @@ ShellRoot {
         active: ConfigService.invalid
     }
 
-    // The notification server, the laptop's keys, the session lock, and the polkit agent
+    // The notification server, toasts, OSD, laptop keys, session lock, and polkit agent
     // work while config.ini is invalid, too.
     Daemon {}
+
+    OsdWindow {}
+
+    NotificationToastWindow {}
 
     LockScreen {}
 

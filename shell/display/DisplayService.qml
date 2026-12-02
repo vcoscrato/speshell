@@ -18,6 +18,7 @@ Singleton {
     // (the name of the display it mirrors, or ""), mode (its mode's key, or "preferred"),
     // and modes (the keys of the ones it has, largest first) }.
     property var monitors: []
+    property bool monitorsLoaded: false
     // The displays as the panel edits them, until applied, and as read when the draft
     // last took them in.
     property var draftMonitors: []
@@ -359,6 +360,12 @@ Singleton {
             return false;
         confirmationTimer.stop();
         const connected = root.rollbackMonitors.filter(monitor => root.monitors.some(other => other.name === monitor.name));
+        if (!connected.some(monitor => !monitor.disabled)) {
+            root.phase = "idle";
+            root.rollbackMonitors = [];
+            root.changeError = "Could not revert displays: none of the previous active displays is connected.";
+            return false;
+        }
         if (root.run(connected, "reverting"))
             return true;
         root.phase = "idle";
@@ -459,6 +466,7 @@ Singleton {
             const names = {};
             raw.forEach(monitor => names[String(monitor.id)] = String(monitor.name || ""));
             root.monitors = root.sorted(raw.map(monitor => root.monitor(monitor, names)));
+            root.monitorsLoaded = true;
             // A read during a change of Speshell's own, or with a newer one to follow, may
             // catch the displays halfway; the draft waits for the one after.
             if (!root.hasPending)

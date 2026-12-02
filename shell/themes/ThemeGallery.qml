@@ -107,6 +107,7 @@ ModalWindow {
 
     // Closing without applying lets the wallpaper behind go with the interface.
     function close() {
+        settleTimer.stop();
         root.phase = "chrome";
         if (root.pending === null)
             root.backdropShown = false;
@@ -137,8 +138,11 @@ ModalWindow {
             }
             root.phase = "done";
         }
-        if (root.phase === "done")
+        if (root.phase === "done") {
             root.phase = "";
+            root.shownPath = "";
+            backdrop.place();
+        }
     }
 
     function select(id) {

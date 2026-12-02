@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.core
+import "../core/Shell.js" as Shell
 
 // systemd-logind: the moment before the system sleeps, which a delay inhibitor holds
 // back until Speshell has locked; `loginctl lock-session` and `unlock-session`; the
@@ -14,6 +15,7 @@ Singleton {
 
     readonly property bool laptop: FeatureSupport.supportsBattery
     property bool lidClosed: false
+    property bool lidKnown: !root.laptop
     // A swap that fits memory, and resume set up.
     property bool canHibernate: false
     // This session's object, as logind escapes its id: "2" is _32.
@@ -44,7 +46,7 @@ Singleton {
     // Tells logind whether the session is locked, as its LockedHint.
     function setLockedHint(on) {
         if (root.sessionPath !== "")
-            Quickshell.execDetached(root.logindCall("/org/freedesktop/login1/session/auto",
+            Quickshell.execDetached(root.logindCall(root.sessionPath,
                 "org.freedesktop.login1.Session.SetLockedHint", [on ? "true" : "false"]));
     }
 
@@ -53,8 +55,10 @@ Singleton {
     function readEvent(line) {
         const text = String(line);
         const lid = text.match(/'LidClosed': <(true|false)>/);
-        if (lid)
+        if (lid) {
             root.lidClosed = lid[1] === "true";
+            root.lidKnown = true;
+        }
         if (root.sessionPath !== "" && text.startsWith(root.sessionPath + ": ")) {
             if (text.endsWith(".Session.Lock ()"))
                 root.lockRequested();
@@ -78,7 +82,10 @@ Singleton {
         command: root.logindCall("/org/freedesktop/login1", "org.freedesktop.DBus.Properties.Get",
             ["org.freedesktop.login1.Manager", "LidClosed"])
         stdout: StdioCollector {
-            onStreamFinished: root.lidClosed = text.indexOf("true") >= 0
+            onStreamFinished: {
+                root.lidClosed = text.indexOf("true") >= 0;
+                root.lidKnown = true;
+            }
         }
     }
 
@@ -95,18 +102,22 @@ Singleton {
     // stops; the lid may have moved meanwhile.
     Watcher {
         watching: true
-        command: ["gdbus", "monitor", "--system", "--dest", "org.freedesktop.login1"]
+        command: Shell.pdeathsig(["gdbus", "monitor", "--system", "--dest", "org.freedesktop.login1"])
         stdout: SplitParser {
             onRead: line => root.readEvent(line)
         }
-        onStarted: if (root.laptop) lidProc.running = true
+        onStarted: {
+            inhibitor.running = true;
+            if (root.laptop)
+                lidProc.running = true;
+        }
     }
 
     // Held while awake; logind waits for its release, up to InhibitDelayMaxSec (5 s).
     Process {
         id: inhibitor
         running: true
-        command: ["systemd-inhibit", "--what=sleep", "--mode=delay", "--who=Speshell",
-            "--why=Locking the screen first", "sleep", "infinity"]
+        command: Shell.pdeathsig(["systemd-inhibit", "--what=sleep", "--mode=delay", "--who=Speshell",
+            "--why=Locking the screen first", "sleep", "infinity"])
     }
 }

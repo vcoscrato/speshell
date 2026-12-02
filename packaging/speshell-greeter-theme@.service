@@ -4,6 +4,13 @@ Description=Copy %i's Speshell theme to the login screen
 [Service]
 Type=oneshot
 ExecStart=/usr/share/speshell/greeter/speshell-greeter-theme %i
+StateDirectory=speshell/theme
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
 
 [Install]
 WantedBy=multi-user.target

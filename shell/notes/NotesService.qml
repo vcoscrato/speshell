@@ -382,7 +382,7 @@ Singleton {
 
     FolderListModel {
         id: catalogModel
-        folder: root.phase !== "" && root.phase !== "preparing" && root.notesDir !== "" ? "file://" + root.notesDir : ""
+        folder: root.phase !== "" && root.phase !== "preparing" && root.notesDir !== "" ? Shell.fileUrl(root.notesDir) : ""
         nameFilters: ["*.txt"]
         showFiles: true
         showDirs: false

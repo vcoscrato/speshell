@@ -5,6 +5,7 @@ import Quickshell
 import Quickshell.Io
 import qs.core
 import qs.notifications
+import "../core/Shell.js" as Shell
 
 // The night light, by [NightLight]: warmer colors on every display while hyprsunset,
 // which Speshell runs, is up. Hyprland only.
@@ -36,7 +37,7 @@ Singleton {
     Process {
         id: sunset
         running: root.available && root.enabled
-        command: ["hyprsunset", "--temperature", String(root.temperature)]
+        command: Shell.pdeathsig(["hyprsunset", "--temperature", String(root.temperature)])
         stderr: StdioCollector { id: sunsetError }
         onExited: exitCode => {
             if (root.enabled && exitCode !== 0)
