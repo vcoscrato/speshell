@@ -142,7 +142,7 @@ hl.bind("SUPER + L", hl.dsp.exec_cmd("speshell lock"))
 hl.config({ misc = { allow_session_lock_restore = true } })
 ```
 
-The lock outlives a crash: Hyprland keeps the session locked, and a Speshell started again, as `speshell.service` does, is locked from its first frame, which `allow_session_lock_restore` lets it do. Without the unit, from a console (Ctrl+Alt+F3), `hyprctl --instance 0 dispatch 'hl.dsp.exec_cmd("speshell")'` starts it. Speshell doesn't reload when its files change, as an upgrade changes them: Relaunch, in the Power panel's header, starts it again.
+The lock outlives a crash: Hyprland keeps the session locked, and a Speshell started again, as `speshell.service` does, is locked from its first frame, which `allow_session_lock_restore` lets it do. Without the unit, from a console (Ctrl+Alt+F3), `hyprctl --instance 0 dispatch 'hl.dsp.exec_cmd("speshell")'` starts it. Speshell doesn't reload when its files change, as an upgrade changes them: Relaunch, in the Power panel's header, or `speshell relaunch` starts it again.
 
 A PAM step after the password, such as a one-time code or a new password once the old one expires, asks in the same field, with PAM's own question.
 

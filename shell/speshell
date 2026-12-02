@@ -141,8 +141,32 @@ ipc_call() {
   return 1
 }
 
+# Has the running instance relaunch itself, as from the Power panel; starts one over
+# when it froze, or starts one when none runs.
+relaunch() {
+  local status=0
+  ipc_try shell relaunch >/dev/null || status=$?
+  case "$status" in
+    0) return 0 ;;
+    3|4)
+      printf 'speshell: the running Speshell has no relaunch; restart it if it predates an update\n' >&2
+      return 1
+      ;;
+  esac
+  if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
+    printf 'speshell: Speshell is not running or stopped responding, and there is no display to start it on\n' >&2
+    return 1
+  fi
+  if (( status == 124 )); then
+    start_instance frozen
+  else
+    start_instance
+  fi
+}
+
 readonly usage_text='usage: speshell [QUICKSHELL OPTIONS]
        speshell help
+       speshell relaunch
        speshell launcher [open | close | toggle]
        speshell lock
        speshell panel [list | open NAME | toggle NAME | close]
@@ -178,7 +202,7 @@ call() {
 # Anything but a command runs the shell itself.
 case "${1:-}" in
   help|-h|--help) printf '%s\n' "$usage_text"; exit 0 ;;
-  launcher|lock|panel|timer|activity|tool|brightness|awake|touchpad|airplane|nightlight|theme|wallpaper|system) ;;
+  relaunch|launcher|lock|panel|timer|activity|tool|brightness|awake|touchpad|airplane|nightlight|theme|wallpaper|system) ;;
   *) exec /usr/bin/quickshell -p "$app_dir" "$@" ;;
 esac
 
@@ -200,6 +224,10 @@ case "$command" in
       open|close|toggle) call launcher "$action" >/dev/null ;;
       *) usage ;;
     esac
+    ;;
+  relaunch)
+    [[ -z "$action" ]] || usage
+    relaunch || exit 1
     ;;
   lock)
     [[ -z "$action" ]] || usage

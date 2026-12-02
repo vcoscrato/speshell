@@ -11,8 +11,9 @@ import qs.notifications
 import qs.power
 
 // What runs whether or not config.ini is valid: the notification server, so no app's
-// notification is lost, the IPC targets behind the lock and the laptop's keys, and one
-// that tells `speshell` whether config.ini is valid. Runtime holds the rest.
+// notification is lost, the IPC targets behind the lock and the laptop's keys, one
+// that tells `speshell` whether config.ini is valid, and Relaunch, which fixes one
+// that changed. Runtime holds the rest.
 Scope {
     id: root
 
@@ -47,6 +48,13 @@ Scope {
 
         // "loading", "valid", or "invalid", for `speshell` to say why a target is missing.
         function status(): string { return ConfigService.status; }
+    }
+
+    IpcHandler {
+        target: "shell"
+
+        // Relaunch from the Power panel's header, once the reply has gone out.
+        function relaunch(): void { Qt.callLater(PowerService.relaunch); }
     }
 
     IpcHandler {
