@@ -53,7 +53,7 @@ enum Garbage {
 type Built = Option<Rc<Program>>;
 
 pub struct Gpu {
-    pub gl: glow::Context,
+    pub gl: Rc<glow::Context>,
     programs: RefCell<HashMap<(String, String), Built>>,
     garbage: RefCell<Vec<Garbage>>,
     pub linear: glow::Sampler,
@@ -127,11 +127,7 @@ pub struct Saved {
 impl Gpu {
     fn new() -> Gpu {
         let egl = crate::platform::gl::egl().expect("the GL renderer");
-        let gl = unsafe {
-            glow::Context::from_loader_function_cstr(|name| {
-                name.to_str().ok().and_then(|n| egl.api.get_proc_address(n)).map_or(std::ptr::null(), |f| f as *const std::ffi::c_void)
-            })
-        };
+        let gl = egl.gl.clone();
         unsafe {
             let sampler = |min: u32, mag: u32| {
                 let s = gl.create_sampler().expect("sampler");

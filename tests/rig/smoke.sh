@@ -59,6 +59,24 @@ wait_for_config valid
 grep -q '^clock[[:space:]]' <<< "$(shell panel list)"
 shell --no-duplicate --daemonize
 
+# A transparent surface can still reserve space, receive input and produce
+# correct offscreen snapshots. Check the clock in the composited bar itself.
+run python3 -c '
+from PIL import Image
+import subprocess
+import time
+
+for _ in range(30):
+    subprocess.run(["grim", "-g", "0,0 1920x40", "/out/bar.png"], check=True)
+    with Image.open("/out/bar.png") as bar:
+        dark, light = bar.crop((860, 0, 1060, 40)).convert("L").getextrema()
+        if light - dark > 60:
+            break
+    time.sleep(0.1)
+else:
+    raise SystemExit("No clock visible in the composited bar. See bar.png")
+'
+
 expect Scratch msg notes create Scratch
 expect ok msg notes set 'Olá, world!'
 expect ok msg notes delete Scratch

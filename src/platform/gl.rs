@@ -5,6 +5,7 @@
 
 use std::{cell::RefCell, ffi::c_void, num::NonZeroU32, rc::Rc};
 
+use glow::HasContext;
 use khronos_egl as egl;
 
 pub struct Egl {
@@ -12,6 +13,7 @@ pub struct Egl {
     pub display: egl::Display,
     pub config: egl::Config,
     pub context: egl::Context,
+    pub gl: Rc<glow::Context>,
 }
 
 thread_local! {
@@ -137,7 +139,14 @@ pub fn init(wl_display: *mut c_void) -> Result<(), String> {
         &[egl::CONTEXT_MAJOR_VERSION, 3, egl::NONE]
     };
     let context = api.create_context(display, config, None, context_attrs).map_err(|e| format!("context: {e}"))?;
-    EGL.set(Some(Rc::new(Egl { api, display, config, context })));
+    api.make_current(display, None, None, Some(context)).map_err(|e| format!("make current: {e}"))?;
+    // SAFETY: the context is current and the EGL library outlives its GL entry points.
+    let gl = unsafe {
+        glow::Context::from_loader_function_cstr(|name| {
+            name.to_str().ok().and_then(|n| api.get_proc_address(n)).map_or(std::ptr::null(), |f| f as *const c_void)
+        })
+    };
+    EGL.set(Some(Rc::new(Egl { api, display, config, context, gl: Rc::new(gl) })));
     Ok(())
 }
 
@@ -199,6 +208,18 @@ unsafe impl slint::platform::femtovg_renderer::OpenGLInterface for Context {
         let surface = self.target.borrow().as_ref().map(|t| t.surface);
         self.egl.api.make_current(self.egl.display, surface, surface, Some(self.egl.context))?;
         if surface.is_some() {
+            // A desktop GL context first made current without a surface can keep
+            // GL_NONE for both buffers on NVIDIA, even after binding a window.
+            let gl = &self.egl.gl;
+            if !gl.version().is_embedded {
+                // SAFETY: the window is current. Select its back buffer before
+                // Slint draws, without changing any offscreen framebuffer's state.
+                unsafe {
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                    gl.draw_buffer(glow::BACK);
+                    gl.read_buffer(glow::BACK);
+                }
+            }
             let _ = self.egl.api.swap_interval(self.egl.display, 0);
         }
         Ok(())
