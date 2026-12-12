@@ -45,6 +45,16 @@ struct WatcherData {
     hosts: Vec<String>,
 }
 
+impl WatcherData {
+    fn add_item(&mut self, key: &str) -> bool {
+        if self.items.iter().any(|item| item == key) {
+            return false;
+        }
+        self.items.push(key.to_owned());
+        true
+    }
+}
+
 struct Watcher {
     data: Arc<Mutex<WatcherData>>,
 }
@@ -60,15 +70,7 @@ impl Watcher {
         let sender = header.sender().map(|s| s.to_string()).unwrap_or_default();
         let Some((bus_name, path)) = parse_sni_service(&service, &sender) else { return };
         let key = format!("{bus_name}{path}");
-        let added = {
-            let mut d = self.data.lock().unwrap();
-            if d.items.contains(&key) {
-                false
-            } else {
-                d.items.push(key.clone());
-                true
-            }
-        };
+        let added = self.data.lock().unwrap().add_item(&key);
         if added {
             let _ = Self::status_notifier_item_registered(&emitter, &key).await;
             let _ = slint::invoke_from_event_loop(move || register_item(key, bus_name, sender, path));
@@ -127,14 +129,6 @@ fn parse_sni_service(service: &str, sender: &str) -> Option<(String, String)> {
 
 // ── Host state ────────────────────────────────────────────────────────────────
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-enum Phase {
-    #[default]
-    Starting,
-    Watcher,
-    Client,
-}
-
 struct Item {
     key: String,
     owner: String,
@@ -183,8 +177,8 @@ impl Item {
 
 #[derive(Default)]
 struct Host {
-    phase: Phase,
     items: Vec<Item>,
+    /// Present only while we own the watcher name.
     watcher_data: Option<Arc<Mutex<WatcherData>>>,
 }
 
@@ -304,10 +298,7 @@ fn apply_props(it: &mut Item, props: &HashMap<String, OwnedValue>) {
 }
 
 fn drop_watcher_key(key: &str) {
-    if let Some(data) = HOST.with(|h| {
-        let h = h.borrow();
-        (h.phase == Phase::Watcher).then(|| h.watcher_data.clone()).flatten()
-    }) {
+    if let Some(data) = HOST.with(|h| h.borrow().watcher_data.clone()) {
         data.lock().unwrap().items.retain(|k| k != key);
     }
 }
@@ -318,7 +309,7 @@ fn unregister_item(key: &str) {
         let idx = h.items.iter().position(|i| i.key == key)?;
         // Its watch ends as it drops.
         drop(h.items.remove(idx));
-        Some((idx, h.phase == Phase::Watcher))
+        Some((idx, h.watcher_data.is_some()))
     }) else {
         return;
     };
@@ -389,6 +380,10 @@ fn register_item(key: String, bus_name: String, known_owner: String, path: Strin
             let mut h = h.borrow_mut();
             if h.items.iter().any(|i| i.key == key) {
                 return false;
+            }
+            // An item from a previous watcher can finish loading after we take over.
+            if let Some(data) = &h.watcher_data {
+                data.lock().unwrap().add_item(&key);
             }
             h.items.push(item);
             true
@@ -611,47 +606,66 @@ pub fn hidden_apps(apps: &[App], clients: &serde_json::Value) -> Vec<usize> {
 
 // ── Startup & IPC ─────────────────────────────────────────────────────────────
 
+fn register_external(service: &str) {
+    if let Some((bus, path)) = parse_sni_service(service, "") {
+        register_item(format!("{bus}{path}"), bus, String::new(), path);
+    }
+}
+
+async fn join_watcher(conn: &Connection, host: &str) {
+    let _ = bus::tell(conn, WATCHER_NAME, WATCHER_PATH, WATCHER_IFACE, "RegisterStatusNotifierHost", &(host,)).await;
+    if let Ok(items) = bus::property::<Vec<String>>(conn, WATCHER_NAME, WATCHER_PATH, WATCHER_IFACE, "RegisteredStatusNotifierItems").await {
+        for service in items {
+            register_external(&service);
+        }
+    }
+}
+
 async fn run_service() -> zbus::Result<()> {
     let conn = bus::session().await?;
     let host_name = format!("org.kde.StatusNotifierHost-{}", std::process::id());
-    let _ = conn.request_name(host_name.as_str()).await;
+    conn.request_name(host_name.as_str()).await?;
     let data = Arc::new(Mutex::new(WatcherData { items: Vec::new(), hosts: vec![host_name.clone()] }));
-    HOST.with(|h| h.borrow_mut().watcher_data = Some(data.clone()));
-    conn.object_server().at(WATCHER_PATH, Watcher { data }).await?;
+    conn.object_server().at(WATCHER_PATH, Watcher { data: data.clone() }).await?;
 
-    if !matches!(conn.request_name_with_flags(WATCHER_NAME, Default::default()).await?, RequestNameReply::InQueue) {
-        HOST.with(|h| h.borrow_mut().phase = Phase::Watcher);
-        if let Ok(e) = SignalEmitter::new(&conn, WATCHER_PATH) {
-            let _ = Watcher::status_notifier_host_registered(&e).await;
-        }
-        return Ok(());
-    }
-
-    HOST.with(|h| h.borrow_mut().phase = Phase::Client);
-    let _ = bus::tell(&conn, WATCHER_NAME, WATCHER_PATH, WATCHER_IFACE, "RegisterStatusNotifierHost", &(host_name.as_str(),)).await;
-    if let Ok(items) = bus::property::<Vec<String>>(&conn, WATCHER_NAME, WATCHER_PATH, WATCHER_IFACE, "RegisteredStatusNotifierItems").await {
-        for svc in items {
-            if let Some((b, p)) = parse_sni_service(&svc, "") {
-                register_item(format!("{b}{p}"), b, String::new(), p);
+    // Subscribe before queuing so an immediate handover cannot be missed.
+    let (mut owner, changes) = bus::Owner::follow(&conn, WATCHER_NAME).await?;
+    if bus::queue_name(&conn, WATCHER_NAME).await? == RequestNameReply::InQueue {
+        let items = bus::signals(&conn, |r| r.sender(WATCHER_NAME)?.path(WATCHER_PATH)?.interface(WATCHER_IFACE)).await?;
+        let mut events = changes.or(items);
+        join_watcher(&conn, &host_name).await;
+        while let Some(event) = events.next().await {
+            let msg = event?;
+            if !owner.heard(&msg) {
+                continue;
             }
-        }
-    }
-    let mut stream = bus::signals(&conn, |r| r.path(WATCHER_PATH)?.interface(WATCHER_IFACE)).await?;
-    while let Some(Ok(msg)) = stream.next().await {
-        if let Ok(svc) = msg.body().deserialize::<String>() {
-            let hdr = msg.header();
-            match hdr.member().map(|m| m.as_str()).unwrap_or("") {
-                "StatusNotifierItemRegistered" => {
-                    if let Some((b, p)) = parse_sni_service(&svc, "") {
-                        register_item(format!("{b}{p}"), b, String::new(), p);
-                    }
+            if let Some((_, name)) = bus::new_owner(&msg) {
+                if conn.unique_name().is_some_and(|ours| ours.as_str() == name) {
+                    break;
                 }
-                "StatusNotifierItemUnregistered" => unregister_item(&svc),
-                _ => {}
+                if !name.is_empty() {
+                    join_watcher(&conn, &host_name).await;
+                }
+            } else if let Ok(service) = msg.body().deserialize::<String>() {
+                match msg.header().member().map(|m| m.as_str()) {
+                    Some("StatusNotifierItemRegistered") => register_external(&service),
+                    Some("StatusNotifierItemUnregistered") => unregister_item(&service),
+                    _ => {}
+                }
             }
         }
     }
-    Ok(())
+
+    // Keep the items we already follow when the previous watcher exits.
+    HOST.with(|h| {
+        let mut h = h.borrow_mut();
+        let mut watcher = data.lock().unwrap();
+        for item in &h.items {
+            watcher.add_item(&item.key);
+        }
+        h.watcher_data = Some(data.clone());
+    });
+    Watcher::status_notifier_host_registered(&SignalEmitter::new(&conn, WATCHER_PATH)?).await
 }
 
 fn handle_ipc(args: &str) -> String {

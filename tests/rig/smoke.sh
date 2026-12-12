@@ -24,12 +24,14 @@ expect() {
     fi
 }
 
-wait_for_config() {
+wait_for_reply() {
+    local expected=$1 actual
+    shift
     for _ in {1..60}; do
-        if [[ $(shell msg config status 2>/dev/null) == "$1" ]]; then return; fi
+        if actual=$("$@" 2>/dev/null) && [[ $actual == "$expected"* ]]; then return; fi
         sleep 0.1
     done
-    echo "Timed out waiting for config status $1" >&2
+    echo "Timed out waiting for $* to start with '$expected', got '$actual'" >&2
     exit 1
 }
 
@@ -47,15 +49,20 @@ cleanup() {
 "$rig" start "$name" "${SPESHELL_BIN:?build the shell first}" "$out"
 trap 'cleanup "${1:-}"' EXIT
 
+# Both buses have services before the bar opens.
+fixture() { docker exec -d "$name" /rig/env.sh "$@"; }
+fixture netrig start
+fixture mpris Music
+
 # Invalid startup must recover in place when the user fixes the file.
 run mkdir -p "${config%/*}"
 run sh -c 'printf "[Bar]\\nheight = invalid\\n" > "$1"' sh "$config"
 "$rig" bg "$name" "$bin" --no-duplicate
-wait_for_config invalid
+wait_for_reply invalid shell msg config status
 run cp /speshell/config.example.ini /root/.config/speshell/fixed.ini
 run sed -i 's/^launcherTransitionSpeed = .*/launcherTransitionSpeed = 0/' /root/.config/speshell/fixed.ini
 run mv /root/.config/speshell/fixed.ini "$config"
-wait_for_config valid
+wait_for_reply valid shell msg config status
 grep -q '^clock[[:space:]]' <<< "$(shell panel list)"
 shell --no-duplicate --daemonize
 
@@ -107,5 +114,33 @@ run wtype -k Shift_L -s 400 -k Shift_L -s 150 '=2+3' -s 250
 [[ $(shell msg snap launcher /out/launcher.png) == *" saved"* ]]
 run wtype -k Shift_L -s 400 -k Return -s 250
 [[ $(run timeout 3 wl-paste --no-newline) == 5 ]]
+
+wait_for_reply 'adapter=true' shell msg bluetooth status
+wait_for_reply 'playing: Test Tone in A' shell msg media
+expect ok msg media toggle
+wait_for_reply 'paused: Test Tone in A' shell msg media
+
+# A second shell must use the existing watcher, then take over when it exits.
+fixture sni First --by-path
+tray_ids() { "$@" msg tray list | cut -f2 | sort | paste -sd,; }
+wait_for_reply First_status_icon_1 tray_ids shell
+second() { run timeout 10 env SPESHELL_SOCKET=/run/rig/second.sock "$bin" "$@"; }
+watcher() { run busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetNameOwner s org.kde.StatusNotifierWatcher; }
+first_watcher=$(watcher)
+second --no-duplicate --daemonize
+wait_for_reply First_status_icon_1 tray_ids second
+fixture sni Second --pixmap
+wait_for_reply First_status_icon_1,Second_status_icon_1 tray_ids second
+[[ $(watcher) == "$first_watcher" ]]
 expect bye msg quit
+for _ in {1..60}; do
+    if [[ $(watcher) != "$first_watcher" ]]; then break; fi
+    sleep 0.1
+done
+[[ $(watcher) != "$first_watcher" ]]
+fixture sni Third --pixmap
+wait_for_reply First_status_icon_1,Second_status_icon_1,Third_status_icon_1 tray_ids second
+run notify-send -a Test 'After handover'
+grep -q 'After handover' <<< "$(second msg notifications list)"
+[[ $(second msg quit) == bye ]]
 echo 'Speshell smoke test passed'

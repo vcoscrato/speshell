@@ -52,6 +52,12 @@ pub async fn session() -> zbus::Result<Connection> {
     shared(&SESSION, Builder::session).await
 }
 
+/// Serve a desktop name when it becomes free. zbus's default flags instead
+/// request replacement of the current owner and refuse to queue.
+pub async fn queue_name(conn: &Connection, name: &'static str) -> zbus::Result<zbus::fdo::RequestNameReply> {
+    conn.request_name_with_flags(name, enumflags2::BitFlags::empty()).await
+}
+
 /// The isolated preview explicitly disables the system bus. Never fall back to
 /// the session's system services when it does so.
 pub fn system_enabled() -> bool {

@@ -306,7 +306,7 @@ pub fn start() {
         let result: zbus::Result<RequestNameReply> = async {
             let conn = bus::session().await?;
             conn.object_server().at(PATH, Server { next: AtomicU32::new(1) }).await?;
-            conn.request_name_with_flags(NAME, Default::default()).await
+            bus::queue_name(&conn, NAME).await
         }
         .await;
         match result {

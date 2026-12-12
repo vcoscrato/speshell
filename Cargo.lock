@@ -4278,6 +4278,7 @@ dependencies = [
  "calloop 0.14.5",
  "calloop-wayland-source",
  "chrono",
+ "enumflags2",
  "futures-lite",
  "glow 0.17.0",
  "i-slint-core",
