@@ -1,0 +1,347 @@
+import { Theme } from "theme.slint";
+import { Icon } from "components.slint";
+import { Label, LabelRole } from "text.slint";
+import { FocusRing, BusyIcon } from "indicators.slint";
+import { Tooltip } from "tooltip.slint";
+import { Fx } from "fx.slint";
+
+// What every clickable control shares: hover and press, keyboard focus from Tab only (a
+// click never moves the focus, so the ring means the keyboard), and Space or Enter, which
+// click it as the pointer does. Controls inherit it and draw themselves from its state.
+export component Pressable {
+    in property <bool> enabled: true;
+    // Off for a control that its container steps through with the arrow keys instead.
+    in property <bool> focusable: true;
+    out property <bool> hovered: touch.has-hover && root.enabled;
+    out property <bool> pressed: touch.pressed && root.enabled;
+    out property <bool> focused: focus.has-focus;
+    // A click picks it (components/fx.slint): the theme's pick effect plays from where it
+    // was clicked, over the pick area, the control's own unless it names a part of it.
+    in property <bool> picks;
+    in property <length> pick-x: root.absolute-position.x;
+    in property <length> pick-y: root.absolute-position.y;
+    in property <length> pick-width: root.width;
+    in property <length> pick-height: root.height;
+    callback clicked();
+    // Sees each key before Space and Enter do; return accept to take it.
+    callback key-pressed(event: KeyEvent) -> EventResult;
+
+    function picked(at-x: length, at-y: length) {
+        if root.picks {
+            Fx.pick(root.pick-x, root.pick-y, root.pick-width, root.pick-height, at-x, at-y);
+        }
+    }
+
+    forward-focus: focus;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+
+    focus := FocusScope {
+        enabled: root.enabled && root.focusable;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if root.key-pressed(event) == EventResult.accept {
+                return accept;
+            }
+            if event.text == Key.Space || event.text == Key.Return {
+                if !event.repeat {
+                    root.picked(root.pick-x + root.pick-width / 2, root.pick-y + root.pick-height / 2);
+                    root.clicked();
+                }
+                return accept;
+            }
+            reject
+        }
+
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: pointer;
+            clicked => {
+                root.picked(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                root.clicked();
+            }
+            @children
+        }
+    }
+}
+
+export enum ButtonKind { secondary, primary, danger, flat }
+
+// What a row, a notice or a prompt offers to do. A model of these becomes its buttons, and
+// the id comes back to say which was clicked.
+export struct Action {
+    id: string,
+    text: string,
+    icon: string,
+    kind: ButtonKind,
+    disabled: bool,
+}
+
+// Speshell's text button. secondary rests on the control fill; primary is the one action a
+// panel or prompt leads with, in the accent; danger ends or throws something away; flat
+// fills only while hovered. checked marks one that turns something on, while it's on.
+export component Button inherits Pressable {
+    in property <string> text;
+    in property <string> icon;
+    in property <ButtonKind> kind: secondary;
+    in property <bool> checked;
+    // Short, for inline rows and headers.
+    in property <bool> compact;
+
+    property <bool> primary: root.kind == ButtonKind.primary;
+    property <bool> danger: root.kind == ButtonKind.danger;
+    property <bool> flat: root.kind == ButtonKind.flat;
+    property <color> ink: root.primary ? Theme.text-on-accent
+        : root.danger ? Theme.error
+        : root.checked || root.hovered ? Theme.accent
+        : Theme.text;
+
+    picks: true;
+    min-height: root.compact ? Theme.control-height-small : Theme.control-height;
+    max-height: self.min-height;
+    min-width: self.min-height;
+    preferred-width: max(self.min-height, content.preferred-width);
+    horizontal-stretch: 0;
+    opacity: root.enabled ? 1 : Theme.disabled-opacity;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checkable: root.checked;
+    accessible-checked: root.checked;
+
+    Rectangle {
+        border-radius: Theme.border-radius;
+        background: root.primary ? (root.pressed ? Theme.accent.mix(Theme.crust, 0.85) : root.hovered ? Theme.accent.mix(Theme.text, 0.88) : Theme.accent)
+            : root.danger ? Theme.error.with-alpha(root.pressed ? Theme.tint-outline : root.hovered ? Theme.tint-strong : Theme.tint-subtle)
+            : root.pressed ? Theme.pressed-fill
+            : root.checked ? Theme.selected-fill
+            : root.hovered ? Theme.card-hover
+            : root.flat ? Theme.card-hover.with-alpha(0)
+            : Theme.control-fill;
+        border-width: Theme.border-width;
+        border-color: root.primary ? Theme.crust.with-alpha(Theme.tint-outline)
+            : root.danger ? Theme.error.with-alpha(root.hovered ? Theme.tint-outline-strong : Theme.tint-outline)
+            : root.checked ? Theme.selected-border
+            : root.hovered ? Theme.accent.with-alpha(Theme.tint-outline)
+            : root.flat ? Theme.control-border.with-alpha(0)
+            : Theme.control-border;
+        animate background, border-color { duration: Theme.anim-fast; }
+    }
+
+    content := HorizontalLayout {
+        padding-left: root.compact ? Theme.spacing-small : Theme.spacing-medium;
+        padding-right: self.padding-left;
+        spacing: Theme.spacing-tiny;
+        alignment: center;
+        if root.icon != "": Icon {
+            cross-axis-self-alignment: center;
+            name: root.icon;
+            size: Theme.icon-small;
+            tint: root.ink;
+        }
+        if root.text != "": Label {
+            text: root.text;
+            font-weight: 600;
+            color: root.ink;
+        }
+    }
+
+    FocusRing { shown: root.focused; }
+}
+
+// A square button that shows only an icon, filled while hovered. checked fills it in the
+// accent while what it turns on is on; busy spins its icon while its action runs. label says
+// what it does, in a tooltip while the pointer or the keyboard is on it, and to the screen
+// reader. tooltip-below puts the tooltip under it, for a button along the top of a window.
+export component IconButton inherits Pressable {
+    in property <string> icon;
+    in property <string> label;
+    in property <length> size: Theme.control-height;
+    in property <length> icon-size: Theme.icon-medium;
+    in property <bool> checked;
+    in property <bool> busy;
+    in property <color> tint: root.busy || root.checked ? Theme.accent : root.hovered ? Theme.text : Theme.subtext-bright;
+    in property <color> hover-fill: Theme.card-hover;
+    in property <bool> tooltip-below;
+
+    min-width: root.size;
+    max-width: root.size;
+    min-height: root.size;
+    max-height: root.size;
+    opacity: root.enabled ? 1 : Theme.disabled-opacity;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-checkable: root.checked;
+    accessible-checked: root.checked;
+
+    Rectangle {
+        border-radius: Theme.border-radius;
+        background: root.pressed ? Theme.pressed-fill
+            : root.checked ? Theme.selected-fill
+            : root.hovered ? root.hover-fill
+            : root.hover-fill.with-alpha(0);
+        border-width: root.checked ? Theme.border-width : 0;
+        border-color: Theme.selected-border;
+        animate background { duration: Theme.anim-fast; }
+    }
+
+    BusyIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        icon: root.icon;
+        busy: root.busy;
+        size: root.icon-size;
+        tint: root.tint;
+    }
+
+    FocusRing { shown: root.focused; }
+
+    Tooltip {
+        width: 100%;
+        height: 100%;
+        text: root.label;
+        shown: root.hovered || root.focused;
+        below: root.tooltip-below;
+    }
+}
+
+// An icon action in a panel's header, as refreshing or clearing; checked for one that
+// turns something on, as Wi-Fi or Do Not Disturb.
+export component HeaderButton inherits IconButton {
+    size: Theme.control-height-small;
+    icon-size: Theme.icon-small;
+    tint: root.busy || root.checked ? Theme.accent : root.hovered ? Theme.text : Theme.subtext;
+}
+
+// One tab: an icon, a label, or both, filled in the accent while it's the current one. An
+// icon-only tab says what it is with label, in a tooltip and to the screen reader.
+export component Tab inherits Pressable {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> label: root.text;
+    in property <bool> current;
+    // The keyboard is on it, inside a TabBar that takes the focus for its tabs.
+    in property <bool> marked;
+
+    picks: !root.current;
+    min-height: Theme.control-height-small;
+    max-height: self.min-height;
+    min-width: content.min-width;
+    preferred-width: content.preferred-width;
+    opacity: root.enabled ? 1 : Theme.disabled-opacity;
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.current;
+
+    Rectangle {
+        border-radius: Theme.border-radius;
+        background: root.current ? Theme.accent.with-alpha(Theme.tint-strong)
+            : root.pressed ? Theme.pressed-fill
+            : root.hovered ? Theme.card-hover
+            : Theme.control-fill;
+        border-width: Theme.border-width;
+        border-color: root.current ? Theme.selected-border : Theme.selected-border.with-alpha(0);
+        animate background, border-color { duration: Theme.anim-fast; }
+    }
+
+    content := HorizontalLayout {
+        padding-left: Theme.spacing-small;
+        padding-right: Theme.spacing-small;
+        spacing: Theme.spacing-tiny;
+        alignment: center;
+        if root.icon != "": Icon {
+            cross-axis-self-alignment: center;
+            name: root.icon;
+            size: Theme.icon-small;
+            tint: root.current ? Theme.accent : root.hovered ? Theme.text : Theme.subtext;
+        }
+        if root.text != "": Label {
+            text: root.text;
+            color: root.current || root.hovered ? Theme.text : Theme.subtext;
+        }
+    }
+
+    FocusRing { shown: root.focused || root.marked; }
+
+    if root.text == "": Tooltip {
+        width: 100%;
+        height: 100%;
+        text: root.label;
+        shown: root.hovered || root.focused;
+    }
+}
+
+export struct TabItem {
+    text: string,
+    icon: string,
+}
+
+// A row of tabs sharing its width. It is one stop for Tab; the arrow keys move between its
+// tabs.
+export component TabBar {
+    in property <[TabItem]> tabs;
+    in-out property <int> current;
+    in property <bool> enabled: true;
+    callback selected(int);
+
+    function pick(index: int) {
+        if root.enabled && index >= 0 && index < root.tabs.length && index != root.current {
+            root.current = index;
+            root.selected(index);
+        }
+    }
+    // The last pick came from the keys, so the tab it reached plays the pick effect itself.
+    property <bool> keyed;
+
+    min-height: Theme.control-height-small;
+    max-height: self.min-height;
+    min-width: row.min-width;
+    preferred-width: row.preferred-width;
+    forward-focus: focus;
+    accessible-role: tab-list;
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.RightArrow {
+                root.keyed = true;
+                root.pick(root.current + 1);
+                return accept;
+            }
+            if event.text == Key.LeftArrow {
+                root.keyed = true;
+                root.pick(root.current - 1);
+                return accept;
+            }
+            reject
+        }
+
+        row := HorizontalLayout {
+            spacing: Theme.spacing-tiny;
+            for tab[index] in root.tabs: Tab {
+                horizontal-stretch: 1;
+                focusable: false;
+                enabled: root.enabled;
+                text: tab.text;
+                icon: tab.icon;
+                current: index == root.current;
+                marked: focus.has-focus && index == root.current;
+                accessible-item-index: index;
+                clicked => {
+                    root.keyed = false;
+                    root.pick(index);
+                }
+                changed current => {
+                    if self.current && root.keyed {
+                        Fx.pick(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
+                    }
+                }
+            }
+        }
+    }
+}

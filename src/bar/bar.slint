@@ -1,0 +1,365 @@
+import { Theme, Icons } from "../components/theme.slint";
+import { Icon, Separator, Well, SpeshellMark, BarButton } from "../components/components.slint";
+import { Hyprland } from "../core/hyprland.slint";
+import { Clock } from "../clock/clock.slint";
+import { Timers, TimerChip } from "../clock/timer.slint";
+import { Media, MediaControls } from "../audio/media.slint";
+import { AudioButtons } from "../audio/audio.slint";
+import { Launcher } from "../launcher/launcher.slint";
+import { Power } from "../power/power.slint";
+import { Network } from "../network/network.slint";
+import { Panels } from "panels.slint";
+import { Notifications } from "../notifications/notifications.slint";
+import { Weather } from "../weather/weather.slint";
+import { Input } from "../input/input.slint";
+import { Activity, ActivityChip } from "activity.slint";
+import { Tray, TrayIcon } from "tray.slint";
+import { Display } from "../display/display.slint";
+import { Fx } from "../components/fx.slint";
+import { Tooltip } from "../components/tooltip.slint";
+import { Clipboard } from "../clipboard/clipboard.slint";
+
+export struct PanelButton { panel: string, icon: string, tone: color, text: string, dot: bool }
+
+// Speshell's bar along the top or the bottom of a screen: the mark, which opens the launcher,
+// and the screen's workspaces; the clock between the playing track and the weather; the tray,
+// the keyboard layout, and the panel buttons in their groups. Its buttons name what they open,
+// or its state, in a tooltip.
+//
+// It takes its share of the screen's width, centred, growing to fit what it holds, and goes
+// compact before it grows past the screen: the clock drops the date, the weather its
+// temperature, and the timers and what's running their names, each still in its tooltip.
+export component BarWindow inherits Window {
+    in property <string> monitor;
+    in property <length> bar-height: 28px;
+    // The screen's width and the share of it the bar takes ([Bar] width); the edge it runs
+    // along, whether it sits on that edge ([Bar] margin 0), and whether it is framed along the
+    // screen's edges too ([Bar] outline full).
+    in property <length> screen-width: 1920px;
+    in property <float> width-share: 1;
+    in property <bool> at-top: true;
+    in property <bool> docked: true;
+    in property <bool> full-outline;
+    // The width it asks of its surface: its share of the screen, or what it holds when that is
+    // wider, short of the whole screen.
+    out property <length> want-width: root.compact ? root.screen-width
+        : min(root.screen-width, max(round(root.screen-width * root.width-share / 1px) * 1px, ceil(root.holds / 1px) * 1px));
+    // want-width changed.
+    callback resized();
+    changed want-width => { root.resized(); }
+    in property <[PanelButton]> tools: [
+        { panel: "tools", icon: "tools" }, { panel: "clipboard", icon: "clipboard" }, { panel: "notes", icon: "notes" },
+    ];
+    in property <[PanelButton]> status: [
+        { panel: "notifications", icon: "bell" },
+    ];
+    in property <[PanelButton]> session: [{ panel: "power", icon: "power" }];
+
+    property <length> item-size: min(Theme.control-height, root.bar-height - Theme.spacing-micro * 2);
+    property <length> edge: max(Theme.spacing-tiny, (root.bar-height - root.item-size) / 2);
+    property <string> open-panel: Panels.screen == root.monitor ? Panels.open : "";
+    property <bool> show-weather: Weather.enabled && (Weather.ready || Weather.phase == "unknown" || root.open-panel == "weather");
+    property <length> before-clock: Media.available ? media.preferred-width + Theme.spacing-tiny : 0px;
+    property <length> after-clock-w: after-clock.preferred-width > 0 ? after-clock.preferred-width + Theme.spacing-tiny : 0px;
+    property <length> after-clock-full: (root.show-weather ? root.item-size + weather-full.preferred-width + Theme.spacing-small * 2 + Theme.spacing-tiny : 0px)
+        + (Timers.chips.length + Activity.chips.length > 0 ? (Timers.chips.length + Activity.chips.length) * 140px + Theme.spacing-tiny : 0px);
+    property <bool> compact: root.edge * 2 + left.preferred-width + right.preferred-width + Theme.spacing-medium * 2
+        + root.before-clock + clock-full.preferred-width + Theme.spacing-large * 2 + root.after-clock-full > root.screen-width;
+    // The width of what it holds, as it now shows.
+    property <length> holds: root.edge * 2 + left.preferred-width + right.preferred-width + Theme.spacing-medium * 2
+        + root.before-clock + clock.preferred-width + root.after-clock-w;
+    // The frame runs off the screen on the sides that touch its edges, unless outline is full.
+    property <length> frame-off: root.full-outline ? 0px : Theme.outline-width;
+    property <bool> spans: root.width >= root.screen-width;
+    property <string> weather-summary: !Weather.ready ? "" : root.joined(root.joined(Weather.condition, Weather.current-temp), Weather.place);
+    background: transparent;
+    default-font-family: Theme.font-family;
+    preferred-height: root.bar-height;
+
+    // A panel's state in a few words, for its button's tooltip.
+    pure function panel-status(panel: string) -> string {
+        if panel == "clipboard" {
+            return Clipboard.total-count == 0 ? "Clipboard" : "Clipboard (" + Clipboard.total-count + (Clipboard.total-count == 1 ? " item)" : " items)");
+        }
+        if panel == "notifications" {
+            return Notifications.dnd ? "Do not disturb"
+                : Notifications.count == 0 ? "Notifications"
+                : Notifications.count + (Notifications.count == 1 ? " notification" : " notifications");
+        }
+        if panel == "network" {
+            return Network.airplane-mode ? "Airplane mode"
+                : Network.wired-connected ? "Ethernet"
+                : Network.connected-wifi-name != "" ? "Wi-Fi: " + Network.connected-wifi-name
+                : Network.wifi-enabled ? "Disconnected" : "Wi-Fi off";
+        }
+        panel == "tools" ? "Tools" : panel == "notes" ? "Notes" : panel == "power" ? "Power" : ""
+    }
+    pure function joined(a: string, b: string) -> string {
+        a == "" ? b : b == "" ? a : a + " · " + b
+    }
+
+    // Square, like the windows around it.
+    Rectangle {
+        x: root.spans ? -root.frame-off : 0px;
+        y: root.docked && root.at-top ? -root.frame-off : 0px;
+        width: root.width + (root.spans ? root.frame-off * 2 : 0px);
+        height: root.height + (root.docked ? root.frame-off : 0px);
+        background: Theme.bg;
+        border-width: Theme.outline-width;
+        border-color: Theme.frame;
+    }
+
+    // ── The mark and this screen's workspaces ──
+    left := HorizontalLayout {
+        x: root.edge;
+        y: (root.height - root.item-size) / 2;
+        width: self.preferred-width;
+        height: root.item-size;
+        spacing: Theme.spacing-tiny;
+        alignment: start;
+        BarButton {
+            size: root.item-size;
+            label: "Launcher";
+            open: Launcher.open && Launcher.screen == root.monitor;
+            clicked => { Launcher.toggle(root.monitor); }
+            SpeshellMark {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                size: min(29px, root.item-size - Theme.spacing-tiny);
+            }
+        }
+        if Hyprland.workspaces(root.monitor).length > 0: Separator { height: min(Theme.control-height-small, root.item-size); }
+        for ws in Hyprland.workspaces(root.monitor): Rectangle {
+            width: max(root.item-size, name.preferred-width + Theme.spacing-medium * 2);
+            horizontal-stretch: 0;
+            border-radius: Theme.border-radius;
+            background: ws.active ? Theme.selected-fill : (ws-touch.has-hover ? Theme.card-hover : transparent);
+            border-width: ws.active ? Theme.border-width : 0;
+            border-color: Theme.selected-border;
+            name := Text {
+                text: ws.name;
+                font-size: Theme.font-small;
+                font-weight: ws.active ? 600 : 400;
+                color: ws.active ? Theme.accent : (ws.occupied ? Theme.text : Theme.subtext);
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            ws-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    if !ws.active {
+                        Fx.pick(parent.absolute-position.x, parent.absolute-position.y, parent.width, parent.height, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
+                    Hyprland.focus-workspace(ws.id);
+                }
+            }
+            // Its last focused window.
+            Tooltip {
+                width: 100%;
+                height: 100%;
+                text: ws.title;
+                shown: ws-touch.has-hover;
+                delay: 0ms;
+            }
+        }
+    }
+
+    // ── The clock between the playing track, the weather, and running activities ──
+    clock-full := Text {
+        visible: false;
+        text: Clock.date + Clock.time;
+        font-size: Theme.font-normal;
+        font-weight: 600;
+    }
+    weather-full := Text {
+        visible: false;
+        text: Weather.bar-temp;
+        font-size: Theme.font-small;
+    }
+
+    clock := BarButton {
+        size: root.item-size;
+        x: max(left.x + left.width + Theme.spacing-medium + root.before-clock,
+            min(right.x - Theme.spacing-medium - root.after-clock-w - self.width, (root.width - self.width) / 2));
+        y: (root.height - self.height) / 2;
+        width: self.preferred-width;
+        panel-button: false;
+        compact: root.compact;
+        open: root.open-panel == "clock";
+        horizontal-padding: Theme.spacing-large;
+        // The date it drops when compact.
+        label: root.compact ? Clock.long-date : "";
+        detail: Clock.date;
+        text: Clock.time;
+        font-size: Theme.font-normal;
+        font-weight: 600;
+        clicked => { Panels.toggle("clock", root.monitor, self.x + self.width / 2); }
+    }
+
+    media := MediaControls {
+        visible: Media.available;
+        x: clock.x - self.preferred-width - Theme.spacing-tiny;
+        y: (root.height - root.item-size) / 2;
+        width: Media.available ? self.preferred-width : 0px;
+        height: root.item-size;
+        size: root.item-size;
+        open: root.open-panel == "media";
+        toggle(x) => { Panels.toggle("media", root.monitor, x); }
+    }
+
+    after-clock := HorizontalLayout {
+        x: clock.x + clock.width + Theme.spacing-tiny;
+        y: (root.height - root.item-size) / 2;
+        width: self.preferred-width;
+        height: root.item-size;
+        spacing: Theme.spacing-tiny;
+        alignment: start;
+
+        if root.show-weather: BarButton {
+            size: root.item-size;
+            panel-button: false;
+            compact: root.compact;
+            open: root.open-panel == "weather";
+            label: Weather.phase == "unknown" ? "Weather: location not found" : root.weather-summary != "" ? root.weather-summary : "Weather";
+            icon: Weather.bar-icon;
+            detail: Weather.bar-temp;
+            clicked => { Panels.toggle("weather", root.monitor, self.absolute-position.x + self.width / 2); }
+        }
+
+        if Timers.chips.length + Activity.chips.length > 0: Well {
+            height: root.item-size;
+            HorizontalLayout {
+                padding: Theme.spacing-micro;
+                spacing: Theme.spacing-micro;
+                for timer in Timers.chips: TimerChip {
+                    chip: timer;
+                    monitor: root.monitor;
+                    size: root.item-size - Theme.spacing-micro * 2;
+                    compact: root.compact;
+                    open: root.open-panel == "timer" && Timers.open-key == timer.key;
+                }
+                for chip in Activity.chips: ActivityChip {
+                    chip: chip;
+                    size: root.item-size - Theme.spacing-micro * 2;
+                    compact: root.compact;
+                }
+            }
+        }
+    }
+
+    // ── Tray and panel buttons ──
+    right := HorizontalLayout {
+        x: root.width - self.preferred-width - root.edge;
+        y: (root.height - root.item-size) / 2;
+        width: self.preferred-width;
+        height: root.item-size;
+        spacing: Theme.spacing-tiny;
+        alignment: start;
+        if Tray.items.length > 0: Well {
+            HorizontalLayout {
+                padding-left: Theme.spacing-tiny;
+                padding-right: Theme.spacing-tiny;
+                spacing: Theme.spacing-small;
+                for item in Tray.items: TrayIcon {
+                    y: (parent.height - self.height) / 2;
+                    item: item;
+                    monitor: root.monitor;
+                    size: root.item-size - Theme.spacing-tiny;
+                    menu-open: root.open-panel == "tray-menu" && Tray.menu-item-key == item.key;
+                }
+            }
+        }
+        if Input.layouts.length > 1: BarButton {
+            size: root.item-size;
+            panel-button: false;
+            text: Input.active-code;
+            label: "Keyboard: " + Input.active-name;
+            font-weight: 600;
+            open: root.open-panel == "keyboard";
+            clicked => { Panels.toggle("keyboard", root.monitor, self.absolute-position.x + self.width / 2); }
+            scrolled(dir) => { Input.step-layout(-dir); }
+        }
+        for b in root.tools: BarButton {
+            size: root.item-size;
+            label: root.panel-status(b.panel);
+            icon: b.icon;
+            tone: b.tone;
+            text: b.text;
+            open: root.open-panel == b.panel;
+            clicked => { Panels.toggle(b.panel, root.monitor, self.absolute-position.x + self.width / 2); }
+        }
+        Separator { }
+        AudioButtons {
+            size: root.item-size;
+            open-panel: root.open-panel;
+            toggle(panel, x) => { Panels.toggle(panel, root.monitor, x); }
+        }
+        // The wheel steps the brightness.
+        if Display.available: BarButton {
+            size: root.item-size;
+            label: Display.backlight ? "Brightness: " + round(Display.brightness) + "%" : "Displays";
+            icon: Display.bar-icon;
+            open: root.open-panel == "display";
+            clicked => { Panels.toggle("display", root.monitor, self.absolute-position.x + self.width / 2); }
+            scrolled(direction) => { Display.step-brightness(direction); }
+        }
+        for b in root.status: BarButton {
+            size: root.item-size;
+            label: root.panel-status(b.panel);
+            icon: b.panel == "notifications" && Notifications.dnd ? "bell-off" : b.icon;
+            tone: b.tone;
+            text: b.text;
+            open: root.open-panel == b.panel;
+            clicked => { Panels.toggle(b.panel, root.monitor, self.absolute-position.x + self.width / 2); }
+            // The notifications' dot: some are waiting in the history.
+            if b.dot || (b.panel == "notifications" && Notifications.count > 0): Rectangle {
+                x: parent.width - self.width - Theme.spacing-tiny;
+                y: Theme.spacing-tiny;
+                width: Theme.spacing-tiny + Theme.spacing-micro;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: Theme.accent;
+            }
+        }
+        BarButton {
+            size: root.item-size;
+            label: root.panel-status("network");
+            icon: Network.network-bar-icon;
+            open: root.open-panel == "network";
+            clicked => { Panels.toggle("network", root.monitor, self.absolute-position.x + self.width / 2); }
+        }
+        if Network.bt-available: BarButton {
+            size: root.item-size;
+            label: Network.bt-enabled ? "Bluetooth on" : "Bluetooth off";
+            icon: Network.bt-bar-icon;
+            open: root.open-panel == "bluetooth";
+            clicked => { Panels.toggle("bluetooth", root.monitor, self.absolute-position.x + self.width / 2); }
+        }
+        if Power.on-battery || Power.keep-awake: BarButton {
+            size: root.item-size;
+            icon: "awake";
+            label: Power.keep-awake ? "Keep awake: on" : "Keep awake: off";
+            tone: Power.keep-awake ? Theme.accent : transparent;
+            clicked => { Power.toggle-keep-awake(); }
+        }
+        if Power.battery-available: BarButton {
+            size: root.item-size;
+            label: Power.detail != "" ? "Battery: " + Power.percent + "% · " + Power.detail : "Battery: " + Power.percent + "%";
+            icon: Power.battery-icon;
+            tone: Power.battery-alert-tone == "error" ? Theme.error
+                : Power.battery-alert-tone == "warning" ? Theme.warning
+                : transparent;
+            text: Power.battery-bar-text;
+            open: root.open-panel == "battery";
+            clicked => { Panels.toggle("battery", root.monitor, self.absolute-position.x + self.width / 2); }
+        }
+        Separator { }
+        for b in root.session: BarButton {
+            size: root.item-size;
+            label: root.panel-status(b.panel);
+            icon: b.icon;
+            open: root.open-panel == b.panel;
+            clicked => { Panels.toggle(b.panel, root.monitor, self.absolute-position.x + self.width / 2); }
+        }
+    }
+}

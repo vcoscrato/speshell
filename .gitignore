@@ -1,14 +1,11 @@
+/target/
 config.ini
-.qt/
 .DS_Store
-*.qmlc
-*.jsc
 .codex
+.claude
+__pycache__/
 # makepkg's output, beside the PKGBUILD.
 /packaging/*.pkg.tar.*
 /packaging/pkg/
 /packaging/src/
 /packaging/speshell/
-qsb/
-.claude
-__pycache__/

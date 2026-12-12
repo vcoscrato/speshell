@@ -1,0 +1,9 @@
+//! Audio: the default speaker and microphone with their devices (sound.rs), and the playing
+//! track with its controls (media.rs). Their panels and bar buttons are in the .slint files.
+pub mod media;
+mod sound;
+
+pub fn start() {
+    sound::start();
+    media::start();
+}

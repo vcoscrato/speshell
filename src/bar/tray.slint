@@ -1,0 +1,222 @@
+import { Theme } from "../components/theme.slint";
+import { Tooltip } from "../components/tooltip.slint";
+import { Icon } from "../components/components.slint";
+import { Label, LabelRole } from "../components/text.slint";
+import { Pressable, HeaderButton } from "../components/buttons.slint";
+import { PanelHeader } from "../components/rows.slint";
+import { EmptyState } from "../components/status.slint";
+import { ScrollView } from "../components/surfaces.slint";
+
+export struct TrayItemData {
+    key: string,
+    label: string,
+    has-icon: bool,
+    icon: image,
+    has-menu: bool,
+    only-menu: bool,
+}
+
+export struct TrayMenuEntry {
+    id: int,
+    label: string,
+    separator: bool,
+    enabled: bool,
+    has-icon: bool,
+    icon: image,
+    selectable: bool,
+    checked: bool,
+    has-submenu: bool,
+}
+
+// StatusNotifierItem tray items for the bar, and the active item's dbusmenu inside PanelWindow.
+export global Tray {
+    in property <[TrayItemData]> items;
+    in property <string> menu-item-key;
+    in property <string> menu-title;
+    in property <bool> menu-can-back;
+    in property <bool> menu-loading;
+    in property <[TrayMenuEntry]> menu-entries;
+
+    callback activate(string, string, length);
+    callback secondary-activate(string);
+    callback open-menu(string, string, length);
+    callback scroll(string, int, string);
+    callback menu-click(int);
+    callback menu-back();
+}
+
+// One tray icon inside the bar's tray well.
+export component TrayIcon inherits Rectangle {
+    in property <TrayItemData> item;
+    in property <string> monitor;
+    in property <bool> menu-open;
+    in property <length> size: Theme.control-height;
+
+    width: root.size;
+    height: root.size;
+    border-radius: Theme.border-radius;
+    background: root.menu-open ? Theme.selected-fill : (touch.has-hover ? Theme.card-hover : transparent);
+    border-width: root.menu-open ? Theme.border-width : 0;
+    border-color: Theme.selected-border;
+
+    if root.item.has-icon: Image {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: Theme.icon-medium;
+        height: Theme.icon-medium;
+        source: root.item.icon;
+        image-fit: contain;
+    }
+
+    if !root.item.has-icon: Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        name: "tray-fallback";
+        size: Theme.icon-medium;
+        tint: Theme.subtext;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                if event.button == PointerEventButton.right {
+                    Tray.open-menu(root.item.key, root.monitor, root.absolute-position.x + root.width / 2);
+                } else if event.button == PointerEventButton.middle {
+                    Tray.secondary-activate(root.item.key);
+                }
+            }
+        }
+        clicked => {
+            Tray.activate(root.item.key, root.monitor, root.absolute-position.x + root.width / 2);
+        }
+        scroll-event(event) => {
+            if event.delta-y != 0 {
+                Tray.scroll(root.item.key, event.delta-y > 0 ? 120 : -120, "vertical");
+                return accept;
+            }
+            if event.delta-x != 0 {
+                Tray.scroll(root.item.key, event.delta-x > 0 ? 120 : -120, "horizontal");
+                return accept;
+            }
+            reject
+        }
+    }
+    Tooltip {
+        width: 100%;
+        height: 100%;
+        text: root.item.label;
+        shown: touch.has-hover && !root.menu-open;
+        delay: 0ms;
+    }
+}
+
+component TrayMenuRow inherits Pressable {
+    in property <TrayMenuEntry> entry;
+
+    enabled: root.entry.enabled;
+    min-height: Theme.control-height-small;
+    preferred-height: max(Theme.control-height-small, row.preferred-height + Theme.spacing-micro * 2);
+    opacity: root.entry.enabled ? 1 : Theme.disabled-opacity;
+    accessible-role: button;
+    accessible-label: root.entry.label;
+    accessible-checkable: root.entry.selectable;
+    accessible-checked: root.entry.checked;
+    clicked => {
+        Tray.menu-click(root.entry.id);
+    }
+
+    Rectangle {
+        border-radius: Theme.border-radius;
+        background: root.pressed ? Theme.pressed-fill : root.hovered ? Theme.card-hover : transparent;
+        animate background { duration: Theme.anim-fast; }
+    }
+
+    row := HorizontalLayout {
+        padding-left: Theme.spacing-small;
+        padding-right: Theme.spacing-small;
+        spacing: Theme.spacing-small;
+
+        if root.entry.has-icon: Image {
+            cross-axis-self-alignment: center;
+            width: Theme.icon-small;
+            height: Theme.icon-small;
+            source: root.entry.icon;
+            image-fit: contain;
+        }
+
+        Label {
+            horizontal-stretch: 1;
+            text: root.entry.label;
+            color: root.entry.checked ? Theme.accent : Theme.text;
+        }
+
+        if root.entry.has-submenu || root.entry.selectable: Icon {
+            cross-axis-self-alignment: center;
+            name: root.entry.has-submenu ? "chevron-right" : "check";
+            size: Theme.icon-tiny;
+            tint: root.entry.has-submenu ? Theme.subtext : Theme.accent;
+            opacity: root.entry.has-submenu || root.entry.checked ? 1 : 0;
+        }
+    }
+}
+
+// A tray item's com.canonical.dbusmenu rendered inside PanelWindow; submenus drill down
+// with a back header button instead of cascading xdg popups.
+export component TrayMenuPanel inherits VerticalLayout {
+    min-width: Theme.panel-width * 0.6;
+    max-width: Theme.panel-width;
+    preferred-width: max(Theme.panel-width * 0.65, Theme.panel-width * 0.72);
+    spacing: Theme.spacing-small;
+
+    if Tray.menu-can-back: HorizontalLayout {
+        min-height: Theme.control-height-small;
+        spacing: Theme.spacing-tiny;
+        HeaderButton {
+            icon: "chevron-left";
+            label: "Back";
+            tooltip-below: true;
+            clicked => {
+                Tray.menu-back();
+            }
+        }
+        Label {
+            role: LabelRole.section;
+            text: Tray.menu-title;
+            horizontal-stretch: 1;
+        }
+    }
+
+    if !Tray.menu-can-back && Tray.menu-title != "": PanelHeader {
+        title: Tray.menu-title;
+    }
+
+    if Tray.menu-loading && Tray.menu-entries.length == 0: EmptyState {
+        icon: "tray-fallback";
+        busy: true;
+        title: "Loading menu";
+    }
+
+    if !Tray.menu-loading && Tray.menu-entries.length == 0: EmptyState {
+        icon: "tray-fallback";
+        title: "Empty menu";
+    }
+
+    if Tray.menu-entries.length > 0: ScrollView {
+        max-height: 460px;
+        spacing: Theme.spacing-micro;
+        for entry in Tray.menu-entries: VerticalLayout {
+            if entry.separator: Rectangle {
+                height: Theme.spacing-small;
+                Rectangle {
+                    y: (parent.height - 1px) / 2;
+                    height: 1px;
+                    background: Theme.separator;
+                }
+            }
+            if !entry.separator: TrayMenuRow {
+                entry: entry;
+            }
+        }
+    }
+}

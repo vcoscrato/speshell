@@ -1,0 +1,139 @@
+import { Theme, Icons } from "../components/theme.slint";
+import { Icon } from "../components/components.slint";
+import { ClockDial } from "../components/indicators.slint";
+
+export struct Day { number: int, today: bool, weekend: bool }
+
+// The time and the calendar the bar and the clock panel show.
+export global Clock {
+    // The bar's: "14:05", and the date before it.
+    in property <string> time;
+    in property <string> date;
+    // The panel's: the date in full, the month shown, its weekdays and six weeks of days.
+    in property <string> long-date;
+    in property <string> month;
+    in property <[string]> weekdays;
+    in property <[Day]> days;
+    in property <bool> showing-today: true;
+    in property <float> hour-turn;
+    in property <float> minute-turn;
+    in property <bool> has-calendar;
+    // The theme's clock face, drawn by the effects into the window showing the panel; the
+    // panel keeps `face-size` at the size its dial has.
+    in property <image> face;
+    in property <bool> has-face;
+    in-out property <length> face-size;
+    callback shift(int);
+    callback today();
+    callback open-calendar();
+}
+
+component HeaderButton inherits Rectangle {
+    in property <string> icon;
+    callback clicked();
+    width: Theme.control-height-small;
+    height: Theme.control-height-small;
+    border-radius: Theme.border-radius;
+    background: touch.has-hover ? Theme.card-hover : transparent;
+    Icon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; name: root.icon; size: Theme.icon-small; tint: touch.has-hover ? Theme.text : Theme.subtext-bright; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// The clock panel: the theme's clock face over the date, beside the month. The wheel
+// turns the months.
+export component ClockPanel inherits Rectangle {
+    property <length> cell-height: max(38px, Theme.font-small * 3.4);
+    preferred-width: content.preferred-width;
+    preferred-height: content.preferred-height;
+
+    // Under the content, so the buttons get their clicks and the wheel falls through to it.
+    TouchArea {
+        scroll-event(event) => {
+            if (event.delta-y > 0) { Clock.shift(-1); return accept; }
+            if (event.delta-y < 0) { Clock.shift(1); return accept; }
+            reject
+        }
+    }
+    content := HorizontalLayout {
+        spacing: Theme.spacing-xl;
+        VerticalLayout {
+            spacing: Theme.spacing-medium;
+            alignment: start;
+            ClockDial {
+                hour-turn: Clock.hour-turn;
+                minute-turn: Clock.minute-turn;
+                face: Clock.face;
+                has-face: Clock.has-face;
+                width: calendar.preferred-height - date.preferred-height - Theme.spacing-medium;
+                height: self.width;
+                init => { Clock.face-size = self.width; }
+                changed width => { Clock.face-size = self.width; }
+            }
+            date := Text {
+                horizontal-alignment: center;
+                text: Clock.long-date;
+                font-size: Theme.font-large;
+                font-weight: 600;
+                color: Theme.text;
+            }
+        }
+        calendar := VerticalLayout {
+            width: 340px;
+            spacing: Theme.spacing-small;
+            HorizontalLayout {
+                height: Theme.control-height-small;
+                spacing: Theme.spacing-tiny;
+                Text { vertical-alignment: center; text: Clock.month; font-size: Theme.font-large; font-weight: 600; color: Theme.text; }
+                Rectangle { horizontal-stretch: 1; }
+                if !Clock.showing-today: Rectangle {
+                    width: today-row.preferred-width + Theme.spacing-small * 2;
+                    border-radius: Theme.border-radius;
+                    background: today-touch.has-hover ? Theme.card-hover : Theme.control-fill;
+                    border-width: Theme.border-width;
+                    border-color: Theme.control-border;
+                    today-row := HorizontalLayout {
+                        alignment: center;
+                        spacing: Theme.spacing-tiny;
+                        Icon { y: (parent.height - self.height) / 2; name: "back"; size: Theme.icon-small; tint: Theme.text; }
+                        Text { vertical-alignment: center; text: "Today"; font-size: Theme.font-small; color: Theme.text; }
+                    }
+                    today-touch := TouchArea { mouse-cursor: pointer; clicked => { Clock.today(); } }
+                }
+                HeaderButton { icon: "chevron-left"; clicked => { Clock.shift(-1); } }
+                HeaderButton { icon: "chevron-right"; clicked => { Clock.shift(1); } }
+                if Clock.has-calendar: HeaderButton { icon: "calendar"; clicked => { Clock.open-calendar(); } }
+            }
+            HorizontalLayout {
+                for w in Clock.weekdays: Text {
+                    width: 340px / 7;
+                    horizontal-alignment: center;
+                    text: w;
+                    font-size: Theme.font-caption;
+                    font-weight: 600;
+                    color: Theme.overlay;
+                }
+            }
+            Rectangle {
+                height: root.cell-height * 6;
+                for d[i] in Clock.days: Rectangle {
+                    x: mod(i, 7) * (340px / 7);
+                    y: floor(i / 7) * root.cell-height;
+                    width: 340px / 7;
+                    height: root.cell-height;
+                    if d.today: Rectangle {
+                        width: min(parent.width, parent.height) - Theme.spacing-tiny;
+                        height: self.width;
+                        border-radius: Theme.border-radius;
+                        background: Theme.accent;
+                    }
+                    if d.number > 0: Text {
+                        text: d.number;
+                        font-size: Theme.font-small;
+                        font-weight: d.today ? 700 : 400;
+                        color: d.today ? Theme.text-on-accent : (d.weekend ? Theme.subtext : Theme.text);
+                    }
+                }
+            }
+        }
+    }
+}

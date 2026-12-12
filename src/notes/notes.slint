@@ -1,0 +1,249 @@
+import { Theme } from "../components/theme.slint";
+import { Icon } from "../components/components.slint";
+import { Label } from "../components/text.slint";
+import { Field } from "../components/inputs.slint";
+import { ButtonKind, HeaderButton, IconButton } from "../components/buttons.slint";
+import { FocusRing } from "../components/indicators.slint";
+import { PanelHeader } from "../components/rows.slint";
+import { Notice } from "../components/status.slint";
+import { ScrollView } from "../components/surfaces.slint";
+
+export struct NoteBlock { kind: string, level: int, prefix: string, text: string, url: string, bold: bool }
+
+export global Notes {
+    in property <bool> loaded;
+    in property <bool> management-enabled;
+    in property <bool> can-delete;
+    in property <[string]> tabs;
+    in property <string> current;
+    in property <string> text;
+    in property <[NoteBlock]> blocks;
+    in property <string> error;
+    in property <string> pending-delete;
+    in property <int> edit-epoch;
+    in property <int> open-epoch;
+    callback select(string);
+    callback create(string);
+    callback delete(string);
+    callback undo-delete();
+    callback set-text(string);
+    callback flush();
+    callback copy-current();
+    callback open-link(string);
+}
+
+export component NotesPanel inherits VerticalLayout {
+    property <bool> preview-mode: true;
+    property <bool> creating-note: false;
+    property <int> open-sync: Notes.open-epoch;
+    property <int> edit-sync: Notes.edit-epoch;
+
+    width: Theme.panel-width;
+    spacing: Theme.spacing-small;
+
+    function exit-edit() {
+        if !root.preview-mode { root.preview-mode = true; Notes.flush(); }
+    }
+    function enter-edit() {
+        if Notes.loaded && Notes.management-enabled {
+            root.creating-note = false;
+            root.preview-mode = false;
+            editor.text = Notes.text;
+            editor.set-selection-offsets(2147483647, 2147483647);
+            editor.focus();
+        }
+    }
+
+    init => { root.preview-mode = true; root.creating-note = false; editor.text = Notes.text; }
+    changed open-sync => { root.preview-mode = true; root.creating-note = false; editor.text = Notes.text; }
+    changed edit-sync => { if editor.text != Notes.text { editor.text = Notes.text; } }
+
+    PanelHeader {
+        icon: "notes"; title: "Notes";
+        HeaderButton { icon: "copy"; label: "Copy notes"; enabled: Notes.loaded && Notes.text != ""; clicked => { Notes.copy-current(); } }
+    }
+
+    if Notes.error != "": Label { text: Notes.error; color: Theme.error; wrap: word-wrap; }
+
+    Flickable {
+        height: Theme.control-height-small;
+        content-width: tabs-row.preferred-width;
+        content-height: Theme.control-height-small;
+        mouse-drag-pan-enabled: false;
+
+        tabs-row := HorizontalLayout {
+            spacing: Theme.spacing-tiny;
+            height: Theme.control-height-small;
+
+            for tab-name in Notes.tabs: tab-box := Rectangle {
+                property <bool> current: tab-name == Notes.current;
+                property <bool> del-hovered;
+                property <bool> hovered: tab-touch.has-hover || self.del-hovered;
+                height: Theme.control-height-small;
+                preferred-width: tab-inner.preferred-width;
+                border-radius: Theme.border-radius;
+                background: self.current ? Theme.accent.with-alpha(Theme.tint-strong)
+                    : tab-touch.pressed ? Theme.pressed-fill : self.hovered ? Theme.card-hover : Theme.control-fill;
+                border-width: Theme.border-width;
+                border-color: self.current ? Theme.selected-border : Theme.selected-border.with-alpha(0);
+                animate background, border-color { duration: Theme.anim-fast; }
+
+                tab-touch := TouchArea {
+                    enabled: Notes.management-enabled; mouse-cursor: pointer;
+                    clicked => { root.exit-edit(); Notes.select(tab-name); }
+                }
+                tab-inner := HorizontalLayout {
+                    padding-left: Theme.spacing-small;
+                    padding-right: Notes.can-delete ? Theme.spacing-micro : Theme.spacing-small;
+                    spacing: Theme.spacing-micro;
+                    Label { text: tab-name; color: tab-box.current || tab-box.hovered ? Theme.text : Theme.subtext; }
+                    if Notes.can-delete: IconButton {
+                        cross-axis-self-alignment: center;
+                        size: Theme.control-height-small - Theme.spacing-tiny * 2;
+                        icon: "trash"; icon-size: Theme.icon-tiny; label: "Delete " + tab-name;
+                        tint: self.hovered ? Theme.error : Theme.subtext;
+                        hover-fill: Theme.error.with-alpha(Theme.tint-strong);
+                        opacity: tab-box.hovered || self.focused ? 1 : 0;
+                        animate opacity { duration: Theme.anim-fast; }
+                        changed hovered => { tab-box.del-hovered = self.hovered; }
+                        clicked => { root.exit-edit(); Notes.delete(tab-name); }
+                    }
+                }
+            }
+
+            if !root.creating-note: IconButton {
+                size: Theme.control-height-small; icon: "plus"; icon-size: Theme.icon-small;
+                label: "Create note"; enabled: Notes.management-enabled;
+                tint: self.hovered ? Theme.text : Theme.subtext;
+                clicked => { root.exit-edit(); root.creating-note = true; }
+            }
+            if root.creating-note: Field {
+                width: Theme.font-small * 11; compact: true; placeholder: "Note name";
+                init => { self.focus(); }
+                accepted(name) => { if name != "" { Notes.create(name); } root.creating-note = false; }
+                cancelled => { root.creating-note = false; }
+            }
+        }
+    }
+
+    if Notes.pending-delete != "": Rectangle {
+        property <float> undo-left: 1;
+        height: undo-notice.preferred-height;
+        states [ counting when Notes.pending-delete != "": { undo-left: 0; in { animate undo-left { duration: 5000ms; } } } ]
+        undo-notice := Notice {
+            width: 100%; icon: "trash"; detail: Notes.pending-delete + " deleted";
+            progress: parent.undo-left;
+            actions: [{ id: "undo", text: "Undo", icon: "back", kind: ButtonKind.secondary }];
+            action(_) => { Notes.undo-delete(); }
+        }
+    }
+
+    Rectangle {
+        property <length> min-h: 160px;
+        property <length> max-h: 420px;
+        min-height: self.min-h;
+        preferred-height: clamp(root.preview-mode ? preview-scroll.preferred-height + Theme.spacing-small * 2
+            : editor.preferred-height + Theme.spacing-small * 2, self.min-h, self.max-h);
+        max-height: self.max-h;
+        border-radius: Theme.border-radius;
+        background: Theme.control-fill;
+        border-width: Theme.border-width;
+        border-color: !root.preview-mode && editor.has-focus ? Theme.accent : Theme.control-border;
+        animate border-color { duration: Theme.anim-fast; }
+
+        preview-focus := FocusScope {
+            visible: root.preview-mode; enabled: root.preview-mode;
+            width: 100%; height: 100%; focus-on-click: false;
+            key-pressed(e) => { if e.text == Key.Return || e.text == Key.Space { root.enter-edit(); return accept; } reject }
+
+            preview-scroll := ScrollView {
+                x: Theme.spacing-small; y: Theme.spacing-small;
+                width: parent.width - Theme.spacing-small * 2;
+                height: parent.height - Theme.spacing-small * 2;
+                spacing: 0px;
+
+                Rectangle {
+                    min-height: 140px;
+                    preferred-height: max(140px, preview-col.preferred-height);
+                    TouchArea { mouse-cursor: MouseCursor.text; clicked => { root.enter-edit(); } }
+                    preview-col := VerticalLayout {
+                        spacing: Theme.spacing-tiny; alignment: start;
+                        if Notes.blocks.length == 0: Label {
+                            text: "Keep notes, prompts, commands, or text you want nearby.\nClick to start writing.";
+                            color: Theme.subtext; wrap: word-wrap;
+                        }
+                        for b in Notes.blocks: VerticalLayout {
+                            if b.kind == "heading": Label {
+                                text: b.text; font-weight: 700; color: Theme.text; wrap: word-wrap;
+                                font-size: b.level == 1 ? Theme.font-large : b.level == 2 ? Theme.font-normal : Theme.font-small;
+                            }
+                            if b.kind == "paragraph": Label { text: b.text; font-weight: b.bold ? 700 : 400; color: Theme.text; wrap: word-wrap; }
+                            if b.kind == "bullet" || b.kind == "ordered": HorizontalLayout {
+                                spacing: Theme.spacing-small;
+                                Label { text: b.prefix; color: Theme.accent; horizontal-stretch: 0; vertical-alignment: top; }
+                                Label { horizontal-stretch: 1; text: b.text; color: Theme.text; wrap: word-wrap; }
+                            }
+                            if b.kind == "quote": HorizontalLayout {
+                                spacing: Theme.spacing-small;
+                                Rectangle { width: Theme.outline-width; horizontal-stretch: 0; background: Theme.overlay; border-radius: 1px; }
+                                Label { horizontal-stretch: 1; text: b.text; color: Theme.subtext; wrap: word-wrap; }
+                            }
+                            if b.kind == "code": Rectangle {
+                                border-radius: Theme.border-radius; background: Theme.mantle;
+                                border-width: Theme.border-width; border-color: Theme.control-border;
+                                preferred-height: code-text.preferred-height + Theme.spacing-small;
+                                code-text := Text {
+                                    x: Theme.spacing-small; y: Theme.spacing-tiny; width: parent.width - Theme.spacing-small * 2;
+                                    text: b.text; font-family: "monospace"; font-size: Theme.font-caption;
+                                    color: Theme.subtext-bright; wrap: word-wrap;
+                                }
+                            }
+                            if b.kind == "rule": Rectangle {
+                                height: Theme.spacing-small;
+                                Rectangle { y: (parent.height - 1px) / 2; height: 1px; background: Theme.separator; }
+                            }
+                            if b.kind == "link": Rectangle {
+                                preferred-height: link-row.preferred-height;
+                                link-row := HorizontalLayout {
+                                    spacing: Theme.spacing-tiny;
+                                    Icon { cross-axis-self-alignment: center; name: "web-search"; size: Theme.icon-tiny; tint: Theme.accent; }
+                                    Label { horizontal-stretch: 1; text: b.text; color: Theme.accent; wrap: word-wrap; }
+                                }
+                                TouchArea { mouse-cursor: pointer; clicked => { Notes.open-link(b.url); } }
+                            }
+                        }
+                    }
+                }
+            }
+            FocusRing { shown: preview-focus.has-focus; }
+        }
+
+        ScrollView {
+            visible: !root.preview-mode;
+            x: Theme.spacing-small; y: Theme.spacing-small;
+            width: parent.width - Theme.spacing-small * 2;
+            height: parent.height - Theme.spacing-small * 2;
+
+            Rectangle {
+                min-height: 140px;
+                preferred-height: max(140px, editor.preferred-height);
+                editor := TextInput {
+                    width: 100%; height: 100%; single-line: false; wrap: word-wrap;
+                    enabled: !root.preview-mode && Notes.loaded && Notes.management-enabled;
+                    font-family: Theme.font-family; font-size: Theme.font-small; color: Theme.text;
+                    selection-background-color: Theme.accent; selection-foreground-color: Theme.text-on-accent;
+                    edited => { Notes.set-text(self.text); }
+                    changed has-focus => { if !self.has-focus && !root.preview-mode { root.exit-edit(); } }
+                    key-pressed(e) => {
+                        if e.text == Key.Escape || (e.text == Key.Return && !e.modifiers.shift) { root.exit-edit(); return accept; }
+                        reject
+                    }
+                }
+                if editor.text == "" && editor.preedit-text == "": Label {
+                    width: 100%; vertical-alignment: top; color: Theme.subtext; wrap: word-wrap;
+                    text: "Keep notes, prompts, commands, or text you want nearby.\nEnter to finish · Shift+Enter for a new line";
+                }
+            }
+        }
+    }
+}

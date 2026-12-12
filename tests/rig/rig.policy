@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- Test actions for the rig's polkit agent: one the user answers for, one an admin does. -->
+<policyconfig>
+  <action id="org.speshell.rig.self">
+    <description>Rig test, as yourself</description>
+    <message>Authentication is needed to run the rig's test action</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+  <action id="org.speshell.rig.admin">
+    <description>Rig test, as an administrator</description>
+    <message>Authentication is needed to change the rig's test settings</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

@@ -1,0 +1,231 @@
+import { Theme } from "../components/theme.slint";
+import { Icon, BarButton } from "../components/components.slint";
+import { Label, LabelRole } from "../components/text.slint";
+import { IconButton } from "../components/buttons.slint";
+import { Slider } from "../components/inputs.slint";
+import { PanelHeader } from "../components/rows.slint";
+import { EmptyState } from "../components/status.slint";
+
+// The track of the player shown: the playing one, else the one shown last, else the first.
+export global Media {
+    in property <bool> available;
+    in property <bool> playing;
+    in property <image> cover;
+    in property <string> title;
+    // The artists and the album.
+    in property <string> detail;
+    // In seconds; length is 0 when the player doesn't say.
+    in property <float> position;
+    in property <float> length;
+    in property <bool> can-previous;
+    in property <bool> can-next;
+    in property <bool> can-seek;
+    callback toggle();
+    callback previous();
+    callback next();
+    callback seek(float);
+
+    // "3:07", or "1:02:05" past the hour.
+    public pure function clock(seconds: float) -> string {
+        let total = max(0, floor(seconds));
+        let hours = floor(total / 3600);
+        let minutes = floor(mod(total, 3600) / 60);
+        let rest = mod(total, 60);
+        let mm = hours > 0 && minutes < 10 ? "0" + minutes : "" + minutes;
+        (hours > 0 ? hours + ":" : "") + mm + ":" + (rest < 10 ? "0" : "") + rest
+    }
+}
+
+// The playing track in the bar: play or pause, and its cover, which opens the media panel.
+// The cover dims while paused.
+export component MediaControls inherits HorizontalLayout {
+    in property <length> size;
+    in property <bool> open;
+    // Opens or closes the media panel, hung from x.
+    callback toggle(length);
+    spacing: Theme.spacing-micro;
+
+    BarButton {
+        size: root.size;
+        icon: Media.playing ? "media-pause" : "media-play";
+        label: Media.playing ? "Pause" : "Play";
+        clicked => { Media.toggle(); }
+    }
+    // Names the track.
+    cover-button := BarButton {
+        size: root.size;
+        open: root.open;
+        label: (Media.title != "" ? Media.title : "Unknown track") + (Media.detail != "" ? " · " + Media.detail : "");
+        clicked => { root.toggle(self.absolute-position.x + self.width / 2); }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: root.size - Theme.spacing-small;
+            height: self.width;
+            border-radius: Theme.border-radius;
+            background: Media.cover.width > 0 ? transparent : Theme.control-fill;
+            opacity: Media.playing || cover-button.hovered || root.open ? 1 : Theme.disabled-opacity;
+            clip: true;
+            if Media.cover.width > 0: Image {
+                width: 100%;
+                height: 100%;
+                source: Media.cover;
+                image-fit: cover;
+            }
+            if Media.cover.width == 0: Icon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                name: "media";
+                size: Theme.icon-small;
+                tint: root.open ? Theme.accent : Theme.subtext-bright;
+            }
+        }
+    }
+}
+
+// The media panel: the track's cover beside its title, artists and the player's controls, and
+// its position, which a drag or the wheel seeks.
+export component MediaPanel inherits Rectangle {
+    // The details beside the cover: two title lines, the artists, and the controls.
+    property <length> controls-height: Theme.control-height + Theme.spacing-small;
+    property <length> details-height: two-lines.preferred-height + one-line.preferred-height + Theme.spacing-micro * 3 + root.controls-height;
+
+    preferred-width: Theme.panel-width;
+    preferred-height: layout.preferred-height;
+
+    layout := VerticalLayout {
+        spacing: Theme.spacing-small;
+
+        PanelHeader {
+            icon: "media";
+            title: "Now playing";
+        }
+        if !Media.available: EmptyState {
+            icon: "media";
+            title: "Nothing playing";
+            detail: "Music and videos you play show up here.";
+        }
+        if Media.available: HorizontalLayout {
+            spacing: Theme.spacing-medium;
+            // A square cover is as tall as the details; wide art, as a video's thumbnail, keeps
+            // its shape up to 16:9, half as wide again, rather than being cropped.
+            Rectangle {
+                property <float> aspect: Media.cover.height > 0 ? Media.cover.width / Media.cover.height : 1;
+                property <bool> wide: self.aspect > 1.2;
+                width: self.wide ? round(root.details-height * 1.5 / 1px) * 1px : root.details-height;
+                height: self.wide ? round(self.width / min(self.aspect, 16 / 9) / 1px) * 1px : root.details-height;
+                cross-axis-self-alignment: center;
+                border-radius: Theme.border-radius;
+                background: Theme.surface2;
+                clip: true;
+                if Media.cover.width > 0: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: Media.cover;
+                    image-fit: cover;
+                }
+                if Media.cover.width == 0: Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    name: "media";
+                    size: Theme.icon-large;
+                    tint: Theme.overlay;
+                }
+            }
+            // As tall with one title line as with two, so the panel keeps its height between
+            // tracks; the controls keep to its foot.
+            VerticalLayout {
+                height: root.details-height;
+                cross-axis-self-alignment: center;
+                spacing: Theme.spacing-micro;
+                Label {
+                    vertical-stretch: 0;
+                    role: LabelRole.title;
+                    text: Media.title;
+                    wrap: word-wrap;
+                    max-lines: 2;
+                }
+                Label {
+                    vertical-stretch: 0;
+                    text: Media.detail;
+                    color: Theme.subtext;
+                }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    height: root.controls-height;
+                    alignment: center;
+                    spacing: Theme.spacing-medium;
+                    IconButton {
+                        cross-axis-self-alignment: center;
+                        icon: "media-previous";
+                        label: "Previous track";
+                        enabled: Media.can-previous;
+                        clicked => { Media.previous(); }
+                    }
+                    IconButton {
+                        cross-axis-self-alignment: center;
+                        icon: Media.playing ? "media-pause" : "media-play";
+                        label: Media.playing ? "Pause" : "Play";
+                        size: root.controls-height;
+                        icon-size: Theme.icon-large;
+                        tint: Theme.accent;
+                        clicked => { Media.toggle(); }
+                    }
+                    IconButton {
+                        cross-axis-self-alignment: center;
+                        icon: "media-next";
+                        label: "Next track";
+                        enabled: Media.can-next;
+                        clicked => { Media.next(); }
+                    }
+                }
+            }
+        }
+        // A drag seeks where it lets go; the wheel by five seconds.
+        if Media.available && Media.length > 0: seek := VerticalLayout {
+            // The position shown: the hand's while it drags, else the player's.
+            property <float> playhead: Media.position;
+            property <float> shown: Media.position;
+            changed playhead => {
+                if !slider.dragging {
+                    self.shown = self.playhead;
+                }
+            }
+            spacing: Theme.spacing-micro;
+            slider := Slider {
+                value <=> seek.shown;
+                maximum: max(1, Media.length);
+                step: 5;
+                enabled: Media.can-seek;
+                label: "Track position";
+                released(seconds) => { Media.seek(seconds); }
+            }
+            HorizontalLayout {
+                Label {
+                    text: Media.clock(seek.shown);
+                    color: Theme.subtext;
+                }
+                Label {
+                    text: Media.clock(Media.length);
+                    color: Theme.subtext;
+                    horizontal-alignment: right;
+                }
+            }
+        }
+    }
+
+    two-lines := Label {
+        x: 0;
+        y: 0;
+        visible: false;
+        role: LabelRole.title;
+        text: "X\nX";
+    }
+    one-line := Label {
+        x: 0;
+        y: 0;
+        visible: false;
+        text: "X";
+    }
+}

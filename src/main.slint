@@ -1,0 +1,40 @@
+// The windows and the globals the Rust side sets, for build.rs.
+import { Theme, Icons } from "components/theme.slint";
+import { Hyprland, Workspace } from "core/hyprland.slint";
+import { Media } from "audio/media.slint";
+import { Audio, AudioDevice } from "audio/audio.slint";
+import { Clipboard, ClipboardItem } from "clipboard/clipboard.slint";
+import { Notes, NoteBlock } from "notes/notes.slint";
+import { Clock, Day } from "clock/clock.slint";
+import { Timers, TimerChipData } from "clock/timer.slint";
+import { Launcher, LauncherResult, LauncherWindow } from "launcher/launcher.slint";
+import { Panels, PanelWindow } from "bar/panels.slint";
+import { BarWindow, PanelButton } from "bar/bar.slint";
+import { Activity, ActivityChipData } from "bar/activity.slint";
+import { Tray, TrayItemData, TrayMenuEntry } from "bar/tray.slint";
+import { Weather, WeatherHour, WeatherDay } from "weather/weather.slint";
+import { Input, KeyboardLayout } from "input/input.slint";
+import { ConfigErrorWindow } from "core/config_error.slint";
+import { Power, PeripheralBattery } from "power/power.slint";
+import { Notifications, NotificationItem, Toast, ToastWindow } from "notifications/notifications.slint";
+import { Osd, OsdWindow } from "notifications/osd.slint";
+import { Action, ButtonKind, TabItem } from "components/buttons.slint";
+import { Display, DisplayTile } from "display/display.slint";
+import { Lock, LockWindow } from "lock/lock.slint";
+import { Polkit, PolkitWindow } from "lock/polkit.slint";
+import { Greeter, GreeterWindow } from "greeter/greeter.slint";
+import { Network, WifiNetwork, VpnItem, BtDevice } from "network/network.slint";
+import { Tools, ToolRow, Dictation, DictationWindow } from "tools/tools.slint";
+import { Gallery, GalleryCard, ThemeGalleryWindow } from "themes/gallery.slint";
+import { WallpaperWindow } from "themes/wallpaper.slint";
+import { Fx, FxWindow, KnobPicture, KnobState } from "components/fx.slint";
+import { Tips, TooltipWindow } from "components/tooltip.slint";
+
+export { ConfigErrorWindow, Theme, Icons, Hyprland, Workspace, Media, Audio, AudioDevice, Clock, Day, Launcher, LauncherResult, LauncherWindow, Panels, PanelWindow, BarWindow, PanelButton, Power, PeripheralBattery }
+export { Notifications, NotificationItem, Toast, ToastWindow, Osd, OsdWindow, Action, ButtonKind, Network, WifiNetwork, VpnItem, BtDevice }
+export { Lock, LockWindow, Polkit, PolkitWindow, Greeter, GreeterWindow }
+export { Activity, ActivityChipData, Tray, TrayItemData, TrayMenuEntry, Weather, WeatherHour, WeatherDay, Input, KeyboardLayout }
+export { Clipboard, ClipboardItem, Notes, NoteBlock, Timers, TimerChipData, Tools, ToolRow, Dictation, DictationWindow }
+export { Display, DisplayTile, TabItem }
+export { Gallery, GalleryCard, ThemeGalleryWindow, WallpaperWindow }
+export { Fx, FxWindow, KnobPicture, KnobState, Tips, TooltipWindow }

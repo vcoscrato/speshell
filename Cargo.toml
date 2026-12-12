@@ -1,0 +1,42 @@
+[package]
+name = "speshell"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A desktop shell for Wayland: a bar and its panels, a launcher, and animated themes"
+
+[dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "renderer-software", "renderer-femtovg"] }
+glow = "0.17"
+i-slint-core = { version = "=1.19.1", features = ["svg", "image-decoders", "image-default-formats"] }
+smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop", "xkbcommon"] }
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+calloop = "0.14"
+calloop-wayland-source = "0.4"
+async-io = "2"
+async-process = "2"
+futures-lite = "2"
+async-channel = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde = "1"
+serde_json = "1"
+tempfile = "3"
+libc = "0.2"
+khronos-egl = { version = "6", features = ["dynamic"] }
+wayland-egl = "0.32"
+zbus = { version = "5", default-features = false, features = ["async-io"] }
+# zbus connects through blocking's thread pool; 1.7 never retires an idle pool thread, which
+# then wakes twice a second for good.
+blocking = "=1.6.2"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+pulseaudio = "0.3"
+
+[build-dependencies]
+slint-build = "=1.19.1"
+
+[profile.release]
+lto = "thin"
+strip = true
+panic = "abort"

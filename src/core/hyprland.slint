@@ -1,0 +1,11 @@
+// Hyprland's state the bars show: each screen's workspaces, and the keyboard layout.
+
+export struct Workspace { id: int, name: string, active: bool, occupied: bool, title: string }
+
+export global Hyprland {
+    // A screen's workspaces with windows, and its active one; a list kept up to date.
+    pure callback workspaces(string) -> [Workspace];
+    // The main keyboard's layout as a short code, "" with one layout.
+    in property <string> layout;
+    callback focus-workspace(int);
+}

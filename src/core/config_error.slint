@@ -1,0 +1,133 @@
+import { Theme, Icons } from "../components/theme.slint";
+import { Icon, ActionButton } from "../components/components.slint";
+
+// Shown instead of the shell while config.ini is invalid: what is wrong, with buttons to
+// open the file, copy a report, retry, or quit. Once the file is open in an editor, it
+// steps behind the windows, so the editor shows over it; saving a fixed file starts the
+// shell, which takes this window away.
+export component ConfigErrorWindow inherits Window {
+    in property <string> path;
+    in property <string> report;
+    in property <string> feedback;
+    // 0 neutral, 1 success, 2 error.
+    in property <int> feedback-tone;
+    in property <bool> behind;
+    callback quit();
+    callback open-config();
+    callback copied();
+    callback retry();
+    background: Theme.crust;
+    default-font-family: Theme.font-family;
+
+    init => { report-text.focus(); }
+
+    card := Rectangle {
+        width: min(Theme.panel-width * 2, root.width - Theme.spacing-xl * 2);
+        height: column.preferred-height + Theme.spacing-xl * 2;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Theme.bg;
+        border-radius: Theme.surface-radius;
+        border-width: Theme.outline-width;
+        border-color: Theme.frame;
+        clip: true;
+        // The error's edge, along the left.
+        Rectangle { x: 0; width: Theme.outline-width * 2; background: Theme.error; }
+
+        column := VerticalLayout {
+            x: Theme.spacing-xl;
+            y: Theme.spacing-xl;
+            width: parent.width - Theme.spacing-xl * 2;
+            spacing: Theme.spacing-large;
+            HorizontalLayout {
+                spacing: Theme.spacing-medium;
+                Icon { y: (parent.height - self.height) / 2; name: "alert"; size: Theme.icon-large; tint: Theme.error; }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: Theme.spacing-micro;
+                    Text { text: "Configuration invalid"; font-size: Theme.font-large; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+                    Text {
+                        text: root.behind
+                            ? "Speshell is stopped until the configuration is corrected, and starts again once it is saved."
+                            : "Speshell is stopped until the configuration is corrected.";
+                        font-size: Theme.font-small;
+                        color: Theme.subtext;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: Theme.spacing-medium;
+                Rectangle {
+                    height: Theme.control-height;
+                    border-radius: Theme.border-radius;
+                    background: Theme.mantle;
+                    border-width: Theme.border-width;
+                    border-color: Theme.control-border;
+                    Text {
+                        x: Theme.spacing-medium;
+                        width: parent.width - Theme.spacing-medium * 2;
+                        vertical-alignment: center;
+                        text: root.path;
+                        font-size: Theme.font-small;
+                        color: Theme.subtext-bright;
+                        overflow: elide;
+                    }
+                }
+                // The report, up to half the screen.
+                Rectangle {
+                    height: max(Theme.control-height * 5, min(report-text.preferred-height + Theme.spacing-medium * 2, root.height / 2));
+                    border-radius: Theme.border-radius;
+                    background: Theme.mantle;
+                    border-width: Theme.border-width;
+                    border-color: Theme.control-border;
+                    Flickable {
+                        x: Theme.border-width;
+                        y: Theme.border-width;
+                        width: parent.width - Theme.border-width * 2;
+                        height: parent.height - Theme.border-width * 2;
+                        content-height: report-text.preferred-height + Theme.spacing-medium * 2;
+                        report-text := TextInput {
+                            x: Theme.spacing-medium;
+                            y: Theme.spacing-medium;
+                            width: parent.width - Theme.spacing-medium * 2;
+                            text: root.report;
+                            read-only: true;
+                            single-line: false;
+                            wrap: word-wrap;
+                            font-family: "monospace";
+                            font-size: Theme.font-small;
+                            color: Theme.text;
+                            selection-background-color: Theme.accent;
+                            selection-foreground-color: Theme.text-on-accent;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Theme.spacing-small;
+                    Text {
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        text: root.feedback;
+                        font-size: Theme.font-small;
+                        color: root.feedback-tone == 1 ? Theme.success : root.feedback-tone == 2 ? Theme.error : Theme.subtext;
+                        overflow: elide;
+                    }
+                    ActionButton { text: "Quit"; icon: "close"; clicked => { root.quit(); } }
+                    ActionButton { text: "Open config"; icon: "folder-open"; clicked => { root.open-config(); } }
+                    ActionButton {
+                        text: "Copy report";
+                        icon: "copy";
+                        clicked => {
+                            report-text.select-all();
+                            report-text.copy();
+                            report-text.clear-selection();
+                            root.copied();
+                        }
+                    }
+                    ActionButton { text: "Retry"; icon: "refresh"; primary: true; clicked => { root.retry(); } }
+                }
+            }
+        }
+    }
+}

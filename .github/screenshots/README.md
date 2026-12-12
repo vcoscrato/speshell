@@ -1,45 +1,35 @@
-# Speshell's themes
+# Speshell’s themes
 
-Each theme brings its own palette, wallpaper, clock face, and effects. Rendered with `just shot <theme> <panel>`.
+These screenshots show the Rust and Slint shell running in the [headless desktop](../../tests/rig/README.md). Each theme has its own wallpaper, palette and clock face.
 
 ## Cosmos
 
-The theme gallery previewing Cosmos: its wallpaper, palette, and orrery clock face, over the other themes.
-
-![The theme gallery previewing the Cosmos theme](cosmos.jpg)
+![Theme gallery showing the Cosmos palette, spiral galaxy and orrery clock](cosmos.jpg)
 
 ## Fire
 
-The clock panel: Fire's face, a charcoal dial in a ring of flames, beside the month.
-
-![The clock panel in the Fire theme](fire.jpg)
+![A ring of fire around the clock beside December’s calendar, with a tea timer in the bar](fire.jpg)
 
 ## Air
 
-The weather: the conditions now, the next hours, and the week.
-
-![The weather panel in the Air theme](air.jpg)
+![Microphone controls and input selection above clouds at sunset](air.jpg)
 
 ## Water
 
-The tools, with a screen recording running.
-
-![The tools panel in the Water theme](water.jpg)
+![Capture and dictation tools above an icy bay under the northern lights](water.jpg)
 
 ## Earth
 
-A timer counting down in the bar, opened from its chip.
-
-![A running timer in the Earth theme](earth.jpg)
+![A garden checklist in the Markdown notes panel above a terraced valley](earth.jpg)
 
 ## Relâmpago
 
-The notifications, newest first, with Do Not Disturb a click away.
-
-![The notifications panel in the Relâmpago theme](relampago.jpg)
+![Three recent notifications with Do Not Disturb enabled above a desert thunderstorm](relampago.jpg)
 
 ## Sugar
 
-The sound panel: frosting piped along each slider's track, ending at the knob in a kiss.
+![Speaker selection and a frosted volume slider over a landscape of macarons](sugar.jpg)
 
-![The sound panel in the Sugar theme](sugar.jpg)
+## Christmas
+
+![A wreath clock beside the calendar above a village in falling snow](christmas.jpg)

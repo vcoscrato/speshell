@@ -1,10 +1,10 @@
--- Speshell's login screen: a bare Hyprland that runs greeter.qml and exits with it,
--- once it has started the session. speshell-greeter starts it for greetd.
+-- Speshell's login screen: a bare Hyprland that runs `speshell --greeter` and exits
+-- with it, once it has started the session. speshell-greeter starts it for greetd.
 --
 -- The keyboard follows localectl's X11 layout, so passwords type as in the session.
 -- /etc/speshell/greeter.lua, when present, runs last: monitors, input, or any other
 -- Hyprland setting for the login screen.
-local app = os.getenv("SPESHELL_QML_DIR") or "/usr/share/speshell"
+local app = os.getenv("SPESHELL_DIR") or "/usr/share/speshell"
 
 local keyboard = {}
 local file = io.open("/etc/X11/xorg.conf.d/00-keyboard.conf")
@@ -45,5 +45,5 @@ if overrides then
 end
 
 hl.on("hyprland.start", function()
-    hl.exec_cmd("quickshell -p '" .. app .. "/greeter.qml'; hyprctl dispatch 'hl.dsp.exit()'")
+    hl.exec_cmd("SPESHELL_DIR='" .. app .. "' speshell --greeter; hyprctl dispatch 'hl.dsp.exit()'")
 end)

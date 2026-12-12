@@ -1,9 +1,11 @@
 # Speshell
 
-This is Speshell, pronounced *special*. My [Quickshell](https://quickshell.outfoxxed.me/) config. Why is it special, you may ask? Well, because it's mine. Borrow whatever is useful.
+This is Speshell, pronounced *special*: my desktop shell for Wayland. Why is it special, you may ask? Well, because it's mine. Borrow whatever is useful.
+
+Speshell runs the bar, panels, launcher, notifications, lock screen and desktop services in one Rust process. [Slint](https://slint.dev/) draws the interface and shares an OpenGL context with the themes’ animated effects. The same binary runs the login screen in greeter mode. The earlier [Quickshell](https://quickshell.outfoxxed.me/) version is in Git history.
 
 <p align="center">
-  <img src=".github/screenshots/bar.png" width="100%" alt="Speshell's bar with the clock panel open and a timer running, in the Fire theme" />
+  <img src=".github/screenshots/fire.jpg" width="100%" alt="Speshell's bar with the clock panel open and a timer running, in the Fire theme" />
   <img src=".github/screenshots/cosmos.jpg" width="100%" alt="The theme gallery previewing the Cosmos theme" />
 </p>
 
@@ -28,7 +30,7 @@ Panels for missing hardware or tools hide themselves. Speshell runs on any Wayla
 
 ## Requirements
 
-Quickshell ≥ 0.3, PipeWire/WirePlumber, NetworkManager, BlueZ, libnotify, UPower, polkit, jq, sudo, and Python with pyalpm (`speshell system`).
+OpenGL through libglvnd (Mesa or NVIDIA), PipeWire with its PulseAudio server (`pipewire-pulse`) and WirePlumber, NetworkManager, BlueZ, UPower, polkit, PAM, curl, jq, sudo, and Python with pyalpm (`speshell system`). The package's `depends` are the full list; building needs Rust's `cargo`.
 
 Optional: the `optdepends` in [`packaging/PKGBUILD`](packaging/PKGBUILD), each with what it adds, such as Hyprland for the workspaces and the Displays panel; the tools' programs are also under [Tools](#tools).
 
@@ -62,7 +64,7 @@ hl.bind("SUPER + C", hl.dsp.exec_cmd("speshell panel toggle clock"))
 
 Speshell dims, locks, and sleeps on idle by itself (see [Laptops](#laptops)), so leave hypridle or swayidle out, or set the `[Idle]` steps to 0.
 
-The first run seeds `~/.config/speshell/config.ini`; upgrades never touch it or `~/.local/share/speshell`.
+`speshell.service` runs `/usr/bin/speshell --no-duplicate`; started by hand, `--no-duplicate` leaves a running Speshell be, and `--daemonize` starts it in the background. The first run seeds `~/.config/speshell/config.ini`; upgrades never touch it or `~/.local/share/speshell`.
 
 ## The bar
 
@@ -142,13 +144,13 @@ hl.bind("SUPER + L", hl.dsp.exec_cmd("speshell lock"))
 hl.config({ misc = { allow_session_lock_restore = true } })
 ```
 
-The lock outlives a crash: Hyprland keeps the session locked, and a Speshell started again, as `speshell.service` does, is locked from its first frame, which `allow_session_lock_restore` lets it do. Without the unit, from a console (Ctrl+Alt+F3), `hyprctl --instance 0 dispatch 'hl.dsp.exec_cmd("speshell")'` starts it. Speshell doesn't reload when its files change, as an upgrade changes them: Relaunch, in the Power panel's header, or `speshell relaunch` starts it again.
+The lock outlives a crash: Hyprland keeps the session locked, and a Speshell started again, as `speshell.service` does, is locked from its first frame, which `allow_session_lock_restore` lets it do. Without the unit, from a console (Ctrl+Alt+F3), `hyprctl --instance 0 dispatch 'hl.dsp.exec_cmd("speshell")'` starts it. An upgrade doesn't touch the running Speshell: Relaunch, in the Power panel's header, or `speshell relaunch` starts the new one (restarting `speshell.service` when it runs under it).
 
 A PAM step after the password, such as a one-time code or a new password once the old one expires, asks in the same field, with PAM's own question.
 
 **Password prompts**: Speshell is the session's polkit agent, so `pkexec` and apps asking for an administrator's password ask over the focused screen. Don't also start another agent, such as `polkit-kde-agent` or `hyprpolkitagent`.
 
-**The login screen** runs under [greetd](https://sr.ht/~kennylevinsen/greetd/) as a bare Hyprland showing the theme you last had: the users' accounts, the Wayland sessions, and sleep, restart, and power off, remembering whom and what you picked. In `/etc/greetd/config.toml`:
+**The login screen** runs under [greetd](https://sr.ht/~kennylevinsen/greetd/) as `speshell --greeter` in a bare Hyprland, showing the theme you last had: the users' accounts, the Wayland sessions, and sleep, restart, and power off, remembering whom and what you picked. In `/etc/greetd/config.toml`:
 
 ```toml
 [default_session]
@@ -183,7 +185,7 @@ Speshell treats a laptop as one: what follows shows with a battery, a backlight,
 
 **The bar** shows the battery's charge beside its icon, unless the laptop rests plugged in, full or held at a charge limit. Below `[Battery] lowLevel` (20%) the icon turns yellow and a notification says how long is left; below `criticalLevel` (10%) it turns red and a notification stays on screen, through Do Not Disturb, until you plug in. UPower's own critical action, hibernating or powering off at 2%, still runs after.
 
-Short of room on the screen, the bar goes compact before it grows past the edge: the clock drops the date, the weather its temperature, and the timers and chips their names. Hovering each still says it all.
+Short of room on the screen, the bar goes compact before it grows past the edge: the clock drops the date, the weather its temperature, and the timers and chips their names.
 
 **The Battery panel** shows the charge, the time to full or empty, the power draw, and the battery's health (its capacity against its design), and the charge of devices like a mouse or headphones.
 
@@ -193,11 +195,11 @@ Short of room on the screen, the bar goes compact before it grows past the edge:
 
 **On battery**, by `[Backlight] batteryPercent` or beside the brightness in the Displays panel: unplugging lowers the screen to that at most, and plugging in brings it back, unless you turned it up since.
 
-**Night light**, by `[NightLight]`: with `hyprsunset` installed (Hyprland), the Displays panel's header and `speshell nightlight toggle` warm every display to `temperature` (4000 K). Speshell runs hyprsunset itself, so don't also start one from Hyprland's config.
+**Night light**, by `[NightLight]`: the Displays panel's header and `speshell nightlight toggle` warm every display to `temperature` (4000 K), through the compositor's gamma control (`wlr-gamma-control`, as Hyprland and Sway have it). Only one program can hold a display's gamma, so don't also run hyprsunset, gammastep, or wlsunset.
 
 **The lid**: with another display on, closing the lid turns the laptop's display off (Hyprland), and opening it, or unplugging the last other display, brings it back as it was.
 
-**Keys**: the OSD shows changes made outside Speshell's panels: volume, brightness, the keyboard backlight, the microphone's mute, the touchpad, and airplane mode. Brightness keys that run `brightnessctl` already show it. Airplane mode is also in the Network panel's header, the keyboard backlight beside the laptop display's brightness in the Displays panel.
+**Keys**: the OSD shows changes made outside Speshell's panels: volume, brightness, the keyboard backlight, the microphone's mute, the touchpad, and airplane mode, whether `speshell`, `brightnessctl`, or `wpctl` made them. Airplane mode is also in the Network panel's header, the keyboard backlight beside the laptop display's brightness in the Displays panel.
 
 ```lua
 hl.bind("XF86MonBrightnessUp", hl.dsp.exec_cmd("speshell brightness up"), { locked = true, repeating = true })
@@ -212,7 +214,7 @@ On battery, Balanced also runs the theme's effects at 30 fps.
 
 ## Themes
 
-Speshell ships Cosmos (the default), four elements (Fire, Air, Water, and Earth), Relâmpago, a racing theme, Sugar, a confectionery theme, and Christmas. Each has a palette, a wallpaper, launcher and wallpaper effects, a still painted backdrop behind the bar and its panels, themed slider and switch knobs with small effects as you use them, and a clock face (see [shell/themes](shell/themes/README.md)). Pick one in the theme gallery: open Themes from the launcher (`!theme`), or run `speshell theme open`. For another wallpaper of the theme you have, open Wallpapers (`!wallpaper`, or `speshell wallpaper open`), which goes straight to its wallpapers.
+Speshell ships Cosmos (the default), four elements (Fire, Air, Water, and Earth), Relâmpago, a racing theme, Sugar, a confectionery theme, and Christmas. Each has a palette, painted wallpapers, launcher and wallpaper effects, a still painted backdrop behind the bar and its panels, themed slider and switch knobs with small effects as you use them, and a clock face (see [shell/themes](shell/themes/README.md)). Pick one in the theme gallery: open Themes from the launcher (`!theme`), or run `speshell theme open`. For another wallpaper of the theme you have, open Wallpapers (`!wallpaper`, or `speshell wallpaper open`), which goes straight to its wallpapers.
 
 The gallery fills the screen with the theme it previews: its wallpaper, its colors on the whole shell, its palette, and its clock face, ticking. It goes in two steps. First the themes line up along the bottom, each over its wallpaper in its own colors; ←/→ (or the scroll wheel) moves between them. Enter goes on to the theme's wallpapers, when Speshell draws them and the theme has more than one, or applies the theme otherwise. There the wallpapers line up in its place, each at full card size, ←/→ moves between them, and Enter applies the theme with the one shown. Typing filters either step, Esc goes back a step and then closes without changing anything, and Surprise me previews a theme, or a wallpaper, at random.
 
@@ -222,7 +224,7 @@ Speshell draws the desktop background only with `[Appearance] drawWallpaper` on,
 
 Each theme remembers the wallpaper last set for it, so switching back to a theme brings that wallpaper back; a theme you have not picked a wallpaper for starts with its first.
 
-A theme is a folder with an optional `theme.ini`, any images, and optionally effects of its own. Add your own under `~/.config/speshell/themes`; a folder named after a shipped theme adds wallpapers to it, and its `theme.ini` replaces the shipped one.
+A theme is a folder with an optional `theme.ini` and any images. Add your own under `~/.config/speshell/themes`; a folder named after a shipped theme adds wallpapers to it, and its `theme.ini` replaces the shipped one.
 
 ```ini
 # ~/.config/speshell/themes/sunset/theme.ini
@@ -237,7 +239,7 @@ text = #f3e3d3
 accent = #f0702f
 ```
 
-Colors use the keys of [`shell/themes/cosmos/theme.ini`](shell/themes/cosmos/theme.ini); missing ones come from Cosmos. `effects` wears another theme's effects, and `effects = none` turns them off; a theme's folder can instead hold its own, as the shipped ones do (see [shell/themes](shell/themes/README.md)).
+Colors use the keys of [`shell/themes/cosmos/theme.ini`](shell/themes/cosmos/theme.ini); missing ones come from Cosmos. The effects are built into Speshell: `effects` wears a shipped theme's, and `effects = none` turns them off (see [shell/themes](shell/themes/README.md)).
 
 ### App themes
 
@@ -247,18 +249,24 @@ Templates see each color under Speshell's names (`{{colors.accent.default.hex}}`
 
 The file is rewritten only when the palette changes, so restarting Speshell leaves the apps alone. After editing the matugen config, run `matugen json ~/.local/share/speshell/palette.json` to render it.
 
-## CLI
+## The speshell command
 
-`speshell help` lists every command, and `speshell system help` the system's.
+`speshell` with no command starts the shell; any other command talks to the running one over `$XDG_RUNTIME_DIR/speshell/ipc.sock` (`SPESHELL_SOCKET` names another, as an absolute path), and says "Speshell is not running" when there is none. `speshell help` lists the commands: `launcher`, `lock`, `panel`, `timer`, `tool`, `brightness`, `awake`, `touchpad`, `airplane`, `nightlight`, `theme`, `wallpaper`, `activity`, `relaunch`, and `system` (`speshell system help` lists its own). `speshell activity set` puts a chip of your own in the bar, for scripts.
 
 ## Development
 
+The Rust is in `src/`, a folder per part of the shell; `shell/` holds what it reads at run time (themes' colors and wallpapers, icons, scripts, the login screen's files, `speshell-system`), installed as it is to `/usr/share/speshell`.
+
 ```bash
-just lint test
-just shaders   # compile effect shaders; needed once in a checkout
-just shot fire # the bar in a theme with each panel open, offscreen, and a contact sheet
+just lint test       # cargo fmt and clippy, shellcheck, ruff; cargo test and the Python tests
+just run             # this checkout's shell beside your session's, with scratch config and data
+tests/rig/rig.sh build  # build the headless desktop image once
+just smoke           # exercise the running shell inside Docker
+just paint fire      # render a theme's painted wallpapers from their shaders
 ```
 
-`just lint` needs `shellcheck` and `ruff` besides Qt's tools, and `just format` formats the Python as it expects. `shell/speshell` runs the checkout it sits in. Making themes and their effects is in [shell/themes](shell/themes/README.md), and the offscreen previews in [preview/](preview/README.md); agent notes are in [AGENTS.md](AGENTS.md).
+`just lint` needs `shellcheck` and `ruff`. Use `just format` for Rust and Python. To install a package from the checkout with uncommitted changes included, use `just local-package-install`.
+
+See the [development guide](docs/development.md), [headless tests](tests/rig/README.md), [theme guide](shell/themes/README.md) and [agent instructions](AGENTS.md).
 
 Icons are a subset of [Tabler Icons](https://github.com/tabler/tabler-icons) (MIT), in `shell/icons/tabler/`, and a few of Speshell's own in their style, in `shell/icons/speshell/`.

@@ -1,0 +1,421 @@
+import { Theme } from "../components/theme.slint";
+import { Icon } from "../components/components.slint";
+import { Label, LabelRole } from "../components/text.slint";
+import { HeaderButton } from "../components/buttons.slint";
+import { ToggleSwitch, SegmentedControl } from "../components/inputs.slint";
+import { PanelHeader, SectionHeader, SettingRow, DeviceRow, ActionTile } from "../components/rows.slint";
+import { Notice } from "../components/status.slint";
+
+export struct PeripheralBattery {
+    name: string,
+    icon: string,
+    percent: int,
+}
+
+// The battery, the power mode, Keep awake, and the session's actions.
+export global Power {
+    // The battery: whether there is one, its charge, icon and tone ("success" plugged in,
+    // "accent", "warning" low, "error" critical); the bar's tone (only when low) and text (none
+    // while it rests plugged in); what it does, and the watts in or out.
+    in property <bool> battery-available;
+    in property <bool> on-battery;
+    in property <int> percent;
+    in property <string> battery-icon: "battery";
+    in property <string> tone: "accent";
+    in property <string> battery-alert-tone;
+    in property <string> battery-bar-text;
+    in property <string> detail;
+    in property <string> watts;
+    in property <int> low-level: 20;
+    // Read while the Battery panel shows: the battery's health in percent (-1 unknown), and
+    // other devices' charge.
+    in property <int> health: -1;
+    in property <[PeripheralBattery]> peripherals;
+
+    // The power mode (0 saver, 1 balanced, 2 maximum); whether the system's power profile
+    // follows it; whether one picked now lasts only until plugged in.
+    in property <int> mode: 1;
+    in property <bool> profiles;
+    in property <bool> saving;
+    in property <bool> keep-awake;
+
+    // The session's actions: whether hibernating works, the action running, the last one's
+    // failure; Speshell's version, and Relaunch under way.
+    in property <bool> can-hibernate;
+    in property <string> running;
+    in property <string> error;
+    in property <string> version;
+    in property <bool> relaunching;
+    // Whether the Power panel shows: hiding it forgets an action armed there.
+    in property <bool> power-shown;
+
+    callback pick-mode(int);
+    callback toggle-keep-awake();
+    callback run(string);
+    callback open-config();
+    callback relaunch();
+}
+
+// The power mode, in the Battery panel, or in the Power panel without a battery.
+component PowerModeRow inherits VerticalLayout {
+    spacing: Theme.spacing-tiny;
+
+    Label {
+        text: "Power mode";
+    }
+
+    SegmentedControl {
+        horizontal-stretch: 1;
+        options: ["Saver", "Balanced", "Maximum"];
+        current: Power.mode;
+        selected(i) => {
+            Power.pick-mode(i);
+        }
+    }
+
+    Label {
+        role: LabelRole.caption;
+        wrap: word-wrap;
+        text: (Power.profiles ? "Sets the system's power profile and Speshell's animations together." : "Sets how much Speshell animates.")
+            + (Power.saving ? " Picked now, it lasts until plugged in." : "");
+    }
+}
+
+// The charge as a battery: a frame, the level, and the terminal.
+component BatteryGauge inherits Rectangle {
+    in property <float> fraction;
+    in property <color> tone: Theme.accent;
+
+    property <length> inset: Theme.spacing-micro + Theme.border-width;
+    height: Theme.control-height-small - Theme.spacing-micro;
+    width: self.height * 3;
+
+    frame := Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width - root.inset - Theme.border-width;
+        height: parent.height;
+        border-radius: Theme.border-radius;
+        background: Theme.control-fill;
+        border-width: Theme.border-width;
+        border-color: Theme.overlay;
+
+        Rectangle {
+            x: root.inset;
+            y: root.inset;
+            width: (frame.width - root.inset * 2) * clamp(root.fraction, 0, 1);
+            height: frame.height - root.inset * 2;
+            border-radius: max(1px, Theme.border-radius - 1px);
+            background: root.tone;
+            animate width { duration: Theme.anim; easing: ease-out; }
+        }
+    }
+
+    Rectangle {
+        x: frame.width + Theme.border-width;
+        y: (parent.height - self.height) / 2;
+        width: root.inset;
+        height: Theme.spacing-small;
+        border-radius: Theme.border-width;
+        background: Theme.overlay;
+    }
+}
+
+// The Battery panel: the charge and what it does, the watts and the battery's health, Keep
+// awake on battery, the power mode, and other devices' charge.
+export component BatteryPanel inherits VerticalLayout {
+    property <color> tone: Power.tone == "success" ? Theme.success
+        : Power.tone == "error" ? Theme.error
+        : Power.tone == "warning" ? Theme.warning
+        : Theme.accent;
+
+    preferred-width: Theme.panel-width;
+    spacing: Theme.spacing-medium;
+
+    PanelHeader {
+        icon: "battery";
+        title: "Battery";
+    }
+
+    HorizontalLayout {
+        spacing: Theme.spacing-medium;
+
+        Label {
+            role: LabelRole.display;
+            text: Power.percent + "%";
+            horizontal-stretch: 0;
+        }
+
+        Label {
+            text: Power.detail;
+            color: Theme.subtext;
+            horizontal-stretch: 1;
+            wrap: word-wrap;
+        }
+
+        BatteryGauge {
+            cross-axis-self-alignment: center;
+            fraction: Power.percent / 100;
+            tone: root.tone;
+        }
+    }
+
+    if Power.watts != "" || Power.health >= 0: HorizontalLayout {
+        spacing: Theme.spacing-large;
+        alignment: start;
+
+        if Power.watts != "": HorizontalLayout {
+            spacing: Theme.spacing-tiny;
+            Icon {
+                cross-axis-self-alignment: center;
+                name: "plug";
+                size: Theme.icon-small;
+                tint: Theme.subtext;
+            }
+            Label {
+                role: LabelRole.caption;
+                text: Power.watts;
+            }
+        }
+
+        if Power.health >= 0: HorizontalLayout {
+            spacing: Theme.spacing-tiny;
+            Icon {
+                cross-axis-self-alignment: center;
+                name: "battery-health";
+                size: Theme.icon-small;
+                tint: Power.health < 50 ? Theme.warning : Theme.subtext;
+            }
+            Label {
+                role: LabelRole.caption;
+                text: "Health " + Power.health + "%";
+                color: Power.health < 50 ? Theme.warning : Theme.subtext;
+            }
+        }
+    }
+
+    if Power.on-battery || Power.keep-awake: SettingRow {
+        label: "Keep awake";
+        caption: "Pauses automatic dim, lock and sleep.";
+        ToggleSwitch {
+            label: "Keep awake";
+            checked: Power.keep-awake;
+            toggled(_) => {
+                Power.toggle-keep-awake();
+            }
+        }
+    }
+
+    PowerModeRow {}
+
+    if Power.peripherals.length > 0: VerticalLayout {
+        spacing: Theme.spacing-tiny;
+
+        SectionHeader {
+            title: "Devices";
+            count: Power.peripherals.length;
+        }
+
+        for dev in Power.peripherals: DeviceRow {
+            title: dev.name;
+            detail: dev.percent + "%";
+            detail-color: dev.percent <= Power.low-level ? Theme.warning : Theme.subtext;
+            icon: dev.icon;
+            enabled: false;
+        }
+    }
+}
+
+// A session action's tile: armed by the panel's first click, it asks again and drains its
+// countdown.
+component PowerTile inherits ActionTile {
+    in property <string> action;
+    in property <string> name;
+    in property <bool> armed;
+
+    stacked: true;
+    label: Power.running == root.action ? "Working…" : root.armed ? root.name + "?" : root.name;
+    busy: Power.running == root.action;
+    active: root.armed;
+    enabled: Power.running == "";
+    countdown: 5s;
+}
+
+// The Power panel: config.ini and Relaunch in the header; the session's actions in two rows,
+// what leaves the session waiting and what ends it; and the power mode without a battery.
+// Lock runs at once; the others arm on a first click and run on a second within the countdown.
+export component PowerPanel inherits VerticalLayout {
+    property <string> armed;
+    property <bool> shown: Power.power-shown;
+    changed shown => {
+        root.disarm();
+    }
+
+    function activate(action: string) {
+        if Power.running != "" {
+            return;
+        }
+        if action == "lock" {
+            root.disarm();
+            Power.run(action);
+        } else if root.armed != action {
+            root.armed = action;
+            // restart() only rewinds a timer that runs; start() starts a stopped one.
+            if countdown.running {
+                countdown.restart();
+            } else {
+                countdown.start();
+            }
+            if guard.running {
+                guard.restart();
+            } else {
+                guard.start();
+            }
+        } else if !guard.running {
+            // A double-click arms and confirms in one gesture: it only arms.
+            root.disarm();
+            Power.run(action);
+        }
+    }
+
+    function disarm() {
+        root.armed = "";
+        countdown.stop();
+    }
+
+    countdown := Timer {
+        interval: 5s;
+        running: false;
+        triggered => {
+            root.disarm();
+        }
+    }
+
+    guard := Timer {
+        interval: 400ms;
+        running: false;
+        triggered => {
+            self.stop();
+        }
+    }
+
+    preferred-width: Theme.panel-width;
+    spacing: Theme.spacing-medium;
+
+    PanelHeader {
+        icon: "power";
+        title: "Power";
+
+        HeaderButton {
+            icon: "config";
+            label: "Edit config.ini";
+            tooltip-below: true;
+            clicked => {
+                Power.open-config();
+            }
+        }
+
+        HeaderButton {
+            icon: "relaunch";
+            label: "Relaunch Speshell " + Power.version;
+            busy: Power.relaunching;
+            enabled: !Power.relaunching;
+            tooltip-below: true;
+            clicked => {
+                Power.relaunch();
+            }
+        }
+    }
+
+    VerticalLayout {
+        spacing: Theme.spacing-small;
+
+        HorizontalLayout {
+            spacing: Theme.spacing-small;
+
+            PowerTile {
+                action: "lock";
+                name: "Lock";
+                icon: "lock";
+                tone: Theme.accent;
+                activated => {
+                    root.activate(self.action);
+                }
+            }
+
+            PowerTile {
+                action: "sleep";
+                name: "Sleep";
+                icon: "sleep";
+                tone: Theme.accent;
+                armed: root.armed == self.action;
+                activated => {
+                    root.activate(self.action);
+                }
+            }
+
+            if Power.can-hibernate: PowerTile {
+                action: "hibernate";
+                name: "Hibernate";
+                icon: "hibernate";
+                tone: Theme.accent;
+                armed: root.armed == self.action;
+                activated => {
+                    root.activate(self.action);
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.spacing-small;
+
+            PowerTile {
+                action: "logout";
+                name: "Log out";
+                icon: "logout";
+                tone: Theme.warning;
+                armed: root.armed == self.action;
+                activated => {
+                    root.activate(self.action);
+                }
+            }
+
+            PowerTile {
+                action: "restart";
+                name: "Restart";
+                icon: "restart";
+                tone: Theme.warning;
+                armed: root.armed == self.action;
+                activated => {
+                    root.activate(self.action);
+                }
+            }
+
+            PowerTile {
+                action: "poweroff";
+                name: "Power off";
+                icon: "power";
+                tone: Theme.error;
+                armed: root.armed == self.action;
+                activated => {
+                    root.activate(self.action);
+                }
+            }
+        }
+    }
+
+    if Power.error == "" && root.armed != "": Label {
+        role: LabelRole.caption;
+        text: "Click again to confirm";
+        color: Theme.warning;
+        horizontal-alignment: center;
+    }
+
+    if Power.error != "": Notice {
+        tone: Theme.error;
+        icon: "alert";
+        detail: Power.error;
+    }
+
+    if !Power.battery-available: PowerModeRow {}
+}

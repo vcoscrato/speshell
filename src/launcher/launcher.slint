@@ -1,0 +1,254 @@
+import { Theme, Icons } from "../components/theme.slint";
+import { Icon } from "../components/components.slint";
+
+export struct LauncherResult {
+    title: string,
+    subtitle: string,
+    icon: image,
+    has-icon: bool,
+    symbol: string,
+    badge: string,
+    bold: bool,
+    error: bool,
+    activatable: bool,
+}
+
+// Whether the launcher is open, and on which screen, for the bars' marks.
+export global Launcher {
+    in property <bool> open;
+    in property <string> screen;
+    // Opens it on a screen, or closes it.
+    callback toggle(string);
+}
+
+// The launcher panel: the search field and the results. The dimmed screen behind it is
+// a single-pixel buffer the compositor scales, drawn by the platform, except on the stage.
+export component LauncherWindow inherits Window {
+    in property <[LauncherResult]> results;
+    in-out property <int> selected;
+    in property <bool> mixed-kinds;
+    in property <length> panel-width: 540px;
+    in property <int> visible-rows: 5;
+    in property <string> empty-message: "No matches";
+    // With a theme's transition the window is a fullscreen stage (`stage-width` ×
+    // `stage-height`): the panel at `panel-x`, `panel-y`, the effect's picture over it,
+    // and a click beside the panel dismisses. `capture` shows the panel alone, for the
+    // snapshot the transition draws it from.
+    in property <bool> stage;
+    in property <length> stage-width;
+    in property <length> stage-height;
+    in property <length> panel-x;
+    in property <length> panel-y;
+    in property <image> fx-image;
+    in property <bool> panel-hidden;
+    in property <bool> capture;
+    in property <bool> dimmed;
+    callback edited(string);
+    // The panel looks otherwise (a selection, a hover, a scroll, the text cursor), for a
+    // transition that draws it from a snapshot.
+    callback panel-changed();
+    callback activate(int);
+    callback dismiss();
+    callback complete(int);
+    public function reset() {
+        field.text = "";
+        root.selected = 0;
+        list.content-y = 0;
+        field.focus();
+    }
+    public function set-query(text: string) {
+        field.text = text;
+        field.set-selection-offsets(2147483647, 2147483647);
+        root.selected = 0;
+        list.content-y = 0;
+        field.focus();
+    }
+
+    property <length> icon-size: Theme.icon-large + Theme.spacing-tiny;
+    property <length> row-height: max(root.icon-size, ceil((Theme.font-normal + Theme.font-small) * 1.25 / 1px) * 1px + Theme.spacing-micro) + Theme.spacing-medium * 2;
+    property <length> row-spacing: Theme.spacing-tiny;
+    property <length> viewport-height: root.visible-rows * root.row-height + max(0, root.visible-rows - 1) * root.row-spacing;
+    property <length> content-height: root.results.length * root.row-height + max(0, root.results.length - 1) * root.row-spacing;
+    property <length> list-height: root.results.length == 0 ? root.row-height : min(root.content-height, root.viewport-height);
+    property <int> page-rows: max(1, root.visible-rows - 1);
+
+    function select(index: int) {
+        if (root.results.length == 0) { return; }
+        root.selected = max(0, min(index, root.results.length - 1));
+        // Keep the selection in view.
+        let top = root.selected * (root.row-height + root.row-spacing);
+        if (top < -list.content-y) { list.content-y = -top; }
+        if (top + root.row-height > -list.content-y + list.height) { list.content-y = -(top + root.row-height - list.height); }
+    }
+    changed selected => { root.panel-changed(); }
+    function move(delta: int) {
+        if (root.results.length == 0) { return; }
+        root.select(mod(root.selected + delta + root.results.length, root.results.length));
+    }
+
+    background: transparent;
+    default-font-family: Theme.font-family;
+    // Its height with every row shown, which places it on its screen.
+    out property <length> full-height: Theme.spacing-large * 2 + 48px + Theme.spacing-medium + root.viewport-height;
+    out property <length> panel-height: Theme.spacing-large * 2 + 48px + Theme.spacing-medium + root.list-height;
+    width: root.stage ? root.stage-width : root.panel-width;
+    height: root.stage ? root.stage-height : root.panel-height;
+
+    if root.stage: Rectangle {
+        background: root.dimmed && !root.capture ? Theme.dim : transparent;
+    }
+
+    if root.stage: TouchArea {
+        clicked => { root.dismiss(); }
+    }
+
+    Rectangle {
+        x: root.stage ? root.panel-x : 0;
+        y: root.stage ? root.panel-y : 0;
+        width: root.panel-width;
+        height: root.panel-height;
+        // Hidden while the transition draws it, but kept (and focused) underneath.
+        opacity: root.panel-hidden && !root.capture ? 0 : 1;
+
+        // Clicks on the panel stay on it, rather than reaching the stage's dismiss.
+        TouchArea {}
+
+        Rectangle {
+            background: Theme.bg;
+            border-radius: Theme.surface-radius;
+            border-width: Theme.outline-width;
+            border-color: Theme.frame;
+        }
+
+        keys := FocusScope {
+            capture-key-pressed(event) => {
+                if (event.text == Key.Escape) { root.dismiss(); return accept; }
+                if (event.text == Key.DownArrow) { root.move(1); return accept; }
+                if (event.text == Key.UpArrow) { root.move(-1); return accept; }
+                if (event.text == Key.PageDown) { root.select(root.selected + root.page-rows); return accept; }
+                if (event.text == Key.PageUp) { root.select(root.selected - root.page-rows); return accept; }
+                if (event.text == Key.Home) { root.select(0); return accept; }
+                if (event.text == Key.End) { root.select(root.results.length - 1); return accept; }
+                if (event.text == Key.Return) { root.activate(root.selected); return accept; }
+                if (event.text == Key.Tab || event.text == Key.Backtab) { root.complete(root.selected); return accept; }
+                reject
+            }
+
+            VerticalLayout {
+                padding: Theme.spacing-large;
+                spacing: Theme.spacing-medium;
+
+                Rectangle {
+                    height: 48px;
+                    border-radius: Theme.border-radius;
+                    background: Theme.control-fill;
+                    border-width: Theme.border-width;
+                    border-color: field.has-focus ? Theme.accent : Theme.control-border;
+                    HorizontalLayout {
+                        padding-left: Theme.spacing-medium;
+                        padding-right: Theme.spacing-medium;
+                        spacing: Theme.spacing-medium;
+                        Icon {
+                            y: (parent.height - self.height) / 2;
+                            name: "search";
+                            size: Theme.icon-medium;
+                            tint: field.has-focus ? Theme.accent : Theme.subtext;
+                        }
+                        Rectangle {
+                            field := TextInput {
+                                width: 100%;
+                                height: 100%;
+                                vertical-alignment: center;
+                                font-size: Theme.font-large;
+                                color: Theme.text;
+                                selection-background-color: Theme.selected-border;
+                                single-line: true;
+                                edited => { root.selected = 0; list.content-y = 0; root.edited(self.text); }
+                                changed cursor-position-byte-offset => { root.panel-changed(); }
+                                changed anchor-position-byte-offset => { root.panel-changed(); }
+                                changed has-focus => { root.panel-changed(); }
+                            }
+                            Text {
+                                visible: field.text == "";
+                                y: (parent.height - self.height) / 2;
+                                text: "Search apps, calculate, ! for commands, ? for the web";
+                                font-size: Theme.font-large;
+                                color: Theme.overlay;
+                                overflow: elide;
+                                width: 100%;
+                            }
+                        }
+                    }
+                }
+
+                list := Flickable {
+                    height: root.list-height;
+                    content-height: root.content-height;
+                    changed content-y => { root.panel-changed(); }
+                    for r[i] in root.results: Rectangle {
+                        y: i * (root.row-height + root.row-spacing);
+                        height: root.row-height;
+                        width: list.width;
+                        border-radius: Theme.border-radius;
+                        opacity: r.activatable ? 1 : 0.72;
+                        background: i == root.selected ? Theme.selected-fill : (row-touch.has-hover ? Theme.card : transparent);
+                        border-width: i == root.selected ? Theme.border-width : 0;
+                        border-color: Theme.selected-border;
+                        if r.has-icon: Image {
+                            x: Theme.spacing-medium;
+                            y: (parent.height - self.height) / 2;
+                            width: root.icon-size;
+                            height: root.icon-size;
+                            source: r.icon;
+                            image-fit: contain;
+                        }
+                        if !r.has-icon: Icon {
+                            x: Theme.spacing-medium + (root.icon-size - Theme.icon-large) / 2;
+                            y: (parent.height - self.height) / 2;
+                            name: r.symbol;
+                            size: Theme.icon-large;
+                            tint: r.error ? Theme.error : Theme.subtext;
+                        }
+                        VerticalLayout {
+                            x: Theme.spacing-medium * 2 + root.icon-size;
+                            width: parent.width - self.x - Theme.spacing-medium - (badge.visible ? badge.width + Theme.spacing-medium : 0);
+                            alignment: center;
+                            spacing: Theme.spacing-micro;
+                            Text { text: r.title; font-size: Theme.font-normal; font-weight: r.bold ? 700 : 500; color: Theme.text; overflow: elide; }
+                            if r.subtitle != "": Text { text: r.subtitle; font-size: Theme.font-small; color: r.error ? Theme.error : Theme.subtext; overflow: elide; }
+                        }
+                        badge := Text {
+                            visible: root.mixed-kinds && r.badge != "";
+                            x: parent.width - self.width - Theme.spacing-medium;
+                            y: (parent.height - self.height) / 2;
+                            text: r.badge;
+                            font-size: Theme.font-micro;
+                            font-weight: 700;
+                            color: i == root.selected ? Theme.accent : Theme.overlay;
+                        }
+                        row-touch := TouchArea {
+                            enabled: r.activatable;
+                            mouse-cursor: r.activatable ? pointer : default;
+                            moved => { root.selected = i; }
+                            clicked => { root.selected = i; root.activate(i); }
+                            changed has-hover => { root.panel-changed(); }
+                        }
+                    }
+                    if root.results.length == 0: HorizontalLayout {
+                        alignment: center;
+                        spacing: Theme.spacing-small;
+                        Icon { y: (parent.height - self.height) / 2; name: "search"; size: Theme.icon-medium; tint: Theme.overlay; }
+                        Text { vertical-alignment: center; text: root.empty-message; font-size: Theme.font-normal; font-weight: 500; color: Theme.subtext; }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.stage: Image {
+        width: root.width;
+        height: root.height;
+        source: root.fx-image;
+        visible: !root.capture;
+    }
+}

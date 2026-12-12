@@ -1,6 +1,6 @@
 # Themes
 
-The themes Speshell ships, each a folder: its `theme.ini` (name, the description the theme gallery shows, palette), its wallpapers, each a `<painting>.jpg` beside `<painting>.frag`, the shader that paints it (the first by name is the theme's default), and its [effects](#effects). `common/` holds what they share, so no theme takes that name: the effects' types and GLSL library, and `landscape.glsl`, the paintings' helpers. The services, windows, and scripts that run themes sit beside the folders. Everything here is original work.
+The themes Speshell ships, each a folder here: its `theme.ini` (name, the description the theme gallery shows, palette) and its wallpapers, each a `<painting>.jpg` (the first by name is the theme's default). Each also has effects, built into Speshell from `src/themes/<theme>/`: the Rust that drives them and, in its `shaders/`, their GLSL and the shaders that paint the wallpapers. Everything here is original work.
 
 | Theme | Wallpaper (painting) | Launcher | Wallpaper change | Controls | Clock face |
 |---|---|---|---|---|---|
@@ -15,123 +15,109 @@ The themes Speshell ships, each a folder: its `theme.ini` (name, the description
 
 ## Making themes
 
-Names are lowercase-kebab for theme folders and paintings, and a painting is named for its scene (`ember-dusk`); QML components are PascalCase, and an effect's shaders take the name of the QML that draws them, which keeps them apart from the paintings. A theme can wear another's effects with `effects = <theme>` in its `theme.ini`.
+Names are lowercase-kebab for theme folders and paintings, and a painting is named for its scene (`ember-dusk`); an effect's shaders take the name of the part that draws them (`LauncherTransition.frag`), in PascalCase, which keeps them apart from the paintings.
 
 - **Original work only.** No fan art, photos, fonts, or code under another license. Wallpapers are painted by shaders, so their whole source is in the repository.
-- **A wallpaper is committed with its painting.** After editing a theme's `<painting>.frag`, run `just paint <theme>` and commit the `.jpg` in the same change.
-- **`just check` passes** before effects changes are merged. It fails on any QML error or warning, or a transition that never finishes.
+- **A wallpaper is committed with its painting.** After editing `src/themes/<theme>/shaders/<painting>.frag`, run `just paint <theme>` and commit the `.jpg` in the same change.
+- **The effects keep their references.** Before and after a change, render the `fx-check` scenes (below) and compare the frames; only the effect you meant to change may differ.
 - **Stay within the GPU budget:** under 0.5 ms per frame at 1080p in every phase (see [Cost](#cost)).
-- **Compiled shaders are build output.** `just shaders` writes the effects' to git-ignored `qsb/` folders beside their sources, and the package build runs it. Paintings compile into the previews' cache, since only `just paint` uses them.
 
-**Retune a palette.** Edit `<theme>/theme.ini`. Its keys are listed in `cosmos/theme.ini`; missing ones fall back to Cosmos. Open the theme gallery (`!theme` in the launcher) to see it previewed, or `just shot <theme> themes`.
+**Retune a palette.** Edit `<theme>/theme.ini`. Its keys are listed in `cosmos/theme.ini`; missing ones fall back to Cosmos. Open the theme gallery (`!theme` in the launcher) to see it previewed. A theme of your own under `~/.config/speshell/themes/<name>/` is a `theme.ini` and pictures; it wears a shipped theme's effects with `effects = <theme>`, or none with `effects = none`.
 
-**Paint a wallpaper.**
+**Paint a wallpaper.** `just paint` starts a shell of its own, renders each painting offscreen in its GL context, and writes the JPEGs here:
 
 ```bash
-just paint fire                          # renders fire/ember-dusk.frag into fire/ember-dusk.jpg
+just paint fire                          # renders src/themes/fire/shaders/ember-dusk.frag into fire/ember-dusk.jpg
 WIDTH=1920 HEIGHT=1080 just paint fire   # quicker draft while iterating
+PAINT_OUT=/tmp/try just paint fire       # somewhere else than the theme's folder
 just paint                               # every theme's
 ```
 
-Start a new painting from an existing one: it shows the uniform block, the `common.glsl` and `landscape.glsl` includes, and the header comment that describes the scene.
+Start a new painting from an existing one: it shows the uniform block (`resolution`, the size in px), the `common.glsl` and `landscape.glsl` includes, and the header comment that describes the scene.
 
-**Add a theme.** Create `<theme>/` with a `theme.ini` and a painting, run `just paint <theme>`, give it effects, and add it to the table above.
+**Add a theme.** Create `shell/themes/<theme>/` with a `theme.ini`, and `src/themes/<theme>/` with its effects and a painting in `shaders/`; declare the module in `src/themes/mod.rs`, add the theme to `fx::Theme` (`src/themes/fx/theme.rs`), which names it and makes each of its parts, run `just paint <theme>`, and add it to the table above.
 
-**Build or change effects.** Copy the closest theme's effect files, follow [Effects](#effects) below, and iterate with the previews in [preview/](../../preview/README.md). They reach `common/` as `../common`, so for themes of your own under `~/.config/speshell/themes`, link it there once: `ln -s /usr/share/speshell/themes/common ~/.config/speshell/themes/common`.
+**Build or change effects.** Copy the closest theme's module, follow [Effects](#effects) below, and check them with `fx-check`.
 
 ## Effects
 
-A theme's effects are the parts its folder holds, which animate the launcher, wallpaper changes, and Speshell's controls, paint the backdrop of its surfaces, and draw the clock panel's face. Every shipped theme has these files; a part that draws with a shader another part shares has no `.frag` of its own. Each shader sits beside the QML that draws it, under the same name:
+A theme's effects animate the launcher, wallpaper changes, and Speshell's controls, paint the backdrop of its surfaces, and draw the clock panel's face. They draw in the shell's own GL context (desktop GL 4.5), into textures that Slint shows in its windows, so they clip, stack, and fade with the rest of the shell. Each part is a Rust type in the theme's module that steps its state and draws shaders:
 
 ```
-<theme>/
-├── theme.ini                     name, description, palette, and `effects = <theme>` to wear another's (or `none`)
-├── <painting>.jpg/.frag          a wallpaper and the shader that paints it
-├── LauncherTransition.qml/.frag  the launcher opening, staying open, and closing
-├── WallpaperTransition.qml/.frag the change from one wallpaper to the next
-├── Backdrop.qml/.frag            the still painting behind the bar, its dropdowns, and the launcher
-├── Interactions.qml/.frag        the effects on Speshell's controls
-├── Knob.qml/.frag                the thumb of Speshell's sliders and switches
-├── Clock.qml/.frag               the clock panel's face
-├── <Part>.qml/.frag              pieces the parts use (Flames, Wind, Whip, Bits, ...)
-├── <Name>.glsl                   GLSL several shaders include: uniforms, placement, constants, shapes
-├── <Name>.js                     color recipes several parts share (Cosmos, Flame, Water, Stone, Bolt, Sugar, Christmas)
-└── qsb/                          git-ignored: `just shaders` compiles each `<Name>.frag` to `qsb/<Name>.qsb`, and each `<Name>.vert` to `qsb/<Name>.vert.qsb`
+src/themes/<theme>/
+├── mod.rs              the parts it exports, and colour recipes several parts share
+├── launcher.rs         LauncherTransition: the launcher opening, staying open, and closing
+├── wallpaper.rs        WallpaperTransition: the change from one wallpaper to the next
+├── backdrop.rs         backdrop(): the still painting behind the bar, its dropdowns, and the launcher
+├── interactions.rs     Interactions: the effects on Speshell's controls
+├── knob.rs             Knob: the thumb of Speshell's sliders and switches
+├── clock.rs            clock_face(): the clock panel's face
+├── <piece>.rs          pieces the parts use (flames, wind, debris, ...)
+└── shaders/
+    ├── <Part>.frag     a part's shader; <Part>.<piece>.frag when it draws more than one
+    ├── <Name>.vert     a vertex shader that fits pieces to their quads
+    ├── <Name>.glsl     GLSL several shaders include: uniforms, placement, constants, shapes
+    └── <painting>.frag a wallpaper's painting
 ```
 
-A QML file that draws more than one shader names the others `<Qml>.<piece>.frag` (`LauncherTransition.ground.frag`); a shader several parts share is named for what it draws (`Portal.frag`, `Burn.frag`). GLSL that a vertex shader and its fragment shaders share is named for them (`Boulders.glsl`, `LauncherTransition.ground.glsl`), and GLSL that shaders of several parts or pieces share for what it holds (`Star.glsl`, `Bag.glsl`, `Shatter.glsl`). QML reaches `common/` by relative path, `import "../common"` for the types below and `import "../common/Colors.js" as Colors`, and shaders include the shared library the same way: `#include "../common/common.glsl"`, which defines `PI` and `TAU`, noise, distances, an ease that overshoots and settles (`backOut`), and a clock face's angles (`at`, `turnOf`, `handFrame`). A part loads its shader as `Qt.resolvedUrl("qsb/<Name>.qsb")`. A vertex shader defines `VERTEX_SHADER` before its includes, which leaves out the helpers that need derivatives (`band`, `cover`).
+The shaders are Qt's dialect of GLSL 440, as written for the QML Speshell they came from: `qt_TexCoord0` in, `fragColor` out, a std140 uniform block at binding 0 that starts with `qt_Matrix` and `qt_Opacity`, and samplers from binding 1. `build.rs` embeds them all in the binary, inlining their `#include`s, so a change to one rebuilds the shell; a part names its shader `"<theme>/<Name>.frag"`. Shaders include the shared library by relative path, `#include "../../fx/shaders/common.glsl"`, which defines `PI` and `TAU`, noise, distances, an ease that overshoots and settles (`backOut`), and a clock face's angles (`at`, `turnOf`, `handFrame`). A vertex shader defines `VERTEX_SHADER` before its includes, which leaves out the helpers that need derivatives (`band`, `cover`).
 
 Speshell must run smoothly on an integrated GPU, so a shader that fills the screen must not loop over every piece of the effect for every pixel. Work that does not depend on the pixel goes where it runs once:
 
-- **Pieces on their own quads.** Many small things (debris, shards, boulders) each get a quad, or a box or diamond in one strip of a `GridMesh`, that a vertex shader fits to where the piece is, so a pixel pays only for the pieces over it; one strip draws many pieces at once, where an item for each would cost a draw apiece: `air/Debris.vert`, `earth/Boulders.vert`, `earth/WallpaperTransition.vert`.
-- **Tables.** What is the same for every pixel this frame (where droplets are), or for the whole transition (a layout, a path), is drawn once by a small `ShaderEffect` into a float `ShaderEffectSource` (`format: ShaderEffectSource.RGBA32F`, `smooth: false`, `hideSource: true`, an explicit `textureSize`) that the main shader reads: `water/LauncherTransition.drops.frag`, `relampago/WallpaperTransition.tear.frag`.
-- **Low resolution.** A smooth field is drawn small and read back filtered: `air/Wind.drift.frag`.
+- **Pieces on their own quads.** Many small things (debris, shards, boulders) each get a quad, or a box or diamond in one strip of a grid (`ShaderItem::grid`), that a vertex shader fits to where the piece is, so a pixel pays only for the pieces over it; one strip draws many pieces at once, where an item for each would cost a draw apiece: `air/shaders/Debris.vert`, `earth/shaders/Boulders.vert`.
+- **Tables.** What is the same for every pixel this frame (where droplets are), or for the whole transition (a layout, a path), is drawn once into a float layer (`Frame::draw_into`) that the main shader reads unfiltered: Water's launcher drops, Relâmpago's tear.
+- **Low resolution.** A smooth field is drawn small and read back filtered: Air's wind drift.
 
 `hash()` is chaotic enough that two shaders compiled apart can round it differently, so make each random choice in one shader and read it from there.
 
 ## Effects API
 
-Speshell loads each part from its file in the theme's folder: `LauncherTransition.qml`, `WallpaperTransition.qml`, `Backdrop.qml`, `Interactions.qml`, `Knob.qml`, and `Clock.qml`. Every part is optional: a missing one is left out, and one that fails to load is reported and left out. A theme whose `theme.ini` says `effects = <theme>` wears that theme's parts instead of its own folder's, and `effects = none` turns them off. Speshell finds themes in its own `themes/` (`/usr/share/speshell/themes` when installed) and `~/.config/speshell/themes`; a user folder holding effects replaces the shipped effects of the same name, and one without keeps them.
+The layer is `src/themes/fx/`; a theme's module uses it, and the shell's windows host what it makes. `fx::Theme` (`theme.rs`) is the table of themes: for the theme a `theme.ini` names in `effects`, it makes each part with the active palette, and the shell drops a part when the theme changes.
 
-**Colors.** Every part receives `theme`, the active palette as `Theme.qml` names it (`bg`, `crust`, `text`, `accent`, `peach`, `sky`, ...). Any theme may use any effects, so take every color from it, picking slots by meaning: fire from the warm colors, water from the blues, stone from the neutrals. Blend with `mix` and `alpha` from `common/Colors.js`, brighten with `Qt.lighter` where light burns brighter than any theme color (a flame's core, foam), and take a glint or sheen from `text`, the lightest color, never pure white. Speshell sets `theme` just after creating a part, before it draws; declare it as `property var theme: Colors.fallback`, Cosmos's palette by the same names, so colors read from it from the start. The stages below that carry a part's API declare it already.
+**Drawing.** `ShaderItem` (`item.rs`) is one shader over a rect, or over a grid of quads: `ShaderItem::new("<theme>/<Name>.frag")` (`with_vertex` for a vertex shader of its own), placed with `set_rect` in logical px, its uniforms set by member name with `set` and its samplers with `set_texture`. Each frame a part's `render` draws its items, in order, into the `Frame` (`target.rs`) it is given, with `frame.draw(&mut [&mut item, ...])`; `frame.draw_into(layer, size, items)` draws into a `Texture` (`gpu.rs`) that later items sample, as a table or a low-resolution field.
 
-**Stages.** Types in `common/` carry what parts of a kind share, so a part declares only its own:
+**Colours.** Every part is made with `Palette` (`palette.rs`), the active theme's colours as the shell names them (`bg`, `crust`, `text`, `accent`, `peach`, `sky`, ...). Any theme may wear any effects, so take every colour from it, picking slots by meaning: fire from the warm colours, water from the blues, stone from the neutrals. Blend with `mix` and `alpha`, brighten with `Color::lighter` where light burns brighter than any theme colour (a flame's core, foam), and take a glint or sheen from `text`, the lightest colour, never pure white.
 
-- `LauncherStage`: the launcher transition's API, an `EffectClock` as `clock`, the panel captured as `panelTexture` while `capturing` (by default while it comes and goes), and the usual timing. While `active`, `enter` runs 0..1 over `enterTime`, once a reopen mid-exit has run `leave` back to 0; once not, `leave` runs 0..1 over `exitTime`, and `tailTime` after it ends, and while nothing is `lingering`, it emits `closingFinished()`. `advanced(dt)` follows each step, for the part's own.
-- `WallpaperStage`: the wallpaper transition's API, `clock`, the old wallpaper captured once as `outgoingTexture`, and `finished()` once `clock.clock` reaches `duration`; progress is a binding on `clock.clock`.
-- `Face`: a clock face drawn by one shader, which gets the time as uniforms: `area`, its size; `hourTurn`, `minuteTurn`, and `secondTurn`, from `ClockTime`; `ticking`, 1 while the second hand runs; `sinceTick`; and `time`. A face sets its colors and `fragmentShader`.
-- `BackdropStage`: the backdrop's API, with `size` and `cBase` (`theme.bg`) as uniforms. A backdrop sets its other colors and `fragmentShader`.
-- `KnobStage`: the knob's API, and `size`, the side of the thumb's square.
-- `Particle`: a `Particles` delegate drawn by one shader, with `age`, `seed`, `kind`, and `size`, its width, as uniforms.
+**Time.** Take time from the `EffectClock` (`clock.rs`) a part is made with, never from the wall clock. It ticks at the frame rate of the user's power mode (`[Power] mode`: every frame the display shows at `maximum`; at `balanced`, 60 Hz, or 30 on battery) and follows their speed for that kind of effect (`[Appearance] launcherTransitionSpeed`, `wallpaperTransitionSpeed`, or `controlEffectsSpeed`; a clock face's runs at 1), so its `clock`, `sim_time`, and the `dt` it returns already run fast or slow. Never assume a frame lasts 1/60 s: a simulation that steps once per frame steps by the time since its last step, as Fire's flames do. With transitions off, or in power saver, the shell makes none; power saver also drops the interactions and the knob, keeping only the still backdrop and a still clock face.
 
-**Launcher transition.** Created when the launcher opens and destroyed after it hides. It fills the launcher's full-screen surface above the panel and receives:
+**Every part** is an `Effect`: `advance(dt)` steps it by real time, `render(frame)` draws it, `animating()` says whether another frame would differ (the shell draws none while nothing animates), `set_frame_rate` follows a change of power mode, and `finished()` says when a transition is done, after which the shell drops it. **Stages** (`stage.rs`, `knob.rs`) carry what parts of a kind share, so a part keeps only its own:
 
-| Property | Meaning |
+- `LauncherStage`: the launcher transition's timing. While active, `enter` runs 0..1 over `enter_time`, once a reopen mid-exit has run `leave` back to 0; once not, `leave` runs 0..1 over `exit_time`, then `tail_time`, and with nothing lingering it is finished. `PanelCapture` holds the panel's picture for the shaders.
+- `WallpaperStage`: the wallpaper transition's timing, finished once its clock reaches `duration`.
+- `Face`: a clock face drawn by one shader, the time as its uniforms: `area`, its size; `hourTurn`, `minuteTurn`, and `secondTurn`, from `ClockTime`; `ticking`, 1 while the second hand runs; `sinceTick`; and `time`. A face sets its colours and shader.
+- `BackdropStage`: a backdrop, with `size` and `cBase` (`bg`) as uniforms. A backdrop sets its other colours and shader.
+- `KnobStage`: a knob's hover and press glow, and `size`, the side of the thumb's square; `Spring` and `Smoothed` ease what follows the hand.
+- `Particles` (`particles.rs`): a pool of short-lived particles whose clock runs only while one lives; `emit` starts one of a kind with a random seed.
+
+**Launcher transition** (`LauncherEffect`). Made when the launcher opens and dropped after it hides, over the launcher's full-screen surface. The shell gives it the panel's picture (`set_panel_image`, again while `capturing()` when the panel changes) and its rect (`set_panel_rect`, which changes as the result list grows or shrinks), and `set_active(false)` once the launcher closes (true again if it reopens during the exit). While `capturing()`, the shell hides its own panel and the transition draws it. `closing_finished()` ends the exit, and the shell hides the launcher then, so every exit must finish. The panel's rect changes with what it shows, so the transition must look right on any rect.
+
+**Wallpaper transition.** Made once the new wallpaper has loaded, over the whole screen: it gets the old picture as a texture (at startup, the default wallpaper; when a change cuts the last transition short, the frame that was on screen) and draws it going away over the new one, already showing beneath, which Water and Christmas also sample. It finishes when done; the shell drops it after 5 s at normal speed otherwise. The theme gallery plays it whenever it previews a theme, often several in a row, each over the last cut short.
+
+**Backdrop.** Painted over the theme's base colour behind the bar, its dropdowns, and the launcher, clipped to each surface's rounded shape; the panels and text sit on it. It is at least 1050 px tall and shows its top, so a short surface such as the bar gets the top band of the painting: keep the busy parts low, below where text sits on a tall dropdown, and the top calm enough for a 28 px bar across a whole screen. The shell renders it once and keeps the pixels, so it must not animate. Keep it within a few percent of `bg` wherever text may land.
+
+**Interactions** (`InteractionEffect`). Small effects where the user's hand is on Speshell: dragging a slider, flipping a switch, picking something. Made over each screen's bar and its dropdown, above their content, taking no input; points and rects are in the window's logical px:
+
+| Method | Called when |
 |---|---|
-| `panel` | The launcher panel. Capture it with a `ShaderEffectSource` (`hideSource: true`) to draw it yourself. |
-| `panelRect` | The panel's geometry. It changes as the result list grows or shrinks. |
-| `panelRadius` | The panel's corner radius. |
-| `active` | `false` once the launcher closes; `true` again if it reopens during the exit. |
-| `theme` | The active palette. |
+| `slide(at, dx)` | A slider's knob, centred at `at`, moved `dx` px under the user's drag or wheel. Called for each step of the move. |
+| `release(at)` | The user let go of a slider's knob. |
+| `pick(area, at)` | The user picked something: an audio device, a segment, a menu choice, a theme, a workspace, a bar button. `at` is where the pointer clicked, which may lie outside `area`, or the middle of `area` for a keyboard pick; start the effect there. |
+| `toggle(area, on)` | The user turned a switch on or off; its thumb ends at the right end of `area` when on and the left when off. |
 
-Emit `closingFinished()` when the exit is done; Speshell hides the launcher anyway after 2.5 s at normal speed (longer at slower `launcherTransitionSpeed`). Input is ignored during the exit.
+Keep each effect brief (under a second) and small around the control; the panel stays usable under it. Draw nothing and run nothing while idle. With `[Appearance] controlEffectsSpeed` at 0 the shell makes no interactions.
 
-The lock and login screens play the same transition on their password card, the panel then: it comes in as the screen appears, plays round the card while it shows, and leaves once the password is accepted, the session unlocking or starting when it emits `closingFinished()`, or after the same timeout. The card is smaller than the launcher, about as wide as a panel and a few rows tall, so the transition must look right on any `panelRect`.
+**Knob** (`KnobEffect`). The thumb of Speshell's sliders and switches, filling the thumb's square, which it may draw outside of (`bounds`). The shell tells it the control's state as a `Hand` (pressed, hovered, a switch's checked state, the thumb's travel along its track in px, which moves only under the user's hand, the pointer while it moves over the control, and a switch's whole area), and draws it with `render(frame, at)`. Like the backdrop it stays with transitions off, so animate it only while held or hovered.
 
-**Wallpaper transition.** Created once the new wallpaper has loaded, filling the screen above both images:
+**Clock** (`ClockEffect`). The clock panel's face, filling a square of about 160 to 200 px, and the theme gallery's and lock screen's, up to 400 px. It gets the time with `set_time(hours, minutes, seconds)` once a second, and `set_running(false)` in power saver: then show hours and minutes, no seconds, and keep still, since the face is redrawn only when the minute changes. `ClockTime` turns the time into what a face draws: each hand's turns from twelve, the hour and minute hands creeping with the time and the second hand ticking into each second over a fifth of a second; `clock`, the ambient time anything else moves by; and `sinceTick`, for anything that answers the tick. The face must read at a glance at its smallest: hour and minute hands told apart by length and weight, and the hours marked.
 
-| Property | Meaning |
-|---|---|
-| `outgoing` | The old image, on top; at startup, the default wallpaper; and when a change cuts the last transition short, the frame that was on screen. Hide it (`hideSource: true`) and draw it going away. |
-| `incoming` | The new image, already showing beneath. |
-| `theme` | The active palette, already the new wallpaper's theme. |
+## Checking effects
 
-Emit `finished()` when done; Speshell removes it after 5 s at normal speed otherwise. Without a wallpaper transition the old image fades out. The theme gallery plays it too, whenever it previews the theme, often several in a row, each over the last cut short; capture `outgoing` once, as it starts.
-
-**Backdrop.** Painted over the theme's base color and clipped to each surface's rounded shape, behind the bar, its dropdowns, and the launcher; the panels and text sit on it. Speshell paints it at least 1050 px tall (`Theme.backdropHeight`) and shows its top, so a short surface such as the bar or the launcher gets the top band of the painting: keep the busy parts low, below where text sits on a tall dropdown, and the top calm enough for a 28 px bar across a whole screen. It receives `theme`. Speshell renders it once into a texture and redraws it only when its properties change, so it must not animate. Keep it within a few percent of `theme.bg` wherever text may land: it sits behind every panel, including the calendar and the notes.
-
-**Interactions.** Small effects where the user's hand is on Speshell: dragging a slider, flipping a switch, picking something. Created over each screen's bar and its dropdown, above their content, and given no input. It receives `theme`, and Speshell calls its functions, with points and rects in its own coordinates:
-
-| Function | Called when |
-|---|---|
-| `slide(point at, real dx)` | A slider's knob, centered at `at`, moved `dx` px under the user's drag or wheel. Called for each step of the move. |
-| `release(point at)` | The user let go of a slider's knob. |
-| `pick(rect area, point at)` | The user picked something: an audio device (its radio dot), a segment, a menu choice, a theme, a workspace, a bar button. `at` is where the pointer clicked, which may lie outside `area` (a device row clicked on its name picks its radio dot), or the middle of `area` for a keyboard pick or a menu choice; start the effect there, since a wide control's middle can be far from the pointer. |
-| `toggle(rect area, bool on)` | The user turned a switch on or off; its thumb ends at the right end of `area` when on and the left when off. |
-
-Keep each effect brief (under a second) and small around the control; the panel stays usable under it. Draw nothing and run nothing while idle: `common/Particles.qml` is a pool of short-lived particles whose clock runs only while one lives; `emit(kind, p)` starts one of a kind with a random `seed`, and `rnd(a, b)` picks a number for it. Its clock follows `[Appearance] controlEffectsSpeed`, and with that at 0 Speshell does not create interactions.
-
-**Knob.** The thumb of Speshell's sliders and switches, filling the thumb's square; it may draw outside it. It receives `theme`, `pressed`, `hovered`, `checked` (a switch's state; always `true` on a slider), and `travel`, the thumb's position along its track in px, which moves only under the user's hand: roll or spin it by that. A knob that declares `property point pointer` is also told where the pointer is while it moves over the control, in the knob's own coordinates. A knob that declares `property rect switchArea` is told, on a switch, the whole switch in its own coordinates, so it can draw the switch's body as well as its thumb; it stays empty on a slider. Like the backdrop, it stays with transitions off, so animate it only while held or hovered.
-
-**Clock.** The clock panel's face, filling a square of about 160 to 200 px, and the theme gallery's preview of the theme, up to 400 px, where it is created for a theme that is not yet in use. It receives `theme` and the time as `hours` (0–23), `minutes`, and `seconds`, which change once a second, and `running`, which is false in power saver: then show hours and minutes, no seconds, and keep still, since the face is redrawn only when the minute changes. `common/ClockTime.qml` turns them into what a face draws: each hand's turns from twelve, the hour and minute hands creeping with the time and the second hand ticking into each second over a fifth of a second; `clock`, the ambient time anything else moves by; and `sinceTick`, for anything that answers the tick. The face must read at a glance at its smallest: hour and minute hands told apart by length and weight, and the hours marked. Without a clock part, Speshell draws a plain dial in the theme's colors.
-
-
-Speshell destroys a transition inside its finishing signal, so nothing may run after the emit. Take time from `EffectClock`, never from your own timers or `Date`. It ticks at the frame rate of the user's power mode (`[Power] mode`, exposed as `frameRate`: every frame the display shows at `maximum`, 60 Hz at `balanced`) and follows their speed for that kind of effect (`[Appearance] launcherTransitionSpeed`, `wallpaperTransitionSpeed`, or `controlEffectsSpeed`, exposed as `timeScale`; a clock face's runs at 1), so its `clock`, `simTime`, and `dt` already run fast or slow. Never assume a frame lasts 1/60 s: a simulation that steps once per frame should step by the time since its last step, as `fire/Flames.qml` does. With transitions off, or in power saver, Speshell does not create them; power saver also drops the interactions and the knob, keeping only the still backdrop, and a still clock face.
+`speshell msg fx-check SCENE THEME out=DIR` renders a scene offscreen, frame by frame at fixed steps, into PNGs in `DIR`: `clock`, `launcher`, `wallpaper`, `controls`, `picks`, and `paint` (the paintings). Run it against a shell of your own (`just run`, then `SPESHELL_SOCKET=~/.cache/speshell-dev/run/ipc.sock speshell msg fx-check …`), before and after a change, and compare the frames with `cmp`: they come out the same byte for byte on the same machine.
 
 ## Style
 
-Effects draw in flat, anti-aliased color bands for a cel-shaded look, and shape the captured panel or outgoing wallpaper with a second shader. Ambient animation while the launcher is open stays outside the panel or is masked from it. Air sets the bar for polish: layered depth, small secondary particles, and organic randomness rather than regular, repeated shapes.
+Effects draw in flat, anti-aliased colour bands for a cel-shaded look, and shape the captured panel or outgoing wallpaper with a second shader. Ambient animation while the launcher is open stays outside the panel or is masked from it. Air sets the bar for polish: layered depth, small secondary particles, and organic randomness rather than regular, repeated shapes.
 
 ## Cost
 
-`just bench` measures each theme's GPU time per frame at 1080p, phase by phase, and `just bench -a HEAD` compares it with the last commit. The 0.5 ms budget is for an RTX 3070; on another GPU, compare against a ref rather than the ms. Nothing runs while the launcher is hidden, the wallpaper is still, no control effect is playing, and the clock panel and the theme gallery are closed. The backdrop renders once when a surface first shows or the theme changes.
+The budget is 0.5 ms of GPU time per frame at 1080p on an RTX 3070; on another GPU, compare against the effect before the change rather than the ms. `fx-check` logs each frame's GPU time for the effect's draws, and `speshell msg frames` the frames each window drew and how long they took since it was last asked. Nothing runs while the launcher is hidden, the wallpaper is still, no control effect is playing, and the clock panel and the theme gallery are closed. The backdrop renders once when a surface first shows or the theme changes.

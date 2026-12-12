@@ -1,0 +1,126 @@
+import { Theme } from "../components/theme.slint";
+import { BarButton } from "../components/components.slint";
+import { LevelRow } from "../components/inputs.slint";
+import { DeviceRow, PanelHeader } from "../components/rows.slint";
+import { EmptyState } from "../components/status.slint";
+
+export struct AudioDevice { name: string, label: string, detail: string, current: bool }
+
+// The default speaker (output) and microphone (input): their volume in percent and their mute,
+// and the devices offered, the one in use marked. The callbacks take true for the speaker.
+export global Audio {
+    // The sound server answers.
+    in property <bool> available;
+    in property <bool> output-present;
+    in-out property <float> output-volume;
+    in property <bool> output-muted;
+    in property <[AudioDevice]> outputs;
+    in property <bool> input-present;
+    in-out property <float> input-volume;
+    in property <bool> input-muted;
+    in property <[AudioDevice]> inputs;
+    // The devices in use, by the names the panels list them by.
+    in property <string> output-label;
+    in property <string> input-label;
+    // [Audio] scrollStep.
+    in property <int> step: 5;
+    out property <string> output-icon: root.output-muted ? "audio-output-muted" : root.output-volume <= 35 ? "audio-output-low" : "audio-output-high";
+    out property <string> input-icon: root.input-muted ? "audio-input-muted" : "audio-input";
+    callback set-volume(bool, float);
+    callback toggle-mute(bool);
+    // A step up (1) or down (-1).
+    callback step-volume(bool, int);
+    // Makes the device by that name the one in use.
+    callback pick(bool, string);
+    // The next device offered after the one in use.
+    callback cycle(bool);
+}
+
+// The speaker's and the microphone's buttons in the bar: their icons follow the level and the
+// mute, the wheel steps the volume, and a right click switches to the next device.
+export component AudioButtons inherits HorizontalLayout {
+    in property <length> size;
+    // The panel open on this bar.
+    in property <string> open-panel;
+    // Opens or closes a panel, hung from x.
+    callback toggle(string, length);
+    spacing: Theme.spacing-tiny;
+
+    BarButton {
+        size: root.size;
+        icon: Audio.output-icon;
+        label: (Audio.output-label != "" ? Audio.output-label : "Volume") + ": " + round(Audio.output-volume) + "%";
+        open: root.open-panel == "audio";
+        clicked => { root.toggle("audio", self.absolute-position.x + self.width / 2); }
+        scrolled(direction) => { Audio.step-volume(true, direction); }
+        right-clicked => { Audio.cycle(true); }
+    }
+    BarButton {
+        size: root.size;
+        icon: Audio.input-icon;
+        label: (Audio.input-label != "" ? Audio.input-label : "Mic") + ": " + round(Audio.input-volume) + "%";
+        open: root.open-panel == "microphone";
+        clicked => { root.toggle("microphone", self.absolute-position.x + self.width / 2); }
+        scrolled(direction) => { Audio.step-volume(false, direction); }
+        right-clicked => { Audio.cycle(false); }
+    }
+}
+
+// The speaker's or the microphone's panel: the volume after its mute button, then the devices
+// to use, the one in use checked.
+export component AudioPanel inherits VerticalLayout {
+    in property <bool> output: true;
+
+    property <bool> present: root.output ? Audio.output-present : Audio.input-present;
+    property <bool> muted: root.output ? Audio.output-muted : Audio.input-muted;
+    property <float> volume: root.output ? Audio.output-volume : Audio.input-volume;
+    property <string> kind: root.output ? "speaker" : "microphone";
+    property <string> icon: root.output ? "audio-output" : "audio-input";
+    property <int> count: root.output ? Audio.outputs.length : Audio.inputs.length;
+    // The slider's level: dragged by the hand, and following the service's otherwise.
+    property <float> level: root.volume;
+    changed volume => {
+        root.level = self.volume;
+    }
+
+    preferred-width: Theme.panel-width;
+    spacing: Theme.spacing-small;
+
+    PanelHeader {
+        icon: root.icon;
+        title: root.output ? "Speaker" : "Microphone";
+    }
+    if !Audio.available: EmptyState {
+        icon: root.icon + "-muted";
+        title: "No sound server";
+        detail: "PipeWire's PulseAudio service, pipewire-pulse, isn't answering.";
+    }
+    if Audio.available && root.count == 0: EmptyState {
+        icon: root.icon + "-muted";
+        title: root.output ? "No speakers" : "No microphones";
+        detail: root.output ? "Speakers and headphones show up here when they're plugged in." : "Microphones show up here when they're plugged in.";
+    }
+    // The level, settable while muted: it reads as silent then.
+    if Audio.available && root.count > 0: LevelRow {
+        value <=> root.level;
+        icon: root.icon + (root.muted ? "-muted" : "");
+        icon-label: (root.muted ? "Unmute " : "Mute ") + root.kind;
+        value-text: !root.present ? "—" : root.muted ? "Muted" : round(root.level) + "%";
+        label: root.output ? "Speaker volume" : "Microphone volume";
+        enabled: root.present;
+        fill: root.muted ? Theme.overlay : Theme.accent;
+        step: Audio.step;
+        changed(percent) => { Audio.set-volume(root.output, percent); }
+        icon-clicked => { Audio.toggle-mute(root.output); }
+    }
+    if Audio.available && root.count > 0: VerticalLayout {
+        spacing: Theme.spacing-tiny;
+        for device in root.output ? Audio.outputs : Audio.inputs: DeviceRow {
+            title: device.label;
+            detail: device.detail;
+            icon: root.icon;
+            current: device.current;
+            clicked => { Audio.pick(root.output, device.name); }
+        }
+    }
+}

@@ -1,0 +1,188 @@
+import { Theme } from "../components/theme.slint";
+import { Label, LabelRole } from "../components/text.slint";
+import { SelectMenu } from "../components/inputs.slint";
+import { IconButton } from "../components/buttons.slint";
+import { Hyprland } from "../core/hyprland.slint";
+import { Gate, GatePassword } from "../lock/gate.slint";
+
+// The login screen's state, the same on every screen.
+export global Greeter {
+    // The accounts that can log in, by their full names, and the one picked.
+    in property <[string]> users;
+    in property <int> user: -1;
+    // The Wayland sessions, by name, and the one picked.
+    in property <[string]> sessions;
+    in property <int> session: -1;
+    in property <string> date;
+    in property <float> hour-turn;
+    in property <float> minute-turn;
+    // Where the login is: "idle", "checking", "prompt" or "unlocking" (see GatePassword).
+    in property <string> phase: "idle";
+    in property <string> prompt;
+    in property <bool> prompt-visible;
+    // What PAM or greetd last said, or why no one can log in.
+    in property <string> message;
+    in property <bool> message-is-error;
+    // Grows with each failed login, so the card shakes.
+    in property <int> failures;
+    in property <bool> caps-lock;
+    // The session is ready: all but the wallpaper fades, then it starts.
+    in property <bool> leaving;
+    // What was typed on a screen, by output: the password, or the answer PAM waits for.
+    callback submit(string, string);
+    // Escape on a screen: what PAM asked is dropped.
+    callback cancel(string);
+    // A screen without the card took a click.
+    callback claim(string, string);
+    callback pick-user(int);
+    callback pick-session(int);
+    // "sleep", "restart" or "poweroff".
+    callback power(string);
+}
+
+// One screen of the login screen: the gate with the card on the screen with the keyboard,
+// the wallpaper alone on the others; a click on one brings the card there.
+export component GreeterWindow inherits Window {
+    in property <string> output;
+    in property <bool> gate;
+    in property <image> wallpaper;
+    in property <image> face;
+    in property <bool> has-face;
+    out property <length> face-size: view.face-size;
+    in-out property <string> draft;
+    // Nobody has touched the screen for a while: the field lets go of the keys, so its cursor
+    // stops blinking and nothing draws; the first key typed brings them back.
+    in property <bool> resting;
+
+    public function take-keys() {
+        if root.gate {
+            password.focus-field();
+        } else {
+            keys.focus();
+        }
+    }
+
+    background: Theme.crust;
+    default-font-family: Theme.font-family;
+    forward-focus: keys;
+
+    changed resting => {
+        if root.resting {
+            keys.focus();
+        } else {
+            root.take-keys();
+        }
+    }
+
+    keys := FocusScope {
+        focus-gained => {
+            if root.gate && !root.resting {
+                password.focus-field();
+            }
+        }
+        key-pressed(event) => {
+            if root.gate && !root.resting {
+                return reject;
+            }
+            Greeter.claim(root.output, event.text);
+            accept
+        }
+
+        TouchArea {
+            enabled: !root.gate;
+            clicked => {
+                Greeter.claim(root.output, "");
+            }
+        }
+
+        view := Gate {
+            x: 0;
+            y: 0;
+            width: 100%;
+            height: 100%;
+            card: root.gate;
+            wallpaper: root.wallpaper;
+            face: root.face;
+            has-face: root.has-face;
+            hour-turn: Greeter.hour-turn;
+            minute-turn: Greeter.minute-turn;
+            date: Greeter.date;
+            failures: Greeter.failures;
+            leaving: Greeter.leaving;
+            footnote: Hyprland.layout;
+
+            if Greeter.users.length > 1: HorizontalLayout {
+                alignment: center;
+                SelectMenu {
+                    options: Greeter.users;
+                    current: Greeter.user;
+                    max-width: Theme.panel-width - Theme.spacing-large * 2;
+                    selected(index) => {
+                        Greeter.pick-user(index);
+                        password.focus-field();
+                    }
+                }
+            }
+            if Greeter.users.length <= 1: Label {
+                role: LabelRole.title;
+                horizontal-alignment: center;
+                text: Greeter.user >= 0 ? Greeter.users[Greeter.user] : "";
+            }
+            password := GatePassword {
+                draft <=> root.draft;
+                phase: Greeter.phase;
+                prompt: Greeter.prompt;
+                prompt-visible: Greeter.prompt-visible;
+                checking-text: "Logging in…";
+                message: Greeter.message;
+                message-is-error: Greeter.message-is-error;
+                caps-lock: Greeter.caps-lock;
+                accepted => {
+                    Greeter.submit(root.output, root.draft);
+                }
+                cancelled => {
+                    Greeter.cancel(root.output);
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.spacing-tiny;
+                if Greeter.sessions.length > 1: SelectMenu {
+                    options: Greeter.sessions;
+                    current: Greeter.session;
+                    selected(index) => {
+                        Greeter.pick-session(index);
+                        password.focus-field();
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                // Off with the card, so a tooltip shown as it moved away goes too.
+                IconButton {
+                    enabled: root.gate;
+                    icon: "sleep";
+                    label: "Sleep";
+                    clicked => {
+                        Greeter.power("sleep");
+                    }
+                }
+                IconButton {
+                    enabled: root.gate;
+                    icon: "restart";
+                    label: "Restart";
+                    clicked => {
+                        Greeter.power("restart");
+                    }
+                }
+                IconButton {
+                    enabled: root.gate;
+                    icon: "power";
+                    label: "Power off";
+                    clicked => {
+                        Greeter.power("poweroff");
+                    }
+                }
+            }
+        }
+    }
+}

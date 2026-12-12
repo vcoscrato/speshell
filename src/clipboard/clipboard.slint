@@ -1,0 +1,218 @@
+import { Theme } from "../components/theme.slint";
+import { Icon } from "../components/components.slint";
+import { Label, LabelRole } from "../components/text.slint";
+import { Field } from "../components/inputs.slint";
+import { ButtonKind, HeaderButton, IconButton } from "../components/buttons.slint";
+import { PanelHeader } from "../components/rows.slint";
+import { EmptyState, Notice } from "../components/status.slint";
+import { ScrollView } from "../components/surfaces.slint";
+
+export struct ClipboardItem {
+    id: string,
+    kind: string,
+    preview: string,
+    has-thumb: bool,
+    thumb: image,
+    last-copied: bool,
+}
+
+export global Clipboard {
+    in property <bool> available: true;
+    in property <int> total-count;
+    in property <[ClipboardItem]> items;
+    in property <string> query;
+    in property <string> feedback;
+    in property <string> feedback-tone: "neutral";
+    in property <int> open-epoch;
+    callback search(string);
+    callback copy-entry(string);
+    callback copy-selected(int);
+    callback remove(string);
+    callback clear();
+}
+
+export component ClipboardPanel inherits VerticalLayout {
+    property <bool> confirming-clear;
+    property <int> selected: 0;
+    property <int> epoch: Clipboard.open-epoch;
+
+    width: Theme.panel-width;
+    spacing: Theme.spacing-small;
+
+    function reset-view() {
+        root.confirming-clear = false;
+        root.selected = 0;
+    }
+
+    init => { root.reset-view(); }
+    changed epoch => { root.reset-view(); }
+
+    PanelHeader {
+        icon: "clipboard";
+        title: "Clipboard";
+        if Clipboard.total-count > 0: HeaderButton {
+            icon: "trash";
+            label: "Clear clipboard history";
+            checked: root.confirming-clear;
+            clicked => { root.confirming-clear = !root.confirming-clear; }
+        }
+    }
+
+    if root.confirming-clear && Clipboard.total-count > 0: Notice {
+        icon: "trash";
+        tone: Theme.error;
+        detail: "Clear all " + Clipboard.total-count + (Clipboard.total-count == 1 ? " item?" : " items?");
+        actions: [
+            { id: "cancel", text: "Cancel", kind: ButtonKind.secondary },
+            { id: "clear", text: "Clear", kind: ButtonKind.danger },
+        ];
+        action(id) => {
+            root.confirming-clear = false;
+            if id == "clear" {
+                Clipboard.clear();
+            }
+        }
+    }
+
+    if Clipboard.total-count > 0: FocusScope {
+        property <int> sync-epoch: Clipboard.open-epoch;
+        height: search-field.min-height;
+        forward-focus: search-field;
+        init => {
+            search-field.text = Clipboard.query;
+            search-field.focus();
+        }
+        changed sync-epoch => {
+            search-field.text = Clipboard.query;
+            search-field.focus();
+        }
+        capture-key-pressed(event) => {
+            if event.text == Key.DownArrow && Clipboard.items.length > 0 {
+                root.selected = min(root.selected + 1, Clipboard.items.length - 1);
+                return accept;
+            }
+            if event.text == Key.UpArrow && Clipboard.items.length > 0 {
+                root.selected = max(root.selected - 1, 0);
+                return accept;
+            }
+            reject
+        }
+        search-field := Field {
+            width: 100%;
+            icon: "search";
+            clearable: true;
+            placeholder: "Search " + Clipboard.total-count + (Clipboard.total-count == 1 ? " item" : " items");
+            edited(text) => {
+                root.selected = 0;
+                Clipboard.search(text);
+            }
+            accepted(_) => {
+                if Clipboard.items.length > 0 {
+                    Clipboard.copy-selected(root.selected);
+                }
+            }
+        }
+    }
+
+    if Clipboard.feedback != "": Label {
+        role: LabelRole.caption;
+        text: Clipboard.feedback;
+        color: Clipboard.feedback-tone == "success" ? Theme.success
+            : Clipboard.feedback-tone == "warning" ? Theme.warning
+            : Clipboard.feedback-tone == "error" ? Theme.error
+            : Theme.subtext;
+    }
+
+    if Clipboard.items.length > 0: ScrollView {
+        spacing: Theme.spacing-tiny;
+        max-height: Theme.panel-width * 1.5;
+
+        for entry[idx] in Clipboard.items: clip-row := Rectangle {
+            property <bool> is-image: entry.kind == "image";
+            property <bool> is-selected: idx == root.selected;
+            property <bool> hovered: row-touch.has-hover || del-btn.hovered;
+
+            min-height: self.is-image ? Theme.control-height * 2 + Theme.spacing-small * 2 : Theme.control-height + Theme.spacing-small;
+            preferred-height: row-layout.preferred-height;
+            border-radius: Theme.border-radius;
+            background: self.is-selected ? Theme.card-hover : entry.last-copied ? Theme.selected-fill : Theme.control-fill;
+            border-width: Theme.border-width;
+            border-color: entry.last-copied ? Theme.selected-border : Theme.control-border;
+            animate background, border-color { duration: Theme.anim-fast; }
+
+            row-touch := TouchArea {
+                mouse-cursor: pointer;
+                changed has-hover => {
+                    if self.has-hover {
+                        root.selected = idx;
+                    }
+                }
+                clicked => { Clipboard.copy-entry(entry.id); }
+            }
+
+            row-layout := HorizontalLayout {
+                padding: Theme.spacing-small;
+                padding-right: Theme.spacing-tiny;
+                spacing: clip-row.is-image ? Theme.spacing-medium : Theme.spacing-tiny;
+
+                if clip-row.is-image: Rectangle {
+                    property <length> thumb-h: Theme.control-height * 2;
+                    width: self.thumb-h * 1.75;
+                    height: self.thumb-h;
+                    horizontal-stretch: 0;
+                    border-radius: Theme.border-radius;
+                    background: Theme.crust;
+                    clip: true;
+
+                    if entry.has-thumb: Image {
+                        width: 100%;
+                        height: 100%;
+                        source: entry.thumb;
+                        image-fit: cover;
+                    }
+                    if !entry.has-thumb: Icon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        name: "photo";
+                        size: Theme.icon-medium;
+                        tint: Theme.overlay;
+                    }
+                }
+
+                Label {
+                    horizontal-stretch: 1;
+                    role: clip-row.is-image ? LabelRole.caption : LabelRole.body;
+                    text: entry.preview;
+                    color: entry.kind == "image" || entry.kind == "binary" ? Theme.subtext
+                        : entry.kind == "link" ? Theme.accent
+                        : Theme.text;
+                    wrap: word-wrap;
+                    max-lines: 2;
+                }
+
+                del-btn := IconButton {
+                    cross-axis-self-alignment: center;
+                    size: Theme.control-height-small;
+                    icon: "trash";
+                    icon-size: Theme.icon-small;
+                    label: "Delete from history";
+                    tint: self.hovered ? Theme.error : Theme.subtext;
+                    hover-fill: Theme.error.with-alpha(Theme.tint-strong);
+                    opacity: clip-row.hovered || self.focused ? 1 : 0;
+                    animate opacity { duration: Theme.anim-fast; }
+                    clicked => { Clipboard.remove(entry.id); }
+                }
+            }
+        }
+    }
+
+    if Clipboard.items.length == 0: EmptyState {
+        icon: Clipboard.total-count > 0 ? "search" : "clipboard";
+        title: !Clipboard.available ? "Clipboard history is off"
+            : Clipboard.total-count > 0 ? "No matches"
+            : "Nothing copied yet";
+        detail: !Clipboard.available ? "Compositor does not support data-control clipboard watching."
+            : Clipboard.total-count > 0 ? "Nothing copied matches “" + Clipboard.query + "”."
+            : "Text and images you copy show up here.";
+    }
+}

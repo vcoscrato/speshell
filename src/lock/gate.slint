@@ -1,0 +1,174 @@
+import { Theme } from "../components/theme.slint";
+import { Icon } from "../components/components.slint";
+import { Label, LabelRole } from "../components/text.slint";
+import { Field } from "../components/inputs.slint";
+import { ClockDial } from "../components/indicators.slint";
+
+// Shakes what it holds sideways each time `count` grows, as a head shaking no. Room for the
+// shake is kept at its sides.
+export component Shaker inherits HorizontalLayout {
+    in property <int> count;
+    property <length> amplitude: Theme.spacing-small;
+    property <float> turn: root.count;
+    animate turn { duration: Theme.anim * 2; easing: linear; }
+    property <float> phase: root.turn - floor(root.turn);
+    property <length> offset: sin(root.phase * 3 * 360deg) * (1 - root.phase) * root.amplitude;
+    alignment: center;
+    padding-left: root.amplitude + root.offset;
+    padding-right: root.amplitude - root.offset;
+}
+
+// The password field and what is said under it, as the lock screen and the polkit prompt
+// ask. It follows where the check is: "idle" asks for the password, "checking" says so,
+// "prompt" asks the question the system asked next (a one-time code), shown as typed when
+// `prompt-visible`, and "unlocking" waits for the way to open.
+export component GatePassword inherits VerticalLayout {
+    in-out property <string> draft;
+    in property <string> phase: "idle";
+    in property <string> prompt;
+    in property <bool> prompt-visible;
+    in property <string> placeholder: "Password";
+    // What the field says while the password is checked.
+    in property <string> checking-text: "Checking…";
+    in property <string> message;
+    in property <bool> message-is-error;
+    in property <bool> caps-lock;
+    in property <TextHorizontalAlignment> text-alignment: center;
+    in property <bool> enabled: root.phase != "unlocking";
+    callback accepted();
+    // Escape in the field.
+    callback cancelled();
+
+    public function focus-field() {
+        field.focus();
+        field.cursor-to-end();
+    }
+
+    spacing: Theme.spacing-small;
+    forward-focus: field;
+
+    field := Field {
+        text <=> root.draft;
+        password: root.phase != "prompt" || !root.prompt-visible;
+        icon: "lock";
+        enabled: root.enabled;
+        placeholder: root.phase == "checking" ? root.checking-text
+            : root.phase == "prompt" ? (root.prompt != "" ? root.prompt : "Answer")
+            : root.placeholder;
+        accepted => {
+            root.accepted();
+        }
+        cancelled => {
+            root.cancelled();
+        }
+    }
+    if root.message != "": Label {
+        role: LabelRole.caption;
+        text: root.message;
+        wrap: word-wrap;
+        horizontal-alignment: root.text-alignment;
+        color: root.message-is-error ? Theme.error : Theme.subtext;
+    }
+    if root.caps-lock && root.phase != "unlocking": Label {
+        role: LabelRole.caption;
+        text: "Caps Lock is on";
+        horizontal-alignment: root.text-alignment;
+        color: Theme.warning;
+    }
+}
+
+// What stands between the user and a session, on one screen: the theme's wallpaper, dimmed,
+// its clock face over the date, and a card holding what it is given, as a password field.
+// The lock screen and the login screen show it. `card` false leaves the wallpaper
+// alone, for the other screens. The card shakes each time `failures` grows. `leaving`, once
+// the way is open, fades all but the wallpaper, so the desktop comes back from under it.
+export component Gate {
+    in property <image> wallpaper;
+    in property <bool> card: true;
+    in property <image> face;
+    in property <bool> has-face;
+    in property <float> hour-turn;
+    in property <float> minute-turn;
+    in property <string> date;
+    in property <int> failures;
+    in property <bool> leaving;
+    // A line under the card, as the keyboard layout.
+    in property <string> footnote;
+    // The size the theme's face is drawn at: as wide as the card, on a screen tall enough.
+    out property <length> face-size: round(min(Theme.panel-width, root.height * 0.32) / 1px) * 1px;
+
+    property <duration> fade: Theme.anim * 1.5;
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.wallpaper;
+        image-fit: cover;
+    }
+    Rectangle {
+        background: Theme.crust.with-alpha(0.5);
+        opacity: root.leaving ? 0 : 1;
+        animate opacity { duration: root.fade; }
+    }
+
+    VerticalLayout {
+        visible: root.card;
+        alignment: center;
+        spacing: Theme.spacing-xl;
+        VerticalLayout {
+            spacing: Theme.spacing-medium;
+            opacity: root.leaving ? 0 : 1;
+            animate opacity { duration: root.fade; }
+            HorizontalLayout {
+                alignment: center;
+                ClockDial {
+                    width: root.face-size;
+                    height: self.width;
+                    hour-turn: root.hour-turn;
+                    minute-turn: root.minute-turn;
+                    face: root.face;
+                    has-face: root.has-face;
+                }
+            }
+            Label {
+                role: LabelRole.heading;
+                horizontal-alignment: center;
+                text: root.date;
+            }
+        }
+        Shaker {
+            count: root.failures;
+            Rectangle {
+                width: Theme.panel-width;
+                height: card.preferred-height;
+                border-radius: Theme.surface-radius;
+                background: Theme.bg;
+                border-width: Theme.outline-width;
+                border-color: Theme.frame;
+                opacity: root.leaving ? 0 : 1;
+                animate opacity { duration: root.fade; }
+                card := VerticalLayout {
+                    padding: Theme.spacing-large;
+                    spacing: Theme.spacing-small;
+                    @children
+                }
+            }
+        }
+        if root.footnote != "": HorizontalLayout {
+            alignment: center;
+            spacing: Theme.spacing-tiny;
+            opacity: root.leaving ? 0 : 1;
+            animate opacity { duration: root.fade; }
+            Icon {
+                cross-axis-self-alignment: center;
+                name: "keyboard";
+                size: Theme.icon-small;
+                tint: Theme.subtext-bright;
+            }
+            Label {
+                text: root.footnote;
+                color: Theme.subtext-bright;
+            }
+        }
+    }
+}

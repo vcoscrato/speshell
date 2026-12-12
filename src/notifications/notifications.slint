@@ -1,0 +1,469 @@
+import { Theme, Icons } from "../components/theme.slint";
+import { Icon, SpeshellMark } from "../components/components.slint";
+import { Label, LabelRole } from "../components/text.slint";
+import { Pressable, Button, IconButton, HeaderButton, Action, ButtonKind } from "../components/buttons.slint";
+import { FocusRing } from "../components/indicators.slint";
+import { PanelHeader } from "../components/rows.slint";
+import { EmptyState } from "../components/status.slint";
+import { ScrollView } from "../components/surfaces.slint";
+
+// One notification as the panel and the toasts show it.
+export struct NotificationItem {
+    key: string,
+    // The app that sent it, on one line.
+    app: string,
+    // What it says first: its summary, else its body, else its app.
+    summary: string,
+    // Its body when the summary doesn't already say it, else "".
+    body: string,
+    // The line under the summary: the body on one line, else the app.
+    line: string,
+    // How long ago it came, for the panel.
+    age: string,
+    picture: image,
+    has-picture: bool,
+    // Speshell's own notice, which shows Speshell's mark.
+    notice: bool,
+    critical: bool,
+    // There is an app to go to.
+    goes: bool,
+}
+
+// A notification on screen. While running, the line along its foot drains from remaining,
+// over duration, from the moment epoch last changed.
+export struct Toast {
+    item: NotificationItem,
+    actions: [Action],
+    // A click does something: runs its default action or goes to its app.
+    clickable: bool,
+    // It closes on its own, rather than when dismissed.
+    timed: bool,
+    running: bool,
+    remaining: float,
+    duration: duration,
+    epoch: int,
+    leaving: bool,
+}
+
+// The notifications: the history, the toasts, and Do Not Disturb.
+export global Notifications {
+    in property <[NotificationItem]> history;
+    in property <[Toast]> toasts;
+    in property <bool> dnd;
+    in property <int> count;
+    callback set-dnd(bool);
+    callback clear();
+    // Takes one out of the history.
+    callback remove(string);
+    // Goes to the app that sent one in the history.
+    callback go(string);
+    // A toast: clicked, one of its actions picked, or dismissed.
+    callback activate(string);
+    callback action(string, string);
+    callback dismiss(string);
+    // The pointer rests on the toasts, so none closes on its own.
+    callback hold(bool);
+}
+
+// A notification's picture, else Speshell's mark on its own notices and a bell for an app
+// without one.
+component NotificationPicture {
+    in property <NotificationItem> item;
+    in property <length> size: Theme.icon-medium;
+    min-width: root.size;
+    max-width: root.size;
+    min-height: root.size;
+    max-height: root.size;
+
+    if root.item.has-picture: Image {
+        width: root.size;
+        height: root.size;
+        source: root.item.picture;
+        image-fit: contain;
+    }
+    if !root.item.has-picture && root.item.notice: SpeshellMark {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        size: root.size - Theme.spacing-micro;
+    }
+    if !root.item.has-picture && !root.item.notice: Icon {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        name: "bell";
+        size: Theme.icon-small;
+        tint: Theme.overlay;
+    }
+}
+
+// A row of the history. A click goes to the app that sent it, or else, cut short, opens it in
+// full; with an app to go to, it opens from its own button.
+component NotificationRow inherits Pressable {
+    in property <NotificationItem> item;
+    in property <bool> expanded;
+    // Its height closed, the same for every row, so the panel shows a whole number of them.
+    in property <length> compact-height;
+    callback toggled();
+
+    property <bool> cut: summary.preferred-width > summary.width || detail.preferred-width > detail.width;
+    property <bool> expandable: root.expanded || root.cut;
+
+    enabled: root.item.goes || root.expandable;
+    min-height: max(root.compact-height, layout.min-height);
+    preferred-height: max(root.compact-height, layout.preferred-height);
+    accessible-role: button;
+    accessible-label: root.item.summary;
+    accessible-description: root.item.goes ? "Go to " + root.item.app : root.expanded ? "Collapse notification" : "Read full notification";
+    clicked => {
+        if root.item.goes {
+            Notifications.go(root.item.key);
+        } else if root.expandable {
+            root.toggled();
+        }
+    }
+
+    Rectangle {
+        border-radius: Theme.border-radius;
+        background: root.hovered ? Theme.card-hover : Theme.control-fill;
+        animate background { duration: Theme.anim-fast; }
+        clip: true;
+        // Critical ones keep their red edge here too.
+        if root.item.critical: Rectangle {
+            x: 0;
+            width: Theme.spacing-micro;
+            background: Theme.error;
+        }
+    }
+
+    layout := HorizontalLayout {
+        padding-left: Theme.spacing-small;
+        padding-right: Theme.spacing-tiny;
+        padding-top: root.expanded ? Theme.spacing-small : Theme.spacing-tiny;
+        padding-bottom: self.padding-top;
+        spacing: Theme.spacing-small;
+        VerticalLayout {
+            alignment: root.expanded ? start : center;
+            NotificationPicture { item: root.item; }
+        }
+        VerticalLayout {
+            alignment: root.expanded ? start : center;
+            spacing: Theme.spacing-micro;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: Theme.spacing-small;
+                summary := Label {
+                    role: LabelRole.title;
+                    text: root.item.summary;
+                    color: root.hovered && root.item.goes ? Theme.accent : Theme.text;
+                    wrap: root.expanded ? word-wrap : no-wrap;
+                    horizontal-stretch: 1;
+                    accessible-role: none;
+                }
+                Label {
+                    role: LabelRole.caption;
+                    text: root.item.age;
+                    color: Theme.overlay;
+                    horizontal-stretch: 0;
+                    vertical-alignment: top;
+                }
+            }
+            detail := Label {
+                text: root.expanded && root.item.body != "" ? root.item.body : root.item.line;
+                color: Theme.subtext;
+                wrap: root.expanded ? word-wrap : no-wrap;
+                max-lines: root.expanded ? 12 : 1;
+                visible: self.text != "";
+                accessible-role: none;
+            }
+            if root.expanded && root.item.body != "": Label {
+                role: LabelRole.caption;
+                text: root.item.app;
+                color: Theme.overlay;
+                accessible-role: none;
+            }
+        }
+        VerticalLayout {
+            alignment: root.expanded ? start : center;
+            HorizontalLayout {
+                spacing: Theme.spacing-micro;
+                // Kept in place while it can't open the row, so every row's text has the same room.
+                IconButton {
+                    visible: root.expandable;
+                    enabled: root.expandable;
+                    size: Theme.control-height-small;
+                    icon-size: Theme.icon-small;
+                    icon: "chevron-down";
+                    label: root.expanded ? "Collapse notification" : "Read full notification";
+                    tint: self.hovered ? Theme.text : Theme.overlay;
+                    transform-rotation: root.expanded ? 180deg : 0deg;
+                    animate transform-rotation { duration: Theme.anim; easing: ease-out; }
+                    clicked => {
+                        root.toggled();
+                    }
+                }
+                IconButton {
+                    size: Theme.control-height-small;
+                    icon-size: Theme.icon-small;
+                    icon: "close";
+                    label: "Dismiss notification";
+                    tint: self.hovered ? Theme.error : Theme.overlay;
+                    hover-fill: Theme.error.with-alpha(Theme.tint-strong);
+                    clicked => {
+                        Notifications.remove(root.item.key);
+                    }
+                }
+            }
+        }
+    }
+
+    FocusRing { shown: root.focused; }
+}
+
+// The notifications panel: the history, newest first, with Do Not Disturb and clearing it
+// in its header.
+export component NotificationsPanel inherits Rectangle {
+    // The row opened in full, by key.
+    property <string> expanded;
+    // A closed row: a title over a line, as tall as the text makes them.
+    property <length> row-height: max(Theme.control-height * 1.5, title-line.preferred-height + Theme.spacing-micro + body-line.preferred-height + Theme.spacing-tiny * 2);
+    // Five closed rows; more scroll.
+    property <length> compact: 5 * root.row-height + 4 * Theme.spacing-tiny;
+
+    preferred-width: Theme.panel-width;
+    preferred-height: content.preferred-height;
+
+    title-line := Label {
+        visible: false;
+        role: LabelRole.title;
+        text: "X";
+    }
+    body-line := Label {
+        visible: false;
+        text: "X";
+    }
+
+    content := VerticalLayout {
+        spacing: Theme.spacing-small;
+
+        PanelHeader {
+            icon: "bell";
+            title: "Notifications";
+            count: Notifications.count;
+            if Notifications.count > 0: HeaderButton {
+                icon: "bell-clear";
+                label: "Clear all notifications";
+                tooltip-below: true;
+                clicked => {
+                    Notifications.clear();
+                }
+            }
+            HeaderButton {
+                icon: "bell-off";
+                checked: Notifications.dnd;
+                label: Notifications.dnd ? "Turn Do Not Disturb off" : "Turn Do Not Disturb on";
+                tooltip-below: true;
+                clicked => {
+                    Notifications.set-dnd(!Notifications.dnd);
+                }
+            }
+        }
+
+        if Notifications.count == 0: EmptyState {
+            icon: Notifications.dnd ? "bell-off" : "bell";
+            title: Notifications.dnd ? "Do Not Disturb is on" : "All caught up";
+            detail: Notifications.dnd ? "Only critical ones pop up; the rest wait here." : "New notifications will show up here.";
+        }
+
+        if Notifications.count > 0: ScrollView {
+            spacing: Theme.spacing-tiny;
+            max-height: root.expanded == "" ? root.compact : max(root.compact, Theme.panel-width * 0.7);
+            animate max-height { duration: Theme.anim; easing: ease-out; }
+            for n in Notifications.history: NotificationRow {
+                item: n;
+                expanded: root.expanded == n.key;
+                compact-height: root.row-height;
+                toggled => {
+                    root.expanded = root.expanded == n.key ? "" : n.key;
+                }
+            }
+        }
+    }
+}
+
+// A toast: its app, what it says, its actions, and the time it has left draining along its
+// foot. It pops in, and as it leaves it fades while its room closes, so the rest close up.
+component ToastCard {
+    in property <Toast> toast;
+    // Its corner is at the bottom: the gap to the next sits above it.
+    in property <bool> from-bottom;
+
+    property <NotificationItem> item: root.toast.item;
+    property <color> tone: root.item.critical ? Theme.error : Theme.accent;
+    // Set a moment after it is made, once it has drawn, so it pops in from there.
+    property <bool> started;
+    property <bool> present: root.started && !root.toast.leaving;
+    // The countdown's start, on the animation clock; it starts over as epoch changes.
+    property <duration> since;
+    property <int> epoch: root.toast.epoch;
+    property <float> left: root.toast.running && root.toast.duration > 0ms
+        ? clamp(root.toast.remaining - (animation-tick() - root.since) / root.toast.duration, 0, 1)
+        : root.toast.remaining;
+    init => {
+        root.since = animation-tick();
+    }
+    changed epoch => {
+        root.since = animation-tick();
+    }
+
+    height: root.toast.leaving ? 0 : card.preferred-height + Theme.spacing-medium;
+    animate height { duration: Theme.anim; easing: ease-in-out; }
+
+    Timer {
+        interval: 30ms;
+        running: !root.started;
+        triggered => {
+            root.started = true;
+        }
+    }
+
+    Rectangle {
+        clip: true;
+        card := Rectangle {
+            x: 0;
+            y: root.from-bottom ? Theme.spacing-medium : 0;
+            width: parent.width;
+            height: self.preferred-height;
+            preferred-height: layout.preferred-height;
+            opacity: root.present ? 1 : 0;
+            transform-scale: root.present ? 1 : 0.96;
+            animate opacity { duration: root.toast.leaving ? Theme.anim-exit : Theme.anim; easing: root.toast.leaving ? ease-in : ease-out; }
+            animate transform-scale { duration: root.toast.leaving ? Theme.anim-exit : Theme.anim; easing: root.toast.leaving ? ease-in : ease-out-back; }
+
+            // Rounded toward the middle of the screen; the tone along its left edge.
+            face := Rectangle {
+                border-radius: Theme.border-radius;
+                border-top-left-radius: root.from-bottom ? Theme.surface-radius : Theme.border-radius;
+                border-bottom-left-radius: root.from-bottom ? Theme.border-radius : Theme.surface-radius;
+                background: touch.has-hover && root.toast.clickable ? Theme.bg.mix(Theme.card, 0.8) : Theme.bg;
+                animate background { duration: Theme.anim; }
+                border-width: Theme.outline-width;
+                border-color: Theme.frame;
+                clip: true;
+                Rectangle {
+                    x: 0;
+                    width: Theme.outline-width * 2;
+                    background: root.tone;
+                }
+                if root.toast.timed: Rectangle {
+                    x: Theme.spacing-large;
+                    y: parent.height - Theme.spacing-small - self.height;
+                    width: (parent.width - Theme.spacing-large - Theme.spacing-medium) * root.left;
+                    height: Theme.spacing-micro;
+                    border-radius: self.height / 2;
+                    background: root.tone.with-alpha(Theme.tint-outline);
+                }
+            }
+
+            touch := TouchArea {
+                mouse-cursor: root.toast.clickable ? pointer : default;
+                clicked => {
+                    if root.toast.clickable && !root.toast.leaving {
+                        Notifications.activate(root.item.key);
+                    }
+                }
+
+                layout := VerticalLayout {
+                    padding-left: Theme.spacing-large;
+                    padding-right: Theme.spacing-small;
+                    padding-top: Theme.spacing-small;
+                    padding-bottom: Theme.spacing-medium + Theme.spacing-small;
+                    spacing: Theme.spacing-tiny;
+                    HorizontalLayout {
+                        spacing: Theme.spacing-small;
+                        NotificationPicture {
+                            cross-axis-self-alignment: center;
+                            item: root.item;
+                        }
+                        Label {
+                            role: LabelRole.section;
+                            text: root.item.app;
+                            color: root.tone;
+                            horizontal-stretch: 1;
+                        }
+                        IconButton {
+                            size: Theme.control-height-small;
+                            icon-size: Theme.icon-small;
+                            icon: "close";
+                            label: "Dismiss notification";
+                            tint: self.hovered ? Theme.error : Theme.overlay;
+                            hover-fill: Theme.error.with-alpha(Theme.tint-strong);
+                            clicked => {
+                                if !root.toast.leaving {
+                                    Notifications.dismiss(root.item.key);
+                                }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        padding-right: Theme.spacing-tiny;
+                        spacing: Theme.spacing-tiny;
+                        Label {
+                            role: LabelRole.title;
+                            text: root.item.summary;
+                        }
+                        if root.item.body != "": Label {
+                            text: root.item.body;
+                            color: Theme.subtext;
+                            wrap: word-wrap;
+                            max-lines: 3;
+                        }
+                        if root.toast.actions.length > 0: HorizontalLayout {
+                            padding-top: Theme.spacing-tiny;
+                            spacing: Theme.spacing-small;
+                            alignment: start;
+                            for action in root.toast.actions: Button {
+                                compact: true;
+                                text: action.text;
+                                icon: action.icon;
+                                kind: action.kind;
+                                clicked => {
+                                    if !root.toast.leaving {
+                                        Notifications.action(root.item.key, action.id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The toasts in a corner of the focused screen across from the bar: the oldest in the
+// corner, each newer one toward the bar, so those shown keep still as others come. The
+// pointer on any of them holds them all, so one can be read to the end.
+export component ToastWindow inherits Window {
+    // The corner is at the bottom: the stack grows up from it.
+    in property <bool> from-bottom: true;
+    // The height kept while a toast leaves, so the window doesn't cut it off as it goes.
+    in property <length> held;
+
+    background: transparent;
+    default-font-family: Theme.font-family;
+    preferred-width: 400px;
+    preferred-height: max(column.preferred-height, root.held);
+
+    hover := TouchArea {
+        changed has-hover => {
+            Notifications.hold(self.has-hover);
+        }
+        column := VerticalLayout {
+            y: root.from-bottom ? root.height - self.preferred-height : 0;
+            height: self.preferred-height;
+            for toast in Notifications.toasts: ToastCard {
+                toast: toast;
+                from-bottom: root.from-bottom;
+            }
+        }
+    }
+}

@@ -1,0 +1,154 @@
+import { Theme } from "theme.slint";
+import { Icon } from "components.slint";
+import { Label, LabelRole } from "text.slint";
+
+// The ring a control shows while the keyboard is on it. Controls take focus only from Tab,
+// never from a click, so it shows only for the keyboard. A hairline in the surface's colour
+// inside it keeps it readable on an accent fill. Give it the control's radius.
+export component FocusRing inherits Rectangle {
+    in property <bool> shown;
+    border-radius: Theme.border-radius;
+    border-width: Theme.outline-width;
+    border-color: Theme.accent;
+    visible: root.shown;
+
+    Rectangle {
+        x: Theme.outline-width;
+        y: Theme.outline-width;
+        width: parent.width - Theme.outline-width * 2;
+        height: parent.height - Theme.outline-width * 2;
+        border-radius: max(0px, root.border-radius - Theme.outline-width);
+        border-width: Theme.border-width;
+        border-color: Theme.bg;
+    }
+}
+
+// An icon that turns while something is busy: the loader instead of its own icon.
+export component BusyIcon {
+    in property <string> icon;
+    in property <bool> busy;
+    in property <length> size: Theme.icon-medium;
+    in property <color> tint: Theme.text;
+    min-width: root.size;
+    max-width: root.size;
+    min-height: root.size;
+    max-height: root.size;
+
+    Icon {
+        name: root.busy ? "loader" : root.icon;
+        size: root.size;
+        tint: root.tint;
+        // animation-tick() is read only while busy, so an idle icon asks for no frames.
+        transform-rotation: root.busy ? mod(animation-tick() / 1ms, 900) / 900 * 360deg : 0deg;
+    }
+}
+
+// An icon on a round disc leading a row, a tile or an empty state: tinted in its tone while
+// lit (the device in use, the tile under the pointer), quiet otherwise.
+export component IconDisc inherits Rectangle {
+    in property <string> icon;
+    in property <color> tone: Theme.accent;
+    in property <bool> lit;
+    in property <bool> busy;
+    in property <length> size: Theme.control-height;
+    min-width: root.size;
+    max-width: root.size;
+    min-height: root.size;
+    max-height: root.size;
+    border-radius: root.size / 2;
+    background: root.lit ? root.tone.with-alpha(Theme.tint-strong) : Theme.overlay.with-alpha(Theme.tint-subtle);
+    animate background { duration: Theme.anim-fast; }
+
+    BusyIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        icon: root.icon;
+        busy: root.busy;
+        size: root.size >= Theme.control-height * 1.5 ? Theme.icon-large : Theme.icon-medium;
+        tint: root.lit || root.busy ? root.tone : Theme.subtext-bright;
+        animate tint { duration: Theme.anim-fast; }
+    }
+}
+
+// A short tag in its tone, as a count beside a heading. As tall as an icon, so it sits level
+// with the icons beside it.
+export component Pill inherits Rectangle {
+    in property <string> text;
+    in property <color> tone: Theme.accent;
+    in property <color> text-color: root.tone;
+    min-width: label.preferred-width + Theme.spacing-small * 2;
+    max-width: self.min-width;
+    min-height: max(Theme.icon-medium, label.preferred-height + Theme.spacing-tiny);
+    max-height: self.min-height;
+    border-radius: Theme.border-radius;
+    background: root.tone.with-alpha(Theme.tint-subtle);
+    border-width: Theme.border-width;
+    border-color: root.tone.with-alpha(Theme.tint-outline);
+
+    label := Label {
+        role: LabelRole.caption;
+        text: root.text;
+        font-weight: 700;
+        color: root.text-color;
+        horizontal-alignment: center;
+    }
+}
+
+// How far something has gone, value from 0 to 1: the fill over its track.
+export component ProgressBar inherits Rectangle {
+    in property <float> value;
+    in property <color> fill: Theme.accent;
+    // Off for a line along a card's foot, where the card is the track.
+    in property <bool> track: true;
+    min-height: Theme.spacing-tiny;
+    max-height: self.min-height;
+    border-radius: self.height / 2;
+    background: root.track ? Theme.track-fill : transparent;
+    accessible-role: progress-indicator;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 1;
+    accessible-value: round(clamp(root.value, 0, 1) * 100) + "%";
+
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.value, 0, 1);
+        border-radius: parent.border-radius;
+        background: root.fill;
+    }
+}
+
+// A clock's dial: the theme's clock face (`face`, drawn by its effects) over a plain dial
+// with hands at `hour-turn` and `minute-turn` (0 to 1 round the dial), which shows alone
+// without one. As wide as it is tall.
+export component ClockDial inherits Rectangle {
+    in property <float> hour-turn;
+    in property <float> minute-turn;
+    in property <image> face;
+    in property <bool> has-face;
+    border-radius: self.width / 2;
+    background: Theme.mantle;
+    border-width: Theme.outline-width;
+    border-color: Theme.surface2;
+    for i in 12: Rectangle {
+        property <angle> a: i * 30deg;
+        x: parent.width / 2 + sin(self.a) * (parent.width / 2 - 14px) - self.width / 2;
+        y: parent.height / 2 - cos(self.a) * (parent.height / 2 - 14px) - self.height / 2;
+        width: mod(i, 3) == 0 ? 6px : 4px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: mod(i, 3) == 0 ? Theme.text : Theme.overlay;
+    }
+    Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 200; viewbox-height: 200;
+        stroke: Theme.text; stroke-width: 4px; stroke-line-cap: round;
+        commands: "M 100 100 L " + (100 + sin(root.hour-turn * 360deg) * 48) + " " + (100 - cos(root.hour-turn * 360deg) * 48);
+    }
+    Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 200; viewbox-height: 200;
+        stroke: Theme.accent; stroke-width: 3px; stroke-line-cap: round;
+        commands: "M 100 100 L " + (100 + sin(root.minute-turn * 360deg) * 72) + " " + (100 - cos(root.minute-turn * 360deg) * 72);
+    }
+    if root.has-face: Image { width: parent.width; height: parent.height; source: root.face; image-fit: fill; }
+}

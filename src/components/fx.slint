@@ -1,0 +1,109 @@
+// The theme's effects on Speshell's controls (themes/controls.rs draws them): the knob a
+// slider's or a switch's thumb wears, and the interactions that answer a pick, a slide, a
+// let-go or a flip. Controls say what the hand does; FxWindow shows what plays.
+
+// A knob's picture and where it goes, from the thumb's square.
+export struct KnobPicture {
+    image: image,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+}
+
+// What a knob is told: its control's state, as a theme's Knob takes it.
+export struct KnobState {
+    id: int,
+    // The thumb's square in the window, its side, and its place along the track.
+    x: length,
+    y: length,
+    size: length,
+    travel: length,
+    // A switch's state; true on a slider.
+    checked: bool,
+    hovered: bool,
+    pressed: bool,
+    // The pointer over the control, from the square.
+    pointer-x: length,
+    pointer-y: length,
+    // A switch's whole body, from the square; empty on a slider.
+    area-x: length,
+    area-y: length,
+    area-width: length,
+    area-height: length,
+}
+
+export global Fx {
+    // The theme's knobs draw: its effects have them, and they can draw (GL).
+    in property <bool> knobs;
+    // This window's: bumped for each frame a knob in it moves, and for another theme.
+    in property <int> tick;
+    pure callback next-id() -> int;
+    // The picture for a knob in this state, at this window's tick.
+    pure callback knob(state: KnobState, tick: int) -> KnobPicture;
+    // A slider's knob, centered at x, y, moved dx px by the hand.
+    callback slide(x: length, y: length, dx: length);
+    // The hand let go of a slider's knob, centered at x, y.
+    callback release(x: length, y: length);
+    // Something picked: its area, and where the pointer clicked (its middle from the keyboard).
+    callback pick(x: length, y: length, width: length, height: length, at-x: length, at-y: length);
+    // A switch, in this area, turned on or off.
+    callback toggle(x: length, y: length, width: length, height: length, on: bool);
+}
+
+// The theme's knob over the thumb's square, which it fills; the picture may reach outside it.
+export component ThemeKnob {
+    in property <length> travel;
+    in property <bool> checked: true;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <length> pointer-x;
+    in property <length> pointer-y;
+    in property <length> area-x;
+    in property <length> area-y;
+    in property <length> area-width;
+    in property <length> area-height;
+
+    property <int> knob-id: Fx.next-id();
+    property <KnobPicture> picture: Fx.knob({
+        id: root.knob-id,
+        x: root.absolute-position.x,
+        y: root.absolute-position.y,
+        size: min(root.width, root.height),
+        travel: root.travel,
+        checked: root.checked,
+        hovered: root.hovered,
+        pressed: root.pressed,
+        pointer-x: root.pointer-x,
+        pointer-y: root.pointer-y,
+        area-x: root.area-x,
+        area-y: root.area-y,
+        area-width: root.area-width,
+        area-height: root.area-height,
+    }, Fx.tick);
+
+    Image {
+        x: root.picture.x;
+        y: root.picture.y;
+        width: root.picture.width;
+        height: root.picture.height;
+        source: root.picture.image;
+        image-fit: fill;
+        accessible-role: none;
+    }
+}
+
+// The surface the interactions play on: a whole screen's, over everything, the pointer
+// passing through it.
+export component FxWindow inherits Window {
+    in property <image> picture;
+    background: transparent;
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.picture;
+        image-fit: fill;
+        accessible-role: none;
+    }
+}
