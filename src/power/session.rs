@@ -168,6 +168,9 @@ async fn follow() -> zbus::Result<()> {
 }
 
 pub fn start() {
+    if !bus::system_enabled() {
+        return;
+    }
     let _ = slint::spawn_local(async {
         if let Err(e) = follow().await {
             eprintln!("speshell: logind: {e}");

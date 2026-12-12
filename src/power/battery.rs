@@ -401,6 +401,10 @@ pub fn start() {
         publish();
     });
     crate::bar::panels::register("battery", panel_shown);
+    if !bus::system_enabled() {
+        changed(|_| {});
+        return;
+    }
     let _ = slint::spawn_local(async {
         if let Err(e) = follow().await {
             eprintln!("speshell: UPower: {e}");

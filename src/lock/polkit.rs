@@ -689,6 +689,9 @@ async fn follow() -> zbus::Result<()> {
 }
 
 pub fn start() {
+    if !bus::system_enabled() {
+        return;
+    }
     windows::publish("polkit.actions", |w| {
         if let windows::Win::Polkit(w) = w {
             let g = w.global::<crate::Polkit>();

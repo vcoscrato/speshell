@@ -78,15 +78,14 @@ export component BarButton inherits Rectangle {
 
     min-width: root.size;
     horizontal-stretch: 0;
-    preferred-width: root.shown-text == "" ? root.size
-        : max(root.size, (root.icon == "" ? 0 : root.icon-size + Theme.spacing-small) + label.preferred-width + root.horizontal-padding * 2);
+    preferred-width: root.shown-text == "" ? root.size : max(root.size, content.preferred-width + root.horizontal-padding * 2);
     height: root.size;
     border-radius: Theme.border-radius;
     background: root.open ? Theme.selected-fill : (touch.has-hover ? Theme.card-hover : transparent);
     border-width: root.open ? Theme.border-width : 0;
     border-color: Theme.selected-border;
 
-    HorizontalLayout {
+    content := HorizontalLayout {
         alignment: center;
         spacing: Theme.spacing-small;
         if root.icon != "": Icon {
@@ -95,8 +94,7 @@ export component BarButton inherits Rectangle {
             size: root.icon-size;
             tint: root.tone.alpha > 0 ? root.tone : root.open ? Theme.accent : touch.has-hover ? Theme.text : Theme.subtext-bright;
         }
-        label := Text {
-            visible: root.shown-text != "";
+        if root.shown-text != "": Text {
             vertical-alignment: center;
             text: root.shown-text;
             font-size: root.font-size;

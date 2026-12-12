@@ -52,6 +52,12 @@ pub async fn session() -> zbus::Result<Connection> {
     shared(&SESSION, Builder::session).await
 }
 
+/// The isolated preview explicitly disables the system bus. Never fall back to
+/// the session's system services when it does so.
+pub fn system_enabled() -> bool {
+    std::env::var_os("DBUS_SYSTEM_BUS_ADDRESS").is_none_or(|address| address != "unix:path=/dev/null")
+}
+
 /// The system bus.
 pub async fn system() -> zbus::Result<Connection> {
     shared(&SYSTEM, Builder::system).await

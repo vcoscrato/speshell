@@ -6,7 +6,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    os::unix::net::UnixStream,
+    os::unix::net::{SocketAddr, UnixStream},
     path::PathBuf,
     rc::Rc,
 };
@@ -21,7 +21,16 @@ use crate::core::{paths, windows};
 
 fn socket(name: &str) -> Option<PathBuf> {
     let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
-    Some(paths::runtime_dir().join("hypr").join(sig).join(name))
+    Some(socket_path(paths::runtime_dir().join("hypr").join(sig).join(name)))
+}
+
+// A private runtime directory can symlink hypr/ to the compositor's directory.
+// UnixStream checks the length of the supplied path before following symlinks.
+fn socket_path(path: PathBuf) -> PathBuf {
+    if SocketAddr::from_pathname(&path).is_ok() {
+        return path;
+    }
+    path.canonicalize().unwrap_or(path)
 }
 
 pub fn instance_signature() -> String {
@@ -327,7 +336,10 @@ pub fn start() {
     workspaces_changed();
     let Some(path) = socket(".socket2.sock") else { return };
     let _ = slint::spawn_local(async move {
-        let Ok(stream) = Async::<UnixStream>::connect(path).await else { return };
+        let stream = match Async::<UnixStream>::connect(path).await {
+            Ok(stream) => stream,
+            Err(e) => return eprintln!("speshell: Hyprland events: {e}"),
+        };
         let mut events = BufReader::new(stream);
         // Lines as bytes: a window title in one needn't be UTF-8.
         let mut line = Vec::new();
@@ -336,4 +348,25 @@ pub fn start() {
             line.clear();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::{fs::symlink, net::UnixListener};
+
+    #[test]
+    fn preview_can_reach_both_sockets_through_a_long_runtime_alias() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("hypr");
+        std::fs::create_dir(&real).unwrap();
+        let alias = root.path().join("preview".repeat(16));
+        symlink(&real, &alias).unwrap();
+        for name in [".socket.sock", ".socket2.sock"] {
+            let _listener = UnixListener::bind(real.join(name)).unwrap();
+            let path = alias.join(name);
+            assert!(SocketAddr::from_pathname(&path).is_err());
+            UnixStream::connect(socket_path(path)).unwrap();
+        }
+    }
 }
