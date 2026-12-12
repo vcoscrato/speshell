@@ -1,5 +1,7 @@
 # Speshell
 
+<a href="https://slint.dev/"><img src="docs/MadeWithSlint-logo-whitebg.png" alt="Made with Slint" width="148" /></a>
+
 This is Speshell, pronounced *special*: my desktop shell for Wayland. Why is it special, you may ask? Well, because it's mine. Borrow whatever is useful.
 
 Speshell runs the bar, panels, launcher, notifications, lock screen and desktop services in one Rust process. [Slint](https://slint.dev/) draws the interface and shares an OpenGL context with the themes’ animated effects. The same binary runs the login screen in greeter mode. The earlier [Quickshell](https://quickshell.outfoxxed.me/) version is in Git history.
@@ -36,13 +38,19 @@ Optional: the `optdepends` in [`packaging/PKGBUILD`](packaging/PKGBUILD), each w
 
 ## Install
 
-On Arch, from the AUR:
+### Upgrading from Quickshell
+
+The native package replaces the Quickshell version of Speshell. It keeps the `speshell` command, the user service, your config and your data. After upgrading, log out and back in so the desktop starts a single shell with the new binary. Stop any separate preview first.
+
+### Arch Linux
+
+Install from the AUR with
 
 ```bash
 paru -S speshell-git
 ```
 
-Or from a clone:
+Or build from a clone with
 
 ```bash
 git clone https://github.com/vcoscrato/speshell.git
@@ -251,7 +259,9 @@ The file is rewritten only when the palette changes, so restarting Speshell leav
 
 ## The speshell command
 
-`speshell` with no command starts the shell; any other command talks to the running one over `$XDG_RUNTIME_DIR/speshell/ipc.sock` (`SPESHELL_SOCKET` names another, as an absolute path), and says "Speshell is not running" when there is none. `speshell help` lists the commands: `launcher`, `lock`, `panel`, `timer`, `tool`, `brightness`, `awake`, `touchpad`, `airplane`, `nightlight`, `theme`, `wallpaper`, `activity`, `relaunch`, and `system` (`speshell system help` lists its own). `speshell activity set` puts a chip of your own in the bar, for scripts.
+`speshell` starts the shell. Desktop commands such as `speshell launcher toggle` start it if needed. They use `$XDG_RUNTIME_DIR/speshell/ipc.sock` by default. Set `SPESHELL_SOCKET` to an absolute path to use another socket.
+
+Use `speshell help` for the command list and `speshell system help` for the system manager. `speshell msg` lists the running shell’s IPC commands and fails if no shell is listening.
 
 ## Development
 
@@ -268,5 +278,9 @@ just paint fire      # render a theme's painted wallpapers from their shaders
 `just lint` needs `shellcheck` and `ruff`. Use `just format` for Rust and Python. To install a package from the checkout with uncommitted changes included, use `just local-package-install`.
 
 See the [development guide](docs/development.md), [headless tests](tests/rig/README.md), [theme guide](shell/themes/README.md) and [agent instructions](AGENTS.md).
+
+## Licensing
+
+Speshell’s source is under the [MIT license](LICENSE). The desktop binary includes Slint under the [Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0](LICENSES/LicenseRef-Slint-Royalty-free-2.0.md). If you redistribute a build, keep the official badge visible on a public project or download page, or use the in-app attribution described in section 2.
 
 Icons are a subset of [Tabler Icons](https://github.com/tabler/tabler-icons) (MIT), in `shell/icons/tabler/`, and a few of Speshell's own in their style, in `shell/icons/speshell/`.

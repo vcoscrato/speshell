@@ -6,7 +6,7 @@ pkgrel=1
 pkgdesc="A desktop shell for Wayland: a bar and its panels, a launcher, and animated themes"
 arch=('x86_64')
 url="https://github.com/vcoscrato/speshell"
-license=('MIT')
+license=('MIT' 'LicenseRef-Slint-Royalty-free-2.0')
 depends=(
   'bash'
   'bluez'
@@ -78,7 +78,9 @@ prepare() {
 build() {
   cd speshell
   # The binary finds its themes, icons, and scripts where package() puts shell/.
-  SPESHELL_DIR=/usr/share/speshell cargo build --release --locked --offline
+  # Keep the absolute path to Slint's generated Rust out of the executable.
+  SPESHELL_DIR=/usr/share/speshell cargo rustc --bin speshell --release --locked --offline \
+    -- --remap-path-prefix="$srcdir/speshell=."
 }
 
 package() {
@@ -90,7 +92,11 @@ package() {
   ln -s ../share/speshell/greeter/speshell-greeter "$pkgdir/usr/bin/speshell-greeter"
 
   install -Dm644 README.md "$pkgdir/usr/share/doc/speshell/README.md"
+  install -Dm644 docs/MadeWithSlint-logo-whitebg.png -t "$pkgdir/usr/share/doc/speshell/docs"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 LICENSES/LicenseRef-Slint-Royalty-free-2.0.md -t "$pkgdir/usr/share/licenses/$pkgname"
+  ln -s "../../licenses/$pkgname" "$pkgdir/usr/share/doc/speshell/LICENSES"
+  ln -s LICENSES/LICENSE "$pkgdir/usr/share/doc/speshell/LICENSE"
   install -Dm644 shell/icons/tabler/LICENSE \
     "$pkgdir/usr/share/licenses/$pkgname/LICENSE.tabler-icons"
 
