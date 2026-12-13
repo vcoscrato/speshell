@@ -56,6 +56,12 @@ windows. To inspect the software fallback, start the shell with
 | Dictation | [whisper_stub.py](whisper_stub.py) reads test replies from `/out/whisper_reply.json`. |
 | Authentication | [polkit.sh](polkit.sh) and [greetd.sh](greetd.sh) run inside the container with the accounts created by the Dockerfile. |
 
+With `netrig` running, open the network panel and select **Rig Studio**.
+Two saved profiles share that SSID. The first belongs to an old adapter.
+The shell should connect through the current one without a password prompt.
+Check for `connected=Rig Studio` in `speshell msg network status`. Selecting
+**Rig Office** should still ask for a password after authentication fails.
+
 The rig cannot establish real laptop power draw, hardware behavior, native
 Hyprland placement or user systemd unit behavior. The laptop check temporarily
 stops the user service and requires a separate, intentional hardware test.

@@ -93,6 +93,7 @@ impl Join {
 
 struct Device {
     iface: String,
+    available: Option<Vec<OwnedObjectPath>>,
     kind: u32,
     state: u32,
 }
@@ -116,10 +117,15 @@ pub struct Profile {
     pub id: String,
     pub kind: String,
     ssid: String,
+    iface: String,
     key_mgmt: String,
 }
 
 impl Profile {
+    fn usable_on(&self, device: &Device) -> bool {
+        (self.iface.is_empty() || self.iface == device.iface) && device.available.as_ref().is_none_or(|paths| paths.iter().any(|p| p.as_str() == self.path))
+    }
+
     fn takes_password(&self) -> bool {
         matches!(self.key_mgmt.as_str(), "wpa-psk" | "sae")
     }
@@ -128,6 +134,8 @@ impl Profile {
 /// An access point: the connected one, or one in the nearby list.
 #[derive(Clone)]
 struct Point {
+    /// The adapter that saw this access point. Only needed for nearby networks.
+    device: String,
     path: String,
     name: String,
     strength: u8,
@@ -135,9 +143,10 @@ struct Point {
     seen: Instant,
 }
 
-fn point(path: &str, props: &bus::Props) -> Point {
+fn point(device: &str, path: &str, props: &bus::Props) -> Point {
     let num = |key| bus::get::<u32>(props, key).unwrap_or(0);
     Point {
+        device: device.into(),
         path: path.into(),
         name: bus::get::<Vec<u8>>(props, "Ssid").map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default(),
         strength: bus::get(props, "Strength").unwrap_or(0),
@@ -249,8 +258,16 @@ impl State {
         self.profiles.iter().find(|p| p.path == a.profile && !p.ssid.is_empty()).map_or(&a.id, |p| &p.ssid)
     }
 
-    fn saved(&self, name: &str) -> Option<&Profile> {
-        self.profiles.iter().find(|p| p.kind == WIFI && p.ssid == name)
+    /// NetworkManager can keep several profiles for one SSID. Its availability
+    /// list also accounts for adapter restrictions beyond the interface name.
+    fn saved(&self, ap: &Point) -> Option<&Profile> {
+        let device = self.devices.get(&ap.device)?;
+        self.profiles.iter().find(|p| p.kind == WIFI && p.ssid == ap.name && p.usable_on(device))
+    }
+
+    fn target(&self, name: &str) -> Option<(Point, Option<Profile>)> {
+        let ap = self.nearby.iter().find(|p| p.name == name && self.devices.contains_key(&p.device))?;
+        Some((ap.clone(), self.saved(ap).cloned()))
     }
 
     /// Whether network `name` is on its way up.
@@ -365,6 +382,7 @@ fn load() {
 
 fn device(props: &bus::Props) -> Device {
     Device {
+        available: bus::get(props, "AvailableConnections"),
         iface: bus::get(props, "Interface").unwrap_or_default(),
         kind: bus::get(props, "DeviceType").unwrap_or(0),
         state: bus::get(props, "State").unwrap_or(0),
@@ -410,6 +428,7 @@ async fn read_profile(conn: &Connection, path: &str) {
         id: text("connection", "id"),
         kind: text("connection", "type"),
         ssid,
+        iface: text("connection", "interface-name"),
         key_mgmt: text("802-11-wireless-security", "key-mgmt"),
     };
     with(|s| {
@@ -500,6 +519,7 @@ fn follow(conn: &Connection) {
                     with(|s| {
                         s.phase = Phase::Gone;
                         s.devices.clear();
+                        s.profiles.clear();
                         s.active.clear();
                         s.op = None;
                     });
@@ -562,7 +582,7 @@ fn follow_ap() {
         let Ok(props) = bus::properties(&conn, NM, &path, AP).await else { return };
         with(|s| {
             if s.ap_following.as_ref().is_some_and(|(p, _)| *p == path) {
-                s.ap = Some(point(&path, &props));
+                s.ap = Some(point("/", &path, &props));
             }
         });
         update();
@@ -602,11 +622,11 @@ fn publish() {
     let rows = with(|s| {
         let connected = s.connected().to_string();
         let mut rows: Vec<&Point> = s.nearby.iter().filter(|p| p.name != connected && p.seen.elapsed() <= KEEP).collect();
-        rows.sort_by(|a, b| s.saved(&b.name).is_some().cmp(&s.saved(&a.name).is_some()).then(b.strength.cmp(&a.strength)).then(a.name.cmp(&b.name)));
+        rows.sort_by(|a, b| s.saved(b).is_some().cmp(&s.saved(a).is_some()).then(b.strength.cmp(&a.strength)).then(a.name.cmp(&b.name)));
         rows.iter()
             .map(|p| {
                 let busy = s.busy(&p.name);
-                let saved = s.saved(&p.name).is_some();
+                let saved = s.saved(p).is_some();
                 let detail = if busy {
                     "Connecting…".into()
                 } else {
@@ -688,22 +708,36 @@ pub fn describe() -> String {
 /// to it, as NetworkManager forgets networks a few minutes after a scan.
 async fn read_nearby(conn: &Connection, scanned: bool) {
     let Ok(objects) = bus::objects(conn, NM, "/org/freedesktop").await else { return };
-    let mut found: Vec<Point> = Vec::new();
-    for (path, ifaces) in &objects {
-        let Some(props) = ifaces.get(AP) else { continue };
-        let p = point(path.as_str(), props);
-        if p.name.is_empty() {
-            continue;
-        }
-        match found.iter_mut().find(|f| f.name == p.name) {
-            Some(f) if f.strength < p.strength => *f = p,
-            Some(_) => {}
-            None => found.push(p),
-        }
-    }
     with(|s| {
+        let mut found: Vec<Point> = Vec::new();
+        for (device_path, ifaces) in &objects {
+            let Some(wireless) = ifaces.get(WIRELESS) else { continue };
+            let Some(adapter) = s.devices.get_mut(device_path.as_str()) else { continue };
+            if let Some(props) = ifaces.get(DEVICE) {
+                *adapter = device(props);
+            }
+            let Some(aps) = bus::get::<Vec<OwnedObjectPath>>(wireless, "AccessPoints") else { continue };
+            for path in aps {
+                let Some(props) = objects.get(&path).and_then(|o| o.get(AP)) else { continue };
+                let ap = point(device_path.as_str(), path.as_str(), props);
+                if ap.name.is_empty() {
+                    continue;
+                }
+                // Prefer a usable saved connection over a stronger signal on a different adapter.
+                let rank = |p: &Point| (s.saved(p).is_some(), p.strength);
+                match found.iter_mut().find(|p| p.name == ap.name) {
+                    Some(current) if rank(&ap) > rank(current) => *current = ap,
+                    Some(_) => {}
+                    None => found.push(ap),
+                }
+            }
+        }
         if !scanned {
-            let kept: Vec<Point> = s.nearby.drain(..).filter(|k| k.seen.elapsed() <= KEEP && !found.iter().any(|f| f.name == k.name)).collect();
+            let kept: Vec<Point> = s
+                .nearby
+                .drain(..)
+                .filter(|k| s.devices.contains_key(&k.device) && k.seen.elapsed() <= KEEP && !found.iter().any(|f| f.name == k.name))
+                .collect();
             found.extend(kept);
         } else {
             s.scanned = Some(SystemTime::now());
@@ -779,40 +813,33 @@ fn error_text(e: &zbus::Error) -> String {
 
 // ── Joining and leaving ──
 
-fn wifi_device() -> String {
-    with(|s| s.wifi_device().map(|(p, _)| p.clone()).unwrap_or_else(|| "/".into()))
-}
-
-/// A click on a nearby network: connects to a saved or open one, or asks for the password.
+/// Connect with a compatible saved profile or join the selected access point.
 pub fn activate(name: &str) {
-    let action = with(|s| {
+    let target = with(|s| {
         if s.busy(name) || matches!(s.op, Some(Op::Join { .. })) || s.connected() == name {
             return None;
         }
-        if let Some(profile) = s.saved(name) {
-            return Some(Ok(profile.clone()));
-        }
-        Some(Err(s.nearby.iter().find(|p| p.name == name)?.join))
+        s.target(name)
     });
-    match action {
-        Some(Ok(profile)) => connect(profile, None),
-        Some(Err(join)) if join.open() => add(name, join, ""),
-        Some(Err(Join::Other)) => with(|s| {
+    let Some((ap, saved)) = target else { return };
+    match saved {
+        Some(profile) => connect(ap, profile, None),
+        None if ap.join.open() => add(ap, ""),
+        None if ap.join == Join::Other => with(|s| {
             let error = "This network needs settings that Speshell cannot request. Configure it in NetworkManager first.".into();
             s.op = Some(Op::Failed { name: name.into(), error });
         }),
-        Some(Err(_)) => with(|s| {
+        None => with(|s| {
             let asking = matches!(&s.op, Some(Op::Password { name: n, .. }) if n == name);
             s.op = (!asking).then(|| Op::Password { name: name.into(), error: String::new() });
         }),
-        None => {}
     }
     update();
 }
 
 pub fn connect_with_password(name: &str, password: &str) {
-    let (saved, join) = with(|s| (s.saved(name).cloned(), s.nearby.iter().find(|p| p.name == name).map_or(Join::WpaPsk, |p| p.join)));
-    let sae = saved.as_ref().map_or(join == Join::Sae, |p| p.key_mgmt == "sae");
+    let Some((ap, saved)) = with(|s| s.target(name)) else { return };
+    let sae = saved.as_ref().map_or(ap.join == Join::Sae, |p| p.key_mgmt == "sae");
     let error = if saved.as_ref().is_some_and(|p| !p.takes_password()) {
         "Password entry is not supported for this network type."
     } else if password.chars().count() < if sae { 1 } else { 8 } {
@@ -825,17 +852,15 @@ pub fn connect_with_password(name: &str, password: &str) {
         return update();
     }
     match saved {
-        Some(profile) => connect(profile, Some(password.to_string())),
-        None => add(name, join, password),
+        Some(profile) => connect(ap, profile, Some(password.to_string())),
+        None => add(ap, password),
     }
     update();
 }
 
 /// Brings a saved profile up, with a new password when one was typed.
-fn connect(profile: Profile, password: Option<String>) {
+fn connect(ap: Point, profile: Profile, password: Option<String>) {
     with(|s| s.op = Some(Op::Connect { name: profile.ssid.clone(), password: profile.takes_password() }));
-    let device = wifi_device();
-    let ap = with(|s| s.nearby.iter().find(|p| p.name == profile.ssid).map_or("/".into(), |p| p.path.clone()));
     on_bus(|conn| async move {
         let mut done: zbus::Result<()> = Ok(());
         if let Some(password) = password {
@@ -847,19 +872,21 @@ fn connect(profile: Profile, password: Option<String>) {
             .await;
         }
         if done.is_ok() {
-            done = bus::call::<OwnedObjectPath>(&conn, NM, ROOT, NM, "ActivateConnection", &(path(&profile.path), path(&device), path(&ap))).await.map(drop);
+            done = bus::call::<OwnedObjectPath>(&conn, NM, ROOT, NM, "ActivateConnection", &(path(&profile.path), path(&ap.device), path(&ap.path)))
+                .await
+                .map(drop);
         }
         if let Err(e) = done {
-            give_up(error_text(&e));
+            give_up(error_text(&e), false);
         }
     });
 }
 
 /// Joins a network new to NetworkManager, as a profile of its own.
-fn add(name: &str, join: Join, password: &str) {
+fn add(ap: Point, password: &str) {
+    let name = ap.name.as_str();
+    let join = ap.join;
     with(|s| s.op = Some(Op::Join { name: name.into(), secured: !password.is_empty(), profile: String::new() }));
-    let device = wifi_device();
-    let ap = with(|s| s.nearby.iter().find(|p| p.name == name).map_or("/".into(), |p| p.path.clone()));
     let mut settings: HashMap<&str, HashMap<&str, Value>> = HashMap::new();
     settings.insert("connection", HashMap::from([("id", Value::from(name.to_string())), ("type", Value::from(WIFI))]));
     settings.insert(WIFI, HashMap::from([("ssid", Value::from(name.as_bytes().to_vec()))]));
@@ -872,14 +899,15 @@ fn add(name: &str, join: Join, password: &str) {
     }
     on_bus(|conn| async move {
         let added =
-            bus::call::<(OwnedObjectPath, OwnedObjectPath)>(&conn, NM, ROOT, NM, "AddAndActivateConnection", &(settings, path(&device), path(&ap))).await;
+            bus::call::<(OwnedObjectPath, OwnedObjectPath)>(&conn, NM, ROOT, NM, "AddAndActivateConnection", &(settings, path(&ap.device), path(&ap.path)))
+                .await;
         match added {
             Ok((profile, _)) => with(|s| {
                 if let Some(Op::Join { profile: p, .. }) = &mut s.op {
                     *p = profile.to_string();
                 }
             }),
-            Err(e) => give_up(error_text(&e)),
+            Err(e) => give_up(error_text(&e), false),
         }
     });
 }
@@ -892,11 +920,11 @@ fn failed(reason: u32) {
         53 => "The network is no longer in range. Scan again and retry.",
         _ => "Could not connect to the network.",
     };
-    give_up(error.into());
+    give_up(error.into(), matches!(reason, 7..=11));
 }
 
 /// Ends the connect or join in flight with `error`; a profile it added goes.
-fn give_up(error: String) {
+fn give_up(error: String, authentication: bool) {
     let added = with(|s| {
         let (name, password, added) = match s.op.take()? {
             Op::Connect { name, password } => (name, password, None),
@@ -906,7 +934,7 @@ fn give_up(error: String) {
                 return None;
             }
         };
-        s.op = Some(if password { Op::Password { name, error } } else { Op::Failed { name, error } });
+        s.op = Some(if authentication && password { Op::Password { name, error } } else { Op::Failed { name, error } });
         added
     });
     if let Some(profile) = added {
@@ -927,13 +955,11 @@ pub fn cancel_prompt() {
     update();
 }
 
-/// Drops the saved profiles of network `name`, password and all.
+/// Forget only the profile that the displayed row would activate.
 pub fn forget(name: &str) {
-    let profiles: Vec<String> = with(|s| s.profiles.iter().filter(|p| p.kind == WIFI && p.ssid == name).map(|p| p.path.clone()).collect());
+    let Some((_, Some(profile))) = with(|s| s.target(name)) else { return };
     on_bus(|conn| async move {
-        for profile in profiles {
-            let _ = bus::call::<()>(&conn, NM, &profile, PROFILE, "Delete", &()).await;
-        }
+        let _ = bus::call::<()>(&conn, NM, &profile.path, PROFILE, "Delete", &()).await;
     });
 }
 
@@ -976,10 +1002,18 @@ pub fn shown(open: bool) {
     if !open {
         return;
     }
-    let device = with(|s| s.wifi_device().map(|(p, _)| p.clone()));
-    if let (Some(device), Some(conn)) = (device, conn()) {
+    if let Some(conn) = conn() {
         let watching = vec![
-            bus::follow(&conn, |r| r.sender(NM)?.path(device)?.interface(WIRELESS), |_| reread()),
+            bus::follow(&conn, |r| r.sender(NM)?.interface(WIRELESS), |_| reread()),
+            bus::follow(
+                &conn,
+                |r| bus::changes(r.sender(NM)?)?.arg(0, DEVICE),
+                |msg| {
+                    if bus::changed(&msg).is_some_and(|(_, p)| p.contains_key("AvailableConnections") || p.contains_key("Interface")) {
+                        reread();
+                    }
+                },
+            ),
             bus::follow(&conn, |r| bus::changes(r.sender(NM)?.path_namespace(format!("{ROOT}/AccessPoint"))?), heard_nearby),
         ];
         with(|s| s.watching = watching);
@@ -1000,6 +1034,34 @@ pub fn start() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_network_must_match_the_access_points_adapter() {
+        let ap = Point { device: "/wifi".into(), path: "/ap".into(), name: "Lab".into(), join: Join::WpaPsk, strength: 90, seen: Instant::now() };
+        let profile = |id: &str, iface: &str| Profile {
+            path: format!("/{id}"),
+            uuid: id.into(),
+            id: id.into(),
+            kind: WIFI.into(),
+            ssid: ap.name.clone(),
+            iface: iface.into(),
+            key_mgmt: "wpa-psk".into(),
+        };
+        let mut s = State { profiles: vec![profile("old", "wlan9"), profile("restricted", ""), profile("current", "wlan0")], ..State::default() };
+        let adapter = Device { iface: "wlan0".into(), kind: DEVICE_WIFI, state: DEVICE_ACTIVATED, available: Some(vec![path("/current")]) };
+        s.devices.insert(ap.device.clone(), adapter);
+        assert_eq!(s.saved(&ap).unwrap().id, "current");
+
+        // No eligible profile means join as new. Keep the other adapters' profiles.
+        s.devices.get_mut(&ap.device).unwrap().available = Some(Vec::new());
+        assert!(s.saved(&ap).is_none());
+
+        // Without an availability list an explicit interface binding still applies.
+        s.devices.get_mut(&ap.device).unwrap().available = None;
+        assert_eq!(s.saved(&ap).unwrap().id, "restricted");
+        s.profiles.truncate(1);
+        assert!(s.saved(&ap).is_none());
+    }
 
     #[test]
     fn reads_access_point_security() {

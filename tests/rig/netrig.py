@@ -43,8 +43,13 @@ FAIL = (
     "__import__('gi.repository', fromlist=['GLib']).GLib.timeout_add(1000, lambda d=args[1]: objects[d].EmitSignal("
     f"'{NM}.Device', 'StateChanged', 'uuu', [dbus.UInt32(120), dbus.UInt32(30), dbus.UInt32(7)]) and False)"
 )
-ACTIVATE = f"""{REPLACE}
+ACTIVATE = f"""
 c = objects[args[0]].settings
+iface = c['connection'].get('interface-name')
+if iface and iface != objects[args[1]].Get('{NM}.Device', 'Interface'):
+    raise dbus.exceptions.DBusException('profile is not compatible with device (mismatching interface name)',
+                                       name='{NM}.UnknownConnection')
+{REPLACE}
 if c['connection']['id'] == 'Rig Office' and c.get('802-11-wireless-security', {{}}).get('psk') != 'right-password':
     {FAIL}
     ret = dbus.ObjectPath('/')
@@ -84,6 +89,7 @@ def network_manager(bus):
         ("home", "Rig Home", 82, 0x100),
         ("cafe", "Rig Cafe", 61, 0),
         ("office", "Rig Office", 47, 0x100),
+        ("studio", "Rig Studio", 40, 0x100),
         ("lab", "Rig Lab", 38, 0x100),
         ("guest", "Rig Guest", 22, 0),
     ]
@@ -95,6 +101,15 @@ def network_manager(bus):
     m.AddWiFiConnection(dev, "office", "Rig Office", "wpa-psk")
     m.AddActiveConnection([dev], home, aps["home"], "home", 2)
     settings = dbus.Interface(bus.get_object(NM, SETTINGS_PATH), NM + ".Settings")
+    # An old adapter's profile precedes another for the same SSID on wlan0.
+    settings.AddConnection(
+        {
+            "connection": {"id": "Old studio", "type": "802-11-wireless", "interface-name": "wlan9"},
+            "802-11-wireless": {"ssid": dbus.ByteArray(b"Rig Studio")},
+            "802-11-wireless-security": {"key-mgmt": "wpa-psk"},
+        }
+    )
+    m.AddWiFiConnection(dev, "studio", "Rig Studio", "wpa-psk")
     settings.AddConnection(
         {
             "connection": {"id": "Rig VPN", "type": "vpn", "uuid": VPN_UUID},
