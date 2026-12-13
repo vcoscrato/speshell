@@ -61,9 +61,9 @@ impl LauncherTransition {
         let slab_colors = [("cLight", slab_light), ("cMid", slab_mid), ("cDark", slab_dark), ("cEdge", edge)];
         let ground_colors = [("cDust", mix(slab_mid, slab_light, 0.55)), ("cDustShade", slab_mid), ("cRock", slab_mid), ("cDark", super::tone(t.bg, t, 0.1))];
 
-        let mut slab = ShaderItem::with_vertex("earth/LauncherTransition.frag", "earth/LauncherTransition.vert");
+        let mut slab = ShaderItem::new("earth/LauncherTransition.frag");
         slab.grid(1, SLAB_ROWS - 1);
-        let mut ground_band = ShaderItem::with_vertex("earth/LauncherTransition.ground.frag", "earth/LauncherTransition.ground.vert");
+        let mut ground_band = ShaderItem::new("earth/LauncherTransition.ground.frag");
         ground_band.grid(1, GROUND_ROWS - 1);
 
         LauncherTransition {

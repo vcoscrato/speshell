@@ -29,11 +29,11 @@ pub struct Boulders {
 
 impl Boulders {
     pub fn new(colors: [(&'static str, Color); 4]) -> Boulders {
-        let mut far = ShaderItem::with_vertex("earth/Boulders.frag", "earth/Boulders.vert");
+        let mut far = ShaderItem::new("earth/Boulders.frag");
         far.grid(1, FAR_ROWS - 1);
-        let mut rocks = ShaderItem::with_vertex("earth/Boulders.rock.frag", "earth/Boulders.vert");
+        let mut rocks = ShaderItem::new("earth/Boulders.rock.frag");
         rocks.grid(1, ROCK_ROWS - 1);
-        let mut motes = ShaderItem::with_vertex("earth/Boulders.frag", "earth/Boulders.vert");
+        let mut motes = ShaderItem::new("earth/Boulders.frag");
         motes.grid(1, MOTE_ROWS - 1);
         Boulders { colors, items: [far, rocks, motes] }
     }

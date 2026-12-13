@@ -95,7 +95,7 @@ struct Part {
 }
 
 impl Part {
-    fn new(shader: &str) -> Part {
+    fn new(shader: &'static str) -> Part {
         Part {
             item: ShaderItem::new(shader),
             alive: false,

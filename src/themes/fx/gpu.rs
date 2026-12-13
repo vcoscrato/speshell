@@ -54,7 +54,7 @@ type Built = Option<Rc<Program>>;
 
 pub struct Gpu {
     pub gl: Rc<glow::Context>,
-    programs: RefCell<HashMap<(String, String), Built>>,
+    programs: RefCell<HashMap<&'static str, Built>>,
     garbage: RefCell<Vec<Garbage>>,
     pub linear: glow::Sampler,
     pub nearest: glow::Sampler,
@@ -67,15 +67,14 @@ pub struct Gpu {
 thread_local! {
     static GPU: RefCell<Option<Rc<Gpu>>> = const { RefCell::new(None) };
     /// The program of each ShaderItem made so far, for `prewarm`.
-    static WANTED: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    static WANTED: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Notes the program a ShaderItem will draw with.
-pub(crate) fn want(frag: &str, vert: &str) {
-    WANTED.with(|w| {
-        let mut w = w.borrow_mut();
-        if !w.iter().any(|(f, v)| f == frag && v == vert) {
-            w.push((frag.to_string(), vert.to_string()));
+pub(super) fn want(frag: &'static str) {
+    WANTED.with_borrow_mut(|wanted| {
+        if !wanted.contains(&frag) {
+            wanted.push(frag);
         }
     });
 }
@@ -179,8 +178,7 @@ impl Gpu {
     /// Builds the program of every ShaderItem made so far, so that no first frame waits on
     /// the driver compiling one (a third of a second after a driver update). The count built.
     pub fn prewarm(&self) -> usize {
-        let wanted = WANTED.with(|w| w.borrow().clone());
-        wanted.iter().filter(|(frag, vert)| self.program(frag, vert).is_some()).count()
+        WANTED.with_borrow(|wanted| wanted.iter().filter(|frag| self.program(frag).is_some()).count())
     }
 
     /// Deletes the programs nothing holds but this cache, as a theme's once the shell wears
@@ -202,12 +200,12 @@ impl Gpu {
         before - self.programs.borrow().len()
     }
 
-    /// The program of a fragment and a vertex shader, built once; None if it doesn't build.
-    pub fn program(&self, frag: &str, vert: &str) -> Option<Rc<Program>> {
-        let key = (frag.to_string(), vert.to_string());
-        if let Some(p) = self.programs.borrow().get(&key) {
+    /// Build each program once per context and cache failed builds too.
+    pub fn program(&self, frag: &'static str) -> Option<Rc<Program>> {
+        if let Some(p) = self.programs.borrow().get(frag) {
             return p.clone();
         }
+        let vert = super::vertex_shader(frag);
         let built = match unsafe { self.build(frag, vert) } {
             Ok(p) => Some(Rc::new(p)),
             Err(e) => {
@@ -215,7 +213,7 @@ impl Gpu {
                 None
             }
         };
-        self.programs.borrow_mut().insert(key, built.clone());
+        self.programs.borrow_mut().insert(frag, built.clone());
         built
     }
 

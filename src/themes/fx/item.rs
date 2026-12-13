@@ -100,8 +100,7 @@ struct Objects {
 }
 
 pub struct ShaderItem {
-    frag: String,
-    vert: String,
+    frag: &'static str,
     pub rect: Rect,
     pub visible: bool,
     pub opacity: f32,
@@ -121,16 +120,10 @@ pub struct ShaderItem {
 }
 
 impl ShaderItem {
-    /// An item drawing the fragment shader `frag` ("cosmos/Glint.frag") with Qt's vertex shader.
-    pub fn new(frag: &str) -> ShaderItem {
-        Self::with_vertex(frag, "qt.vert")
-    }
-
-    pub fn with_vertex(frag: &str, vert: &str) -> ShaderItem {
-        crate::themes::fx::gpu::want(frag, vert);
+    pub fn new(frag: &'static str) -> ShaderItem {
+        gpu::want(frag);
         ShaderItem {
-            frag: frag.to_string(),
-            vert: vert.to_string(),
+            frag,
             rect: Rect::default(),
             visible: true,
             opacity: 1.0,
@@ -149,7 +142,7 @@ impl ShaderItem {
     // Built on first use, in a frame, where the context is current.
     fn program(&mut self) -> Option<Rc<Program>> {
         if self.program.is_none() {
-            let p = gpu::gpu().program(&self.frag, &self.vert);
+            let p = gpu::gpu().program(self.frag);
             if let Some(p) = &p {
                 self.ubo = vec![0; p.ubo_size];
             }
@@ -176,7 +169,7 @@ impl ShaderItem {
         if let Some(p) = self.program()
             && let Some(m) = p.member(name)
         {
-            write_member(&mut self.ubo, m, value.into(), &self.frag);
+            write_member(&mut self.ubo, m, value.into(), self.frag);
             self.ubo_dirty = true;
         }
         self

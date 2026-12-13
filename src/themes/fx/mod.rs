@@ -25,6 +25,22 @@ pub fn shader_source(name: &str) -> Option<&'static str> {
     SHADERS.binary_search_by(|s| s.0.cmp(name)).ok().map(|i| SHADERS[i].1)
 }
 
+/// Each fragment has one vertex stage. Most draw a plain rectangle, even when
+/// another pass in the same effect needs a mesh.
+fn vertex_shader(frag: &str) -> &'static str {
+    match frag {
+        "air/Debris.frag" => "air/Debris.vert",
+        "christmas/LauncherTransition.decor.frag" => "christmas/LauncherTransition.decor.vert",
+        "earth/Boulders.frag" | "earth/Boulders.rock.frag" => "earth/Boulders.vert",
+        "earth/LauncherTransition.ground.frag" => "earth/LauncherTransition.ground.vert",
+        "earth/LauncherTransition.frag" => "earth/LauncherTransition.vert",
+        "earth/WallpaperTransition.chip.frag" | "earth/WallpaperTransition.dust.frag" | "earth/WallpaperTransition.shard.frag" => {
+            "earth/WallpaperTransition.vert"
+        }
+        _ => "qt.vert",
+    }
+}
+
 thread_local! {
     /// Numbers for random() to give first, in order: a Qt run's, replayed by fx-check.
     static REPLAY: std::cell::RefCell<std::collections::VecDeque<f64>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };

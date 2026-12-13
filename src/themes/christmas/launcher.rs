@@ -52,7 +52,7 @@ impl LauncherTransition {
     pub fn new(t: &Palette, panel_rect: Rect, panel_radius: f32, clock: EffectClock) -> LauncherTransition {
         let bulbs = super::bulbs(t);
         let paper_back = mix(t.text, t.rosewater, 0.4);
-        let mut decor = ShaderItem::with_vertex("christmas/LauncherTransition.decor.frag", "christmas/LauncherTransition.decor.vert");
+        let mut decor = ShaderItem::new("christmas/LauncherTransition.decor.frag");
         decor.grid(1, ROWS - 1);
         let mut transition = LauncherTransition {
             panel_rect,

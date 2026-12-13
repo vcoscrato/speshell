@@ -278,7 +278,7 @@ pub struct Face {
 }
 
 impl Face {
-    pub fn new(shader: &str, colors: Vec<(&'static str, Color)>, x: f32, y: f32, size: f32) -> Face {
+    pub fn new(shader: &'static str, colors: Vec<(&'static str, Color)>, x: f32, y: f32, size: f32) -> Face {
         Face { time: ClockTime::default(), x, y, size, colors, uniforms: |_, _| {}, item: ShaderItem::new(shader) }
     }
 }
@@ -337,7 +337,7 @@ pub struct BackdropStage {
 }
 
 impl BackdropStage {
-    pub fn new(shader: &str, palette: &Palette, colors: Vec<(&'static str, Color)>, width: f32, height: f32) -> BackdropStage {
+    pub fn new(shader: &'static str, palette: &Palette, colors: Vec<(&'static str, Color)>, width: f32, height: f32) -> BackdropStage {
         BackdropStage { width, height, base: palette.bg, colors, item: ShaderItem::new(shader) }
     }
 }

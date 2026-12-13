@@ -156,13 +156,7 @@ pub fn all_shaders() -> String {
     let mut failed = Vec::new();
     let mut built = 0;
     for (name, _) in crate::themes::fx::SHADERS.iter().filter(|s| s.0.ends_with(".frag") && !is_painting(s.0)) {
-        // Its own vertex shader (Boulders.rock.frag draws with Boulders.vert), or Qt's.
-        let own = name.replace(".frag", ".vert");
-        let (theme, file) = name.split_once('/').unwrap_or(("", name));
-        let base = format!("{theme}/{}.vert", file.split('.').next().unwrap_or(file));
-        let vert = [own.as_str(), base.as_str()].into_iter().find(|v| crate::themes::fx::shader_source(v).is_some()).unwrap_or("qt.vert");
-        // A filename match is only a guess. Retry with the shared vertex shader.
-        match gpu.program(name, vert).or_else(|| gpu.program(name, "qt.vert")) {
+        match gpu.program(name) {
             Some(p) if !p.members.is_empty() => built += 1,
             Some(_) => failed.push(format!("{name}: no uniform block")),
             None => failed.push(name.to_string()),

@@ -29,7 +29,7 @@ pub struct Debris {
 
 impl Debris {
     pub fn new(t: &Palette) -> Debris {
-        let mut item = ShaderItem::with_vertex("air/Debris.frag", "air/Debris.vert");
+        let mut item = ShaderItem::new("air/Debris.frag");
         item.grid(1, ROWS - 1);
         Debris {
             colors: [

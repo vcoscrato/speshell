@@ -73,11 +73,11 @@ impl WallpaperTransition {
         let mut map_pass = ShaderItem::new("earth/WallpaperTransition.map.frag");
         map_pass.blending = false;
 
-        let mut dust = ShaderItem::with_vertex("earth/WallpaperTransition.dust.frag", "earth/WallpaperTransition.vert");
+        let mut dust = ShaderItem::new("earth/WallpaperTransition.dust.frag");
         dust.grid(1, 3 * CELL_COUNT - 1);
-        let mut shard = ShaderItem::with_vertex("earth/WallpaperTransition.shard.frag", "earth/WallpaperTransition.vert");
+        let mut shard = ShaderItem::new("earth/WallpaperTransition.shard.frag");
         shard.grid(1, 3 * CELL_COUNT - 1);
-        let mut chip = ShaderItem::with_vertex("earth/WallpaperTransition.chip.frag", "earth/WallpaperTransition.vert");
+        let mut chip = ShaderItem::new("earth/WallpaperTransition.chip.frag");
         chip.grid(1, 3 * chip_slots - 1);
 
         WallpaperTransition {
