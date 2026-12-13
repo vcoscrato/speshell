@@ -54,3 +54,24 @@ Keep the system bus disconnected unless required. Never run palette generation,
 gsettings or matugen against the owner’s config. Stop the preview with
 `SPESHELL_SOCKET="$XDG_CACHE_HOME/speshell-dev/run/ipc.sock" speshell msg quit`.
 See the [desktop rules](../AGENTS.md#protect-the-desktop).
+
+## Rolling Arch packages
+
+Enable **Settings → Pages → Source → GitHub Actions** for `vcoscrato/speshell`.
+Set `AUR_SSH_PRIVATE_KEY` for the account maintaining both packages.
+
+- [Arch binary](../.github/workflows/binary.yml) builds each branch push in an
+  x86_64 Arch container. Full history gives both packages `r<count>.g<hash>`.
+  The cache reuses Cargo downloads and compiled dependencies per Rust version.
+  Download the run artifact to inspect the package before merging.
+- Only current `main` deploys. Pages hosts the binary and corresponding source
+  at `https://vcoscrato.github.io/speshell/`. The workflow keeps the pair
+  referenced by the live recipe, verifies the new downloads and then updates
+  `speshell-bin`. Rerun a failed publication from Actions. No tags are needed.
+- [AUR](../.github/workflows/aur.yml) updates `speshell-git` when its recipe
+  changes. Keep shared metadata above `source=` in [PKGBUILD](../packaging/PKGBUILD).
+
+To rebuild a downloaded source bundle, extract it, enter `source/` and run
+`SPESHELL_DIR=/usr/share/speshell cargo build --release --locked --offline`
+with Rust and Arch build dependencies installed. The archive includes vendored
+crates, the lockfile and packaging scripts.

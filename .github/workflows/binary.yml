@@ -1,61 +1,34 @@
-name: Binary release
+name: Arch binary
 
 on:
+  push:
+    branches: ['**']
   workflow_dispatch:
-    inputs:
-      version:
-        description: Release version without the v (for example 0.1.0)
-        type: string
-        required: true
-      publish:
-        description: Publish a GitHub release and update speshell-bin on the AUR
-        type: boolean
-        default: false
 
-concurrency: speshell-bin
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    if: github.ref == 'refs/heads/main'
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     container: archlinux:latest
     defaults:
       run:
         shell: bash
-    env:
-      VERSION: ${{ inputs.version }}
-      GH_REPO: ${{ github.repository }}
     steps:
       - name: Prepare Arch
         id: arch
         run: |
-          [[ $VERSION =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          pacman -Syu --noconfirm --needed base-devel git cargo libxkbcommon wayland fontconfig github-cli openssh jq
+          pacman -Syu --noconfirm --needed base-devel git cargo libxkbcommon wayland fontconfig
           echo "rust=$(pacman -Q rust | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Reuse the published bytes on a retry
-        id: previous
-        if: inputs.publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh release view "v$VERSION" --json tagName > /dev/null; then
-            [[ $(gh api "repos/$GH_REPO/commits/v$VERSION" --jq .sha) == "$GITHUB_SHA" ]]
-            gh release download "v$VERSION" -p "speshell-$VERSION-x86_64.tar.zst" -D dist
-            packaging/binary.sh "$VERSION" dist --published
-            echo 'reuse=true' >> "$GITHUB_OUTPUT"
-          fi
-
-      # Dispatch on main so successive releases can see the same dependency cache.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: steps.previous.outputs.reuse != 'true'
         with:
           path: |
             .cargo-ci/registry/index
@@ -66,19 +39,17 @@ jobs:
           restore-keys: |
             arch-x86_64-${{ steps.arch.outputs.rust }}-
 
-      - name: Build the release once
-        if: steps.previous.outputs.reuse != 'true'
+      - name: Build once from the full Git history
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           export CARGO_HOME="$PWD/.cargo-ci"
-          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
-          export SOURCE_DATE_EPOCH
-          packaging/binary.sh "$VERSION" dist
+          packaging/binary.sh
 
       - name: Verify the AUR package as an unprivileged user
         run: |
           work=$(mktemp -d)
           trap 'rm -rf "$work"' EXIT
-          cp dist/* "$work/"
+          cp dist/PKGBUILD dist/speshell-r*-x86_64.tar.zst "$work/"
           chown -R nobody "$work"
           # shellcheck disable=SC2016 # The inner shell reads its own HOME.
           runuser -u nobody -- env HOME="$work" bash -ec '
@@ -90,28 +61,74 @@ jobs:
             cmp src/usr/bin/speshell pkg/speshell-bin/usr/bin/speshell
           '
           cp "$work"/{.SRCINFO,*.pkg.tar.zst} dist/
-          grep -Fqx $'\tpkgver = '"$VERSION" dist/.SRCINFO
+          cmp LICENSE "$work/pkg/speshell-bin/usr/share/doc/speshell/LICENSE"
+          version="r$(git rev-list --count HEAD).g$(git rev-parse --short=7 HEAD)"
+          grep -Fqx $'\tpkgver = '"$version" dist/.SRCINFO
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: speshell-bin-${{ inputs.version }}
+          name: speshell-bin
           path: dist/
+          compression-level: 0
           include-hidden-files: true
           retention-days: 7
 
-      - name: Create the version tag and GitHub release
-        if: inputs.publish && steps.previous.outputs.reuse != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 20
+    concurrency: speshell-bin
+    environment: github-pages
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check that this commit is still current
+        id: revision
         run: |
-          if gh api "repos/$GH_REPO/commits/v$VERSION" --jq .sha > "$RUNNER_TEMP/tag" 2>/dev/null; then
-            [[ $(cat "$RUNNER_TEMP/tag") == "$GITHUB_SHA" ]]
-          fi
-          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Speshell $VERSION" \
-            --generate-notes "dist/speshell-$VERSION-x86_64.tar.zst" dist/*.pkg.tar.zst
+          pacman -Syu --noconfirm --needed git openssh diffutils
+          head=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" refs/heads/main | cut -f1)
+          if [[ $head == "$GITHUB_SHA" ]]; then echo 'current=true' >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: steps.revision.outputs.current
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: steps.revision.outputs.current
+        with:
+          name: speshell-bin
+          path: dist
+
+      - name: Prepare public binary and source downloads
+        if: steps.revision.outputs.current
+        run: packaging/pages.sh
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+        if: steps.revision.outputs.current
+        with:
+          path: site
+
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+        if: steps.revision.outputs.current
+
+      - name: Verify the public downloads
+        if: steps.revision.outputs.current
+        run: |
+          url=$(awk '$1 == "source" {print $3}' dist/.SRCINFO)
+          for archive in dist/speshell-r*.tar.zst; do
+            curl -fsSL --retry 5 --retry-all-errors "${url%/*}/${archive##*/}" | cmp "$archive" -
+          done
 
       - name: Publish speshell-bin
-        if: inputs.publish
+        if: steps.revision.outputs.current
         env:
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
         run: packaging/publish-aur.sh dist

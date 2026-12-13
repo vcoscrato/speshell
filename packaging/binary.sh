@@ -32,8 +32,8 @@ archive() {
 archive binary.tar.zst -C "$pkgdir" usr
 digest=$(sha256sum binary.tar.zst)
 digest=${digest%% *}
-name="speshell-$pkgver-${arch[0]}-${digest:0:16}"
-mv binary.tar.zst "$out/$name.tar.zst"
+name="speshell-$pkgver-${digest:0:16}"
+mv binary.tar.zst "$out/$name-${arch[0]}.tar.zst"
 
 # Bundle the exact build scripts, source and locked dependencies for offline builds.
 mkdir -p source/.cargo
@@ -50,7 +50,7 @@ archive "$out/$name-source.tar.zst" source
 {
     sed -e '/^source=/,$d' -e '/^makedepends=/d' -e "s/^pkgname=.*/pkgname=$pkgname/" \
         -e "s/^pkgver=.*/pkgver=$pkgver/" -e "s/^options=.*/options=('!strip' '!debug')/" "$root/packaging/PKGBUILD"
-    printf "source=('https://vcoscrato.github.io/speshell/%s.tar.zst')\n" "$name"
+    printf "source=('https://vcoscrato.github.io/speshell/%s-${arch[0]}.tar.zst')\n" "$name"
     printf "sha256sums=('%s')\n\n" "$digest"
     cat <<'PKG'
 package() {
