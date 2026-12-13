@@ -57,10 +57,10 @@ fn inline(path: &Path) -> String {
 }
 
 // SPESHELL_VERSION: the revision built, as the package's pkgver names it (r<commits>.g<hash>),
-// for Relaunch's tooltip and the config error's report; the crate's version outside a checkout.
+// for Relaunch and config errors. Source bundles carry the revision in Cargo config.
 fn version() {
-    println!("cargo:rerun-if-env-changed=SPESHELL_RELEASE");
-    if let Ok(version) = std::env::var("SPESHELL_RELEASE") {
+    println!("cargo:rerun-if-env-changed=SPESHELL_REVISION");
+    if let Ok(version) = std::env::var("SPESHELL_REVISION") {
         println!("cargo:rustc-env=SPESHELL_VERSION={version}");
         return;
     }
