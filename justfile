@@ -3,6 +3,7 @@ target := env("CARGO_TARGET_DIR", justfile_directory() / "target")
 bin := target / "release" / "speshell"
 # A dev shell's scratch: its config, data, runtime files, and log.
 dev := env("XDG_CACHE_HOME", env("HOME") / ".cache") / "speshell-dev"
+export RUFF_CACHE_DIR := dev / "ruff"
 
 [private]
 default:
@@ -20,7 +21,7 @@ lint:
 # Run the Rust's tests and the Python ones for speshell-system.
 test:
     cargo test --release --quiet
-    python3 -m unittest discover --quiet --start-directory tests --pattern 'test_*.py'
+    python3 -B -m unittest discover --quiet --start-directory tests --pattern 'test_*.py'
 
 # Format the Rust and the Python as lint expects.
 format:
