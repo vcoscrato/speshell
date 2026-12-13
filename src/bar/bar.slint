@@ -128,7 +128,7 @@ export component BarWindow inherits Window {
                 size: min(29px, root.item-size - Theme.spacing-tiny);
             }
         }
-        if Hyprland.workspaces(root.monitor).length > 0: Separator { height: min(Theme.control-height-small, root.item-size); }
+        if Hyprland.workspaces(root.monitor).length > 0: Separator { }
         for ws in Hyprland.workspaces(root.monitor): Rectangle {
             width: max(root.item-size, name.preferred-width + Theme.spacing-medium * 2);
             horizontal-stretch: 0;

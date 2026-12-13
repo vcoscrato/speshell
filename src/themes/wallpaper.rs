@@ -375,7 +375,8 @@ fn finish(screen: &Screen) {
 fn make_screen(output: &str) -> Rc<Screen> {
     let spec = LayerSpec {
         namespace: "speshell-wallpaper".into(),
-        layer: Layer::Bottom,
+        // Keep the transition with the still wallpaper, below the bar.
+        layer: Layer::Background,
         anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
         exclusive_zone: -1,
         keyboard: KeyboardInteractivity::None,

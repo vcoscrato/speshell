@@ -4,7 +4,7 @@
 
 This is Speshell, pronounced *special*: my desktop shell for Wayland. Why is it special, you may ask? Well, because it's mine. Borrow whatever is useful.
 
-Speshell runs the bar, panels, launcher, notifications, lock screen and desktop services in one Rust process. [Slint](https://slint.dev/) draws the interface and shares an OpenGL context with the themes’ animated effects. The same binary runs the login screen in greeter mode. The earlier [Quickshell](https://quickshell.outfoxxed.me/) version is in Git history.
+Speshell runs the bar, panels, launcher, notifications, lock screen and desktop services in one Rust process. [Slint](https://slint.dev/) draws the interface and shares an OpenGL context with the themes’ animated effects. The same binary runs the login screen in greeter mode.
 
 <p align="center">
   <img src=".github/screenshots/fire.jpg" width="100%" alt="Speshell's bar with the clock panel open and a timer running, in the Fire theme" />
@@ -41,6 +41,8 @@ Optional: the `optdepends` in [`packaging/PKGBUILD`](packaging/PKGBUILD), each w
 ### Upgrading from Quickshell
 
 The native package replaces the Quickshell version of Speshell. It keeps the `speshell` command, the user service, your config and your data. After upgrading, log out and back in so the desktop starts a single shell with the new binary. Stop any separate preview first.
+
+The `quickshell` branch preserves the last [Quickshell](https://quickshell.outfoxxed.me/) version at commit `042a13f`.
 
 ### Arch Linux
 

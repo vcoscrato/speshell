@@ -60,29 +60,41 @@ run sh -c 'printf "[Bar]\\nheight = invalid\\n" > "$1"' sh "$config"
 "$rig" bg "$name" "$bin" --no-duplicate
 wait_for_reply invalid shell msg config status
 run cp /speshell/config.example.ini /root/.config/speshell/fixed.ini
-run sed -i 's/^launcherTransitionSpeed = .*/launcherTransitionSpeed = 0/' /root/.config/speshell/fixed.ini
+run sed -i -e 's/^launcherTransitionSpeed = .*/launcherTransitionSpeed = 0/' -e 's/^position = top$/position = bottom/' /root/.config/speshell/fixed.ini
 run mv /root/.config/speshell/fixed.ini "$config"
 wait_for_reply valid shell msg config status
 grep -q '^clock[[:space:]]' <<< "$(shell panel list)"
 shell --no-duplicate --daemonize
 
-# A transparent surface can still reserve space, receive input and produce
-# correct offscreen snapshots. Check the clock in the composited bar itself.
+# A tiled app must leave room for the bar. Floating popups placed against the
+# screen edge (such as Steam notifications) must be able to cover it.
+fixture foot --app-id=popup sleep 30
+tiled_height() { run sh -c 'swaymsg -t get_tree | jq -r "$1"' sh '.. | objects | select(.app_id == "popup") | .rect.height'; }
+wait_for_reply 1040 tiled_height
+
+# Check the composited clock before and after moving the blank window over it.
+# Offscreen snapshots alone would miss invisible or incorrectly stacked bars.
 run python3 -c '
 from PIL import Image
 import subprocess
 import time
 
-for _ in range(30):
-    subprocess.run(["grim", "-g", "0,0 1920x40", "/out/bar.png"], check=True)
-    with Image.open("/out/bar.png") as bar:
-        dark, light = bar.crop((860, 0, 1060, 40)).convert("L").getextrema()
-        if light - dark > 60:
-            break
-    time.sleep(0.1)
-else:
-    raise SystemExit("No clock visible in the composited bar. See bar.png")
+def check_clock(name, visible):
+    for _ in range(30):
+        subprocess.run(["grim", "-g", "0,1040 1920x40", f"/out/{name}.png"], check=True)
+        with Image.open(f"/out/{name}.png") as bar:
+            # Foot snaps its height to whole rows, so only sample the clock text.
+            dark, light = bar.crop((860, 10, 1060, 30)).convert("L").getextrema()
+            if (visible and light - dark > 60) or (not visible and light == dark):
+                return
+        time.sleep(0.1)
+    raise SystemExit(f"Expected clock visibility {visible}. See {name}.png")
+
+check_clock("bar", True)
+subprocess.run(["swaymsg", "-q", "[app_id=popup] floating enable, border none, resize set 320 px 100 px, move position 800 px 980 px"], check=True)
+check_clock("popup", False)
 '
+run swaymsg -q '[app_id=popup] kill'
 
 expect Scratch msg notes create Scratch
 expect ok msg notes set 'Olá, world!'

@@ -11,8 +11,8 @@ just smoke "$HOME/.cache/speshell-explore/smoke"
 ```
 
 The smoke test starts a new container, checks recovery from a broken config,
-checks that the clock is visible on Sway’s output, exercises notes, notifications
-and timers, and renders the clock panel in two themes. A virtual keyboard then
+checks that tiled windows leave the bar visible and floating popups can cover it,
+exercises notes, notifications and timers, and renders the clock panel in two themes. A virtual keyboard then
 enters `=2+3` in the launcher and the test checks that the clipboard contains `5`.
 It checks Bluetooth detection and media playback, then starts a second shell
 on the same bus to check the tray and notification handover.

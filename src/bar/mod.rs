@@ -108,7 +108,9 @@ pub fn rect(monitor: &str) -> (f32, f32, f32, f32) {
 
 fn make_bar(monitor: &str) -> BarWindow {
     let p = place();
-    let mut spec = LayerSpec { namespace: "speshell-bar".into(), layer: Layer::Top, output: Some(monitor.into()), ..Default::default() };
+    // The exclusive zone keeps tiled windows clear. Let app-owned popups such as Steam's
+    // draw over the bar when they position themselves at the physical screen edge.
+    let mut spec = LayerSpec { namespace: "speshell-bar".into(), layer: Layer::Bottom, output: Some(monitor.into()), ..Default::default() };
     lay(&mut spec, &p, 0);
     let bar = with_spec(spec, || BarWindow::new().expect("bar"));
     bar.set_monitor(monitor.into());

@@ -814,12 +814,11 @@ impl Shell {
             }
             self.idle.clear_inhibitor();
         }
-        // Prefer a mapped Top-layer surface (a bar, never occluded by regular windows),
-        // then any mapped Slint surface, then a wallpaper surface.
+        // Prefer a bar that reserves screen space, then any mapped Slint surface, then the wallpaper.
         let candidate = self
             .surfaces
             .iter()
-            .find(|s| s.role.is_some() && matches!(&s.adapter.kind, WindowKind::Layer(spec) if spec.borrow().layer == Layer::Top))
+            .find(|s| s.role.is_some() && matches!(&s.adapter.kind, WindowKind::Layer(spec) if spec.borrow().exclusive_zone > 0))
             .or_else(|| self.surfaces.iter().find(|s| s.role.is_some()))
             .and_then(|s| s.role.as_ref().map(|r| r.wl_surface().clone()))
             .or_else(|| self.stills.first().map(|s| s.layer.wl_surface().clone()));
