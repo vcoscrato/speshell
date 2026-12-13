@@ -215,9 +215,12 @@ unsafe impl slint::platform::femtovg_renderer::OpenGLInterface for Context {
                 // SAFETY: the window is current. Select its back buffer before
                 // Slint draws, without changing any offscreen framebuffer's state.
                 unsafe {
-                    gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-                    gl.draw_buffer(glow::BACK);
-                    gl.read_buffer(glow::BACK);
+                    // Slint also makes this context current for its after-rendering hook.
+                    // A snapshot's framebuffer must remain bound for overlays drawn there.
+                    if gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING).is_none() {
+                        gl.draw_buffer(glow::BACK);
+                        gl.read_buffer(glow::BACK);
+                    }
                 }
             }
             let _ = self.egl.api.swap_interval(self.egl.display, 0);

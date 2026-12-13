@@ -1,6 +1,6 @@
 //! The themes' effects, drawn in the shell's own GL context: Qt Quick's ShaderEffect
-//! rebuilt on GL, running the themes' shaders as they are (desktop GLSL 4.40), into
-//! textures that Slint shows as images.
+//! rebuilt on GL, running the themes' shaders (desktop GLSL 4.40) into textures that
+//! Slint shows as images, or directly over a finished window.
 pub mod check;
 pub mod clock;
 pub mod gpu;

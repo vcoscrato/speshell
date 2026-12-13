@@ -1,7 +1,7 @@
-//! An effect drawn into a texture that a Slint Image shows. Before each frame of its
+//! An effect drawn into a Slint image or directly over the finished window. Before each frame of its
 //! window, outside Slint's drawing, the host brings it up to date with the window, it
 //! steps, and the host updates the window from it, so what the window shows follows it in
-//! the same frame; it draws as the frame begins. While it animates, frames come at the
+//! the same frame. While it animates, frames come at the
 //! display's rate, or at the power mode's frame rate from a timer whose ticks alone step it.
 //! A window hosts any number of pictures, each stepped and drawn in the order attached.
 use std::{
@@ -22,12 +22,14 @@ thread_local! {
 }
 
 trait Drawn {
-    fn draw(&mut self);
+    fn draw(&mut self, after_slint: bool);
 }
 
 impl<E: Effect> Drawn for Picture<E> {
-    fn draw(&mut self) {
-        Picture::draw(self);
+    fn draw(&mut self, after_slint: bool) {
+        if self.show.is_none() == after_slint {
+            Picture::draw(self);
+        }
     }
 }
 
@@ -45,10 +47,16 @@ fn hosted(window: &slint::Window) -> Hosted {
         let list: Hosted = Rc::default();
         let drawn = list.clone();
         let _ = window.set_rendering_notifier(move |state, _| {
-            if matches!(state, slint::RenderingState::BeforeRendering) && !CAPTURING.get() {
-                for picture in drawn.borrow().iter() {
-                    picture.borrow_mut().draw();
-                }
+            if CAPTURING.get() {
+                return;
+            }
+            let after_slint = match state {
+                slint::RenderingState::BeforeRendering => false,
+                slint::RenderingState::AfterRendering => true,
+                _ => return,
+            };
+            for picture in drawn.borrow().iter() {
+                picture.borrow_mut().draw(after_slint);
             }
         });
         if let Some(a) = adapter {
@@ -77,8 +85,8 @@ pub fn without_effects<T>(f: impl FnOnce() -> T) -> T {
 
 pub struct Picture<E: Effect> {
     pub effect: E,
-    // Gives the window the picture's image (its Slint image property).
-    show: Box<dyn Fn(slint::Image)>,
+    // None for an overlay drawn after Slint, with no intermediate image.
+    show: Option<Box<dyn Fn(slint::Image)>>,
     target: Option<Texture>,
     straight: ShaderItem,
     /// Covers its window: what it draws needs no turning into straight alpha.
@@ -99,11 +107,16 @@ impl<E: Effect> Picture<E> {
     /// A picture that `show` puts in its window; its texture is made when the host first
     /// fits it to the window.
     pub fn new(effect: E, show: impl Fn(slint::Image) + 'static) -> Self {
+        Self { show: Some(Box::new(show)), ..Self::overlay(effect) }
+    }
+
+    /// A full-window effect that blends directly over the UI. Both use premultiplied alpha.
+    pub fn overlay(effect: E) -> Self {
         let mut straight = ShaderItem::new("unpremultiply.frag");
         straight.blending = false;
         Picture {
             effect,
-            show: Box::new(show),
+            show: None,
             target: None,
             straight,
             opaque: false,
@@ -139,15 +152,17 @@ impl<E: Effect> Picture<E> {
         Some(copy)
     }
 
-    /// Sizes the picture to `width` × `height` logical px at `scale` (its window's), making
-    /// its texture when it has none or is another size, and shows it. True if it was made.
+    /// Sizes the picture in logical px, making its texture if needed. True if the size changed.
     pub fn fit(&mut self, width: f32, height: f32, scale: f32) -> bool {
-        if self.target.is_some() && (width, height, scale) == (self.size.0, self.size.1, self.scale) {
+        if (width, height, scale) == (self.size.0, self.size.1, self.scale) {
             return false;
         }
-        self.free();
         self.size = (width, height);
         self.scale = scale;
+        if self.target.is_some() {
+            self.free();
+        }
+        let Some(show) = &self.show else { return true };
         let (w, h) = ((width * scale).round() as u32, (height * scale).round() as u32);
         // Half floats: the straight alpha `draw` leaves keeps light brighter than its alpha
         // above 1, and FemtoVG multiplies it back by the alpha unclamped.
@@ -157,13 +172,15 @@ impl<E: Effect> Picture<E> {
         let image = unsafe { slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(t.id.0, (t.width, t.height).into()) }
             .origin(slint::BorrowedOpenGLTextureOrigin::TopLeft)
             .build();
-        (self.show)(image);
+        show(image);
         true
     }
 
     /// Takes the image out of the window and deletes the texture.
     fn free(&mut self) {
-        (self.show)(slint::Image::default());
+        if let Some(show) = &self.show {
+            show(slint::Image::default());
+        }
         crate::platform::gl::make_current();
         self.target = None;
         gpu().collect();
@@ -172,6 +189,7 @@ impl<E: Effect> Picture<E> {
     /// Frees the texture, until the host fits the picture again; the next step starts anew.
     pub fn release(&mut self) {
         self.free();
+        self.size = (0.0, 0.0);
         self.last = None;
     }
 
@@ -194,18 +212,25 @@ impl<E: Effect> Picture<E> {
     }
 
     fn draw(&mut self) {
-        let Some(target) = &self.target else { return };
+        if self.size.0 <= 0.0 || self.size.1 <= 0.0 {
+            return;
+        }
         let t = Instant::now();
         let gpu = gpu();
         gpu.collect();
         let saved = gpu.save();
-        let mut frame = Frame::new(&gpu, target, self.size, self.scale);
+        let mut frame = match &self.target {
+            Some(target) => Frame::new(&gpu, target, self.size, self.scale),
+            None => Frame::overlay(&gpu, &saved, self.size, self.scale),
+        };
         self.effect.render(&mut frame);
         if !frame.cleared {
             frame.draw(&mut []);
         }
         // Effects draw premultiplied; Slint takes a borrowed texture as straight alpha.
-        if !self.opaque {
+        if !self.opaque
+            && let Some(target) = &self.target
+        {
             gpu.texture_barrier();
             self.straight.set_rect(0.0, 0.0, self.size.0, self.size.1).set_texture("source", target, false);
             frame.draw(&mut [&mut self.straight]);

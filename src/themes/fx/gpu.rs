@@ -124,6 +124,15 @@ pub struct Saved {
     viewport: [i32; 4],
 }
 
+impl Saved {
+    pub(super) fn bind(&self, gpu: &Gpu) {
+        unsafe {
+            gpu.gl.bind_framebuffer(glow::FRAMEBUFFER, self.framebuffer);
+            gpu.gl.viewport(self.viewport[0], self.viewport[1], self.viewport[2], self.viewport[3]);
+        }
+    }
+}
+
 impl Gpu {
     fn new() -> Gpu {
         let egl = crate::platform::gl::egl().expect("the GL renderer");
@@ -410,10 +419,9 @@ impl Gpu {
 
     /// Hands the context back to FemtoVG, which sets the rest of its state each frame.
     pub fn restore(&self, s: Saved) {
+        s.bind(self);
         unsafe {
             let gl = &self.gl;
-            gl.bind_framebuffer(glow::FRAMEBUFFER, s.framebuffer);
-            gl.viewport(s.viewport[0], s.viewport[1], s.viewport[2], s.viewport[3]);
             gl.use_program(None);
             gl.bind_vertex_array(None);
             gl.bind_buffer(glow::ARRAY_BUFFER, None);

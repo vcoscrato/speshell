@@ -203,7 +203,7 @@ impl ShaderItem {
 
     /// Draws the item into the bound framebuffer, which is `size` logical px; false when
     /// there is nothing to draw.
-    pub(crate) fn draw(&mut self, gpu: &Gpu, size: (f32, f32)) -> bool {
+    pub(crate) fn draw(&mut self, gpu: &Gpu, size: (f32, f32), window: bool) -> bool {
         let r = self.rect;
         if !self.visible || r.w <= 0.0 || r.h <= 0.0 || self.opacity <= 0.0 {
             return false;
@@ -212,7 +212,8 @@ impl ShaderItem {
         // qt_Matrix maps the item's own px to clip space with rows top first, as Qt's
         // Vulkan path and the textures' (and Slint's) top-left origin have them; `flip_y`
         // maps top to +1 (bottom-up), matching Qt OpenGL's FBO orientation and dFdy sign.
-        let (sx, sy, y0) = if self.flip_y { (2.0 / size.0, -2.0 / size.1, 1.0) } else { (2.0 / size.0, 2.0 / size.1, -1.0) };
+        // When drawing on the window itself, GL already expects the top at +1.
+        let (sx, sy, y0) = if self.flip_y != window { (2.0 / size.0, -2.0 / size.1, 1.0) } else { (2.0 / size.0, 2.0 / size.1, -1.0) };
         let m = if self.rotation == 0.0 {
             [sx, 0.0, 0.0, 0.0, 0.0, sy, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, r.x * sx - 1.0, r.y * sy + y0, 0.0, 1.0]
         } else {

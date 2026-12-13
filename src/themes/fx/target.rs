@@ -1,7 +1,7 @@
-//! An effect and the frame it draws into: a texture of the shell's GL context.
+//! An effect and the frame it draws into, on a texture or over a Slint window.
 use glow::HasContext;
 
-use crate::themes::fx::gpu::{Gpu, Texture};
+use crate::themes::fx::gpu::{Gpu, Saved, Texture};
 use crate::themes::fx::item::{Rect, ShaderItem};
 
 /// An effect: Rust state stepping like its QML original, drawn with ShaderItems.
@@ -97,11 +97,15 @@ impl<E: Effect> Effect for Option<E> {
     }
 }
 
-/// One frame being drawn: the effect draws its items with `draw`, in order. The first
-/// draw clears the target to transparent.
+enum Target<'a> {
+    Texture(&'a Texture),
+    Window(&'a Saved),
+}
+
+/// One frame being drawn. The first draw clears a texture, but preserves Slint's window.
 pub struct Frame<'a> {
     pub gpu: &'a Gpu,
-    target: &'a Texture,
+    target: Target<'a>,
     /// The target's size in logical px, the units items are placed in.
     pub size: (f32, f32),
     pub scale: f32,
@@ -111,7 +115,12 @@ pub struct Frame<'a> {
 
 impl<'a> Frame<'a> {
     pub fn new(gpu: &'a Gpu, target: &'a Texture, size: (f32, f32), scale: f32) -> Frame<'a> {
-        Frame { gpu, target, size, scale, cleared: false, draws: 0 }
+        Frame { gpu, target: Target::Texture(target), size, scale, cleared: false, draws: 0 }
+    }
+
+    /// Slint has drawn the window. Blend directly over it, including when drawing a snapshot.
+    pub(super) fn overlay(gpu: &'a Gpu, window: &'a Saved, size: (f32, f32), scale: f32) -> Self {
+        Frame { gpu, target: Target::Window(window), size, scale, cleared: true, draws: 0 }
     }
 
     fn bind(&self, tex: &Texture) {
@@ -130,13 +139,17 @@ impl<'a> Frame<'a> {
 
     /// Draws the visible items, in order, premultiplied over what is there.
     pub fn draw(&mut self, items: &mut [&mut ShaderItem]) {
-        self.bind(self.target);
+        // A simulation may have drawn into a separate layer since the previous draw.
+        match self.target {
+            Target::Texture(tex) => self.bind(tex),
+            Target::Window(window) => window.bind(self.gpu),
+        }
         if !self.cleared {
             self.clear();
             self.cleared = true;
         }
         for item in items.iter_mut() {
-            if item.draw(self.gpu, self.size) {
+            if item.draw(self.gpu, self.size, matches!(self.target, Target::Window(_))) {
                 self.draws += 1;
             }
         }
@@ -149,7 +162,7 @@ impl<'a> Frame<'a> {
         self.bind(layer);
         self.clear();
         for item in items.iter_mut() {
-            item.draw(self.gpu, size);
+            item.draw(self.gpu, size, false);
         }
     }
 }

@@ -194,7 +194,14 @@ void main() {
     vec2 ph = u.panel.zw * 0.5;
     float sd = sdRoundRect(p - (u.panel.xy + ph), ph, u.radius);
     float shown = max(sd, length(p - u.origin) - u.circle);
-    float corona = u.cGlow.a * u.glow * exp(-max(shown, 0.0) / 26.0) * smoothstep(0.0, 1.5, shown);
+    // The visible panel masks both the corona and the orrery. Skip the planet,
+    // orbit and dust calculations for the pixels it already covers.
+    if (shown <= 0.0) {
+        fragColor = vec4(0.0);
+        return;
+    }
+    float mask = smoothstep(0.0, 1.5, shown);
+    float corona = u.cGlow.a * u.glow * exp(-shown / 26.0) * mask;
 
     acc = twinkles(acc, p);
 
@@ -253,7 +260,7 @@ void main() {
     acc = bodies * u.fade + acc * (1.0 - bodies.a * u.fade);
 
     // Nothing draws over what shows of the panel; the corona goes under the rest.
-    acc *= smoothstep(0.0, 1.5, shown);
+    acc *= mask;
     acc = acc + vec4(u.cGlow.rgb, 1.0) * corona * (1.0 - acc.a);
     fragColor = acc * u.qt_Opacity;
 }

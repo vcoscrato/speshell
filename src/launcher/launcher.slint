@@ -39,7 +39,6 @@ export component LauncherWindow inherits Window {
     in property <length> stage-height;
     in property <length> panel-x;
     in property <length> panel-y;
-    in property <image> fx-image;
     in property <bool> panel-hidden;
     in property <bool> capture;
     in property <bool> dimmed;
@@ -243,12 +242,5 @@ export component LauncherWindow inherits Window {
                 }
             }
         }
-    }
-
-    if root.stage: Image {
-        width: root.width;
-        height: root.height;
-        source: root.fx-image;
-        visible: !root.capture;
     }
 }

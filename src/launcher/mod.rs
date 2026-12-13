@@ -66,8 +66,7 @@ fn place_stage(window: &LauncherWindow, width: f32, height: f32) {
     window.set_panel_y(launcher_top(height as i32, window.get_full_height() as i32) as f32);
 }
 
-/// Ends the transition where it is: the panel shows as itself, and the picture's texture
-/// is freed.
+/// Ends the transition where it is and releases its resources.
 fn end_transition(window: &LauncherWindow, p: &mut Picture) {
     p.effect = None;
     p.release();
@@ -275,14 +274,7 @@ pub fn toggle(screen: &str) {
 /// The theme's transition, drawn on the stage: before each frame the host fits the
 /// picture to the stage, the transition steps, and the panel follows it.
 fn attach_transition(window: &LauncherWindow, shown: Rc<Cell<bool>>, need_capture: Rc<Cell<bool>>) -> (Rc<RefCell<Picture>>, Rc<slint::Timer>) {
-    let picture = Rc::new(RefCell::new(Picture::new(None, {
-        let window = window.as_weak();
-        move |image| {
-            if let Some(w) = window.upgrade() {
-                w.set_fx_image(image);
-            }
-        }
-    })));
+    let picture = Rc::new(RefCell::new(Picture::overlay(None)));
     let timer = fx::host::attach(
         window.window(),
         picture.clone(),
@@ -303,8 +295,7 @@ fn attach_transition(window: &LauncherWindow, shown: Rc<Cell<bool>>, need_captur
                     }
                     return;
                 }
-                // The stage is the window as the compositor made it, at its screen's scale:
-                // the one size the picture takes, its texture made as its first frame begins.
+                // The stage follows the size and scale the compositor gave the window.
                 let scale = window.window().scale_factor();
                 let size = window.window().size().to_logical(scale);
                 place_stage(&window, size.width, size.height);

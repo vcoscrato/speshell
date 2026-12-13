@@ -60,7 +60,7 @@ run sh -c 'printf "[Bar]\\nheight = invalid\\n" > "$1"' sh "$config"
 "$rig" bg "$name" "$bin" --no-duplicate
 wait_for_reply invalid shell msg config status
 run cp /speshell/config.example.ini /root/.config/speshell/fixed.ini
-run sed -i -e 's/^launcherTransitionSpeed = .*/launcherTransitionSpeed = 0/' -e 's/^position = top$/position = bottom/' /root/.config/speshell/fixed.ini
+run sed -i 's/^position = top$/position = bottom/' /root/.config/speshell/fixed.ini
 run mv /root/.config/speshell/fixed.ini "$config"
 wait_for_reply valid shell msg config status
 grep -q '^clock[[:space:]]' <<< "$(shell panel list)"
@@ -120,7 +120,23 @@ for theme in cosmos fire; do
     shell panel close
 done
 
+shell theme set cosmos
 shell launcher open
+if [[ $(shell msg gl) != 'effects need the GL renderer' ]]; then
+    # The orbits below the panel must reach both the real window and Slint's
+    # offscreen framebuffer. The two captures can show different animation frames.
+    sleep 1.6
+    run grim /out/launcher-screen.png
+    shell msg snap launcher /out/launcher-snapshot.png >/dev/null
+    run python3 -c '
+from PIL import Image
+for name in ("screen", "snapshot"):
+    with Image.open(f"/out/launcher-{name}.png") as image:
+        dark, light = image.crop((180, 650, 1740, 980)).convert("L").getextrema()
+        if light - dark < 12:
+            raise SystemExit(f"No orbits below the launcher in {name}")
+'
+fi
 # Start a virtual keyboard, give the compositor time to bind it, then type.
 run wtype -k Shift_L -s 400 -k Shift_L -s 150 '=2+3' -s 250
 [[ $(shell msg snap launcher /out/launcher.png) == *" saved"* ]]
