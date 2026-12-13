@@ -1,4 +1,4 @@
-//! cosmos/Knob.qml on common/KnobStage.qml: a banded planet whose moon orbits as it
+//! A banded planet whose moon orbits as it
 //! travels, ringed while held or hovered.
 use crate::themes::fx::Frame;
 use crate::themes::fx::item::{Rect, ShaderItem};

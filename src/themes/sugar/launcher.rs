@@ -1,4 +1,4 @@
-//! sugar/LauncherTransition.qml on common/LauncherStage.qml: the launcher opens at once,
+//! The launcher opens at once,
 //! and while you use it a piping bag comes in at its top-left corner and slowly pipes a
 //! shell border of frosting round it, just outside its edge; done, it lifts away, and
 //! glacé cherries are set on the border one by one, at its corners and the middles of its
@@ -44,7 +44,7 @@ pub struct LauncherTransition {
     bitten: usize,
     // Where the bites land, planned at random as it closes: (x, y) on the panel from its
     // top-left as a fraction of its size, z the bite's size as a fraction of its shorter
-    // side. Floats, as the QML keeps them in Qt.vector3d.
+    // side.
     bites: Vec<[f32; 3]>,
     next_glint: f64,
     // Where the cherries sit (px, from the panel's center), z the angle facing out there.

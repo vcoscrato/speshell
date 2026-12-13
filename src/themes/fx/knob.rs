@@ -1,6 +1,4 @@
-//! The knob of Speshell's sliders and switches: what a theme's Knob.qml is told
-//! (`Hand`), what every knob does (`KnobEffect`), common/KnobStage.qml's glow and clock, and the
-//! animations the knobs' Behaviors run.
+//! Slider and switch thumbs share input state, a hover glow and motion helpers.
 use crate::themes::fx::clock::EffectClock;
 use crate::themes::fx::item::Rect;
 use crate::themes::fx::stage::Animated;
@@ -23,7 +21,7 @@ pub struct Hand {
     pub switch_area: Option<Rect>,
 }
 
-/// A theme's knob: Rust state following its Knob.qml, drawn with ShaderItems.
+/// A theme's slider or switch thumb.
 pub trait KnobEffect {
     /// The control changed, as the Knob's bindings follow it.
     fn set(&mut self, hand: &Hand);
@@ -39,7 +37,7 @@ pub trait KnobEffect {
     fn render(&mut self, frame: &mut Frame, at: (f32, f32));
 }
 
-/// common/KnobStage.qml: `glow` runs to 1 over 150 ms while the knob is pressed or hovered
+/// `glow` runs to 1 over 150 ms while the knob is pressed or hovered
 /// and back after; while `animated`, glowing and checked, an EffectClock gives `time`, 0
 /// otherwise (the clock goes with the glow, and the next starts from 0).
 pub struct KnobStage {
@@ -102,8 +100,8 @@ impl KnobStage {
     }
 }
 
-/// A QML `Behavior { SpringAnimation { spring; damping } }` at mass 1, as Qt steps it: in
-/// whole 16 ms steps, the rest carried over, until speed and distance are under 0.01.
+/// A unit-mass spring advances in whole 16 ms steps, carrying the remainder
+/// forward until speed and distance both fall below 0.01.
 #[derive(Clone, Copy, Debug)]
 pub struct Spring {
     pub value: f32,
@@ -147,8 +145,7 @@ impl Spring {
     }
 }
 
-/// A QML `Behavior { SmoothedAnimation { velocity } }`: towards its target at `velocity`
-/// units a second.
+/// Move toward the target at `velocity` units per second.
 #[derive(Clone, Copy, Debug)]
 pub struct Smoothed {
     pub value: f32,

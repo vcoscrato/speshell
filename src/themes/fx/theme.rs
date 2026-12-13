@@ -1,5 +1,4 @@
-//! The themes whose effects are ported, by the name SPESHELL_FX gives: each one's parts,
-//! as EffectsService loads a theme's LauncherTransition.qml, Clock.qml, and Backdrop.qml.
+//! Built-in themes and the effects each one provides.
 use crate::themes::fx::clock::EffectClock;
 use crate::themes::fx::gpu::Texture;
 use crate::themes::fx::item::Rect;

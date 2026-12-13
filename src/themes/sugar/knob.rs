@@ -1,4 +1,4 @@
-//! sugar/Knob.qml on common/KnobStage.qml. On a slider, frosting piped along the track back
+//! On a slider, frosting piped along the track back
 //! to its start, ending at the knob in a kiss. As the pointer nears, a piping bag comes down
 //! onto the kiss, and going back, a spatula scrapes the frosting off. A switch is an éclair
 //! with a disc of chocolate for its thumb, glazed in fondant behind the disc: the whole

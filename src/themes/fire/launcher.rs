@@ -1,4 +1,4 @@
-//! fire/LauncherTransition.qml: an ember flares and throws sparks, a burning edge sweeps
+//! An ember flares and throws sparks, a burning edge sweeps
 //! the panel into view, and a low bed of flame simmers along its top while open, tongues
 //! licking up out of it in front of a deeper row, embers drifting up off them, now and
 //! then a curl of smoke, and their warm light on the air over the panel. Closing, the

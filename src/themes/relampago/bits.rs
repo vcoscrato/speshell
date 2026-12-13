@@ -1,4 +1,4 @@
-//! relampago/Bits.qml on common/Particles.qml: Relâmpago's particles, drawn like cartoons:
+//! Relâmpago's particles, drawn like cartoons:
 //! sparks, tire smoke, comic starbursts, lightning strikes and arcs, and glints, each a
 //! small shader drawn by its age (Bits.frag).
 use crate::themes::fx::clock::EffectClock;

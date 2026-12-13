@@ -1,4 +1,4 @@
-//! relampago/Interactions.qml, drawn like cartoons: a knob dragged along a slider throws
+//! A knob dragged along a slider throws
 //! fat sparks off behind it with zigzag arcs crackling into it; let go, it pops in a little
 //! starburst. A pick calls a bolt down onto it, with a glint. A switch turned on is struck
 //! too; turned off, it puffs smoke.

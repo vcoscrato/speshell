@@ -1,4 +1,4 @@
-//! christmas/Backdrop.qml on common/BackdropStage.qml: a winter pine night. Low down,
+//! A winter pine night. Low down,
 //! snow-laden firs at two depths on a far snowfield, one hung with a string of warm
 //! lights, and a snow bank along the bottom; a few still snowflakes in the air.
 use crate::themes::fx::palette::Palette;

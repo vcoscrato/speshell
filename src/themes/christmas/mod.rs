@@ -1,5 +1,3 @@
-//! The Christmas theme's effects, ported from shell/themes/christmas. Their shaders are
-//! the originals, unchanged.
 mod backdrop;
 mod bits;
 mod clock;
@@ -16,8 +14,6 @@ pub use launcher::LauncherTransition;
 pub use wallpaper::{Picks, WallpaperTransition};
 
 use crate::themes::fx::palette::{Color, Palette, mix};
-
-// Christmas.js: the theme's colors, from a palette.
 
 /// Fresh snow, lit by the moon.
 pub fn snow(t: &Palette) -> Color {

@@ -1,4 +1,4 @@
-//! relampago/Clock.qml on common/Face.qml: a racing tachometer. Asphalt under a scale of
+//! A racing tachometer. Asphalt under a scale of
 //! minute ticks with a redline before twelve, needles for hands on a checkered cap, and a
 //! bolt of lightning that strikes from the cap to the second's tick, crackling.
 use crate::themes::fx::palette::Palette;

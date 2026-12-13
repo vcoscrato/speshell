@@ -1,4 +1,4 @@
-//! christmas/Knob.qml on common/KnobStage.qml: a glass bauble with a metal cap and a gilt
+//! A glass bauble with a metal cap and a gilt
 //! band, rolling as it travels. On a slider it trails a string of fairy lights on a dark wire
 //! along the filled track, back to the track's start; on a switch it draws the whole switch,
 //! a short string of bulbs dark when off and lit when on, the bauble rolling along it. Held,

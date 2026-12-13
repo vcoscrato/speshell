@@ -1,4 +1,4 @@
-//! relampago/LauncherTransition.qml on common/LauncherStage.qml: the launcher races in
+//! The launcher races in
 //! from the left, stretched by its speed in a streak of candy-red paint with a bolt decal,
 //! brakes hard with skid marks and sparks, and squashes to a stop in tire smoke and a comic
 //! starburst as lightning strikes it twice. While open, speed lines trail off behind it in

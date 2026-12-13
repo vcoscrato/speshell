@@ -1,5 +1,4 @@
-//! ShaderItem: Qt Quick's ShaderEffect on GL. It draws one fragment shader over its rect
-//! (or a grid, as GridMesh), with uniforms set by name as QML sets properties.
+//! A fragment shader drawn over a rectangle or grid, with uniforms set by name.
 use std::rc::Rc;
 
 use glow::HasContext;

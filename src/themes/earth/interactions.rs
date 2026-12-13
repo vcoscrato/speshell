@@ -1,4 +1,4 @@
-//! earth/Interactions.qml: a knob dragged along a slider kicks up chips of rock and dust
+//! A knob dragged along a slider kicks up chips of rock and dust
 //! behind it, which arc, bounce on the track, and tumble away; let go, it settles in dust.
 //! A pick knocks plain stones loose from it: a couple of pebbles thrown high, chips flung
 //! wider, and a spray of grit, all bouncing where they land, over a burst of dust. A

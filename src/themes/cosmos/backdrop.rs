@@ -1,5 +1,4 @@
-//! cosmos/Backdrop.qml on common/BackdropStage.qml: a faint nebula lane and star dust
-//! behind the bar, its dropdowns, and the launcher.
+//! A faint nebula and star dust behind the reference scenes.
 use crate::themes::fx::palette::Palette;
 use crate::themes::fx::stage::BackdropStage;
 

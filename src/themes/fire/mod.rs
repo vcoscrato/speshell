@@ -1,5 +1,3 @@
-//! The Fire theme's effects, ported from shell/themes/fire. Their shaders are the
-//! originals, unchanged.
 mod backdrop;
 mod clock;
 mod flames;
@@ -17,7 +15,7 @@ pub use wallpaper::WallpaperTransition;
 
 use crate::themes::fx::palette::{Color, Palette, mix};
 
-// Flame.js: Fire's colors, from a theme's warm colors. Flames burn brighter than any theme color.
+// Fire's colors, from a theme's warm colors. Flames burn brighter than any theme color.
 
 pub fn core(t: &Palette) -> Color {
     mix(t.accent, t.text, 0.2).lighter(1.5)

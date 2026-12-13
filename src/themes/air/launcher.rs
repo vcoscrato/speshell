@@ -1,4 +1,4 @@
-//! air/LauncherTransition.qml on common/LauncherStage.qml: a whirlpool of wind draws in
+//! A whirlpool of wind draws in
 //! to the launcher, which unwinds out of the vortex into place. While open, a breeze
 //! parts around it and circles it, carrying leaves and dust. Closing winds the panel back
 //! into the vortex as the wind turns outward and blows away.

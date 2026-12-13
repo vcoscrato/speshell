@@ -67,7 +67,7 @@ pub fn decode_cover(path: &Path, w: u32, h: u32) -> Option<Vec<u8>> {
     Some(cropped.resize_exact(w, h, image::imageops::FilterType::Triangle).to_rgba8().into_raw())
 }
 
-/// DefaultWallpaper.qml painted: `crust`, with SpeshellMark in the middle, a sixth of the
+/// Draw the fallback wallpaper in `crust`, with the Speshell mark in the middle, a sixth of the
 /// height on its 29-unit grid; its brackets in `left` and `right`, its asterisk's three
 /// round-capped strokes in `right`.
 pub fn paint_default(crust: [u8; 3], left: [u8; 3], right: [u8; 3], w: u32, h: u32) -> Vec<u8> {

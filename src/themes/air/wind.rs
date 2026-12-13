@@ -1,4 +1,4 @@
-//! air/Wind.qml: wind streaks along the streamlines of a breeze, vortex, and source
+//! Wind streaks along the streamlines of a breeze, vortex, and source
 //! (Wind.frag), bent by turbulence worked out each frame at an eighth of the resolution
 //! into an RGBA16F layer (Wind.drift.frag).
 use crate::themes::fx::gpu::Texture;

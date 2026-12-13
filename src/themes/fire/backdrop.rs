@@ -1,4 +1,4 @@
-//! fire/Backdrop.qml on common/BackdropStage.qml: banked heat glowing up from the bottom
+//! Banked heat glowing up from the bottom
 //! edge in flame tongues, embers rising off it, and smoke darkening the top. Drawn once.
 use crate::themes::fx::palette::Palette;
 use crate::themes::fx::stage::BackdropStage;

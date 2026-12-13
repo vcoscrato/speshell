@@ -1,4 +1,4 @@
-//! sugar/Bits.qml on common/Particles.qml: Sugar's particles, sugar sparkles, powdered
+//! Sugar's particles, sugar sparkles, powdered
 //! sugar sifted down, puffs of it, and cake crumbs, each a small shader drawn by its age
 //! (Bits.frag).
 use crate::themes::fx::clock::EffectClock;

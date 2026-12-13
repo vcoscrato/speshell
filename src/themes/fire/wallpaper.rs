@@ -1,4 +1,4 @@
-//! fire/WallpaperTransition.qml on common/WallpaperStage.qml: the old wallpaper catches
+//! The old wallpaper catches
 //! near the middle of the screen and burns away outward to the new one in tongues of
 //! flame (`Flames`), leaving char that clears in steps behind the front (`Burn.frag`)
 //! and embers drifting up off it (`Particles` over `Interactions.frag`).

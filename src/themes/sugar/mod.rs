@@ -1,5 +1,3 @@
-//! The Sugar theme's effects, ported from shell/themes/sugar. Their shaders are the
-//! originals, unchanged.
 mod backdrop;
 mod bits;
 mod clock;
@@ -16,8 +14,6 @@ pub use launcher::LauncherTransition;
 pub use wallpaper::WallpaperTransition;
 
 use crate::themes::fx::palette::{Color, Palette, mix};
-
-// Sugar.js: the theme's colors, from a palette.
 
 /// Frosting: the accent, lit and shaded.
 pub fn frosting(t: &Palette) -> Color {

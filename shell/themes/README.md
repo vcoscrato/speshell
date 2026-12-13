@@ -22,7 +22,7 @@ Names are lowercase-kebab for theme folders and paintings, and a painting is nam
 - **The effects keep their references.** Before and after a change, render the `fx-check` scenes (below) and compare the frames; only the effect you meant to change may differ.
 - **Stay within the GPU budget:** under 0.5 ms per frame at 1080p in every phase (see [Cost](#cost)).
 
-**Retune a palette.** Edit `<theme>/theme.ini`. Its keys are listed in `cosmos/theme.ini`; missing ones fall back to Cosmos. Open the theme gallery (`!theme` in the launcher) to see it previewed. A theme of your own under `~/.config/speshell/themes/<name>/` is a `theme.ini` and pictures; it wears a shipped theme's effects with `effects = <theme>`, or none with `effects = none`.
+**Retune a palette.** Edit `<theme>/theme.ini`. The shipped `cosmos/theme.ini` defines the color names and defaults at build time. An omitted `accent` follows the theme’s `peach`. Open the theme gallery (`!theme` in the launcher) to see it previewed. A theme of your own under `~/.config/speshell/themes/<name>/` is a `theme.ini` and pictures; it wears a shipped theme's effects with `effects = <theme>`, or none with `effects = none`.
 
 **Paint a wallpaper.** `just paint` starts a shell of its own, renders each painting offscreen in its GL context, and writes the JPEGs here:
 
@@ -41,14 +41,14 @@ Start a new painting from an existing one: it shows the uniform block (`resoluti
 
 ## Effects
 
-A theme's effects animate the launcher, wallpaper changes, and Speshell's controls, paint the backdrop of its surfaces, and draw the clock panel's face. They draw in the shell's own GL context (desktop GL 4.5), into textures that Slint shows in its windows, so they clip, stack, and fade with the rest of the shell. Each part is a Rust type in the theme's module that steps its state and draws shaders:
+Each theme animates the launcher, wallpaper changes, controls and clock face. Its Rust code drives the shaders in the shell's GL context. Effects draw into textures that Slint clips and fades with the rest of the interface, or directly over a finished window. The static backdrops give the `fx-check` scenes a consistent background.
 
 ```
 src/themes/<theme>/
 ├── mod.rs              the parts it exports, and colour recipes several parts share
 ├── launcher.rs         LauncherTransition: the launcher opening, staying open, and closing
 ├── wallpaper.rs        WallpaperTransition: the change from one wallpaper to the next
-├── backdrop.rs         backdrop(): the still painting behind the bar, its dropdowns, and the launcher
+├── backdrop.rs         backdrop(): the static background in fx-check scenes
 ├── interactions.rs     Interactions: the effects on Speshell's controls
 ├── knob.rs             Knob: the thumb of Speshell's sliders and switches
 ├── clock.rs            clock_face(): the clock panel's face
@@ -60,7 +60,7 @@ src/themes/<theme>/
     └── <painting>.frag a wallpaper's painting
 ```
 
-The shaders are Qt's dialect of GLSL 440, as written for the QML Speshell they came from: `qt_TexCoord0` in, `fragColor` out, a std140 uniform block at binding 0 that starts with `qt_Matrix` and `qt_Opacity`, and samplers from binding 1. `build.rs` embeds them all in the binary, inlining their `#include`s, so a change to one rebuilds the shell; a part names its shader `"<theme>/<Name>.frag"`. Shaders include the shared library by relative path, `#include "../../fx/shaders/common.glsl"`, which defines `PI` and `TAU`, noise, distances, an ease that overshoots and settles (`backOut`), and a clock face's angles (`at`, `turnOf`, `handFrame`). A vertex shader defines `VERTEX_SHADER` before its includes, which leaves out the helpers that need derivatives (`band`, `cover`).
+The GLSL 440 shaders retain Qt's uniform layout with `qt_TexCoord0` in, `fragColor` out, a std140 uniform block at binding 0 that starts with `qt_Matrix` and `qt_Opacity`, and samplers from binding 1. `build.rs` embeds them all in the binary, inlining their `#include`s, so a change to one rebuilds the shell; a part names its shader `"<theme>/<Name>.frag"`. Shaders include the shared library by relative path, `#include "../../fx/shaders/common.glsl"`, which defines `PI` and `TAU`, noise, distances, an ease that overshoots and settles (`backOut`), and a clock face's angles (`at`, `turnOf`, `handFrame`). A vertex shader defines `VERTEX_SHADER` before its includes, which leaves out the helpers that need derivatives (`band`, `cover`).
 
 Speshell must run smoothly on an integrated GPU, so a shader that fills the screen must not loop over every piece of the effect for every pixel. Work that does not depend on the pixel goes where it runs once:
 

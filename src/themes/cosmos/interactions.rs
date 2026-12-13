@@ -1,4 +1,4 @@
-//! cosmos/Interactions.qml: a knob dragged along a slider leaves star dust that twinkles
+//! A knob dragged along a slider leaves star dust that twinkles
 //! out, now and then a glint; let go, a star flares where it stops. A pick draws a
 //! constellation out from the pointer, star by star, off the control so it never lies over
 //! its label. A switch turned on flares and strings a few stars off it; turned off, a

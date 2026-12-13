@@ -1,4 +1,4 @@
-//! earth/WallpaperTransition.qml on common/WallpaperStage.qml: a blow strikes the old
+//! A blow strikes the old
 //! wallpaper just below the middle; cracks race out from it and branch, and the shards
 //! break loose one by one, small rubble first and broad slabs last, dropping away in
 //! dust while chips are flung from the cracks and a crater of dust rises at impact.

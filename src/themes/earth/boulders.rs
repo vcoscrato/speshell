@@ -1,10 +1,10 @@
-//! earth/Boulders.qml: rocks held aloft around the open launcher, drawn back to front in
+//! Rocks held aloft around the open launcher, drawn back to front in
 //! three GridMesh passes sharing Boulders.vert — two dust bands and 14 far stones, 7
 //! boulders, and 26 rising motes.
 use crate::themes::fx::item::{Rect, ShaderItem};
 use crate::themes::fx::palette::Color;
 
-// Rows of vertices for each pass (Boulders.qml / Boulders.glsl):
+// Rows of vertices for each pass (see Boulders.glsl):
 // four per piece, and SEGMENTS + 3 (48 + 3) per dust band.
 const FAR_ROWS: u32 = 2 * (48 + 3) + 4 * 14;
 const ROCK_ROWS: u32 = 4 * 7;

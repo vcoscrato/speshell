@@ -1,4 +1,4 @@
-//! water/Knob.qml on common/KnobStage.qml: a drop that stretches along its motion and
+//! A drop that stretches along its motion and
 //! wobbles back, ringed by a ripple while held or hovered.
 use crate::themes::fx::Frame;
 use crate::themes::fx::item::{Rect, ShaderItem};

@@ -1,4 +1,4 @@
-//! fire/Interactions.qml: a knob dragged along a slider sets the track alight behind it, a
+//! A knob dragged along a slider sets the track alight behind it, a
 //! burning streak with flames standing on it that die down as it cools, throwing the odd
 //! spark; let go, it spits a few more. A pick lights it under the pointer without hiding
 //! it: a brief flash and a low flame you see through, embers rising off it clear of the

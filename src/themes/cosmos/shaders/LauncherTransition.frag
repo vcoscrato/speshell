@@ -43,7 +43,7 @@ layout(std140, binding = 0) uniform buf {
 #include "../../fx/shaders/common.glsl"
 
 // The plane seen at a tilt: an orbit's depth axis shrinks to RATIO on screen, and
-// the whole plane leans by TILT. LauncherTransition.qml keeps the same values.
+// the whole plane leans by TILT. Keep these in sync with cosmos/launcher.rs.
 const float RATIO = 0.46;
 const float TILT = -0.08;
 const float BELT_IN = 1.92;

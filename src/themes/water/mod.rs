@@ -1,5 +1,3 @@
-//! The Water theme's effects, ported from shell/themes/water. Their shaders are the
-//! originals, unchanged.
 mod backdrop;
 mod clock;
 mod interactions;
@@ -16,8 +14,6 @@ pub use launcher::LauncherTransition;
 pub use wallpaper::WallpaperTransition;
 
 use crate::themes::fx::palette::{Color, Palette, mix};
-
-// Water.js: the theme's colors, from a palette.
 
 pub fn deep(t: &Palette) -> Color {
     mix(t.accent, t.bg, 0.45)

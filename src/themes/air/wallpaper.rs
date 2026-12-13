@@ -1,4 +1,4 @@
-//! air/WallpaperTransition.qml on common/WallpaperStage.qml: a whirlwind eye opens in
+//! A whirlwind eye opens in
 //! the middle of the screen and widens until the old wallpaper is gone, wringing it into
 //! the spin as the wind and debris whirl out.
 use std::f64::consts::PI;

@@ -1,4 +1,4 @@
-//! relampago/Backdrop.qml on common/BackdropStage.qml: asphalt, a checkered flag in the
+//! Asphalt, a checkered flag in the
 //! corner, pinstripes, and a forked bolt. Drawn once.
 use crate::themes::fx::palette::Palette;
 use crate::themes::fx::stage::BackdropStage;

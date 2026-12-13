@@ -1,5 +1,3 @@
-//! The Relâmpago theme's effects, ported from shell/themes/relampago. Their shaders are
-//! the originals, unchanged.
 mod backdrop;
 mod bits;
 mod clock;
@@ -17,7 +15,7 @@ pub use wallpaper::WallpaperTransition;
 
 use crate::themes::fx::palette::{Color, Palette, mix};
 
-// Bolt.js: Relâmpago's colors, from a theme. Lightning burns brighter than any theme color.
+// Relâmpago's colors, from a theme. Lightning burns brighter than any theme color.
 
 /// A bolt's white-hot core.
 pub fn core(t: &Palette) -> Color {

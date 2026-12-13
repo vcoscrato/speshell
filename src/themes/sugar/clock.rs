@@ -1,4 +1,4 @@
-//! sugar/Clock.qml on common/Face.qml: a raspberry tart from above, its fluted shell
+//! A raspberry tart from above, its fluted shell
 //! dusted with powdered sugar, glazed vanilla cream, raspberries at the hours, lancet hands
 //! of dark chocolate, and a thread of coulis for the seconds.
 use crate::themes::fx::palette::Palette;

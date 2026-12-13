@@ -1,4 +1,4 @@
-//! air/Knob.qml on common/KnobStage.qml: a ball of wind whose spiral arms spin as it
+//! A ball of wind whose spiral arms spin as it
 //! travels, with wisps circling it while held or hovered.
 use crate::themes::fx::Frame;
 use crate::themes::fx::item::{Rect, ShaderItem};

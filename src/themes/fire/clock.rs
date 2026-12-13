@@ -1,4 +1,4 @@
-//! fire/Clock.qml on common/Face.qml: a disc of charcoal cracked with embers inside a
+//! A disc of charcoal cracked with embers inside a
 //! ring of low flames, forged blades for hands, their edges hot, and an ember running
 //! round with the seconds.
 use crate::themes::fx::palette::Palette;

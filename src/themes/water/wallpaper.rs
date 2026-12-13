@@ -1,4 +1,4 @@
-//! water/WallpaperTransition.qml on common/WallpaperStage.qml: a drop lands in the
+//! A drop lands in the
 //! middle of the screen, splashing a crown and a jet, and its ripple spreads out,
 //! carrying the new wallpaper in behind it.
 use crate::themes::fx::clock::EffectClock;

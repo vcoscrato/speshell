@@ -1,4 +1,4 @@
-//! fire/Flames.qml: cel-shaded flames (`Flames.frag`) from a quarter-resolution ping-pong
+//! Cel-shaded flames (`Flames.frag`) from a quarter-resolution ping-pong
 //! fluid simulation (`Flames.sim.frag` in an RGBA16F recursive ShaderEffectSource).
 use crate::themes::fx::gpu::Texture;
 use crate::themes::fx::item::{Rect, ShaderItem};
@@ -124,8 +124,7 @@ impl Flames {
         self.run_sim(frame, p, 0.0, 0.0, fw, fh);
     }
 
-    /// Mirrors Flames.qml's `step()` (called from `onTimeChanged` and
-    /// `simState.onScheduledUpdateCompleted`).
+    /// Queue one simulation step once the previous GPU update has finished.
     pub fn step(&mut self, time: f64, burn_r: f64) {
         let dt = (time - self.stepped_time).min(0.1);
         if self.stepping || dt <= 0.0 {

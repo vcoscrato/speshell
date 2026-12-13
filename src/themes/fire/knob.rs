@@ -1,4 +1,4 @@
-//! fire/Knob.qml on common/KnobStage.qml: an ember whose cracks roll as it moves,
+//! An ember whose cracks roll as it moves,
 //! burning hotter while held or hovered, when a flame rises off it, leaning from its motion.
 use crate::themes::fx::Frame;
 use crate::themes::fx::item::{Rect, ShaderItem};

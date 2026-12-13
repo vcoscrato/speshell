@@ -1,13 +1,11 @@
-//! The common stages effects share, from common/: ClockTime and Face (clock faces),
-//! BackdropStage, the knob's hover/press glow (KnobStage), LauncherStage's timing,
-//! and WallpaperStage's timing.
+//! Shared timing, clock faces and reference backdrops.
 use crate::themes::fx::clock::EffectClock;
 use crate::themes::fx::gpu::{Gpu, Texture};
 use crate::themes::fx::item::ShaderItem;
 use crate::themes::fx::palette::{Color, Palette};
 use crate::themes::fx::target::{ClockEffect, Effect, Frame};
 
-/// common/ClockTime.qml: the hands' turns from twelve, the second hand ticking into each
+/// The hands' turns from twelve, the second hand ticking into each
 /// second over a fifth of a second, and the ambient `clock`, still while not running.
 #[derive(Clone, Debug)]
 pub struct ClockTime {
@@ -41,7 +39,7 @@ impl ClockTime {
         if running != self.running {
             self.running = running;
             self.ticked_at = -1.0;
-            // The EffectClock's Loader: a new clock from 0 when it runs again.
+            // Restart the ambient animation from zero.
             self.effect_clock = running.then(|| EffectClock::new(self.frame_rate, 1.0));
         }
     }
@@ -93,8 +91,7 @@ impl ClockTime {
     }
 }
 
-/// A QML `Behavior { NumberAnimation { duration } }`: on a new target, runs linearly from
-/// where it is to there over the duration, in real time; `eased` reads it through an easing.
+/// Interpolate from the current value to each new target in real time.
 #[derive(Clone, Copy, Debug)]
 pub struct Animated {
     pub value: f32,
@@ -171,7 +168,7 @@ impl PanelCapture {
     }
 }
 
-/// common/LauncherStage.qml's timing: while active, `enter` runs 0..1 over `enter_time`
+/// While active, `enter` runs 0..1 over `enter_time`
 /// once a reopen mid-exit has run `leave` back to 0; once not, `leave` runs 0..1 over
 /// `exit_time`, and `tail_time` after it ends, with nothing `lingering`, it is finished.
 #[derive(Clone, Copy, Debug)]
@@ -236,7 +233,7 @@ impl LauncherStage {
     }
 }
 
-/// common/WallpaperStage.qml's timing: runs `clock` until `duration`, then marks `done`.
+/// Run `clock` until `duration`, then mark `done`.
 #[derive(Clone, Copy, Debug)]
 pub struct WallpaperStage {
     pub duration: f64,
@@ -264,7 +261,7 @@ impl WallpaperStage {
     }
 }
 
-/// common/Face.qml: a clock face drawn by one shader, the time as the uniforms a face's
+/// A clock face drawn by one shader, the time as the uniforms a face's
 /// shader reads (`area`, each hand's turns, `ticking`, `sinceTick`, `time`), its colors
 /// and shader set by the theme's face.
 pub struct Face {
@@ -330,9 +327,7 @@ impl Effect for Face {
     }
 }
 
-/// common/BackdropStage.qml: a backdrop drawn once behind the bar, its dropdowns, and
-/// the launcher, `size` and `cBase` as uniforms, its other colors and shader set by the
-/// theme's backdrop. It never animates, so a host renders it once and keeps the pixels.
+/// Static background for the fx-check scenes. Each theme sets the shader and colors.
 pub struct BackdropStage {
     pub width: f32,
     pub height: f32,

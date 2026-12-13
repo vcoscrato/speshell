@@ -1,5 +1,5 @@
 #version 440
-// fx-check's mock controls: a rounded rectangle, filled and outlined, as a QML Rectangle.
+// A filled and outlined rounded rectangle for the fx-check controls.
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {

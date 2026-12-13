@@ -1,4 +1,4 @@
-//! earth/Knob.qml: a lopsided stone that rolls as it moves, its jade vein brightening
+//! A lopsided stone that rolls as it moves, its jade vein brightening
 //! while it is held. It fills its square, its glow and dim easing over 150 ms.
 use crate::themes::fx::Frame;
 use crate::themes::fx::item::{Rect, ShaderItem};

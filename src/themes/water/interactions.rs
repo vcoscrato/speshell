@@ -1,4 +1,4 @@
-//! water/Interactions.qml: a knob dragged down a slider pours water out, dripping off the
+//! A knob dragged down a slider pours water out, dripping off the
 //! track it leaves empty; dragged up, water pours in, drops falling onto the track it fills
 //! and splashing there. Either way it ripples the track now and then; let go, it rings out
 //! in one more. A pick drops water onto the pointer: it splashes up in a crown, flings

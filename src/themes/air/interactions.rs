@@ -1,4 +1,4 @@
-//! air/Interactions.qml: a knob dragged along a slider is blown along by a gust from
+//! A knob dragged along a slider is blown along by a gust from
 //! behind, a plume of breath that opens to it and grows as the drag goes on, carrying a
 //! speck or a leaf; let go, it dies away and the knob curls into a little eddy. A pick
 //! swirls a curl of wind around it with a leaf caught up. A switch turned on gusts; turned
@@ -18,7 +18,7 @@ fn rnd(a: f64, b: f64) -> f64 {
     Particles::rnd(a, b)
 }
 
-/// One gust, for one way a knob moves (the QML's Gust).
+/// One gust, for one way a knob moves.
 struct Gust {
     dir: f32,
     at: (f32, f32),

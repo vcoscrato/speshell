@@ -1,4 +1,4 @@
-//! christmas/LauncherTransition.qml on common/LauncherStage.qml: the launcher opens at
+//! The launcher opens at
 //! once through a skin of frost that thaws away from many points, leaving a rime of frost
 //! feathers outside its corners and edges. While it is open a string of fairy lights is
 //! hung round it, a run along its top and then swag by swag, outside its edge; the bulbs

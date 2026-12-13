@@ -1,4 +1,4 @@
-//! cosmos/LauncherTransition.qml: a star flares where the panel will be and the panel
+//! A star flares where the panel will be and the panel
 //! opens out of it behind a bright ring, planets spiralling out to their orbits; while
 //! open an orrery turns round the panel, a comet swinging by now and then; closing
 //! collapses the panel back into the star.
@@ -392,7 +392,7 @@ impl Effect for LauncherTransition {
             .set("cGlow", cs.warm)
             .set("cHaze", cs.violet);
 
-        // The star the panel opens from and collapses into (Glint.qml).
+        // The star the panel opens from and collapses into.
         let k = glint_k;
         let size = 200.0;
         let g = &mut self.glint;

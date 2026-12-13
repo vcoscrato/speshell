@@ -1,4 +1,4 @@
-//! air/Backdrop.qml on common/BackdropStage.qml: two banks of cloud, threads of wind
+//! Two banks of cloud, threads of wind
 //! curling across the panel, and a few leaves caught in them. Drawn once.
 use crate::themes::fx::palette::Palette;
 use crate::themes::fx::stage::BackdropStage;

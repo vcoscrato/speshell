@@ -1,4 +1,4 @@
-//! christmas/Interactions.qml: a dragged bauble now and then glints or shakes off a little
+//! A dragged bauble now and then glints or shakes off a little
 //! snow, and glints where it is let go. A pick grows a snowflake at the pointer, which
 //! glints and breaks into tiny flakes that drift down. A switch turned on blooms warm round
 //! its bulbs; turned off, a few flakes puff off it.

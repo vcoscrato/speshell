@@ -1,4 +1,4 @@
-//! water/LauncherTransition.qml on common/LauncherStage.qml: a whip of water spirals in
+//! A whip of water spirals in
 //! to the middle of the launcher and spreads into a sheet in its shape; the water clears
 //! to leave the launcher, and two streams keep circling it while it is open, among orbs,
 //! currents, and mist held in the air. Closing turns it back to water, draws it into an

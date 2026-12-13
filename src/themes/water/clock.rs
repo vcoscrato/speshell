@@ -1,4 +1,4 @@
-//! water/Clock.qml on common/Face.qml: a pool seen from above, caustics drifting over
+//! A pool seen from above, caustics drifting over
 //! its floor, drops for the hours, glassy currents for hands around a whirlpool, and a
 //! drop that falls each second and ripples where it lands.
 use crate::themes::fx::palette::Palette;

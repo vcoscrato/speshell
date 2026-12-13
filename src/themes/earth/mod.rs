@@ -1,5 +1,3 @@
-//! The Earth theme's effects, ported from shell/themes/earth. Their shaders are the
-//! originals, unchanged.
 mod backdrop;
 mod boulders;
 mod clock;
@@ -17,7 +15,7 @@ pub use wallpaper::WallpaperTransition;
 
 use crate::themes::fx::palette::{Color, Palette, mix};
 
-// Stone.js: one of a theme's neutral colors warmed toward its peach by `warmth`.
+// One of a theme's neutral colors warmed toward its peach by `warmth`.
 pub fn tone(color: Color, t: &Palette, warmth: f32) -> Color {
     mix(color, t.peach, warmth)
 }

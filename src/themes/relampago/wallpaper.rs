@@ -1,4 +1,4 @@
-//! relampago/WallpaperTransition.qml on common/WallpaperStage.qml: a fat cartoon bolt
+//! A fat cartoon bolt
 //! strikes down the screen, the picture jolts through a two-tone halftone impact frame
 //! and a flash, a starburst bursts where it lands, and the old wallpaper splits along its
 //! path; arcs snap across the gap as the two halves are flung off to either side, tipping

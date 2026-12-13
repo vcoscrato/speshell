@@ -161,7 +161,7 @@ pub fn all_shaders() -> String {
         let (theme, file) = name.split_once('/').unwrap_or(("", name));
         let base = format!("{theme}/{}.vert", file.split('.').next().unwrap_or(file));
         let vert = [own.as_str(), base.as_str()].into_iter().find(|v| crate::themes::fx::shader_source(v).is_some()).unwrap_or("qt.vert");
-        // The pairing is the QML's; a name match is only a guess, so Qt's is the fallback.
+        // A filename match is only a guess. Retry with the shared vertex shader.
         match gpu.program(name, vert).or_else(|| gpu.program(name, "qt.vert")) {
             Some(p) if !p.members.is_empty() => built += 1,
             Some(_) => failed.push(format!("{name}: no uniform block")),
@@ -226,7 +226,7 @@ fn frames(times: &[f32]) -> Vec<u32> {
     times.iter().map(|t| (t * 30.0).round() as u32).collect()
 }
 
-/// `fx-check clock THEME OUT`: ClockScene.qml, the theme's faces (196 and 400 px) over its
+/// `fx-check clock THEME out=DIR` renders the theme's faces (196 and 400 px) over its
 /// backdrop on its base color in a 708 × 448 item, ticking from 10:09:30 and still from
 /// 3 s, at 0.5, 1.5, 2 and 3.5 s. The frames are that item alone (the scene's 16, 16).
 pub fn clock_scene(theme: Theme, palette: &Palette, out: &Path) -> Result<String, String> {
@@ -259,11 +259,11 @@ pub fn clock_scene(theme: Theme, palette: &Palette, out: &Path) -> Result<String
     Ok(written.join("\n"))
 }
 
-/// LauncherScene.qml's panel: MockLauncher's place, size, and radius.
+/// Position, dimensions and radius of the reference launcher panel.
 const MOCK_PANEL: Rect = Rect::new(690.0, 330.0, 540.0, 330.0);
 const MOCK_RADIUS: f32 = 16.0;
 
-/// What LauncherScene.qml draws besides the transition: the wallpaper (`wall`, the
+/// The reference launcher scene includes the wallpaper (`wall`, the
 /// scene's last frame), the dim, and MockLauncher grabbed alone (`panel`). The dim fades
 /// in Qt's own (real) time once the launcher closes, so `dims` gives its alpha at the
 /// frames after that, as measured from Qt's frames.
@@ -277,7 +277,7 @@ pub struct LauncherInputs<'a> {
     pub close: f64,
 }
 
-/// LauncherScene.qml: the wallpaper, dimmed by black at 0.3 while open, the mock panel,
+/// The wallpaper, dimmed by black at 0.3 while open, the mock panel,
 /// and `transition` over them, opened at 0 and closed at `inputs.close`. `closing` sets what
 /// the transition picked at random as it closed in Qt's run. `on_step` runs after `advance` on
 /// every virtual frame `n` (with `capture` true when `draw_over` will run on this frame),
@@ -341,7 +341,7 @@ pub fn launcher_scene<T: LauncherEffect>(
     Ok(log.join("\n"))
 }
 
-/// WallpaperScene.qml on WallpaperView.qml: `outgoing` (WALL_A as Qt drew it) carried away
+/// The outgoing wallpaper `outgoing` (WALL_A as Qt drew it) carried away
 /// onto `incoming` (WALL_B), which shows beneath the transition. The transition starts at
 /// virtual frame `start` (from the scene's log). `on_step` runs after `advance` on every
 /// virtual frame `n` (with `capture` true when `draw_over` will run on this frame), so
@@ -571,13 +571,13 @@ impl Phases {
     }
 }
 
-/// QML's smoothstep ease from ControlsScene.qml.
+/// Smoothstep easing for the controls scene.
 fn ease(a: f32, b: f32, t0: f32, t1: f32, t: f32) -> f32 {
     let k = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0);
     a + (b - a) * k * k * (3.0 - 2.0 * k)
 }
 
-/// `fx-check controls THEME out=DIR [speed=K]`: ControlsScene.qml's panel (420 × 420): a
+/// `fx-check controls THEME out=DIR [speed=K]` renders a 420 × 420 panel with a
 /// slider dragged and let go twice, another stepped by the wheel, an audio device and a
 /// segment picked, a switch turned on and off, and a square button picked, the theme's
 /// knobs on the thumbs and its interactions over all; the frames at the preview's strip
@@ -755,7 +755,7 @@ pub fn controls_scene(theme: Theme, p: &Palette, out: &Path, speed: f32) -> Resu
     Ok(log.join("\n"))
 }
 
-/// `fx-check picks THEME out=DIR [speed=K]`: PicksScene.qml (420 × 300): a bar's clock clicked
+/// `fx-check picks THEME out=DIR [speed=K]` renders a 420 × 300 scene with a bar's clock clicked
 /// near its end, a bar icon, a panel's row clicked on its label, and a square button, the
 /// theme's pick effect from each click; the frames at the preview's strip times and around
 /// each later pick, and the GPU's time for every frame, by phase.

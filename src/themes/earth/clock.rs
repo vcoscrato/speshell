@@ -1,4 +1,4 @@
-//! earth/Clock.qml on common/Face.qml: a carved stone dial, layered and cracked, with
+//! A carved stone dial, layered and cracked, with
 //! jade set at the hours, a pale stone hour hand and a jade minute hand, and a gold
 //! pebble rolling round a groove with the seconds.
 use crate::themes::fx::palette::Palette;

@@ -1,4 +1,4 @@
-//! sugar/Backdrop.qml on common/BackdropStage.qml: dark chocolate drizzled with cream,
+//! Dark chocolate drizzled with cream,
 //! and a piped shell border of frosting along the bottom. Drawn once.
 use crate::themes::fx::palette::Palette;
 use crate::themes::fx::stage::BackdropStage;

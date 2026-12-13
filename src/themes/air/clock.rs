@@ -1,4 +1,4 @@
-//! air/Clock.qml on common/Face.qml: a dusky sky with cloud banks drifting and wind
+//! A dusky sky with cloud banks drifting and wind
 //! circling its middle, a compass rose under a leaf and a feather for hands, and a leaf
 //! riding the wind round the rim with the seconds.
 use crate::themes::fx::palette::Palette;

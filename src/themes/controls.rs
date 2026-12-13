@@ -7,7 +7,7 @@
 //! into a texture of its own each time Slint asks for its picture, its window's frame hook
 //! steps it and asks again, and once it settles it shows a still again. The interactions
 //! play on a surface over the screen of the window they come from, mapped only while they
-//! play, so they spill past the bar and the dropdown as the QML's did.
+//! play, so they spill past the bar and the dropdown.
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,

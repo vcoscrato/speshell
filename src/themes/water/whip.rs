@@ -1,4 +1,4 @@
-//! water/Whip.qml: a water whip along a log spiral (Whip.frag).
+//! A water whip along a log spiral (Whip.frag).
 use crate::themes::fx::item::{Rect, ShaderItem};
 use crate::themes::fx::palette::{Color, Palette};
 

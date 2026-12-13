@@ -1,4 +1,4 @@
-//! relampago/Knob.qml on common/KnobStage.qml: a cartoon racing wheel that rolls as it
+//! A cartoon racing wheel that rolls as it
 //! travels, blurring and trailing speed dashes as it speeds along, and carries a bolt decal
 //! along the filled track behind it; held or hovered, a charge runs along the decal and
 //! zaps flick out round the wheel.

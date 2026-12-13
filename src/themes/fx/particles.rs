@@ -1,15 +1,6 @@
-//! common/Particles.qml, with common/Particle.qml as its delegate: a pool of short-lived
-//! particles. `emit` starts one at a point with a velocity and a lifetime, and it flies
-//! under gravity and drag, spinning, bouncing off a floor if it has one, until its life
-//! runs out. Each is a ShaderItem of the theme's particle shader, its `age` (0..1 over its
-//! life), `kind`, `seed`, and `size` as uniforms beside the delegate's own properties,
-//! centered on the particle and turned. Spent items are reused, the first spent one first,
-//! so they draw in the QML's order: by z, then as the pool made them.
-//!
-//! The pool's EffectClock exists only while a particle lives, as the QML's Loader makes
-//! it: made by the spawn that brings a particle to life, it first ticks with the next
-//! step, and goes when the last particle dies. Its first tick is a whole step, as a new
-//! EffectClock's timer gives it, or the frame's time when it ticks with every frame.
+//! A pool of particles that spin, fall, bounce and expire. Reuse the first free
+//! slot and draw by depth, then by slot, so overlapping particles stay in order.
+//! The first spawn starts the clock on the next step. The last expiry stops it.
 use crate::themes::fx::clock::EffectClock;
 use crate::themes::fx::item::{ShaderItem, Value};
 use crate::themes::fx::target::Frame;
@@ -285,7 +276,7 @@ impl Particles {
         }
     }
 
-    /// Draws the live particles that have appeared, in the QML's order.
+    /// Draw visible particles in stable depth order.
     pub fn render(&mut self, frame: &mut Frame) {
         // Qt draws nothing of an item at opacity 0.
         if self.opacity <= 0.0 {

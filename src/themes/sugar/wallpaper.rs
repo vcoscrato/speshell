@@ -1,4 +1,4 @@
-//! sugar/WallpaperTransition.qml on common/WallpaperStage.qml: glaze pours down over
+//! Glaze pours down over
 //! the old wallpaper, unevenly, in tongues, its drips running ahead and beads falling
 //! off them, and slides off the bottom with the old wallpaper, thinning behind it onto
 //! the new one.

@@ -1,4 +1,4 @@
-//! cosmos/Clock.qml on common/Face.qml and common/ClockTime.qml: an orrery whose hour
+//! An orrery whose hour
 //! planet and ringed minute giant circle the sun, a comet running the seconds.
 use crate::themes::fx::palette::Palette;
 use crate::themes::fx::stage::Face;

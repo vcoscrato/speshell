@@ -1,7 +1,5 @@
-//! sugar/Interactions.qml, kept small and light, since the knob's bag and spatula do the
-//! work on a slider: a glint now and then on frosting freshly piped, and one where it is let
-//! go. A pick sifts a little powdered sugar down over where it was clicked; a switch turned
-//! on glints on its fresh fondant.
+//! Fresh frosting glints as the slider moves and again on release.
+//! A click sifts powdered sugar over the selection. Turning on a switch lights up its fondant.
 use super::bits::{self, SIFT, SPARKLE};
 use crate::themes::fx::clock::EffectClock;
 use crate::themes::fx::item::Rect;

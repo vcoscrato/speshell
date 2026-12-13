@@ -302,8 +302,7 @@ fn attach_transition(window: &LauncherWindow, shown: Rc<Cell<bool>>, need_captur
                 if p.fit(size.width, size.height, scale) {
                     need_capture.set(true);
                 }
-                // The panel as it now is (typing changes its height), before the step, as
-                // QML's binding has it.
+                // Typing can change the panel height between frames.
                 if let Some(t) = p.effect.as_mut() {
                     t.set_panel_rect(panel_rect(&window));
                 }

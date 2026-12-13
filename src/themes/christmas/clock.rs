@@ -1,4 +1,4 @@
-//! christmas/Clock.qml on common/Face.qml: an evergreen wreath from above round a night
+//! An evergreen wreath from above round a night
 //! with a few snowflakes falling, holly and berries at the hours and a red bow at six,
 //! gilt hands, and a bead of light running round inside the wreath with the seconds.
 use crate::themes::fx::palette::{Palette, mix};

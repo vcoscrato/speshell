@@ -1,9 +1,6 @@
-//! The themes: the one the shell wears, its palette in every window's Theme and in the
-//! palette other apps take, its wallpaper, and its effects (the effects layer in `fx/`, each
-//! theme's effects in its folder). ThemeService's selection: a theme comes with the wallpaper
-//! last set for it, a wallpaper brings its theme, and both are kept in theme.json, which
-//! the shell follows when something else writes it. `msg theme NAME` wears another without
-//! writing anything, as SPESHELL_FX does to test one; the gallery (`gallery.rs`) shows them.
+//! Apply the selected theme to every window, the wallpaper and the app palette.
+//! Each theme remembers its last wallpaper in theme.json. Both `msg theme NAME`
+//! and SPESHELL_FX allow a temporary preview without updating that selection.
 pub mod controls;
 pub mod fx;
 pub mod gallery;
@@ -381,7 +378,7 @@ pub fn start() {
             let read = library::read_saved(saved());
             if read != saved() {
                 // Kept as read, with what reconciling it adds (the snapshot, the wallpaper
-                // remembered), as ThemeService saves after following it.
+                // remembered).
                 let library = Library::scan();
                 ASKED.set(None);
                 keep(&library, reconcile(&library, read, false));

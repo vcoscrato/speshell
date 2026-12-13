@@ -1,6 +1,6 @@
-//! common/EffectClock.qml: the time every effect moves by, in doubles as QML's `real`.
+//! Timekeeping for animated effects.
 
-/// Steps like EffectClock: each step's real time is capped at 0.1 s and scaled by
+/// Each step's real time is capped at 0.1 s and scaled by
 /// `time_scale` into `dt`; `clock` sums it, and `sim_time` follows in fixed steps of
 /// 1 / `frame_rate` (or every step, at a `frame_rate` of 0).
 #[derive(Clone, Copy, Debug)]

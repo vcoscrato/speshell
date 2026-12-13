@@ -1,4 +1,4 @@
-//! earth/LauncherTransition.qml on common/LauncherStage.qml: the ground cracks open below
+//! The ground cracks open below
 //! the launcher and the launcher punches up out of it as a stone slab, flinging rock chips
 //! and dust; it lands with a jolt that cracks it, and its stone breaks off from there
 //! outward to leave the panel. Boulders rise after it and hover around the launcher while

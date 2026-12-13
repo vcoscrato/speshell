@@ -1,4 +1,4 @@
-//! water/Backdrop.qml on common/BackdropStage.qml: the panel seen from under water,
+//! The panel seen from under water,
 //! with light shafts and caustics near the surface, deepening below, and bubbles rising.
 //! Drawn once.
 use crate::themes::fx::palette::Palette;

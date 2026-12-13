@@ -1,4 +1,4 @@
-//! christmas/Bits.qml on common/Particles.qml: Christmas's particles, glints, snowflakes
+//! Christmas's particles, glints, snowflakes
 //! that grow and break, tiny flakes, and a warm bloom of fairy lights, each a small shader
 //! drawn by its age (Bits.frag).
 use crate::themes::fx::clock::EffectClock;

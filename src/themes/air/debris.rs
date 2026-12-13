@@ -1,4 +1,4 @@
-//! air/Debris.qml: leaves and dust carried around a center by the wind, each piece on its
+//! Leaves and dust carried around a center by the wind, each piece on its
 //! own diamond of the GridMesh strip (Debris.vert / Debris.frag).
 use crate::themes::fx::item::{Rect, ShaderItem};
 use crate::themes::fx::palette::{Color, Palette, mix};

@@ -1,4 +1,4 @@
-//! cosmos/WallpaperTransition.qml on common/WallpaperStage.qml: a star flares in the
+//! A star flares in the
 //! middle of the screen and goes supernova, its shock front sweeping the old wallpaper
 //! away to the new one.
 use crate::themes::fx::clock::EffectClock;

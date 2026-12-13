@@ -4,7 +4,7 @@ use glow::HasContext;
 use crate::themes::fx::gpu::{Gpu, Saved, Texture};
 use crate::themes::fx::item::{Rect, ShaderItem};
 
-/// An effect: Rust state stepping like its QML original, drawn with ShaderItems.
+/// An effect advances its state before drawing the next frame.
 pub trait Effect {
     /// Steps by `dt` seconds of real time (the effect's EffectClock scales and caps it).
     fn advance(&mut self, dt: f64);
@@ -34,8 +34,7 @@ pub trait LauncherEffect: Effect {
     fn closing_finished(&self) -> bool;
 }
 
-/// A theme's interactions (Interactions.qml) over a window: brief effects where the user's
-/// hand is on a control. Points and rects are in the window's logical px.
+/// Brief effects over a control. Points and rectangles are in logical window pixels.
 pub trait InteractionEffect: Effect {
     /// A slider's knob, centered at `at`, moved `dx` px under the user's drag or wheel.
     fn slide(&mut self, at: (f32, f32), dx: f32);
@@ -47,7 +46,7 @@ pub trait InteractionEffect: Effect {
     fn toggle(&mut self, area: Rect, on: bool);
 }
 
-/// A clock face, driven as common/Face.qml is.
+/// A clock face with separate time and animation controls.
 pub trait ClockEffect: Effect {
     fn set_time(&mut self, hours: i32, minutes: i32, seconds: i32);
     fn set_running(&mut self, running: bool);

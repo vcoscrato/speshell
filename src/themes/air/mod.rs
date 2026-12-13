@@ -1,5 +1,3 @@
-//! The Air theme's effects, ported from shell/themes/air. Their shaders are the originals,
-//! unchanged.
 mod backdrop;
 mod clock;
 mod debris;

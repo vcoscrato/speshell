@@ -226,7 +226,7 @@ On battery, Balanced also runs the theme's effects at 30 fps.
 
 ## Themes
 
-Speshell ships Cosmos (the default), four elements (Fire, Air, Water, and Earth), Relâmpago, a racing theme, Sugar, a confectionery theme, and Christmas. Each has a palette, painted wallpapers, launcher and wallpaper effects, a still painted backdrop behind the bar and its panels, themed slider and switch knobs with small effects as you use them, and a clock face (see [shell/themes](shell/themes/README.md)). Pick one in the theme gallery: open Themes from the launcher (`!theme`), or run `speshell theme open`. For another wallpaper of the theme you have, open Wallpapers (`!wallpaper`, or `speshell wallpaper open`), which goes straight to its wallpapers.
+Speshell ships Cosmos (the default), four elements (Fire, Air, Water, and Earth), Relâmpago, a racing theme, Sugar, a confectionery theme, and Christmas. Each has a palette, painted wallpapers, launcher and wallpaper effects, themed slider and switch knobs with small effects as you use them, and a clock face (see [shell/themes](shell/themes/README.md)). Pick one in the theme gallery: open Themes from the launcher (`!theme`), or run `speshell theme open`. For another wallpaper of the theme you have, open Wallpapers (`!wallpaper`, or `speshell wallpaper open`), which goes straight to its wallpapers.
 
 The gallery fills the screen with the theme it previews: its wallpaper, its colors on the whole shell, its palette, and its clock face, ticking. It goes in two steps. First the themes line up along the bottom, each over its wallpaper in its own colors; ←/→ (or the scroll wheel) moves between them. Enter goes on to the theme's wallpapers, when Speshell draws them and the theme has more than one, or applies the theme otherwise. There the wallpapers line up in its place, each at full card size, ←/→ moves between them, and Enter applies the theme with the one shown. Typing filters either step, Esc goes back a step and then closes without changing anything, and Surprise me previews a theme, or a wallpaper, at random.
 
@@ -251,7 +251,7 @@ text = #f3e3d3
 accent = #f0702f
 ```
 
-Colors use the keys of [`shell/themes/cosmos/theme.ini`](shell/themes/cosmos/theme.ini); missing ones come from Cosmos. The effects are built into Speshell: `effects` wears a shipped theme's, and `effects = none` turns them off (see [shell/themes](shell/themes/README.md)).
+Use the color names in [`shell/themes/cosmos/theme.ini`](shell/themes/cosmos/theme.ini) and values in `#rrggbb` format. Missing colors come from Cosmos, except that `accent` follows your theme’s `peach`. Set `effects` to the name of a [built-in theme](shell/themes/README.md) or use `effects = none` to turn them off.
 
 ### App themes
 

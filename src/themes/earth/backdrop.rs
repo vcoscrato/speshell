@@ -1,4 +1,4 @@
-//! earth/Backdrop.qml on common/BackdropStage.qml: the panel as a cut through layered
+//! The panel as a cut through layered
 //! rock, cracked here and there, with pebbles in it. Drawn once.
 use crate::themes::fx::palette::Palette;
 use crate::themes::fx::stage::BackdropStage;

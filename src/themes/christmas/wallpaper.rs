@@ -1,4 +1,4 @@
-//! christmas/WallpaperTransition.qml on common/WallpaperStage.qml: frost creeps over the
+//! Frost creeps over the
 //! old wallpaper from the screen's edges and corners in feathery fronds, paling it, until
 //! the window is frosted over; then it thaws from several warm spots, as under breath, its
 //! edges wet, onto the new wallpaper, crisp once dry.
@@ -15,7 +15,7 @@ const GROW_END: f32 = 0.85;
 const THAW_END: f32 = 1.82;
 const DURATION: f64 = 1.94;
 
-/// What the QML picks at random for each transition: the frost's `seed`, and the warm
+/// Each transition randomizes the frost's `seed`, and the warm
 /// spots as (x, y, start, reach), in fractions of the screen and seconds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picks {
@@ -30,7 +30,7 @@ impl Picks {
         let random = crate::themes::fx::random;
         let seed = random();
         let n = 5 + usize::from(random() < 0.5);
-        // The slots in a random order (the QML sorts by a random comparison).
+        // Keep the reference ordering by sorting with a random comparator.
         let mut order: Vec<usize> = (0..n).collect();
         for i in (1..n).rev() {
             order.swap(i, (random() * (i + 1) as f64) as usize);
@@ -49,13 +49,12 @@ impl Picks {
 pub struct WallpaperTransition {
     pub clock: EffectClock,
     done: bool,
-    // The screen's size, which the spots, their reach, and the table follow, as the QML's
-    // bindings follow its width and height.
+    // Resizing the screen changes the spots, their reach and the lookup table.
     width: f32,
     height: f32,
     seed: f32,
     picks: Vec<[f64; 4]>,
-    // The warm spots in px and seconds, as the QML's vector4ds hold them, and the
+    // The warm spots in pixels and seconds, and the
     // furthest any point lies from them, in their reaches.
     spots: [[f32; 4]; 6],
     thaw_scale: f32,
