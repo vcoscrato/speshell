@@ -164,11 +164,13 @@ enum Op {
     },
     /// A saved profile is connecting; `password` when it can take one.
     Connect {
+        device: String,
         name: String,
         password: bool,
     },
     /// A new network is being joined; `profile` is the one it added, deleted if joining fails.
     Join {
+        device: String,
         name: String,
         secured: bool,
         profile: String,
@@ -483,12 +485,12 @@ fn follow(conn: &Connection) {
                 let (Some(path), Ok((state, _, reason))) = (msg.header().path().map(|p| p.to_string()), msg.body().deserialize::<(u32, u32, u32)>()) else {
                     return;
                 };
-                let wifi = with(|s| {
+                let joining = with(|s| {
                     let Some(d) = s.devices.get_mut(&path) else { return false };
                     d.state = state;
-                    d.kind == DEVICE_WIFI
+                    matches!(&s.op, Some(Op::Connect { device, .. } | Op::Join { device, .. }) if device == &path)
                 });
-                if wifi && state == DEVICE_FAILED {
+                if joining && state == DEVICE_FAILED {
                     failed(reason);
                 }
                 update();
@@ -593,7 +595,7 @@ fn follow_ap() {
 
 fn update() {
     follow_ap();
-    let link_changed = with(|s| {
+    let (link_changed, start_watching) = with(|s| {
         let connected = s.connected().to_string();
         let done = s.op.as_ref().is_some_and(|op| matches!(op, Op::Connect { .. } | Op::Join { .. }) && op.name() == connected);
         let ready = s.wifi_ready();
@@ -607,9 +609,15 @@ fn update() {
             s.nearby.clear();
             s.scanned = None;
             s.scan_error.clear();
+            s.watching.clear();
+            s.reread.stop();
         }
-        changed
+        (changed, ready && s.ago.is_some() && s.watching.is_empty())
     });
+    // The panel can open before NetworkManager appears, or while Wi-Fi is off.
+    if start_watching {
+        watch_nearby();
+    }
     if link_changed {
         tailscale::refresh();
     }
@@ -816,7 +824,7 @@ fn error_text(e: &zbus::Error) -> String {
 /// Connect with a compatible saved profile or join the selected access point.
 pub fn activate(name: &str) {
     let target = with(|s| {
-        if s.busy(name) || matches!(s.op, Some(Op::Join { .. })) || s.connected() == name {
+        if s.busy(name) || matches!(s.op, Some(Op::Join { .. } | Op::Connect { .. })) || s.connected() == name {
             return None;
         }
         s.target(name)
@@ -860,7 +868,7 @@ pub fn connect_with_password(name: &str, password: &str) {
 
 /// Brings a saved profile up, with a new password when one was typed.
 fn connect(ap: Point, profile: Profile, password: Option<String>) {
-    with(|s| s.op = Some(Op::Connect { name: profile.ssid.clone(), password: profile.takes_password() }));
+    with(|s| s.op = Some(Op::Connect { device: ap.device.clone(), name: profile.ssid.clone(), password: profile.takes_password() }));
     on_bus(|conn| async move {
         let mut done: zbus::Result<()> = Ok(());
         if let Some(password) = password {
@@ -886,7 +894,7 @@ fn connect(ap: Point, profile: Profile, password: Option<String>) {
 fn add(ap: Point, password: &str) {
     let name = ap.name.as_str();
     let join = ap.join;
-    with(|s| s.op = Some(Op::Join { name: name.into(), secured: !password.is_empty(), profile: String::new() }));
+    with(|s| s.op = Some(Op::Join { device: ap.device.clone(), name: name.into(), secured: !password.is_empty(), profile: String::new() }));
     let mut settings: HashMap<&str, HashMap<&str, Value>> = HashMap::new();
     settings.insert("connection", HashMap::from([("id", Value::from(name.to_string())), ("type", Value::from(WIFI))]));
     settings.insert(WIFI, HashMap::from([("ssid", Value::from(name.as_bytes().to_vec()))]));
@@ -927,8 +935,8 @@ fn failed(reason: u32) {
 fn give_up(error: String, authentication: bool) {
     let added = with(|s| {
         let (name, password, added) = match s.op.take()? {
-            Op::Connect { name, password } => (name, password, None),
-            Op::Join { name, secured, profile } => (name, secured, Some(profile).filter(|p| !p.is_empty())),
+            Op::Connect { name, password, .. } => (name, password, None),
+            Op::Join { name, secured, profile, .. } => (name, secured, Some(profile).filter(|p| !p.is_empty())),
             other => {
                 s.op = Some(other);
                 return None;
@@ -999,28 +1007,29 @@ pub fn shown(open: bool) {
         s.watching.clear();
         s.reread.stop();
     });
-    if !open {
-        return;
+    if open {
+        update();
     }
-    if let Some(conn) = conn() {
-        let watching = vec![
-            bus::follow(&conn, |r| r.sender(NM)?.interface(WIRELESS), |_| reread()),
-            bus::follow(
-                &conn,
-                |r| bus::changes(r.sender(NM)?)?.arg(0, DEVICE),
-                |msg| {
-                    if bus::changed(&msg).is_some_and(|(_, p)| p.contains_key("AvailableConnections") || p.contains_key("Interface")) {
-                        reread();
-                    }
-                },
-            ),
-            bus::follow(&conn, |r| bus::changes(r.sender(NM)?.path_namespace(format!("{ROOT}/AccessPoint"))?), heard_nearby),
-        ];
-        with(|s| s.watching = watching);
-    }
-    update();
-    if with(|s| s.wifi_ready() && !s.scanning) {
-        on_bus(|conn| async move {
+}
+
+fn watch_nearby() {
+    let Some(conn) = conn() else { return };
+    let watching = vec![
+        bus::follow(&conn, |r| r.sender(NM)?.interface(WIRELESS), |_| reread()),
+        bus::follow(
+            &conn,
+            |r| bus::changes(r.sender(NM)?)?.arg(0, DEVICE),
+            |msg| {
+                if bus::changed(&msg).is_some_and(|(_, p)| p.contains_key("AvailableConnections") || p.contains_key("Interface")) {
+                    reread();
+                }
+            },
+        ),
+        bus::follow(&conn, |r| bus::changes(r.sender(NM)?.path_namespace(format!("{ROOT}/AccessPoint"))?), heard_nearby),
+    ];
+    with(|s| s.watching = watching);
+    if !with(|s| s.scanning) {
+        let _ = slint::spawn_local(async move {
             read_nearby(&conn, false).await;
             update();
         });
