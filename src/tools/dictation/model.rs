@@ -30,24 +30,24 @@ pub(super) enum Model {
     Parakeet { dir: PathBuf, vocabulary: String },
 }
 
-fn prefer_parakeet(name: &str, restricted: bool, runtime: bool, cached_whisper: bool) -> bool {
-    name == "parakeet" || (name.is_empty() && !restricted && runtime && !cached_whisper)
+fn model_name<'a>(configured: &'a str, languages: &str, whisper_only: bool) -> &'a str {
+    match configured.trim() {
+        "" if whisper_only || !languages.is_empty() => "whisper",
+        "" => "parakeet",
+        name => name,
+    }
 }
 
 impl Model {
     pub(super) fn selected() -> Self {
         let cfg = &settings::get().tools;
-        let name = cfg.dictation_model.trim();
-        let whisper = paths::data_dir().join("whisper").join(WHISPER);
-        let cached = whisper.is_file() && launch::has_command("whisper-server");
-        if prefer_parakeet(name, !cfg.dictation_languages.is_empty(), Path::new(super::parakeet::RUNTIME).is_file(), cached) {
-            return Self::Parakeet { dir: paths::data_dir().join("parakeet/tdt-v3-int8"), vocabulary: cfg.dictation_vocabulary.clone() };
+        let whisper_only = !Path::new(super::parakeet::RUNTIME).is_file() && launch::has_command("whisper-server");
+        match model_name(&cfg.dictation_model, &cfg.dictation_languages, whisper_only) {
+            "parakeet" => Self::Parakeet { dir: paths::data_dir().join("parakeet/tdt-v3-int8"), vocabulary: cfg.dictation_vocabulary.clone() },
+            "whisper" => Self::Whisper(paths::data_dir().join("whisper").join(WHISPER)),
+            "~" => Self::Whisper(paths::home()),
+            name => Self::Whisper(name.strip_prefix("~/").map_or_else(|| PathBuf::from(name), |rest| paths::home().join(rest))),
         }
-        Self::Whisper(match name {
-            "" | "whisper" => whisper,
-            "~" => paths::home(),
-            name => name.strip_prefix("~/").map_or_else(|| PathBuf::from(name), |rest| paths::home().join(rest)),
-        })
     }
 
     pub(super) fn missing_dependency(&self) -> Option<&'static str> {
@@ -143,14 +143,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn automatic_selection_preserves_existing_models_and_language_limits() {
-        assert!(prefer_parakeet("", false, true, false));
-        assert!(!prefer_parakeet("", false, true, true));
-        assert!(!prefer_parakeet("", true, true, false));
-        assert!(!prefer_parakeet("", false, false, false));
-        assert!(!prefer_parakeet("whisper", false, true, false));
-        assert!(!prefer_parakeet("~/custom.bin", false, true, false));
-        assert!(prefer_parakeet("parakeet", false, true, true));
+    fn default_prefers_parakeet_unless_whisper_is_required() {
+        assert_eq!(model_name("", "", false), "parakeet");
+        assert_eq!(model_name("", "", true), "whisper");
+        assert_eq!(model_name("", "en,pt", false), "whisper");
+    }
+
+    #[test]
+    fn explicit_models_override_automatic_selection() {
+        assert_eq!(model_name("whisper", "", false), "whisper");
+        assert_eq!(model_name("~/custom.bin", "", false), "~/custom.bin");
+        assert_eq!(model_name("parakeet", "", true), "parakeet");
     }
 
     #[test]
