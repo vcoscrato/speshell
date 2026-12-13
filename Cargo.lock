@@ -4292,7 +4292,6 @@ dependencies = [
  "slint-build",
  "smithay-client-toolkit",
  "tempfile",
- "wayland-backend",
  "wayland-client",
  "wayland-egl",
  "wayland-protocols",

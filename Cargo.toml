@@ -11,7 +11,6 @@ glow = "0.17"
 i-slint-core = { version = "=1.19.1", features = ["svg", "image-decoders", "image-default-formats"] }
 smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop", "xkbcommon"] }
 wayland-client = "0.31"
-wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 calloop = "0.14"
 calloop-wayland-source = "0.4"
