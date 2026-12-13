@@ -35,11 +35,9 @@ use wallpaper::Source;
 /// The theme the shell wears.
 pub struct Active {
     pub id: String,
-    pub theme: library::Theme,
     pub palette: palette::Palette,
-    /// The palette by Theme.qml's names, as the effects take it.
     pub fx_palette: fx::palette::Palette,
-    /// Its ported effects, when they can draw (desktop GL).
+    /// Its effects, when they can draw (desktop GL).
     pub effects: Option<fx::Theme>,
     pub wallpaper: Option<PathBuf>,
 }
@@ -182,18 +180,18 @@ fn wear(shown: Shown, again: bool) {
     if !again && worn.as_ref().is_some_and(|w| w.0 == id && w.1 == wallpaper) {
         return;
     }
-    let theme = library.theme(&id).clone();
-    let palette = palette::merged(&theme.colors);
-    let fx_palette = theme.fx_palette();
+    let theme = library.theme(&id);
+    let palette = theme.palette.clone();
+    let fx_palette = fx::palette::Palette::from(&palette);
     let effects = theme.fx().filter(|_| effects_can_draw());
     wear_palette(&palette);
     let switched = worn.as_ref().is_some_and(|w| w.0 != id) || again;
     let first = worn.is_none();
-    ACTIVE.set(Some(Rc::new(Active { id, theme, palette, fx_palette, effects, wallpaper })));
+    ACTIVE.set(Some(Rc::new(Active { id, palette, fx_palette, effects, wallpaper })));
     show_wallpaper(Shown { instant: shown.instant || first, ..shown });
     if selected {
         export_palette();
-        report();
+        report(theme);
     }
     if switched {
         // The parts drop the old theme's effects; then its programs go from the GPU.
@@ -492,16 +490,20 @@ fn strip_escapes(text: &str) -> String {
 }
 
 /// Tells once of the problems in the worn theme's theme.ini.
-fn report() {
-    let theme = active().theme.clone();
-    let key = format!("{}\n{}", theme.id, theme.errors.join("\n"));
-    if theme.errors.is_empty() || REPORTED.with(|r| *r.borrow() == key) {
+fn report(theme: &library::Theme) {
+    if theme.errors.is_empty() {
+        return;
+    }
+    let errors = theme.errors.join("\n");
+    let key = format!("{}\n{errors}", theme.id);
+    if REPORTED.with(|r| *r.borrow() == key) {
         return;
     }
     REPORTED.set(key);
+    let message = format!("Problems in theme '{}'", theme.name);
     // After startup, once notifications run.
     slint::Timer::single_shot(Duration::ZERO, move || {
-        crate::notifications::notice("theme", &format!("Problems in theme '{}'", theme.name), &theme.errors.join("\n"), false, false);
+        crate::notifications::notice("theme", &message, &errors, false, false);
     });
 }
 

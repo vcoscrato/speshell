@@ -1,7 +1,5 @@
-//! The palette effects take every color from, by Theme.qml's names, and the color
-//! helpers of common/Colors.js.
+//! Straight-alpha sRGB colors for the theme shaders.
 
-/// A color with straight alpha, channels 0..1 as QColor's (sRGB-encoded, as Qt blends).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color {
     pub r: f32,
@@ -13,18 +11,6 @@ pub struct Color {
 impl Color {
     pub const fn rgba(r: f32, g: f32, b: f32, a: f32) -> Color {
         Color { r, g, b, a }
-    }
-
-    /// "#rrggbb" or "#aarrggbb", as Qt.color reads them.
-    pub fn hex(s: &str) -> Option<Color> {
-        let h = s.trim().strip_prefix('#')?;
-        let v = u32::from_str_radix(h, 16).ok()?;
-        let c = |shift: u32| ((v >> shift) & 0xff) as f32 / 255.0;
-        match h.len() {
-            6 => Some(Color::rgba(c(16), c(8), c(0), 1.0)),
-            8 => Some(Color::rgba(c(16), c(8), c(0), c(24))),
-            _ => None,
-        }
     }
 
     pub fn premultiplied(&self) -> [f32; 4] {
@@ -86,7 +72,7 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
     }
 }
 
-/// The active palette, by Theme.qml's names.
+/// Shader inputs derived from the same colors as the Slint windows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub bg: Color,
@@ -112,63 +98,35 @@ pub struct Palette {
     pub rosewater: Color,
 }
 
-impl Default for Palette {
-    fn default() -> Self {
-        Palette::cosmos()
-    }
-}
-
-impl Palette {
-    /// Cosmos's palette (Colors.fallback), which every theme starts from.
-    pub fn cosmos() -> Palette {
-        Palette::from_ini("")
-    }
-
-    /// The palette of a theme.ini's [Colors] (by its names: base, surface0, red, ...),
-    /// Cosmos filling the gaps, the accent falling back to peach, as Theme.qml merges it.
-    pub fn from_ini(ini: &str) -> Palette {
-        let mut keys: Vec<(&str, Color)> = Vec::new();
-        let mut section = "";
-        for line in ini.lines() {
-            let line = line.trim();
-            if let Some(s) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-                section = s;
-            } else if section == "Colors"
-                && let Some((k, v)) = line.split_once('=')
-                && let Some(c) = Color::hex(v.split_whitespace().next().unwrap_or(""))
-            {
-                keys.push((k.trim(), c));
-            }
-        }
-        let get = |k: &str, fallback: &str| keys.iter().rev().find(|(n, _)| *n == k).map(|(_, c)| *c).unwrap_or_else(|| Color::hex(fallback).unwrap());
-        let peach = get("peach", "#fe8019");
-        let yellow = get("yellow", "#fabd2f");
-        Palette {
-            bg: get("base", "#282828"),
-            mantle: get("mantle", "#1d2021"),
-            crust: get("crust", "#1b1b1b"),
-            card: get("surface0", "#3c3836"),
-            card_hover: get("surface1", "#504945"),
-            surface2: get("surface2", "#665c54"),
-            overlay: get("overlay0", "#7c6f64"),
-            text: get("text", "#ebdbb2"),
-            subtext: get("subtext0", "#bdae93"),
-            subtext_bright: get("subtext1", "#d5c4a1"),
-            accent: keys.iter().rev().find(|(n, _)| *n == "accent").map(|(_, c)| *c).unwrap_or(peach),
-            pink: get("pink", "#d3869b"),
-            success: get("green", "#b8bb26"),
+impl From<&crate::themes::palette::Palette> for Palette {
+    fn from(palette: &crate::themes::palette::Palette) -> Self {
+        let get = |key: &str| {
+            let c = palette.get(key);
+            Color::rgba(c.red() as f32 / 255.0, c.green() as f32 / 255.0, c.blue() as f32 / 255.0, 1.0)
+        };
+        let yellow = get("yellow");
+        Self {
+            bg: get("base"),
+            mantle: get("mantle"),
+            crust: get("crust"),
+            card: get("surface0"),
+            card_hover: get("surface1"),
+            surface2: get("surface2"),
+            overlay: get("overlay0"),
+            text: get("text"),
+            subtext: get("subtext0"),
+            subtext_bright: get("subtext1"),
+            accent: get("accent"),
+            pink: get("pink"),
+            success: get("green"),
             warning: yellow,
-            error: get("red", "#fb4934"),
-            teal: get("teal", "#8ec07c"),
-            sky: get("sky", "#83a598"),
-            blue: get("blue", "#83a598"),
-            peach,
+            error: get("red"),
+            teal: get("teal"),
+            sky: get("sky"),
+            blue: get("blue"),
+            peach: get("peach"),
             yellow,
-            rosewater: get("rosewater", "#ebdbb2"),
+            rosewater: get("rosewater"),
         }
-    }
-
-    pub fn load(path: &std::path::Path) -> std::io::Result<Palette> {
-        Ok(Palette::from_ini(&std::fs::read_to_string(path)?))
     }
 }

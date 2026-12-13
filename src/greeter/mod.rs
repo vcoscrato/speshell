@@ -221,21 +221,18 @@ fn remember(user: &str, session: &str) {
 /// account without one.
 fn user_theme(user: &str) -> themes::Active {
     let v = if user.is_empty() || user.contains('/') { Value::Null } else { read_json(&Path::new(STATE_DIR).join("theme").join(user).join("theme.json")) };
-    let colors: Vec<(&str, &str)> =
-        v["colors"].as_object().map(|o| o.iter().filter_map(|(k, c)| Some((k.as_str(), c.as_str()?))).collect()).unwrap_or_default();
-    let ini: String = colors.iter().fold("[Colors]\n".to_string(), |ini, (k, c)| ini + k + "=" + c + "\n");
+    let colors = v["colors"].as_object().into_iter().flatten().filter_map(|(k, c)| Some((k.as_str(), c.as_str()?)));
+    let palette = palette::from_colors(colors);
     let id = v["theme"].as_str().filter(|t| !t.is_empty()).unwrap_or("cosmos");
     // An entry for effects names them, or none; without one the theme's own.
     let effects = match v.get("effects") {
         Some(named) => named.as_str(),
         None => Some(id),
     };
-    let library = themes::library::Library::scan();
     themes::Active {
         id: id.to_string(),
-        theme: library.theme(id).clone(),
-        palette: palette::from_colors(colors.iter().copied()),
-        fx_palette: fx::palette::Palette::from_ini(&ini),
+        fx_palette: fx::palette::Palette::from(&palette),
+        palette,
         effects: effects
             .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
             .and_then(fx::Theme::named)
@@ -245,7 +242,7 @@ fn user_theme(user: &str) -> themes::Active {
             .filter(|w| !w.is_empty())
             .map(PathBuf::from)
             .filter(|w| w.is_file())
-            .or_else(|| library.wallpaper_for(id, &themes::library::Saved::default())),
+            .or_else(|| themes::library::Library::scan().wallpaper_for(id, &themes::library::Saved::default())),
     }
 }
 

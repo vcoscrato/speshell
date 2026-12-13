@@ -1,38 +1,12 @@
-//! The themes there are, found as ThemeService finds them: folders holding a theme.ini
-//! and wallpapers, shipped under the shell's themes/ and added or overridden under the
-//! user's (a folder of pictures alone is a theme, in Cosmos's colors); and the selection
-//! theme.json keeps, which the login screen reads too.
+//! Shipped and user themes, wallpaper discovery and the selection saved for the greeter.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::core::{files, paths, settings::Ini};
-use crate::themes::fx;
+use crate::themes::{fx, palette};
 
 pub const DEFAULT: &str = "cosmos";
-
-/// The palette's colors, as a theme.ini's [Colors] names them.
-pub const COLOR_KEYS: [&str; 20] = [
-    "base",
-    "mantle",
-    "crust",
-    "surface0",
-    "surface1",
-    "surface2",
-    "overlay0",
-    "text",
-    "subtext0",
-    "subtext1",
-    "red",
-    "peach",
-    "yellow",
-    "green",
-    "teal",
-    "sky",
-    "blue",
-    "pink",
-    "rosewater",
-    "accent",
-];
 
 /// A theme, read from its theme.ini: what it is called and says of itself, the effects it
 /// wears, its colors, and the problems in its theme.ini (it applies without the keys at fault).
@@ -41,19 +15,16 @@ pub struct Theme {
     pub id: String,
     pub name: String,
     pub description: String,
-    /// The theme whose effects it wears, "" for none; and their folder, "" when there are none.
+    /// The name of the built-in effects, empty if disabled.
     pub effects: String,
-    pub effects_dir: String,
-    /// Its good [Colors], in theme.ini's order, as written there.
-    pub colors: Vec<(String, String)>,
+    pub palette: palette::Palette,
     pub errors: Vec<String>,
-    /// The theme.ini it was read from.
-    pub ini: Option<PathBuf>,
+    /// Only explicit, valid overrides go into the greeter snapshot.
+    colors: Vec<(String, String)>,
 }
 
 impl Theme {
-    /// A theme folder's theme.ini text (perhaps empty) as a theme, as parseTheme reads it.
-    fn parse(id: &str, text: &str, ini_path: Option<PathBuf>) -> Theme {
+    pub(super) fn parse(id: &str, text: &str) -> Theme {
         let ini = Ini::read(text);
         let mut errors = ini.errors();
         let named = ini.value("Theme", "effects");
@@ -65,19 +36,14 @@ impl Theme {
             errors.push("effects must be a theme's folder name, or none".into());
             effects = id.to_string();
         }
-        // Only the effects built into the shell draw: a theme's own QML effects don't.
-        let effects_dir = match fx::Theme::named(&effects) {
-            Some(theme) => paths::shell_dir().join("themes").join(theme.id()).display().to_string(),
-            None => String::new(),
-        };
-        if !effects.is_empty() && effects_dir.is_empty() && effects != id {
+        if !effects.is_empty() && effects != id && fx::Theme::named(&effects).is_none() {
             errors.push(format!("theme '{effects}' has no effects"));
         }
         let mut colors = Vec::new();
         for (key, value, line) in ini.section("Colors") {
-            if !COLOR_KEYS.contains(&key) {
+            if !palette::known(key) {
                 errors.push(format!("line {line}: unknown color '{key}'"));
-            } else if !(value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit())) {
+            } else if !palette::valid_hex(value) {
                 errors.push(format!("line {line}: {key} must be #rrggbb"));
             } else {
                 colors.push((key.to_owned(), value.to_owned()));
@@ -87,11 +53,10 @@ impl Theme {
             id: id.to_string(),
             name: if name.is_empty() { title(id) } else { name.to_string() },
             description: ini.value("Theme", "description").to_string(),
-            effects_dir: if effects.is_empty() { String::new() } else { effects_dir },
+            palette: palette::from_colors(colors.iter().map(|(k, v)| (k.as_str(), v.as_str()))),
             effects,
             colors,
             errors,
-            ini: ini_path,
         }
     }
 
@@ -102,21 +67,15 @@ impl Theme {
             name: "Cosmos".into(),
             description: String::new(),
             effects: String::new(),
-            effects_dir: String::new(),
+            palette: palette::from_colors([]),
             colors: Vec::new(),
             errors: Vec::new(),
-            ini: None,
         }
-    }
-
-    /// Its palette by Theme.qml's names, as its effects take it.
-    pub fn fx_palette(&self) -> fx::palette::Palette {
-        self.ini.as_ref().and_then(|i| fx::palette::Palette::load(i).ok()).unwrap_or_default()
     }
 
     /// Its effects, when the shell has them.
     pub fn fx(&self) -> Option<fx::Theme> {
-        fx::Theme::named(&self.effects).filter(|_| !self.effects_dir.is_empty())
+        fx::Theme::named(&self.effects)
     }
 }
 
@@ -191,10 +150,10 @@ fn quoted(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into())
 }
 
-/// Writes theme.json as ThemeService does, compact: the selection, with a snapshot of the
-/// theme for the login screen, which takes its effects and colors from it. Whether it
-/// changed: the same text isn't written again.
+/// Save the selection and greeter snapshot only when their contents change.
 pub fn save(saved: &Saved, theme: &Theme) -> std::io::Result<bool> {
+    // Keep the legacy effectsDir field for readers of existing snapshots.
+    let effects_dir = theme.fx().map(|fx| paths::shell_dir().join("themes").join(fx.id()).display().to_string()).unwrap_or_default();
     let pairs = |list: &[(String, String)]| list.iter().map(|(k, v)| format!("{}:{}", quoted(k), quoted(v))).collect::<Vec<_>>().join(",");
     let text = format!(
         r#"{{"theme":{},"wallpaper":{},"wallpapers":{{{}}},"snapshot":{{"id":{},"name":{},"effects":{},"effectsDir":{},"colors":{{{}}},"errors":[]}}}}"#,
@@ -204,7 +163,7 @@ pub fn save(saved: &Saved, theme: &Theme) -> std::io::Result<bool> {
         quoted(&theme.id),
         quoted(&theme.name),
         quoted(&theme.effects),
-        quoted(&theme.effects_dir),
+        quoted(&effects_dir),
         pairs(&theme.colors),
     );
     if std::fs::read_to_string(state_path()).is_ok_and(|old| old == text) {
@@ -226,13 +185,13 @@ fn is_image(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["jpg", "jpeg", "png", "webp"].iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
-/// The images under a theme folder, following links, but for its compiled shaders.
+/// Follow links when looking for wallpapers, with a depth limit for cycles.
 fn images(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for path in entries.flatten().map(|e| e.path()) {
         let Ok(meta) = std::fs::metadata(&path) else { continue };
         if meta.is_dir() {
-            if depth < 6 && !(depth == 0 && path.file_name().is_some_and(|n| n == "qsb")) {
+            if depth < 6 {
                 images(&path, depth + 1, out);
             }
         } else if is_image(&path) {
@@ -246,7 +205,7 @@ impl Library {
     /// the same theme or place.
     pub fn scan() -> Library {
         let dirs = [paths::shell_dir().join("themes"), paths::config_dir().join("themes")];
-        let mut inis: Vec<(String, String, Option<PathBuf>)> = Vec::new();
+        let mut inis = BTreeMap::new();
         let mut wallpapers: Vec<Wallpaper> = Vec::new();
         for dir in &dirs {
             let Ok(entries) = std::fs::read_dir(dir) else { continue };
@@ -254,25 +213,14 @@ impl Library {
             folders.sort();
             for folder in folders {
                 let id = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let ini_path = folder.join("theme.ini");
-                let ini = std::fs::read_to_string(&ini_path).ok();
+                let ini = std::fs::read_to_string(folder.join("theme.ini")).ok();
                 let mut found = Vec::new();
                 images(&folder, 0, &mut found);
-                // A folder of wallpapers is a theme even without a theme.ini.
-                if ini.is_none() && found.is_empty() {
-                    continue;
-                }
-                match inis.iter_mut().find(|t| t.0 == id) {
-                    Some(theme) => {
-                        if let Some(text) = ini {
-                            theme.1 = text;
-                            theme.2 = Some(ini_path);
-                        }
-                    }
-                    None => {
-                        let path = ini.is_some().then_some(ini_path);
-                        inis.push((id.clone(), ini.unwrap_or_default(), path));
-                    }
+                if let Some(text) = ini {
+                    inis.insert(id.clone(), text);
+                } else if !found.is_empty() {
+                    // Adding pictures alone keeps the shipped theme's colors and effects.
+                    inis.entry(id.clone()).or_default();
                 }
                 for path in found {
                     let place = format!("{id}/{}", path.strip_prefix(&folder).unwrap_or(&path).display());
@@ -282,7 +230,7 @@ impl Library {
             }
         }
         wallpapers.sort_by(|a, b| a.theme.to_lowercase().cmp(&b.theme.to_lowercase()).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
-        let mut themes: Vec<Theme> = inis.into_iter().map(|(id, text, path)| Theme::parse(&id, &text, path)).collect();
+        let mut themes: Vec<Theme> = inis.into_iter().map(|(id, text)| Theme::parse(&id, &text)).collect();
         if !themes.iter().any(|t| t.id == DEFAULT) {
             themes.push(Theme::fallback());
         }
@@ -351,4 +299,31 @@ impl Library {
 /// A random index below `n`.
 fn random_index(n: usize) -> usize {
     ((fx::random() * n as f64) as usize).min(n - 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_accent_follows_peach_in_the_shell_and_greeter() {
+        let theme = Theme::parse("custom", "[Theme]\neffects = fire\n[Colors]\npeach = #4080ff");
+        assert!(theme.errors.is_empty());
+        assert_eq!(theme.fx(), Some(fx::Theme::Fire));
+        let greeter = palette::from_colors([("peach", "#4080ff")]);
+        let effects = fx::palette::Palette::from(&theme.palette);
+        assert_eq!(theme.palette.get("accent"), slint::Color::from_rgb_u8(64, 128, 255));
+        assert_eq!(effects.accent, effects.peach);
+        assert_eq!(effects, fx::palette::Palette::from(&greeter));
+    }
+
+    #[test]
+    fn rejected_overrides_do_not_reach_effects_or_the_greeter_snapshot() {
+        let theme = Theme::parse("custom", "[Colors]\nbase = #ff000000\naccent = #00ff00\naccent = #ff0000\nunknown = #abcdef");
+        assert_eq!(theme.errors.len(), 3);
+        assert_eq!(theme.colors, [("accent".to_string(), "#00ff00".to_string())]);
+        let effects = fx::palette::Palette::from(&theme.palette);
+        assert_eq!(effects.bg, fx::palette::Palette::from(&Theme::fallback().palette).bg);
+        assert_eq!(effects.accent, fx::palette::Color::rgba(0.0, 1.0, 0.0, 1.0));
+    }
 }

@@ -843,8 +843,10 @@ pub fn run(args: &str) -> String {
     let get = |k: &str| kv.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
     let path = |k: &str| get(k).map(Path::new).ok_or(format!("{k}= is missing"));
     let floats = |k: &str| get(k).map(|v| v.split(',').filter_map(|t| t.parse::<f32>().ok()).collect::<Vec<_>>()).unwrap_or_default();
-    // The theme's own palette, as the preview's THEME_INI gives it.
-    let palette = Palette::load(&crate::core::paths::shell_dir().join("themes").join(theme.id()).join("theme.ini")).unwrap_or_default();
+    // Reference scenes always use the shipped theme, even with a user override.
+    let ini_path = crate::core::paths::shell_dir().join("themes").join(theme.id()).join("theme.ini");
+    let ini = std::fs::read_to_string(ini_path).unwrap_or_default();
+    let palette = Palette::from(&crate::themes::library::Theme::parse(theme.id(), &ini).palette);
     // rng=FILE: the Math.random() values a Qt run drew, in order (one a line), for every
     // fx::random() of the scene to give first.
     let rng = || -> Result<Vec<f64>, String> {

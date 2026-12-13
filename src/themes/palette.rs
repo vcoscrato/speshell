@@ -1,33 +1,39 @@
-//! A theme's palette, as ThemeService reads it: its theme.ini's colors merged over Cosmos's,
-//! with the derived colors Theme.qml computes; and the palette other apps take, which
-//! matugen renders into their themes.
+//! Colors shared by Slint, the theme effects, the greeter and matugen.
 
-use std::collections::HashMap;
+use std::{rc::Rc, sync::LazyLock};
 
 use slint::Color;
 
-use crate::themes::library::COLOR_KEYS;
+use crate::core::settings::Ini;
 
-/// Cosmos's colors (Gruvbox), in COLOR_KEYS's order: every theme starts from these.
-const COSMOS: [&str; 20] = [
-    "#282828", "#1d2021", "#1b1b1b", "#3c3836", "#504945", "#665c54", "#7c6f64", "#ebdbb2", "#bdae93", "#d5c4a1", "#fb4934", "#fe8019", "#fabd2f", "#b8bb26",
-    "#8ec07c", "#83a598", "#83a598", "#d3869b", "#ebdbb2", "#fe8019",
-];
+// The shipped palette defines both the accepted names and their defaults, even if
+// a user overrides Cosmos or the installed theme folder is missing.
+static COSMOS: LazyLock<Ini> = LazyLock::new(|| Ini::read(include_str!("../../shell/themes/cosmos/theme.ini")));
+
+pub(super) fn known(key: &str) -> bool {
+    !COSMOS.value("Colors", key).is_empty()
+}
+
+pub(super) fn valid_hex(value: &str) -> bool {
+    value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+struct Swatch {
+    key: &'static str,
+    hex: String,
+    color: Color,
+}
 
 #[derive(Clone)]
-pub struct Palette {
-    /// Every color, in COLOR_KEYS's order, as written ("#rrggbb").
-    pub hex: Vec<(&'static str, String)>,
-    pub colors: HashMap<String, Color>,
-}
+pub struct Palette(Rc<[Swatch]>);
 
 impl Palette {
     pub fn get(&self, key: &str) -> Color {
-        self.colors.get(key).copied().unwrap_or(Color::from_rgb_u8(255, 0, 255))
+        self.0.iter().find(|c| c.key == key).map_or(Color::from_rgb_u8(255, 0, 255), |c| c.color)
     }
 
     fn hex(&self, key: &str) -> &str {
-        self.hex.iter().find(|c| c.0 == key).map_or("#000000", |c| c.1.as_str())
+        self.0.iter().find(|c| c.key == key).map_or("#000000", |c| &c.hex)
     }
 }
 
@@ -41,28 +47,24 @@ fn color(hex: &str) -> Color {
     Color::from_rgb_u8(r as u8, g as u8, b as u8)
 }
 
-/// A theme's good colors over Cosmos's, the accent its own or else its peach.
-pub fn merged(theme: &[(String, String)]) -> Palette {
-    let own = |key: &str| theme.iter().find(|c| c.0 == key).map(|c| c.1.clone());
-    let mut hex: Vec<(&'static str, String)> = COLOR_KEYS.iter().zip(COSMOS).map(|(k, v)| (*k, own(k).unwrap_or_else(|| v.to_string()))).collect();
-    let peach = hex[11].1.clone();
-    hex[19].1 = own("accent").unwrap_or(peach);
-    let colors = hex.iter().map(|(k, v)| (k.to_string(), color(v))).collect();
-    Palette { hex, colors }
-}
-
-/// The palette of named colors, as the login screen's copy of a user's theme keeps them: the
-/// good ones over Cosmos's, as a theme.ini's.
+/// A theme or greeter snapshot overrides the shipped colors. When the accent is
+/// omitted it follows the theme's peach, including a custom peach.
 pub fn from_colors<'a>(named: impl IntoIterator<Item = (&'a str, &'a str)>) -> Palette {
-    let good = |v: &str| v.len() == 7 && v.starts_with('#') && v[1..].bytes().all(|b| b.is_ascii_hexdigit());
-    merged(&named.into_iter().filter(|(_, v)| good(v)).map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>())
+    let colors: Vec<_> = named.into_iter().filter(|(_, v)| valid_hex(v)).collect();
+    let own = |key: &str| colors.iter().find(|(k, _)| *k == key).map(|(_, value)| *value);
+    let swatches = COSMOS.section("Colors").map(|(key, default, _)| {
+        let fallback = if key == "accent" { own("peach").unwrap_or(default) } else { default };
+        let hex = own(key).unwrap_or(fallback);
+        Swatch { key, hex: hex.into(), color: color(hex) }
+    });
+    Palette(swatches.collect())
 }
 
 pub fn alpha(c: Color, a: f32) -> Color {
     Color::from_argb_u8((a * 255.0).round() as u8, c.red(), c.green(), c.blue())
 }
 
-/// first blended amount of the way to second, opaque, as Theme.mix.
+/// An opaque blend from the first color to the second.
 pub fn mix(first: Color, second: Color, amount: f32) -> Color {
     let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
     Color::from_rgb_u8(m(first.red(), second.red()), m(first.green(), second.green()), m(first.blue(), second.blue()))
@@ -120,17 +122,15 @@ pub fn apply(theme: &crate::Theme, p: &Palette) {
     theme.set_dim(alpha(crust, 0.30));
 }
 
-/// `from` moved `amount` of the way to `to`, as ThemeProvider.mix rounds it.
+/// Blend in double precision to keep the exported palette stable.
 fn mix_hex(from: &str, to: &str, amount: f64) -> String {
     let (a, b) = (rgb(from), rgb(to));
     let channel = |i: usize| (a[i] + (b[i] - a[i]) * amount + 0.5).floor() as u8;
     format!("#{:02x}{:02x}{:02x}", channel(0), channel(1), channel(2))
 }
 
-/// The palette other apps take, as ThemeProvider.appPalette makes it and JSON.stringify
-/// writes it with two spaces: Speshell's own names, each hue's tints over the base, the
-/// Material roles matugen's templates use, and base16. Themes have one look, so each
-/// color's dark, light, and default are the same. With whether it is dark.
+/// Export named colors, tints, Material roles and base16 for matugen. Each theme
+/// has a single palette, so dark, light and default all use the same values.
 pub fn app_palette(p: &Palette) -> (String, bool) {
     let h = |key: &str| p.hex(key).to_string();
     let dark = luminance(p.get("base")) < 0.5;
@@ -181,7 +181,7 @@ pub fn app_palette(p: &Palette) -> (String, bool) {
             roles.push((format!("on_{role}_fixed_variant"), mix_hex(&deep, &fill, 0.4)));
         }
     }
-    let mut colors: Vec<(String, String)> = p.hex.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    let mut colors: Vec<(String, String)> = p.0.iter().map(|c| (c.key.to_string(), c.hex.clone())).collect();
     for hue in ["red", "peach", "yellow", "green", "teal", "sky", "blue", "pink", "accent"] {
         for percent in [15, 30, 50] {
             colors.push((format!("{hue}_{percent}"), mix_hex(&h("base"), &h(hue), percent as f64 / 100.0)));

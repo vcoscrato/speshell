@@ -1,4 +1,4 @@
-//! The theme gallery (ThemeGallery.qml): a theme, then its wallpaper, previewed full screen
+//! The gallery previews a theme and then its wallpaper full screen
 //! on the focused screen. The previewed theme's colors go on the whole shell while it shows;
 //! behind, its wallpaper comes in by the theme's own transition (by a fade between a theme's
 //! wallpapers), and its clock face shows. Quick moves wait for the keys to rest. Applying
@@ -103,6 +103,7 @@ impl Effect for Backdrop {
 }
 
 type Face = Option<Box<dyn ClockEffect>>;
+type Preview = (fx::Theme, fx::palette::Palette);
 /// Wallpapers by path, with their titles.
 type Titled = Vec<(PathBuf, String)>;
 
@@ -139,7 +140,7 @@ struct Part {
     hues: Rc<VecModel<slint::Color>>,
     ramp: Rc<VecModel<slint::Color>>,
     /// The effects whose clock face shows, with their palette.
-    face_theme: RefCell<Option<(fx::Theme, fx::palette::Palette)>>,
+    face_theme: Cell<Option<Preview>>,
     backdrop: Option<Rc<RefCell<fx::Picture<Backdrop>>>>,
     face: Option<Rc<RefCell<fx::Picture<Face>>>>,
     _timers: Vec<Rc<slint::Timer>>,
@@ -276,7 +277,7 @@ fn make() -> Rc<Part> {
                 }
             }
         })));
-        let made: Rc<Cell<(f32, Option<fx::Theme>)>> = Rc::new(Cell::new((0.0, None)));
+        let mut made = None;
         timers.push(fx::host::attach(
             window.window(),
             picture.clone(),
@@ -285,15 +286,15 @@ fn make() -> Rc<Part> {
                 move |p| {
                     let (Some(w), Some(part)) = (window.upgrade(), part()) else { return };
                     let want = w.global::<crate::Gallery>().get_face_size();
-                    let face_theme = *part.face_theme.borrow();
+                    let face_theme = part.face_theme.get();
                     let Some((theme, palette)) = face_theme.filter(|_| want > 0.0) else {
-                        if p.effect.take().is_some() {
-                            made.set((0.0, None));
-                        }
+                        p.effect = None;
+                        made = None;
                         return;
                     };
-                    if p.effect.is_none() || made.get() != (want, Some(theme)) {
-                        made.set((want, Some(theme)));
+                    let key = (want, theme, palette);
+                    if p.effect.is_none() || made != Some(key) {
+                        made = Some(key);
                         p.effect = Some(theme.clock_face(&palette, 0.0, 0.0, want));
                     }
                     let now = chrono::Local::now();
@@ -335,7 +336,7 @@ fn make() -> Rc<Part> {
         wallpaper_sources: RefCell::default(),
         hues: Rc::new(VecModel::default()),
         ramp: Rc::new(VecModel::default()),
-        face_theme: RefCell::default(),
+        face_theme: Cell::default(),
         backdrop,
         face,
         _timers: timers,
@@ -479,7 +480,7 @@ impl Part {
 
     /// What a theme's wallpaper (`path`, or its default for none) shows.
     fn source(&self, id: &str, path: Option<&PathBuf>) -> Source {
-        path.map_or_else(|| Source::default_for(&palette::merged(&self.theme(id).colors)), |p| Source::File(p.clone()))
+        path.map_or_else(|| Source::default_for(&self.library.borrow().theme(id).palette), |p| Source::File(p.clone()))
     }
 
     fn start(&self, step: Step) {
@@ -522,10 +523,9 @@ impl Part {
             self.wallpaper.replace(Some(PathBuf::from(&saved.wallpaper)));
         }
         self.step.set(step);
-        let selected = self.selected.borrow().clone();
-        let theme = self.theme(&selected);
-        self.face_theme.replace(theme.fx().filter(|_| themes::effects_can_draw()).map(|f| (f, theme.fx_palette())));
-        themes::controls::preview(Some(*self.face_theme.borrow()));
+        let face = self.preview_effects();
+        self.face_theme.set(face);
+        themes::controls::preview(Some(face));
         self.g().set_face_shown(true);
         self.rebuild();
         if reopening {
@@ -534,7 +534,7 @@ impl Part {
         }
         // Opens once what it shows is there, so nothing arrives after it.
         self.phase.set(Phase::Opening);
-        let source = self.source(&selected, self.wallpaper.borrow().as_ref());
+        let source = self.source(&self.selected.borrow(), self.wallpaper.borrow().as_ref());
         self.show_backdrop(source, Arrival::Placed);
         self.wait.start(slint::TimerMode::SingleShot, OPEN_WAIT, || {
             if let Some(p) = part() {
@@ -594,16 +594,15 @@ impl Part {
         let cards: Vec<GalleryCard> = themes
             .iter()
             .map(|t| {
-                let p = palette::merged(&t.colors);
                 let source = self.source(&t.id, self.library.borrow().wallpaper_for(&t.id, &saved).as_ref());
                 sources.push(source.clone());
-                card(&t.name, &p, self.thumb(&source, cw, ch), t.id == saved.theme)
+                card(&t.name, &t.palette, self.thumb(&source, cw, ch), t.id == saved.theme)
             })
             .collect();
         self.theme_sources.replace(sources);
         self.theme_cards.set_vec(cards);
         let selected = self.selected.borrow().clone();
-        let p = palette::merged(&self.theme(&selected).colors);
+        let p = self.library.borrow().theme(&selected).palette.clone();
         let (_, wallpapers) = self.wallpapers();
         let mut sources = Vec::new();
         let cards: Vec<GalleryCard> = if self.step.get() == Step::Wallpapers {
@@ -719,7 +718,7 @@ impl Part {
         );
         let mut details = Vec::new();
         if !at_wallpapers && has_selection {
-            if theme.effects_dir.is_empty() {
+            if theme.fx().is_none() {
                 details.push("No effects".to_string());
             } else if theme.effects != theme.id {
                 let mut chars = theme.effects.chars();
@@ -769,15 +768,14 @@ impl Part {
         );
         g.set_enter_hint(if onward { "Choose wallpaper" } else { "Apply" }.into());
         g.set_esc_hint(if at_wallpapers && self.from_themes.get() { "Back" } else { "Close" }.into());
-        let p = palette::merged(&theme.colors);
-        let colors = |keys: &[&str]| keys.iter().map(|k| p.get(k)).collect::<Vec<_>>();
+        let colors = |keys: &[&str]| keys.iter().map(|k| theme.palette.get(k)).collect::<Vec<_>>();
         set_colors(&self.hues, colors(&["accent", "red", "peach", "yellow", "green", "teal", "sky", "blue", "pink", "rosewater"]));
         set_colors(&self.ramp, colors(&["crust", "mantle", "base", "surface0", "surface1", "surface2", "overlay0", "subtext0", "text"]));
-        g.set_has_face(self.face_theme.borrow().is_some());
+        g.set_has_face(self.face_theme.get().is_some());
         // The shell wears the previewed theme's colors while it shows, and until the
         // picked theme applies.
         if self.phase.get() != Phase::Closed && (matches!(self.phase.get(), Phase::Open | Phase::Opening) || self.pending.borrow().is_some()) {
-            themes::wear_palette(&p);
+            themes::wear_palette(&theme.palette);
         }
     }
 
@@ -817,6 +815,7 @@ impl Part {
     /// The selection moved: it shows behind at once, or, in a quick run of moves (a held
     /// key repeating them), once they rest, so a run doesn't start a transition per step.
     fn moved(&self, repeated: bool) {
+        self.face_swap.stop();
         let now = Instant::now();
         let quick = repeated || self.last_move.get().is_some_and(|t| now - t < SETTLE);
         self.last_move.set(Some(now));
@@ -827,7 +826,7 @@ impl Part {
                     p.show_selection();
                 }
             });
-            if self.face_theme_of_selection() != self.face_theme.borrow().as_ref().map(|f| f.0) {
+            if self.preview_effects() != self.face_theme.get() {
                 self.g().set_face_shown(false);
             }
         } else {
@@ -835,8 +834,10 @@ impl Part {
         }
     }
 
-    fn face_theme_of_selection(&self) -> Option<fx::Theme> {
-        self.theme(&self.selected.borrow()).fx().filter(|_| themes::effects_can_draw())
+    fn preview_effects(&self) -> Option<Preview> {
+        let library = self.library.borrow();
+        let theme = library.theme(&self.selected.borrow());
+        theme.fx().filter(|_| themes::effects_can_draw()).map(|fx| (fx, (&theme.palette).into()))
     }
 
     /// The selection shows behind, and its clock face, swapped out of sight.
@@ -849,14 +850,13 @@ impl Part {
         if self.shown.borrow().as_ref().is_none_or(|s| s.1 != source) {
             self.show_backdrop(source, arrival);
         }
-        let face = self.face_theme_of_selection();
-        if face != self.face_theme.borrow().as_ref().map(|f| f.0) {
+        let face = self.preview_effects();
+        if face != self.face_theme.get() {
             self.g().set_face_shown(false);
-            let palette = self.theme(&selected).fx_palette();
             self.face_swap.start(slint::TimerMode::SingleShot, Duration::from_millis(100), move || {
                 if let Some(p) = part() {
-                    p.face_theme.replace(face.map(|f| (f, palette)));
-                    themes::controls::preview(Some(face.map(|f| (f, palette))));
+                    p.face_theme.set(face);
+                    themes::controls::preview(Some(face));
                     p.g().set_has_face(face.is_some());
                     p.g().set_face_shown(true);
                 }
@@ -869,8 +869,8 @@ impl Part {
     /// Brings `source` in behind, made at the screen's size on a thread.
     fn show_backdrop(&self, source: Source, arrival: Arrival) {
         let selected = self.selected.borrow().clone();
-        self.shown.replace(Some((selected.clone(), source.clone())));
-        let theme = self.theme(&selected);
+        self.shown.replace(Some((selected, source.clone())));
+        let effects = if arrival == Arrival::Theme { self.preview_effects() } else { None };
         let output = self.output.borrow().clone();
         let (w, h) = platform::screen_size(Some(&output));
         let scale = platform::scale_of(&output);
@@ -884,7 +884,7 @@ impl Part {
                 let Some(part) = part().filter(|p| p.asked.get() == asked) else { return };
                 part.decoding.set(false);
                 if let Some(pixels) = pixels {
-                    part.place_backdrop(pixels, (pw, ph), (w as f32, h as f32), arrival, &theme);
+                    part.place_backdrop(pixels, (pw, ph), (w as f32, h as f32), arrival, effects);
                 }
                 part.ready();
                 part.leave();
@@ -892,7 +892,7 @@ impl Part {
         });
     }
 
-    fn place_backdrop(&self, pixels: Vec<u8>, (pw, ph): (u32, u32), size: (f32, f32), arrival: Arrival, theme: &library::Theme) {
+    fn place_backdrop(&self, pixels: Vec<u8>, (pw, ph): (u32, u32), size: (f32, f32), arrival: Arrival, effects: Option<Preview>) {
         let Some(backdrop) = &self.backdrop else {
             // Drawn on the CPU: the picture as it is.
             self.g().set_backdrop(image_of(pixels, pw, ph));
@@ -906,8 +906,8 @@ impl Part {
         let outgoing = if moving { p.snapshot() } else { None };
         let clock = fx::clock::EffectClock::new(fx::host::frame_rate().unwrap_or(0), speed);
         p.effect.transition = outgoing.map(|outgoing| -> Box<dyn Effect> {
-            match theme.fx().filter(|_| arrival == Arrival::Theme) {
-                Some(effects) => effects.wallpaper_transition(&theme.fx_palette(), size.0, size.1, outgoing, || gpu.texture_rgba(&pixels, pw, ph), clock),
+            match effects {
+                Some((theme, palette)) => theme.wallpaper_transition(&palette, size.0, size.1, outgoing, || gpu.texture_rgba(&pixels, pw, ph), clock),
                 None => Box::new(Fade::new(outgoing, size, clock)),
             }
         });
