@@ -5,7 +5,7 @@
 files it places, and the rest) and files/NAME/ with those files. This machine is the module
 named after its hostname, and its use lines bring in the others. This runs as you, and the
 steps that need root go through sudo; apply and update ask things, so a terminal runs them.
-README.md beside it describes the format.
+See docs/system.md for the module format.
 """
 
 import contextlib
