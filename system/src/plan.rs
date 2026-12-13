@@ -160,9 +160,10 @@ impl Plan {
     pub(crate) fn build(host: &Host, config: Config, state: State, machine: &Machine, remove: &[String]) -> Result<Self> {
         let desired = Desired::collect(config, host)?;
         let mut plan = Self { host: host.clone(), desired, state, changes: vec![], drift: vec![], undeclared: vec![] };
-        plan.packages(machine, remove)?;
+        let retire = plan.packages(machine, remove)?;
         plan.units(false)?;
         plan.membership(false)?;
+        plan.changes.extend(retire);
         plan.files(machine)?;
         plan.membership(true)?;
         plan.units(true)?;
@@ -174,13 +175,16 @@ impl Plan {
         Ok(plan)
     }
 
-    fn packages(&mut self, m: &Machine, remove: &[String]) -> Result<()> {
+    // The preview follows apply order. Disable obsolete services before the
+    // transaction that removes their packages.
+    fn packages(&mut self, m: &Machine, remove: &[String]) -> Result<Vec<Change>> {
+        let mut retire = Vec::new();
         let explicit = m.explicit();
         let mut providers = IndexSet::new();
         for name in &self.desired.packages {
             if let Some(have) = m.provider(name) {
                 if providers.insert(have.clone()) && !explicit.contains(&have) {
-                    self.changes.push(Change::Explicit(have));
+                    retire.push(Change::Explicit(have));
                 }
             } else {
                 ensure!(m.db.localdb().group(name.as_str()).is_err(), "{name} is a group, list its packages individually");
@@ -200,9 +204,10 @@ impl Plan {
                 continue;
             }
             let required = m.db.localdb().pkg(name.as_str())?.required_by().into_iter().collect::<Vec<_>>();
-            self.changes.push(if required.is_empty() { Change::Remove(name) } else { Change::Demote(name, required) });
+            retire.push(if required.is_empty() { Change::Remove(name) } else { Change::Demote(name, required) });
         }
-        Ok(())
+        retire.sort_by_key(|step| matches!(step, Change::Remove(_)));
+        Ok(retire)
     }
 
     fn units(&mut self, enable: bool) -> Result<()> {

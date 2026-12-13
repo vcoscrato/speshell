@@ -13,7 +13,8 @@ use std::{
 };
 
 impl Plan {
-    /// Apply exactly the preview, recording completed files and commands as we go.
+    /// Apply the preview and journal completed files and commands. Hold the
+    /// guard from [Host::lock] from before planning through the end of apply.
     pub fn apply(mut self) -> Result<()> {
         if self.changes.is_empty() {
             return Ok(());

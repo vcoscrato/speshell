@@ -61,7 +61,9 @@ archive stay in place. Check the plan for each path.
 
 ## Apply
 
-Run `speshell system apply` or launch `!apply`. The manager installs replacements first,\nletting pacman handle conflicts. It then retires old units, groups, linger\nsettings and obsolete packages, places files, reloads systemd if needed,
+Run `speshell system apply` or launch `!apply`. The manager installs replacements first,
+letting pacman handle conflicts. It then retires old units, groups, linger
+settings and obsolete packages, places files, reloads systemd if needed,
 runs change hooks, enables memberships and units, then runs one-time commands.
 The last applied state lives in `~/.local/share/speshell/system/state.json`.
 

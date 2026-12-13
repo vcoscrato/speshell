@@ -2,7 +2,8 @@
 
 `just build` writes `release/speshell` and `release/speshell-system` under `CARGO_TARGET_DIR` (default `target/`).
 `just format` formats Rust and Python. `just lint test` also needs ShellCheck,
-Ruff and Arch’s libalpm. The [system manager](system.md) is an independent\nworkspace member under `system/`. Build the [headless rig](../tests/rig/README.md) once with
+Ruff and Arch’s libalpm. The [system manager](system.md) is an independent
+workspace member under `system/`. Build the [headless rig](../tests/rig/README.md) once with
 `tests/rig/rig.sh build`, then run `just smoke`.
 
 ## Add a feature
@@ -58,10 +59,10 @@ See the [desktop rules](../AGENTS.md#protect-the-desktop).
 ## Rolling Arch packages
 
 Enable **Settings → Pages → Source → GitHub Actions** for `vcoscrato/speshell`.
-Set `AUR_SSH_PRIVATE_KEY` for the account maintaining both packages.
+Set `AUR_SSH_PRIVATE_KEY` for the account maintaining both package bases.
 
 - [Arch binary](../.github/workflows/binary.yml) builds each branch push in an
-  x86_64 Arch container. Full history gives both packages `r<count>.g<hash>`.
+  x86_64 Arch container. Full history gives each package `r<count>.g<hash>`.
   The cache reuses Cargo downloads and compiled dependencies per Rust version.
   Download the run artifact to inspect the package before merging.
 - Only current `main` deploys. Pages hosts the binary and corresponding source
@@ -72,10 +73,11 @@ Set `AUR_SSH_PRIVATE_KEY` for the account maintaining both packages.
   changes. Keep shared metadata above `source=` and package overrides before `cd speshell` in [PKGBUILD](../packaging/PKGBUILD).
 
 To rebuild a downloaded source bundle, extract it, enter `source/` and run
-`SPESHELL_DIR=/usr/share/speshell cargo build --release --locked --offline`
+`SPESHELL_DIR=/usr/share/speshell cargo build --workspace --release --locked --offline`
 with Rust and Arch build dependencies installed. The archive includes vendored
 crates, the lockfile and packaging scripts.
 
 ## Roadmap
 
-Explore declaring desktop capabilities in shared machine modules, with per-host\nchoices for hardware, models and power settings. Keep the CLI usable from a TTY.
+Explore declaring desktop capabilities in shared machine modules, with per-host
+choices for hardware, models and power settings. Keep the CLI usable from a TTY.
