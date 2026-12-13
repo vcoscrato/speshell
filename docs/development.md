@@ -58,24 +58,22 @@ See the [desktop rules](../AGENTS.md#protect-the-desktop).
 
 ## Rolling Arch packages
 
-Enable **Settings → Pages → Source → GitHub Actions** for `vcoscrato/speshell`.
-Set `AUR_SSH_PRIVATE_KEY` for the account maintaining both package bases.
+[One workflow](../.github/workflows/binary.yml) builds `speshell-bin` and
+`speshell-system-bin` independently. Each uses `r<count>.g<hash>` from the
+last commit affecting it. Shared build inputs can change both versions.
+Branch pushes produce test packages. Only `main` deploys.
 
-- [Arch binary](../.github/workflows/binary.yml) builds each branch push in an
-  x86_64 Arch container. Full history gives each package `r<count>.g<hash>`.
-  The cache reuses Cargo downloads and compiled dependencies per Rust version.
-  Download the run artifact to inspect the package before merging.
-- Only current `main` deploys. Pages hosts the binary and corresponding source
-  at `https://vcoscrato.github.io/speshell/`. The workflow keeps the pair
-  referenced by the live recipe, verifies the new downloads and then updates
-  `speshell-bin`. Rerun a failed publication from Actions. No tags are needed.
-- [AUR](../.github/workflows/aur.yml) updates `speshell-git` when its recipe
-  changes. Keep shared metadata above `source=` and package overrides before `cd speshell` in [PKGBUILD](../packaging/PKGBUILD).
+Enable **Settings → Pages → Source → GitHub Actions** and set
+`AUR_SSH_PRIVATE_KEY` for the maintainer of both AUR package bases.
+The first publication creates the manager package before the shell.
+[Pages](https://vcoscrato.github.io/speshell/) hosts each binary with its
+corresponding source. Rerun a failed publication from Actions.
 
-To rebuild a downloaded source bundle, extract it, enter `source/` and run
-`SPESHELL_DIR=/usr/share/speshell cargo build --workspace --release --locked --offline`
-with Rust and Arch build dependencies installed. The archive includes vendored
-crates, the lockfile and packaging scripts.
+For an offline rebuild, extract the source archive and run
+`SPESHELL_DIR=/usr/share/speshell cargo build --release --locked --offline`
+in `source/` with the Arch build dependencies installed. The local
+[PKGBUILD](../packaging/PKGBUILD) still supports source builds of both
+packages via `just local-package-install`.
 
 ## Roadmap
 

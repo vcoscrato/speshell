@@ -1,5 +1,4 @@
-name: Arch binary
-
+name: Arch packages
 on:
   push:
     branches: ['**']
@@ -7,131 +6,72 @@ on:
 
 permissions:
   contents: read
+concurrency: arch-${{ github.ref }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
     container: archlinux:latest
-    defaults:
-      run:
-        shell: bash
+    outputs:
+      built: ${{ steps.packages.outputs.built }}
     steps:
-      - name: Prepare Arch
-        id: arch
+      - id: arch
         run: |
           pacman -Syu --noconfirm --needed base-devel git cargo libxkbcommon wayland fontconfig
-          echo "rust=$(pacman -Q rust | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+          echo "rust=$(pacman -Q rust)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           persist-credentials: false
-
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
-            .cargo-ci/registry/index
-            .cargo-ci/registry/cache
+            .cargo-ci/registry
+            !.cargo-ci/registry/src
             target/release
-            !target/release/speshell
-          key: arch-x86_64-${{ steps.arch.outputs.rust }}-${{ hashFiles('Cargo.toml', 'system/Cargo.toml', 'Cargo.lock') }}
-          restore-keys: |
-            arch-x86_64-${{ steps.arch.outputs.rust }}-
-
-      - name: Build once from the full Git history
+          key: arch-${{ steps.arch.outputs.rust }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: arch-${{ steps.arch.outputs.rust }}-
+      - name: Build and test changed packages
+        id: packages
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          export CARGO_HOME="$PWD/.cargo-ci"
-          packaging/binary.sh
-
-      - name: Verify the AUR package as an unprivileged user
-        run: |
-          work=$(mktemp -d)
-          trap 'rm -rf "$work"' EXIT
-          cp dist/PKGBUILD dist/speshell-r*-x86_64.tar.zst "$work/"
-          cp tests/rig/system.sh "$work/"
-          chown -R nobody "$work"
-          # shellcheck disable=SC2016 # The inner shell reads its own HOME.
-          runuser -u nobody -- env HOME="$work" bash -ec '
-            cd "$HOME"
-            makepkg --printsrcinfo > .SRCINFO
-            makepkg --nodeps --noconfirm
-            test -x pkg/speshell-bin/usr/bin/speshell
-            test -x pkg/speshell-bin/usr/bin/speshell-greeter
-            cmp src/desktop/usr/bin/speshell pkg/speshell-bin/usr/bin/speshell
-            cmp src/manager/usr/bin/speshell-system pkg/speshell-system-bin/usr/bin/speshell-system
-            bash system.sh pkg/speshell-system-bin/usr/bin/speshell-system
-          '
-          cp "$work"/{.SRCINFO,*.pkg.tar.zst} dist/
-          cmp LICENSE "$work/pkg/speshell-bin/usr/share/doc/speshell/LICENSE"
-          version="r$(git rev-list --count HEAD).g$(git rev-parse --short=7 HEAD)"
-          grep -Fqx $'\tpkgver = '"$version" dist/.SRCINFO
-
+          CARGO_HOME="$PWD/.cargo-ci" packaging/binary.sh
+          if test -d dist; then echo 'built=true' >> "$GITHUB_OUTPUT"; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.packages.outputs.built
         with:
-          name: speshell-bin
+          name: arch
           path: dist/
-          compression-level: 0
           include-hidden-files: true
+          compression-level: 0
           retention-days: 7
 
   publish:
-    if: github.ref == 'refs/heads/main'
     needs: build
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.built
     runs-on: ubuntu-latest
     container: archlinux:latest
-    timeout-minutes: 20
-    concurrency: speshell-bin
     environment: github-pages
     permissions:
       contents: read
       pages: write
       id-token: write
-    defaults:
-      run:
-        shell: bash
     steps:
-      - name: Check that this commit is still current
-        id: revision
-        run: |
-          pacman -Syu --noconfirm --needed git openssh diffutils
-          head=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" refs/heads/main | cut -f1)
-          if [[ $head == "$GITHUB_SHA" ]]; then echo 'current=true' >> "$GITHUB_OUTPUT"; fi
-
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        if: steps.revision.outputs.current
+      - run: pacman -Syu --noconfirm --needed git openssh diffutils
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        if: steps.revision.outputs.current
         with:
-          name: speshell-bin
+          name: arch
           path: dist
-
-      - name: Prepare public binary and source downloads
-        if: steps.revision.outputs.current
-        run: packaging/pages.sh
-
+      - run: packaging/pages.sh
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
-        if: steps.revision.outputs.current
         with:
           path: site
-
       - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
-        if: steps.revision.outputs.current
-
-      - name: Verify the public downloads
-        if: steps.revision.outputs.current
-        run: |
-          url=$(awk '$1 == "source" {print $3}' dist/.SRCINFO)
-          for archive in dist/speshell-r*.tar.zst; do
-            curl -fsSL --retry 5 --retry-all-errors "${url%/*}/${archive##*/}" | cmp "$archive" -
-          done
-
-      - name: Publish speshell-bin
-        if: steps.revision.outputs.current
+      - run: packaging/publish-aur.sh
         env:
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
-        run: packaging/publish-aur.sh dist

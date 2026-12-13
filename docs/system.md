@@ -1,9 +1,9 @@
 # Manage an Arch machine
 
 `speshell-system` is a standalone Rust CLI and library. It needs neither a desktop
-session nor Slint. Install `speshell-system-bin` or `speshell-system-git` alone,
-or build just the manager with `cargo build --release --locked -p speshell-system`.
-Both shell packages pull in the corresponding manager. `speshell system` forwards
+session nor Slint. Install `speshell-system-bin` or build the manager with
+`cargo build --release --locked -p speshell-system`. The desktop package
+installs the manager automatically. `speshell system` forwards
 the same arguments, including the launcher’s `!apply` and `!update` shortcuts.
 Existing modules, saved state and originals need no migration.
 

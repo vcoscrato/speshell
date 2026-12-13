@@ -73,17 +73,19 @@ prepare() {
   cargo fetch --locked --target "$(rustc --print host-tuple)"
 }
 
-build() {
-  cd speshell
-  cargo build --release --locked --offline -p speshell-system
-  # The binary finds its themes, icons, and scripts where package() puts shell/.
-  # Keep the absolute path to Slint's generated Rust out of the executable.
-  SPESHELL_DIR=/usr/share/speshell cargo rustc -p speshell --bin speshell --release --locked --offline \
+_compile() {
+  SPESHELL_DIR=/usr/share/speshell cargo rustc -p "$1" --bin "$1" --release --locked "${@:2}" \
     -- --remap-path-prefix="$(pwd -P)=."
 }
 
+build() {
+  cd speshell
+  _compile speshell-system --offline
+  _compile speshell --offline
+}
+
 package_speshell-git() {
-  depends+=('speshell-system-git')
+  depends+=("speshell-system-${pkgname##*-}")
   cd speshell
 
   install -Dm755 target/release/speshell "$pkgdir/usr/bin/speshell"

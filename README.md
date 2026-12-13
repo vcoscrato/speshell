@@ -10,21 +10,17 @@ Slint and the animated themes share an OpenGL context.
 
 ## Install on Arch Linux
 
-Choose one x86_64 package. Both follow `main` and install the same command,
-themes and systemd units.
+Install `paru -S speshell-bin` on x86_64. It pulls in `speshell-system-bin`.
+For the [system manager](docs/system.md) alone, run `paru -S speshell-system-bin`.
+GitHub Actions builds each package from `main` when its files change.
 
-| Command | Build |
-| --- | --- |
-| `paru -S speshell-bin` | Prebuilt by GitHub Actions, available after the first publication |
-| `paru -S speshell-git` | Compiled locally with Cargo |
+Switching from `speshell-git`? Change the package name in your system modules
+and accept the conflict prompt during installation. Config and data under
+`~/.config/speshell` and `~/.local/share/speshell` stay in place. Run
+`speshell relaunch` to load the upgrade. If you’re moving from
+[Quickshell](https://github.com/vcoscrato/speshell/tree/quickshell), log back in.
 
-Accept the conflict prompt to switch packages. If you use [system modules](docs/system.md),
-change the package there too. Upgrades leave `~/.config/speshell` and
-`~/.local/share/speshell` alone. Run `speshell relaunch` to load an upgrade.
-
-Moving from [Quickshell](https://github.com/vcoscrato/speshell/tree/quickshell)?
-Stop any preview and log back in after upgrading. A missing `shaders` recipe means
-Paru cached the old build instructions. Run `paru -S --redownload speshell-git`.
+To build from source, use `just build` or `just local-package-install`.
 
 ## Start a session
 

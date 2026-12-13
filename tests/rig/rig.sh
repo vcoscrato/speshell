@@ -15,7 +15,7 @@
 #   rig.sh package [OUT]              the package makepkg builds from this branch's last commit, in a
 #                                     fresh archlinux container as a user of its own, into OUT
 #                                     (default ~/.cache/speshell-explore/package)
-#   rig.sh install PACKAGE            the image with PACKAGE installed (speshell-rig-installed)
+#   rig.sh install SHELL [MANAGER]    install both Arch packages in speshell-rig-installed
 #
 # RIG_IMAGE names the image (default speshell-rig), so parallel branches can each build their
 # own. RIG_ARGS adds docker run arguments, as rigdisplay's (display.py) mounts and capability.
@@ -62,8 +62,12 @@ case ${1:-} in
     install)
         package=$(realpath "$2")
         shell=${package##*/}
-        manager=${shell/#speshell-/speshell-system-}
-        printf 'FROM %s\nCOPY %s %s /tmp/\nRUN pacman -Sy --noconfirm && pacman -U --noconfirm /tmp/*.pkg.tar.* && rm /tmp/*.pkg.tar.*\n' \
-            "$image" "$shell" "$manager" | docker build -t "$image-installed" -f - "$(dirname "$package")" ;;
+        manager=${3:-${package%/*}/${shell/#speshell-/speshell-system-}}
+        mkdir -p "$HOME/.cache/speshell-explore"
+        context=$(mktemp -d "$HOME/.cache/speshell-explore/install.XXXXXX")
+        trap 'rm -r "$context"' EXIT
+        cp "$package" "$manager" "$context/"
+        printf 'FROM %s\nCOPY *.pkg.tar.* /tmp/\nRUN pacman -Sy --noconfirm && pacman -U --noconfirm /tmp/*.pkg.tar.* && rm /tmp/*.pkg.tar.*\n' \
+            "$image" | docker build -t "$image-installed" -f - "$context" ;;
     *) sed -n '2,27p' "$0"; exit 2 ;;
 esac
