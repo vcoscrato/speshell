@@ -1,8 +1,8 @@
 //! Whisper's local HTTP API and its audio format.
 
+use super::transcript::Pass;
 use async_io::Async;
 use futures_lite::{AsyncWriteExt, io::BufReader};
-use serde_json::Value;
 use std::{
     fs, io,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -85,11 +85,35 @@ async fn answered_by_user(stream: &std::net::TcpStream) -> bool {
     false
 }
 
-pub(super) async fn ready(port: u16) -> bool {
+pub(super) async fn start(model: &std::path::Path) -> Result<(async_process::Child, u16), String> {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| format!("Couldn't pick a port for whisper-server: {e}"))?;
+    let port = probe.local_addr().map_err(|e| e.to_string())?.port();
+    drop(probe);
+    let mut cmd = std::process::Command::new("whisper-server");
+    cmd.arg("-m").arg(model).args(["--host", "127.0.0.1", "--port", &port.to_string(), "-sns"]);
+    let mut child = super::with_pdeathsig(cmd)
+        .kill_on_drop(true)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Couldn't start whisper-server: {e}"))?;
+    loop {
+        if child.try_status().map_err(|e| e.to_string())?.is_some() {
+            return Err("Couldn't load the Whisper model. Check dictationModel and whisper-cpp.".into());
+        }
+        if ready(port).await {
+            return Ok((child, port));
+        }
+        async_io::Timer::after(Duration::from_millis(100)).await;
+    }
+}
+
+async fn ready(port: u16) -> bool {
     matches!(core::within(Duration::from_secs(1), http_request(port, "GET", "/", None, &[])).await, Some(Ok(_)))
 }
 
-pub(super) async fn transcribe(port: u16, pcm: &[u8], language: &str, prompt: &str) -> Result<Value, String> {
+pub(super) async fn transcribe(port: u16, pcm: &[u8], language: &str, prompt: &str) -> Result<Pass, String> {
     let (body, ct) = build_multipart(&encode_wav(pcm), language, prompt);
     let (status, reply) = core::within(Duration::from_secs(120), http_request(port, "POST", "/inference", Some(&ct), &body))
         .await
@@ -98,5 +122,5 @@ pub(super) async fn transcribe(port: u16, pcm: &[u8], language: &str, prompt: &s
     if !(200..300).contains(&status) {
         return Err(format!("Transcription failed (HTTP {}): {}", status, String::from_utf8_lossy(&reply).trim()));
     }
-    serde_json::from_slice(&reply).map_err(|e| format!("Transcription failed: {e}"))
+    serde_json::from_slice(&reply).map(|v| Pass::whisper(&v)).map_err(|e| format!("Transcription failed: {e}"))
 }

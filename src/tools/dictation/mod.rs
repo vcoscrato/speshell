@@ -1,19 +1,20 @@
 //! Dictation service, recording lifecycle and floating editor.
 
 mod model;
+mod parakeet;
 mod transcript;
 mod typing;
 mod whisper;
 
-use transcript::{StreamState, closest_language, language_code, speech_seconds, speech_threshold, text_of, words_of};
-use whisper::{encode_wav, transcribe};
+use model::Model;
+pub(crate) use parakeet::worker;
+use transcript::{Pass, StreamState, closest_language, speech_seconds, speech_threshold};
 
 use std::{
     cell::RefCell,
-    fs::{self, File},
-    io,
+    fs, io,
     os::unix::process::CommandExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
     rc::Rc,
     time::{Duration, Instant, SystemTime},
@@ -67,19 +68,11 @@ fn stop_child_async(child: Option<Child>, sig: libc::c_int, grace: Duration) {
 
 // ── Service & window state ───────────────────────────────────────────────────
 
-#[derive(Clone, Copy, PartialEq)]
-enum Preparing {
-    None,
-    Downloading(f32),
-    Loading,
-}
-
 #[derive(Clone, PartialEq, Default)]
 enum Phase {
     #[default]
     Idle,
     Listening {
-        preparing: Preparing,
         settled: String,
         pending: String,
         level: f32,
@@ -106,21 +99,58 @@ impl Phase {
     }
 }
 
-#[derive(Clone, PartialEq, Default)]
+#[derive(Default)]
 enum ServerState {
     #[default]
     Stopped,
-    Downloading,
+    Downloading(f32),
     Starting,
-    Ready,
-    Failed(String),
+    Ready(Engine),
+}
+
+impl ServerState {
+    fn engine(&self) -> Option<&Engine> {
+        if let Self::Ready(engine) = self { Some(engine) } else { None }
+    }
+}
+
+#[derive(Clone)]
+enum Engine {
+    Whisper(u16),
+    Parakeet(parakeet::Client),
+}
+
+impl Engine {
+    async fn start(model: &Model) -> Result<(Child, Self), String> {
+        match model {
+            Model::Whisper(path) => whisper::start(path).await.map(|(c, port)| (c, Self::Whisper(port))),
+            Model::Parakeet { dir, vocabulary } => parakeet::Client::start(dir, vocabulary).await.map(|(c, client)| (c, Self::Parakeet(client))),
+        }
+    }
+
+    async fn transcribe(&self, pcm: Vec<u8>, language: &str, prompt: &str, allowed: &[String]) -> Result<Pass, String> {
+        match self {
+            Self::Whisper(port) => {
+                let result = whisper::transcribe(*port, &pcm, language, prompt).await?;
+                if language == "auto" && !allowed.is_empty() && !allowed.iter().any(|l| l == result.language) {
+                    whisper::transcribe(*port, &pcm, &closest_language(result.language, allowed), prompt).await
+                } else {
+                    Ok(result)
+                }
+            }
+            Self::Parakeet(client) => Ok(Pass { language: "", words: client.transcribe(pcm).await? }),
+        }
+    }
+}
+
+pub(super) fn missing_dependency() -> Option<&'static str> {
+    Model::selected().missing_dependency()
 }
 
 #[derive(Default)]
 struct Server {
     state: ServerState,
-    model: Option<PathBuf>,
-    port: u16,
+    model: Option<Model>,
     child: Option<Child>,
     prepare_task: Option<Task>,
     exit_watch: Option<Task>,
@@ -170,13 +200,6 @@ struct State {
 thread_local! { static STATE: RefCell<State> = RefCell::default(); }
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
     STATE.with(|s| f(&mut s.borrow_mut()))
-}
-
-fn debug_dir() -> PathBuf {
-    let base = paths::own_runtime_dir();
-    let dir = base.join("dictation");
-    let _ = fs::create_dir_all(&dir);
-    dir
 }
 
 fn state_path() -> PathBuf {
@@ -299,19 +322,19 @@ fn sync_window() {
 
 fn publish() {
     let (phase_str, prep_str, prog, settled, pending, text, level, editing, epoch, can_copy) = with(|s| {
+        let (preparing, progress) = match s.server.state {
+            ServerState::Downloading(p) => ("downloading", p),
+            ServerState::Starting => ("loading", 0.0),
+            _ => ("", 0.0),
+        };
         let can_copy = platform::data_control_supported() || launch::has_command("wl-copy");
         match &s.phase {
             Phase::Idle => ("idle", "", 0.0, String::new(), String::new(), String::new(), 0.0, false, s.edit_epoch, can_copy),
-            Phase::Listening { preparing, settled, pending, level } => {
-                let (ps, pr) = match *preparing {
-                    Preparing::None => ("", 0.0),
-                    Preparing::Downloading(p) => ("downloading", p),
-                    Preparing::Loading => ("loading", 0.0),
-                };
-                ("listening", ps, pr, settled.clone(), pending.clone(), String::new(), *level, false, s.edit_epoch, can_copy)
+            Phase::Listening { settled, pending, level } => {
+                ("listening", preparing, progress, settled.clone(), pending.clone(), String::new(), *level, false, s.edit_epoch, can_copy)
             }
             Phase::Finishing { settled, pending, .. } => {
-                ("finishing", "", 0.0, settled.clone(), pending.clone(), String::new(), 0.0, false, s.edit_epoch, can_copy)
+                ("finishing", preparing, progress, settled.clone(), pending.clone(), String::new(), 0.0, false, s.edit_epoch, can_copy)
             }
             Phase::Ready { text } => ("ready", "", 0.0, String::new(), String::new(), text.clone(), 0.0, s.editing, s.edit_epoch, can_copy),
             Phase::Releasing { text } => ("releasing", "", 0.0, String::new(), String::new(), text.clone(), 0.0, false, s.edit_epoch, can_copy),
@@ -369,17 +392,26 @@ pub fn activity() -> Option<ActivityEntry> {
     };
     with(|s| match &s.phase {
         Phase::Idle => None,
-        Phase::Listening { preparing, .. } => Some(entry(
+        Phase::Listening { .. } => Some(entry(
             "active",
-            match preparing {
-                Preparing::Downloading(_) => "Downloading the speech model…",
-                Preparing::Loading => "Loading the speech model…",
-                Preparing::None => "Listening…",
+            match s.server.state {
+                ServerState::Downloading(_) => "Downloading the speech model…",
+                ServerState::Starting => "Loading the speech model…",
+                _ => "Listening…",
             },
             "audio-input",
             &[("finish", "Stop"), ("cancel", "Discard")],
         )),
-        Phase::Finishing { .. } => Some(entry("busy", "Transcribing…", "loader", &[])),
+        Phase::Finishing { .. } => Some(entry(
+            "busy",
+            match s.server.state {
+                ServerState::Downloading(_) => "Downloading the speech model…",
+                ServerState::Starting => "Loading the speech model…",
+                _ => "Transcribing…",
+            },
+            "loader",
+            &[("cancel", "Discard")],
+        )),
         Phase::Ready { .. } => Some(entry("active", "Ready to type", "keyboard", &[("type", "Type it out"), ("cancel", "Discard")])),
         Phase::Releasing { .. } | Phase::Typing { .. } => Some(entry("busy", "Typing…", "loader", &[])),
     })
@@ -397,14 +429,7 @@ pub fn on_change(f: impl Fn() + 'static) {
     with(|s| s.listeners.push(Rc::new(f)));
 }
 
-// ── whisper-server lifecycle ─────────────────────────────────────────────────
-
-fn read_server_failure(log_path: &Path) -> String {
-    match fs::read_to_string(log_path).ok().and_then(|t| t.lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim().to_string())) {
-        Some(line) => format!("The speech server stopped: {line}"),
-        None => "The speech server stopped.".into(),
-    }
-}
+// ── Speech model lifecycle ─────────────────────────────────────────────────
 
 fn take_server() -> Option<Child> {
     with(|s| {
@@ -413,7 +438,6 @@ fn take_server() -> Option<Child> {
         s.server.exit_watch = None;
         s.server.state = ServerState::Stopped;
         s.server.model = None;
-        s.server.port = 0;
         s.server.child.take()
     })
 }
@@ -423,7 +447,7 @@ fn stop_server_now() {
 }
 
 fn schedule_idle_unload() {
-    if !with(|s| s.server.state != ServerState::Stopped || s.server.child.is_some()) {
+    if with(|s| matches!(s.server.state, ServerState::Stopped) || s.server.idle_timer.running()) {
         return;
     }
     let mins = settings::get().tools.dictation_idle_minutes;
@@ -439,116 +463,60 @@ fn schedule_idle_unload() {
     });
 }
 
-fn prepare_server(model: PathBuf) {
+fn prepare_server(model: Model) {
     let reuse = with(|s| {
         s.server.idle_timer.stop();
-        let alive = s.server.child.as_mut().is_none_or(|c| c.try_status().ok().flatten().is_none());
-        s.server.model.as_ref() == Some(&model) && alive && matches!(s.server.state, ServerState::Downloading | ServerState::Starting | ServerState::Ready)
+        s.server.model.as_ref() == Some(&model)
+            && s.server.state.engine().is_some()
+            && s.server.child.as_mut().is_some_and(|c| c.try_status().is_ok_and(|exit| exit.is_none()))
     });
     if reuse {
-        match with(|s| s.server.state.clone()) {
-            ServerState::Ready => on_server_ready(),
-            ServerState::Starting => set_preparing(Preparing::Loading),
-            ServerState::Downloading => set_preparing(Preparing::Downloading(0.0)),
-            _ => {}
-        }
-        return;
+        return on_server_ready();
     }
     stop_server_now();
-    let log_path = debug_dir().join("server.log");
     with(|s| s.server.model = Some(model.clone()));
     let task = core::spawn(async move {
-        if !model.is_file() {
-            with(|s| s.server.state = ServerState::Downloading);
-            set_preparing(Preparing::Downloading(0.0));
-            if let Err(err) = model::download(&model, |p| set_preparing(Preparing::Downloading(p))).await {
-                return server_failed(err);
-            }
+        let progress = |p| {
+            with(|s| s.server.state = ServerState::Downloading(p));
+            publish();
+        };
+        if let Err(err) = model.ensure(progress).await {
+            return server_failed(err);
         }
         with(|s| s.server.state = ServerState::Starting);
-        set_preparing(Preparing::Loading);
-        let Ok(probe) = std::net::TcpListener::bind("127.0.0.1:0") else {
-            return server_failed("Couldn't pick a local port for whisper-server.".into());
-        };
-        let port = probe.local_addr().map_or(0, |a| a.port());
-        drop(probe);
-        let Ok(log_out) = File::create(&log_path) else {
-            return server_failed("Couldn't open whisper-server log.".into());
-        };
-        let Ok(log_err) = log_out.try_clone() else {
-            return server_failed("Couldn't open whisper-server log.".into());
-        };
-        let mut cmd = Command::new("whisper-server");
-        cmd.args(["-m"]).arg(&model).args(["--host", "127.0.0.1", "--port", &port.to_string(), "-sns"]);
-        let mut child = match with_pdeathsig(cmd).stdin(Stdio::null()).stdout(log_out).stderr(log_err).spawn() {
-            Ok(c) => c,
-            Err(e) => return server_failed(format!("Couldn't start whisper-server: {e}")),
+        publish();
+        let (mut child, engine) = match core::within(Duration::from_secs(120), Engine::start(&model)).await {
+            Some(Ok(pair)) => pair,
+            Some(Err(err)) => return server_failed(err),
+            None => return server_failed("Loading the speech model timed out.".into()),
         };
         let (pid, exit) = (child.id(), child.status());
         with(|s| {
-            s.server.port = port;
             s.server.child = Some(child);
+            s.server.state = ServerState::Ready(engine);
+            s.server.prepare_task = None;
         });
-        loop {
-            if with(|s| s.server.child.as_mut().is_none_or(|c| c.try_status().ok().flatten().is_some())) {
-                return server_failed(read_server_failure(&log_path));
-            }
-            if whisper::ready(port).await {
-                with(|s| {
-                    s.server.state = ServerState::Ready;
-                    s.server.prepare_task = None;
-                });
-                watch_server_exit(exit, pid, log_path);
-                return on_server_ready();
-            }
-            async_io::Timer::after(Duration::from_millis(100)).await;
-        }
+        watch_server_exit(exit, pid);
+        on_server_ready();
     });
     with(|s| s.server.prepare_task = Some(task));
 }
 
 /// Fails what waits on the server should it stop: `exit` resolves as server `pid` ends.
-fn watch_server_exit(exit: impl std::future::Future<Output = io::Result<std::process::ExitStatus>> + 'static, pid: u32, log_path: PathBuf) {
+fn watch_server_exit(exit: impl std::future::Future<Output = io::Result<std::process::ExitStatus>> + 'static, pid: u32) {
     let task = core::spawn(async move {
         let _ = exit.await;
         if with(|s| s.server.child.as_ref().is_some_and(|c| c.id() == pid)) {
-            drop(with(|s| s.server.child.take()));
-            let msg = read_server_failure(&log_path);
-            with(|s| {
-                s.server.state = ServerState::Failed(msg.clone());
-                s.server.model = None;
-                s.server.port = 0;
-                s.server.exit_watch = None;
-            });
-            if with(|s| matches!(s.phase, Phase::Listening { .. } | Phase::Finishing { .. })) {
-                fail(msg);
-            }
+            server_failed("The speech engine stopped.".into());
         }
     });
     with(|s| s.server.exit_watch = Some(task));
-}
-
-fn set_preparing(next: Preparing) {
-    let changed = with(|s| {
-        if let Phase::Listening { preparing, .. } = &mut s.phase
-            && *preparing != next
-        {
-            *preparing = next;
-            true
-        } else {
-            false
-        }
-    });
-    if changed {
-        publish();
-    }
 }
 
 fn server_failed(msg: String) {
     if let Some(mut c) = take_server() {
         let _ = c.kill();
     }
-    with(|s| s.server.state = ServerState::Failed(msg.clone()));
     if with(|s| matches!(s.phase, Phase::Listening { .. } | Phase::Finishing { .. })) {
         fail(msg);
     }
@@ -563,8 +531,8 @@ fn on_server_ready() {
             s.session.as_ref().is_some_and(|ses| ses.recording.eof),
         )
     });
+    publish();
     if listening {
-        set_preparing(Preparing::None);
         start_live_steps(generation);
     } else if finishing && rec_done {
         run_final_pass(generation);
@@ -619,7 +587,7 @@ fn start_recorder(generation: u64) -> Result<Recording, String> {
             ses.recording._reader_task = None;
             (
                 matches!(s.phase, Phase::Listening { .. }) && ses.recording.pcm.is_empty(),
-                matches!(s.phase, Phase::Finishing { .. }) && s.server.state == ServerState::Ready,
+                matches!(s.phase, Phase::Finishing { .. }) && s.server.state.engine().is_some(),
             )
         });
         if empty {
@@ -640,12 +608,15 @@ fn start_live_steps(generation: u64) {
     let task = core::spawn(async move {
         loop {
             let job = with(|s| {
-                if !matches!(s.phase, Phase::Listening { .. }) || s.server.state != ServerState::Ready {
+                if !matches!(s.phase, Phase::Listening { .. }) {
                     return None;
                 }
                 let ses = s.session.as_mut().filter(|ses| ses.generation == generation)?;
+                let engine = s.server.state.engine()?;
+                let native = matches!(engine, Engine::Parakeet(_));
+                let interval = Duration::from_millis(if native { 400 } else { 600 });
                 let (length, now) = (ses.recording.pcm.len() as f64 / SECOND as f64, Instant::now());
-                if ses.stream.passed_at.is_some_and(|t| now.duration_since(t) < Duration::from_millis(600)) || length - ses.stream.heard < 0.4 {
+                if ses.stream.passed_at.is_some_and(|t| now.duration_since(t) < interval) || length - ses.stream.heard < 0.4 {
                     return None;
                 }
                 let threshold = speech_threshold(&ses.recording.loudness);
@@ -654,29 +625,31 @@ fn start_live_steps(generation: u64) {
                     return None;
                 }
                 let heard_speech = speech_seconds(&ses.recording.loudness, threshold, ses.stream.offset);
-                if heard_speech < 1.0 {
+                let minimum = if native { 0.5 } else { 1.0 };
+                if heard_speech < minimum {
                     return None;
                 }
                 ses.stream.passed_at = Some(now);
                 ses.stream.heard = length;
-                let start_byte = ((ses.stream.offset * RATE as f64) as usize * 2).min(ses.recording.pcm.len());
+                let end = ses.recording.pcm.len() & !1;
+                let start_byte = ((ses.stream.offset * RATE as f64) as usize * 2).min(end);
                 let lang = if ses.stream.language.is_empty() { "auto".into() } else { ses.stream.language.clone() };
-                Some((s.server.port, ses.recording.pcm[start_byte..].to_vec(), lang, ses.stream.prompt(), heard_speech, length))
+                Some((engine.clone(), ses.recording.pcm[start_byte..end].to_vec(), lang, ses.stream.prompt(), heard_speech, length))
             });
-            let Some((port, pcm_slice, lang, prompt, heard_speech, length)) = job else {
+            let Some((engine, pcm_slice, lang, prompt, heard_speech, length)) = job else {
                 if with(|s| !matches!(s.phase, Phase::Listening { .. }) || s.generation != generation) {
                     return;
                 }
                 async_io::Timer::after(Duration::from_millis(100)).await;
                 continue;
             };
-            match transcribe(port, &pcm_slice, &lang, &prompt).await {
+            match engine.transcribe(pcm_slice, &lang, &prompt, &[]).await {
                 Ok(result) => {
                     let changed = with(|s| {
                         if !matches!(s.phase, Phase::Listening { .. }) || s.generation != generation {
                             return false;
                         }
-                        let Some((st, pd)) = s.session.as_mut().and_then(|ses| ses.stream.apply_pass(&result, heard_speech, length)) else { return false };
+                        let Some((st, pd)) = s.session.as_mut().and_then(|ses| ses.stream.apply_pass(result, heard_speech, length)) else { return false };
                         if let Phase::Listening { settled, pending, .. } = &mut s.phase {
                             *settled = st;
                             *pending = pd;
@@ -705,72 +678,37 @@ fn start_live_steps(generation: u64) {
 
 fn run_final_pass(generation: u64) {
     let job = with(|s| {
-        if !matches!(s.phase, Phase::Finishing { .. }) || s.generation != generation || s.server.state != ServerState::Ready {
+        if !matches!(s.phase, Phase::Finishing { .. }) || s.generation != generation {
             return None;
         }
         let ses = s.session.as_mut().filter(|ses| ses.step_task.is_none())?;
-        Some((
-            s.server.port,
-            ses.recording.pcm.clone(),
-            ses.recording.loudness.clone(),
-            ses.stream.language.clone(),
-            ses.stream.languages.clone(),
-            ses.stream.vocabulary.clone(),
-        ))
+        let engine = s.server.state.engine()?.clone();
+        let stream = &ses.stream;
+        let start = ((stream.offset * RATE as f64) as usize * 2).min(ses.recording.pcm.len());
+        let mut pcm = std::mem::take(&mut ses.recording.pcm);
+        pcm.drain(..start);
+        pcm.truncate(pcm.len() & !1);
+        let loudness = &ses.recording.loudness;
+        let spoken = speech_seconds(loudness, speech_threshold(loudness), stream.offset);
+        let language = if stream.language.is_empty() { "auto".into() } else { stream.language.clone() };
+        Some((engine, pcm, spoken, language, stream.languages.clone(), stream.prompt(), stream.committed().to_owned()))
     });
-    let Some((port, pcm, loudness, language, languages, vocabulary)) = job else { return };
+    let Some((engine, pcm, spoken, language, languages, prompt, prefix)) = job else { return };
     let task = core::spawn(async move {
-        if speech_seconds(&loudness, speech_threshold(&loudness), 0.0) < 0.3 {
-            return finish_with_text(generation, String::new());
+        if spoken < 0.3 {
+            return finish_with_text(generation, transcript::text_of(&prefix));
         }
-        let mut lang = if language.is_empty() { "auto".to_string() } else { language };
-        let mut result = match transcribe(port, &pcm, &lang, &vocabulary).await {
-            Ok(v) => v,
-            Err(err) => {
-                if with(|s| s.generation == generation) {
-                    fail(err);
-                }
-                return;
-            }
-        };
-        let code = language_code(result["language"].as_str().unwrap_or(""));
-        if lang == "auto" && !languages.is_empty() && !languages.iter().any(|l| l == code) {
-            lang = closest_language(code, &languages);
-            result = match transcribe(port, &pcm, &lang, &vocabulary).await {
-                Ok(v) => v,
-                Err(err) => {
-                    if with(|s| s.generation == generation) {
-                        fail(err);
-                    }
-                    return;
-                }
-            };
+        match engine.transcribe(pcm, &language, &prompt, &languages).await {
+            Ok(pass) => finish_with_text(generation, transcript::finish(prefix, &pass.words)),
+            Err(err) if with(|s| s.generation == generation) => fail(err),
+            Err(_) => {}
         }
-        let text = text_of(&words_of(&result, 0.0));
-        write_debug_log(&pcm, &lang, code, &text);
-        finish_with_text(generation, text);
     });
     with(|s| {
         if let Some(ses) = s.session.as_mut().filter(|ses| ses.generation == generation) {
             ses.step_task = Some(task);
         }
     });
-}
-
-fn write_debug_log(pcm: &[u8], language: &str, detected: &str, text: &str) {
-    let dir = debug_dir();
-    let _ = fs::write(dir.join("last.wav"), encode_wav(pcm));
-    let history = dir.join("log");
-    let mut lines: Vec<String> = fs::read_to_string(&history).ok().map(|t| t.lines().map(str::to_string).collect()).unwrap_or_default();
-    if lines.len() >= 50 {
-        lines.drain(..lines.len() - 49);
-    }
-    lines.push(format!(
-        "{} lang={language} detected={} text={text}",
-        chrono::Local::now().format("%H:%M:%S"),
-        if detected.is_empty() { "-" } else { detected }
-    ));
-    let _ = fs::write(history, format!("{}\n", lines.join("\n")));
 }
 
 fn finish_with_text(generation: u64, text: String) {
@@ -792,6 +730,7 @@ fn finish_with_text(generation: u64, text: String) {
         s.phase = Phase::Ready { text };
     });
     publish();
+    schedule_idle_unload();
     if let Some(wait_for_keys) = request {
         type_out(wait_for_keys);
     }
@@ -822,7 +761,10 @@ fn start_dictation() {
         return;
     }
     let cfg = settings::get().tools.clone();
-    let model = model::resolve(&cfg.dictation_model);
+    let model = Model::selected();
+    if matches!(model, Model::Parakeet { .. }) && !cfg.dictation_languages.is_empty() {
+        return fail("Parakeet detects the language automatically. Clear dictationLanguages or select whisper.".into());
+    }
     let languages: Vec<String> = cfg.dictation_languages.split(',').filter(|c| !c.is_empty()).map(str::to_string).collect();
     let generation = with(|s| {
         s.generation = s.generation.wrapping_add(1);
@@ -836,7 +778,7 @@ fn start_dictation() {
     };
     with(|s| {
         s.session = Some(ActiveSession { generation, recording, stream: StreamState::new(languages, cfg.dictation_vocabulary), step_task: None });
-        s.phase = Phase::Listening { preparing: Preparing::None, settled: String::new(), pending: String::new(), level: 0.0 };
+        s.phase = Phase::Listening { settled: String::new(), pending: String::new(), level: 0.0 };
     });
     publish();
     prepare_server(model);
@@ -853,7 +795,7 @@ pub fn stop() {
             }
             None => (None, true),
         };
-        (s.generation, child, eof, s.server.state == ServerState::Ready)
+        (s.generation, child, eof, s.server.state.engine().is_some())
     });
     if generation == 0 {
         return;
@@ -869,9 +811,11 @@ pub fn cancel() {
     if with(|s| matches!(s.phase, Phase::Idle)) {
         return;
     }
-    let (rec_child, cancel_dl) = with(|s| (s.session.take().and_then(|mut ses| ses.recording.child.take()), s.server.state == ServerState::Downloading));
+    let (rec_child, cancel_prepare) = with(|s| {
+        (s.session.take().and_then(|mut ses| ses.recording.child.take()), matches!(s.server.state, ServerState::Downloading(_) | ServerState::Starting))
+    });
     stop_child_async(rec_child, libc::SIGINT, Duration::from_secs(1));
-    if cancel_dl {
+    if cancel_prepare {
         stop_server_now();
     }
     end();

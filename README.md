@@ -60,8 +60,10 @@ Night light needs exclusive control of gamma.
 - Run `speshell panel list` and `speshell panel toggle clock`. Scroll over the
   speaker or display button to change volume or brightness.
 - Press the dictation shortcut to start, again to review, then again to type.
-  The first run downloads a model. See the [optional dependencies](packaging/PKGBUILD)
-  for dictation, recording, OCR and other tools.
+  Install `wtype` and `onnxruntime-cpu` for local CPU dictation. The first use
+  downloads Parakeet (670 MB). To switch from an existing Whisper setup, set
+  `dictationModel = parakeet` and leave `dictationLanguages` empty in `[Tools]`.
+  For a language list or a custom Whisper model, use `whisper-cpp`.
 - Run `speshell system` to preview changes to this machine’s packages, files
   and services. Read the [module guide](docs/system.md) before applying them.
 - Use `speshell help` for commands and `speshell msg` for live IPC verbs.

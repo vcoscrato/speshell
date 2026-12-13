@@ -1,4 +1,4 @@
-//! Speech detection, language selection and alignment of successive Whisper passes.
+//! Speech detection, language selection and alignment of successive speech passes.
 
 use super::{FRAME, RATE};
 use serde_json::Value;
@@ -19,11 +19,40 @@ ln:lingala ha:hausa ba:bashkir jw:javanese su:sundanese yue:cantonese";
 
 const FAMILIES: &[&[&str]] = &[&["pt", "es", "gl", "ca", "it", "fr", "ro", "la", "oc"], &["en", "de", "nl", "af", "da", "sv", "no", "nn", "is", "lb"]];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Word {
     text: String,
     start: f64,
     end: f64,
+}
+
+impl Word {
+    pub(super) fn append(words: &mut Vec<Self>, piece: &str, start: f64, end: f64) {
+        // A control character becomes a keystroke in the focused window.
+        let text: String = piece.chars().filter(|c| !c.is_control()).collect();
+        if text.is_empty() || special_token(&text) {
+            return;
+        }
+        if let Some(last) = words.last_mut()
+            && !text.starts_with(' ')
+        {
+            last.text.push_str(&text);
+            last.end = end;
+        } else {
+            words.push(Self { text, start, end });
+        }
+    }
+}
+
+pub(super) struct Pass {
+    pub language: &'static str,
+    pub words: Vec<Word>,
+}
+
+impl Pass {
+    pub(super) fn whisper(result: &Value) -> Self {
+        Self { language: language_code(result["language"].as_str().unwrap_or("")), words: words_of(result, 0.0) }
+    }
 }
 
 pub(super) fn language_code(name: &str) -> &'static str {
@@ -75,22 +104,10 @@ pub(super) fn words_of(result: &Value, offset: f64) -> Vec<Word> {
             continue;
         }
         for piece in segment["words"].as_array().into_iter().flatten() {
-            // Typed into the focused window, a control character is a key: Ctrl+O runs a
-            // shell's line.
-            let text: String = piece["word"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).collect();
-            let text = text.as_str();
-            if text.trim().is_empty() || special_token(text) {
-                continue;
-            }
+            let text = piece["word"].as_str().unwrap_or("");
             let (Some(start), Some(end)) = (piece["start"].as_f64(), piece["end"].as_f64()) else { continue };
-            let (start, end) = (start + offset, end + offset);
-            if let Some(last) = words.last_mut()
-                && !text.starts_with(' ')
-            {
-                last.text.push_str(text);
-                last.end = end;
-            } else {
-                words.push(Word { text: text.to_string(), start, end });
+            if !text.trim().is_empty() {
+                Word::append(&mut words, text, start + offset, end + offset);
             }
         }
     }
@@ -103,6 +120,12 @@ fn norm(text: &str) -> String {
 
 pub(super) fn text_of(words: &[Word]) -> String {
     words.iter().map(|w| w.text.as_str()).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub(super) fn finish(mut prefix: Vec<Word>, tail: &[Word]) -> String {
+    let rest = after_repeat(&prefix, tail);
+    prefix.extend_from_slice(rest);
+    text_of(&prefix)
 }
 
 fn after_repeat<'a>(settled: &[Word], words: &'a [Word]) -> &'a [Word] {
@@ -173,11 +196,14 @@ impl StreamState {
         }
     }
 
-    fn keeps_language(&mut self, result: &Value, heard_speech: f64) -> bool {
+    pub(super) fn committed(&self) -> &[Word] {
+        &self.settled[..self.start]
+    }
+
+    fn keeps_language(&mut self, code: &str, heard_speech: f64) -> bool {
         if !self.language.is_empty() {
             return true;
         }
-        let code = language_code(result["language"].as_str().unwrap_or(""));
         if !self.languages.is_empty() && !self.languages.iter().any(|l| l == code) {
             self.language = closest_language(code, &self.languages);
             return false;
@@ -188,11 +214,15 @@ impl StreamState {
         true
     }
 
-    pub(super) fn apply_pass(&mut self, result: &Value, heard_speech: f64, length: f64) -> Option<(String, String)> {
-        if !self.keeps_language(result, heard_speech) {
+    pub(super) fn apply_pass(&mut self, mut result: Pass, heard_speech: f64, length: f64) -> Option<(String, String)> {
+        if !self.keeps_language(result.language, heard_speech) {
             return None;
         }
-        let words = after_repeat(&self.settled[..self.start], &words_of(result, self.offset)).to_vec();
+        for word in &mut result.words {
+            word.start += self.offset;
+            word.end += self.offset;
+        }
+        let words = after_repeat(self.committed(), &result.words).to_vec();
         let mut agreed = words.iter().zip(&self.previous).take_while(|(a, b)| norm(&a.text) == norm(&b.text)).count();
         if length - self.offset > 20.0 {
             agreed = agreed.max(words.iter().filter(|w| w.end < length - 4.0).count());
@@ -242,22 +272,32 @@ mod tests {
     }
 
     #[test]
+    fn joins_parakeet_tokens_and_strips_control_keys() {
+        let mut words = Vec::new();
+        for text in ["A", "man", "hã", ",", " ", "sim", "!\r\n"] {
+            Word::append(&mut words, text, 0.0, 0.5);
+        }
+        assert_eq!(text_of(&words), "Amanhã, sim!");
+        assert_eq!(words.len(), 2);
+    }
+
+    #[test]
     fn streaming_settle_agrees_across_passes_and_trims() {
         let mut st = StreamState::new(vec!["en".into(), "pt".into()], "Speshell".into());
         let es = json!({ "language": "spanish", "segments": [{ "text": " hola", "no_speech_prob": 0.0, "words": [{ "word": " hola", "start": 0.0, "end": 0.5 }] }] });
-        assert_eq!(st.apply_pass(&es, 1.2, 2.0), None);
+        assert_eq!(st.apply_pass(Pass::whisper(&es), 1.2, 2.0), None);
         assert_eq!(st.language, "pt");
 
         let p1 = json!({ "language": "portuguese", "segments": [{ "text": " olá mundo", "no_speech_prob": 0.0, "words": [
             { "word": " olá", "start": 0.1, "end": 0.5 }, { "word": " mundo", "start": 0.6, "end": 1.0 }
         ]}]});
-        assert_eq!(st.apply_pass(&p1, 1.2, 2.0), Some(("".into(), "olá mundo".into())));
+        assert_eq!(st.apply_pass(Pass::whisper(&p1), 1.2, 2.0), Some(("".into(), "olá mundo".into())));
 
         let p2 = json!({ "language": "portuguese", "segments": [{ "text": " olá mundo novo", "no_speech_prob": 0.0, "words": [
             { "word": " olá", "start": 0.1, "end": 0.5 }, { "word": " mundo", "start": 0.6, "end": 1.0 }, { "word": " novo", "start": 1.1, "end": 1.5 }
         ]}]});
-        assert_eq!(st.apply_pass(&p2, 1.8, 3.0), Some(("olá mundo".into(), "novo".into())));
-        assert_eq!(st.apply_pass(&p2, 2.0, 3.5), Some(("olá mundo novo".into(), "".into())));
+        assert_eq!(st.apply_pass(Pass::whisper(&p2), 1.8, 3.0), Some(("olá mundo".into(), "novo".into())));
+        assert_eq!(st.apply_pass(Pass::whisper(&p2), 2.0, 3.5), Some(("olá mundo novo".into(), "".into())));
 
         st.trim(&[50.0; 15], 100.0, 14.0);
         assert!((st.offset - 13.85).abs() < 1e-6 && st.start == 3 && st.prompt() == "Speshell olá mundo novo");
@@ -265,6 +305,8 @@ mod tests {
         let p3 = json!({ "language": "portuguese", "segments": [{ "text": " novo dia", "no_speech_prob": 0.0, "words": [
             { "word": " novo", "start": 0.0, "end": 0.3 }, { "word": " dia", "start": 0.4, "end": 0.8 }
         ]}]});
-        assert_eq!(st.apply_pass(&p3, 1.0, 15.0), Some(("olá mundo novo".into(), "dia".into())));
+        assert_eq!(finish(st.committed().to_owned(), &Pass::whisper(&p3).words), "olá mundo novo dia");
+        assert_eq!(finish(st.committed().to_owned(), &[]), "olá mundo novo");
+        assert_eq!(st.apply_pass(Pass::whisper(&p3), 1.0, 15.0), Some(("olá mundo novo".into(), "dia".into())));
     }
 }

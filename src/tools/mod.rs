@@ -34,14 +34,7 @@ struct ToolSpec {
 }
 
 const CATALOG: &[ToolSpec] = &[
-    ToolSpec {
-        id: "dictate",
-        label: "Dictation",
-        detail: "Speak, then type it out",
-        icon: "dictation",
-        requires: &["pw-record", "whisper-server", "wtype"],
-        screen_mode: false,
-    },
+    ToolSpec { id: "dictate", label: "Dictation", detail: "Speak, then type it out", icon: "dictation", requires: &["pw-record", "wtype"], screen_mode: false },
     ToolSpec {
         id: "ocr",
         label: "Copy text",
@@ -103,7 +96,7 @@ fn find_tool(id: &str) -> Option<&'static ToolSpec> {
     CATALOG.iter().find(|t| t.id == id)
 }
 fn is_installed(spec: &ToolSpec) -> bool {
-    spec.requires.iter().all(|c| launch::has_command(c))
+    spec.requires.iter().all(|c| launch::has_command(c)) && (spec.id != "dictate" || dictation::missing_dependency().is_none())
 }
 fn basename(path: &str) -> &str {
     Path::new(path).file_name().and_then(|s| s.to_str()).unwrap_or(path)
@@ -481,8 +474,11 @@ pub fn run(id: &str, mode: &str, close_panels: bool) -> Result<(), String> {
     if !valid_mode(id, mode) {
         return Err(format!("invalid mode for {id}: {mode}"));
     }
-    if !is_installed(spec) {
-        let missing: Vec<&str> = spec.requires.iter().copied().filter(|c| !launch::has_command(c)).collect();
+    if !is_installed(spec) && !(id == "dictate" && dictation::activity().is_some()) {
+        let mut missing: Vec<&str> = spec.requires.iter().copied().filter(|c| !launch::has_command(c)).collect();
+        if id == "dictate" {
+            missing.extend(dictation::missing_dependency());
+        }
         notifications::notice(
             &format!("tool-{id}"),
             &format!("{} unavailable", spec.label),

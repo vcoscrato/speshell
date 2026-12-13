@@ -113,10 +113,10 @@ export component DictationWindow inherits Window {
         }
     }
 
-    property <string> status: Dictation.phase == "listening"
-        ? (Dictation.preparing == "downloading"
-            ? "Downloading the model · " + round(Dictation.download-progress * 100) + "%"
-            : Dictation.preparing == "loading" ? "Loading the model" : "Listening")
+    property <string> status: Dictation.preparing == "downloading"
+        ? "Downloading model · " + round(Dictation.download-progress * 100) + "%"
+        : Dictation.preparing == "loading" ? "Loading model"
+        : Dictation.phase == "listening" ? "Listening"
         : Dictation.phase == "finishing" ? "Transcribing"
         : Dictation.phase == "releasing" ? "Let go of the keys to type"
         : "Ready to type";
@@ -230,7 +230,7 @@ export component DictationWindow inherits Window {
                 }
             }
 
-            if Dictation.phase == "listening" && Dictation.preparing == "downloading": ProgressBar {
+            if Dictation.preparing == "downloading": ProgressBar {
                 value: Dictation.download-progress;
             }
 
@@ -271,9 +271,10 @@ export component DictationWindow inherits Window {
                             wrap: word-wrap;
                         }
                         if Dictation.settled == "" && Dictation.pending == "": Label {
-                            text: Dictation.preparing != ""
-                                ? "Recording already; the words show once the model is in."
-                                : "Speak, and the words show here.";
+                            text: Dictation.phase == "finishing"
+                                ? "Recording stopped. Your text will appear here."
+                                : Dictation.preparing != "" ? "Recording now. You can start speaking."
+                                : "Speak to see your words here.";
                             color: Theme.overlay;
                             wrap: word-wrap;
                         }
