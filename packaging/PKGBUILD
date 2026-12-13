@@ -6,7 +6,7 @@ pkgrel=1
 pkgdesc="A desktop shell for Wayland: a bar and its panels, a launcher, and animated themes"
 arch=('x86_64')
 url="https://github.com/vcoscrato/speshell"
-license=('MIT' 'LicenseRef-Slint-Royalty-free-2.0')
+license=('GPL-3.0-only' 'MIT')
 depends=(
   'bash'
   'bluez'
@@ -91,12 +91,11 @@ package() {
   cp -r shell/. "$pkgdir/usr/share/speshell/"
   ln -s ../share/speshell/greeter/speshell-greeter "$pkgdir/usr/bin/speshell-greeter"
 
-  install -Dm644 README.md "$pkgdir/usr/share/doc/speshell/README.md"
-  install -Dm644 docs/MadeWithSlint-logo-whitebg.png -t "$pkgdir/usr/share/doc/speshell/docs"
+  install -d "$pkgdir/usr/share/doc/speshell"
+  sed -E "s@\\]\\((docs/|shell/|packaging/|\\.github/)@]($url/blob/main/\\1@g" README.md \
+    > "$pkgdir/usr/share/doc/speshell/README.md"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  install -Dm644 LICENSES/LicenseRef-Slint-Royalty-free-2.0.md -t "$pkgdir/usr/share/licenses/$pkgname"
-  ln -s "../../licenses/$pkgname" "$pkgdir/usr/share/doc/speshell/LICENSES"
-  ln -s LICENSES/LICENSE "$pkgdir/usr/share/doc/speshell/LICENSE"
+  ln -s "../../licenses/$pkgname/LICENSE" "$pkgdir/usr/share/doc/speshell/LICENSE"
   install -Dm644 shell/icons/tabler/LICENSE \
     "$pkgdir/usr/share/licenses/$pkgname/LICENSE.tabler-icons"
 

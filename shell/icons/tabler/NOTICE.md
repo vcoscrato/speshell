@@ -1,11 +1,3 @@
-# Tabler Icons
-
-Speshell vendors a curated subset of the Tabler Icons outline set.
-
-- Upstream: https://github.com/tabler/tabler-icons
-- Version: v3.46.0
-- Copyright: 2020-2026 Paweł Kuna
-- License: MIT; see `LICENSE` in this directory
-
-The icons are distributed as unmodified upstream SVG files. Speshell itself
-remains licensed under its repository-level MIT license.
+[Tabler Icons v3.46.0](https://github.com/tabler/tabler-icons/tree/v3.46.0)
+© 2020–2026 Paweł Kuna, [MIT](LICENSE). The SVGs here are unmodified.
+The two weather icons in `../speshell/` adapt Tabler’s cloud.

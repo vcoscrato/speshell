@@ -10,16 +10,9 @@ just smoke
 just smoke "$HOME/.cache/speshell-explore/smoke"
 ```
 
-The smoke test starts a new container, checks recovery from a broken config,
-checks that tiled windows leave the bar visible and floating popups can cover it,
-exercises notes, notifications and timers, and renders the clock panel in two themes.
-On OpenGL it checks the Cosmos launcher orbits on screen and in a snapshot. A virtual keyboard then
-enters `=2+3` in the launcher and the test checks that the clipboard contains `5`.
-It checks Bluetooth detection and media playback, then starts a second shell
-on the same bus to check the tray and notification handover.
-Passing an output directory keeps the logs and PNGs.
-Without one, successful runs remove their temporary files. Failures retain the
-output and print its location.
+Smoke covers startup recovery, surface placement, themes, IPC, input, media
+and session ownership. Pass an output directory to keep logs and PNGs.
+Failures always print the retained directory.
 
 ## Interactive checks
 

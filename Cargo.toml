@@ -2,7 +2,7 @@
 name = "speshell"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "GPL-3.0-only"
 description = "A desktop shell for Wayland: a bar and its panels, a launcher, and animated themes"
 
 [dependencies]

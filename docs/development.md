@@ -1,101 +1,56 @@
-# Working on Speshell
+# Development
 
-Build with `just build`. The executable is `target/release/speshell`, or
-`$CARGO_TARGET_DIR/release/speshell` if you set a target directory. The checkout
-provides the scripts, icons and theme assets in `shell/`. The Arch package sets
-`SPESHELL_DIR` at build time. An absolute path in the same environment variable
-at runtime overrides either location.
+`just build` writes `release/speshell` under `CARGO_TARGET_DIR` (default `target/`).
+`just format` formats Rust and Python. `just lint test` also needs ShellCheck,
+Ruff and pyalpm. Build the [headless rig](../tests/rig/README.md) once with
+`tests/rig/rig.sh build`, then run `just smoke`.
 
-## Follow a change from disk to screen
+## Add a feature
 
-1. [main.rs](../src/main.rs) handles the CLI before starting Wayland. The greeter
-   has its own startup path. On the desktop the lock, polkit, notifications and
-   power services can run while a configuration error is on screen.
-2. [The schema](../src/core/settings/schema.rs) reads typed settings. Define a
-   new setting and its default in `Builder::build` and document it in
-   [config.example.ini](../shell/config.example.ini). The first valid load starts
-   the remaining services. Later invalid edits keep the last valid settings.
-3. Services subscribe with `settings::on_change`. Use `settings::set_property`
-   for a panel action that changes a setting. For service data, use
-   `core::files::write_atomic` to replace a file or `write_new` for creation only.
-4. A service publishes a snapshot to the [window registry](../src/core/windows.rs).
-   Each key retains its latest callback. Slint gives each window a separate
-   instance of every global, so the registry replays the callbacks when a new
-   output or dialog appears.
+Keep the Rust service and Slint views together under `src/FEATURE/`. The package
+copies `shell/` into `/usr/share/speshell`. An absolute `SPESHELL_DIR` overrides
+the build-time path or checkout assets.
 
-For example, the clock service publishes the calendar button's availability.
+1. Define settings and defaults in the [schema](../src/core/settings/schema.rs)
+   and document them in [config.example.ini](../shell/config.example.ini).
+   Subscribe with `settings::on_change`. Use `settings::set_property` for
+   persistent changes. A bad edit keeps the last valid config.
+2. Give the service a phase enum and derive UI flags from it. Subscribe to
+   events with `slint::spawn_local`. Use `core::spawn` for view-owned work
+   and drop the handle on close. Send blocking work to a thread and return
+   via `slint::invoke_from_event_loop`, checking that the view still exists.
+   For signals that trigger system actions verify the current unique sender
+   with [bus::Owner](../src/core/bus.rs).
+3. Export the feature’s Slint global in [main.slint](../src/main.slint).
+   Route actions back to the service. Slint gives each window its own globals.
+   The [window registry](../src/core/windows.rs) replays the latest callback
+   per key to new windows. Keep handlers and data under separate keys.
 
-```rust
-windows::publish("clock.calendar", move |w| {
-    w.global::<crate::Clock>().set_has_calendar(has_calendar);
-});
-```
+   ```rust
+   windows::publish("clock.calendar", move |w| {
+       w.global::<crate::Clock>().set_has_calendar(has_calendar);
+   });
+   ```
 
-Keep callbacks and changing values under separate keys. For lists, share an
-`Rc<VecModel<_>>` between windows and use `components::sync_rows` to update
-changed rows without interrupting unrelated animations.
+4. Share `Rc<VecModel<_>>` lists and update changed rows with `components::sync_rows`.
+   Register visibility and availability in [panels.rs](../src/bar/panels.rs),
+   host content in [PanelWindow](../src/bar/panels.slint) and call `Panels.toggle`.
+5. Register verbs with `core::ipc::register`. Add user commands and tests to
+   [cli.rs](../src/core/cli.rs). `speshell msg` lists live verbs.
 
-## Add a panel
+Gate hardware and compositor features at runtime. Check optional tools with
+`has_command`. Use `core::launch::run` for apps in their own systemd scopes
+and `core::command` for subprocesses. Put multiline scripts in `shell/FEATURE/`.
+Use [the theme guide](themes.md) for GL work. `SPESHELL_RENDERER=software`
+selects the fallback without effects.
 
-Keep the service, Slint global and panel together in one feature directory.
-Export the global from [main.slint](../src/main.slint). Register the panel's
-visibility callback in Rust with `bar::panels::register` and add the name and
-availability check to [panels.rs](../src/bar/panels.rs). Instantiate its content
-in [PanelWindow](../src/bar/panels.slint) and use a bar button to call
-`Panels.toggle`. Start work specific to the panel when it opens and drop its
-timers and subscriptions when it closes.
+## Live previews
 
-Register commands with `core::ipc::register`. The socket accepts one UTF-8
-command terminated by a newline per connection. A reply ends when the
-connection closes. `speshell msg` lists the available commands. The public CLI
-grammar and its tests live in [cli.rs](../src/core/cli.rs).
-
-## Keep the event loop responsive
-
-- Use `slint::spawn_local` for asynchronous work and `core::spawn` for work
-  owned by a view. Dropping its task handle cancels the subscription.
-- Use [bus.rs](../src/core/bus.rs) for the shared session and system buses.
-  Verify the current owner of signals that trigger system actions.
-- Use `core::command` for a child process and `core::launch::run` for a user app.
-  A launched app gets its own systemd scope and the original environment.
-- Decode large images and perform other blocking work off the UI thread.
-  Send results back through `slint::invoke_from_event_loop`. Check that the
-  request still belongs to the current view before applying its result.
-
-## Render and verify
-
-The [platform](../src/platform/mod.rs) creates a Wayland surface when a Slint
-window is shown and frees its buffers when hidden. Frame callbacks pace
-animations. [Input](../src/platform/seat.rs) and [wallpaper surfaces](../src/platform/wallpaper.rs)
-have separate lifecycles. The GL renderer shares its context with the effects.
-`SPESHELL_RENDERER=software` selects the CPU fallback without GPU effects.
-
-Run `just lint test` and use the [headless rig](../tests/rig/README.md) for
-desktop behavior. See [theme development](../shell/themes/README.md) for
-shader sources, painting wallpapers and comparing deterministic frames.
-
-## Arch releases
-
-`speshell-git` tracks the repository. The [AUR workflow](../.github/workflows/aur.yml)
-updates its recipe when the PKGBUILD changes. It never builds Rust.
-
-Use **Actions → Binary release → Run workflow** on `main` for `speshell-bin`.
-
-1. Enter a new version such as `0.1.0`. Leave **Publish** off for a rehearsal.
-   Download the resulting artifact to inspect the PKGBUILD and .SRCINFO or try
-   the package in the [rig](../tests/rig/README.md).
-2. To release, run the workflow with **Publish** on. The repository needs
-   permission for its workflow token to write contents. The existing
-   `AUR_SSH_PRIVATE_KEY` must belong to the AUR account maintaining both packages.
-3. The workflow creates `v0.1.0` at the selected commit and attaches the release
-   archive and installable Arch package. The AUR receives only a recipe and
-   .SRCINFO. The recipe verifies the archive's SHA-256 and installs it without
-   compiling Rust. If AUR publication fails, rerun the same workflow run on the
-   same commit. It reuses the published archive. Use a new version for new code.
-
-[The build script](../packaging/binary.sh) uses the source package's dependency
-list, build and installation functions. Keep shared metadata above `source=`
-in [PKGBUILD](../packaging/PKGBUILD). The workflow checks the binary package
-as an unprivileged user before publishing. Running on the default branch lets
-releases share the Cargo cache across versions. A compiler change starts a
-new cache and lockfile changes reuse compatible dependencies.
+Prefer the rig. For a brief preview use an empty `XDG_CACHE_HOME` with
+`DBUS_SYSTEM_BUS_ADDRESS=unix:path=/dev/null just run`. The recipe starts a
+private session bus, socket, runtime, config and data under `$XDG_CACHE_HOME/speshell-dev`.
+It uses the absolute Wayland display and copies config without NightLight enabled.
+Keep the system bus disconnected unless required. Never run palette generation,
+gsettings or matugen against the owner’s config. Stop the preview with
+`SPESHELL_SOCKET="$XDG_CACHE_HOME/speshell-dev/run/ipc.sock" speshell msg quit`.
+See the [desktop rules](../AGENTS.md#protect-the-desktop).
