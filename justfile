@@ -11,26 +11,25 @@ default:
 
 # Check the Rust's formatting and lints, every script, and the Python; any warning fails.
 lint:
-    cargo fmt --check
-    cargo clippy --release --all-targets --quiet -- -D warnings
+    cargo fmt --all --check
+    cargo clippy --workspace --release --all-targets --quiet -- -D warnings
     shellcheck -x -P SCRIPTDIR $(git ls-files '*.sh') shell/greeter/speshell-greeter shell/greeter/speshell-greeter-theme \
         packaging/speshell-greeter-theme.generator
-    ruff check --quiet --select E,F,W,B,UP,SIM --ignore E501 $(git ls-files '*.py') shell/system/speshell-system
-    ruff format --quiet --check --line-length 120 $(git ls-files '*.py') shell/system/speshell-system
+    ruff check --quiet --select E,F,W,B,UP,SIM --ignore E501 $(git ls-files '*.py')
+    ruff format --quiet --check --line-length 120 $(git ls-files '*.py')
 
-# Run the Rust's tests and the Python ones for speshell-system.
+# Test both the shell and the standalone manager.
 test:
-    cargo test --release --quiet
-    python3 -B -m unittest discover --quiet --start-directory tests --pattern 'test_*.py'
+    cargo test --workspace --release --quiet
 
 # Format the Rust and the Python as lint expects.
 format:
-    cargo fmt
-    ruff format --quiet --line-length 120 $(git ls-files '*.py') shell/system/speshell-system
+    cargo fmt --all
+    ruff format --quiet --line-length 120 $(git ls-files '*.py')
 
 # Build the shell.
 build:
-    cargo build --release
+    cargo build --workspace --release --locked
 
 # Run this checkout's shell beside the session's, on its own socket and session bus, with scratch config, data, and runtime files in ~/.cache/speshell-dev.
 run *args: build

@@ -35,7 +35,7 @@ jobs:
             .cargo-ci/registry/cache
             target/release
             !target/release/speshell
-          key: arch-x86_64-${{ steps.arch.outputs.rust }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
+          key: arch-x86_64-${{ steps.arch.outputs.rust }}-${{ hashFiles('Cargo.toml', 'system/Cargo.toml', 'Cargo.lock') }}
           restore-keys: |
             arch-x86_64-${{ steps.arch.outputs.rust }}-
 
@@ -50,6 +50,7 @@ jobs:
           work=$(mktemp -d)
           trap 'rm -rf "$work"' EXIT
           cp dist/PKGBUILD dist/speshell-r*-x86_64.tar.zst "$work/"
+          cp tests/rig/system.sh "$work/"
           chown -R nobody "$work"
           # shellcheck disable=SC2016 # The inner shell reads its own HOME.
           runuser -u nobody -- env HOME="$work" bash -ec '
@@ -58,7 +59,9 @@ jobs:
             makepkg --nodeps --noconfirm
             test -x pkg/speshell-bin/usr/bin/speshell
             test -x pkg/speshell-bin/usr/bin/speshell-greeter
-            cmp src/usr/bin/speshell pkg/speshell-bin/usr/bin/speshell
+            cmp src/desktop/usr/bin/speshell pkg/speshell-bin/usr/bin/speshell
+            cmp src/manager/usr/bin/speshell-system pkg/speshell-system-bin/usr/bin/speshell-system
+            bash system.sh pkg/speshell-system-bin/usr/bin/speshell-system
           '
           cp "$work"/{.SRCINFO,*.pkg.tar.zst} dist/
           cmp LICENSE "$work/pkg/speshell-bin/usr/share/doc/speshell/LICENSE"

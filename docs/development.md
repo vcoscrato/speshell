@@ -1,8 +1,8 @@
 # Development
 
-`just build` writes `release/speshell` under `CARGO_TARGET_DIR` (default `target/`).
+`just build` writes `release/speshell` and `release/speshell-system` under `CARGO_TARGET_DIR` (default `target/`).
 `just format` formats Rust and Python. `just lint test` also needs ShellCheck,
-Ruff and pyalpm. Build the [headless rig](../tests/rig/README.md) once with
+Ruff and Arch’s libalpm. The [system manager](system.md) is an independent\nworkspace member under `system/`. Build the [headless rig](../tests/rig/README.md) once with
 `tests/rig/rig.sh build`, then run `just smoke`.
 
 ## Add a feature
@@ -69,9 +69,13 @@ Set `AUR_SSH_PRIVATE_KEY` for the account maintaining both packages.
   referenced by the live recipe, verifies the new downloads and then updates
   `speshell-bin`. Rerun a failed publication from Actions. No tags are needed.
 - [AUR](../.github/workflows/aur.yml) updates `speshell-git` when its recipe
-  changes. Keep shared metadata above `source=` in [PKGBUILD](../packaging/PKGBUILD).
+  changes. Keep shared metadata above `source=` and package overrides before `cd speshell` in [PKGBUILD](../packaging/PKGBUILD).
 
 To rebuild a downloaded source bundle, extract it, enter `source/` and run
 `SPESHELL_DIR=/usr/share/speshell cargo build --release --locked --offline`
 with Rust and Arch build dependencies installed. The archive includes vendored
 crates, the lockfile and packaging scripts.
+
+## Roadmap
+
+Explore declaring desktop capabilities in shared machine modules, with per-host\nchoices for hardware, models and power settings. Keep the CLI usable from a TTY.

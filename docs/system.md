@@ -1,6 +1,13 @@
 # Manage an Arch machine
 
-Run `speshell system` to preview changes. `speshell system init` creates a module
+`speshell-system` is a standalone Rust CLI and library. It needs neither a desktop
+session nor Slint. Install `speshell-system-bin` or `speshell-system-git` alone,
+or build just the manager with `cargo build --release --locked -p speshell-system`.
+Both shell packages pull in the corresponding manager. `speshell system` forwards
+the same arguments, including the launcher’s `!apply` and `!update` shortcuts.
+Existing modules, saved state and originals need no migration.
+
+Run `speshell-system` to preview changes. `speshell system init` creates a module
 from the current machine. Use `speshell system help` for the full CLI.
 
 Keep modules in `~/.config/speshell/system/`. Speshell starts with
@@ -54,9 +61,7 @@ archive stay in place. Check the plan for each path.
 
 ## Apply
 
-Run `speshell system apply` or launch `!apply`. The manager first retires old
-units, groups and linger settings. It removes or demotes obsolete packages
-before installing replacements, places files, reloads systemd if needed,
+Run `speshell system apply` or launch `!apply`. The manager installs replacements first,\nletting pacman handle conflicts. It then retires old units, groups, linger\nsettings and obsolete packages, places files, reloads systemd if needed,
 runs change hooks, enables memberships and units, then runs one-time commands.
 The last applied state lives in `~/.local/share/speshell/system/state.json`.
 

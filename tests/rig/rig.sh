@@ -61,7 +61,9 @@ case ${1:-} in
             archlinux:latest sh /makepkg.sh ;;
     install)
         package=$(realpath "$2")
-        printf 'FROM %s\nCOPY %s /tmp/\nRUN pacman -Sy --noconfirm && pacman -U --noconfirm /tmp/%s && rm /tmp/%s\n' \
-            "$image" "${package##*/}" "${package##*/}" "${package##*/}" | docker build -t "$image-installed" -f - "$(dirname "$package")" ;;
+        shell=${package##*/}
+        manager=${shell/#speshell-/speshell-system-}
+        printf 'FROM %s\nCOPY %s %s /tmp/\nRUN pacman -Sy --noconfirm && pacman -U --noconfirm /tmp/*.pkg.tar.* && rm /tmp/*.pkg.tar.*\n' \
+            "$image" "$shell" "$manager" | docker build -t "$image-installed" -f - "$(dirname "$package")" ;;
     *) sed -n '2,27p' "$0"; exit 2 ;;
 esac

@@ -44,6 +44,13 @@ pub fn shell_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(option_env!("SPESHELL_DIR").unwrap_or(concat!(env!("CARGO_MANIFEST_DIR"), "/shell"))))
 }
 
+/// Development builds keep the manager beside the shell. A standalone install
+/// can also be found on PATH.
+pub fn system_manager() -> PathBuf {
+    let name = "speshell-system";
+    std::env::current_exe().map(|exe| exe.with_file_name(name)).ok().filter(|p| p.is_file()).unwrap_or_else(|| name.into())
+}
+
 /// The tool script `name`.sh, in shell_dir()'s tools/.
 pub fn tool_script(name: &str) -> PathBuf {
     shell_dir().join("tools").join(format!("{name}.sh"))

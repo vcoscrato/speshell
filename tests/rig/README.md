@@ -62,6 +62,8 @@ stops the user service and requires a separate, intentional hardware test.
 ## Package checks
 
 `tests/rig/rig.sh package` builds the current **commit** with makepkg in an
-Arch container. Run `tests/rig/rig.sh install PATH_TO_PACKAGE`, then
+Arch container. Keep both output packages together. Run `tests/rig/rig.sh install PATH_TO_SHELL_PACKAGE`, then
 `tests/rig/rig.sh start demo installed`. Use `/usr/bin/speshell` in that
 container. This checks the installed asset paths without mounting the checkout.
+
+Run `tests/rig/system.sh /usr/bin/speshell-system` as the unprivileged tester\nin an Arch container. It creates a temporary home and simulates a failed install.

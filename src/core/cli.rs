@@ -112,7 +112,7 @@ pub fn dispatch(args: &[String]) -> Mode {
             }
         }
         Action::System(words) => {
-            let script = paths::shell_dir().join("system/speshell-system");
+            let script = paths::system_manager();
             let e = Command::new(&script).args(words).exec();
             eprintln!("{}: could not run {}: {e}", name(), script.display());
             1

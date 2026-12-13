@@ -1,6 +1,7 @@
 # Maintainer: Victor Coscrato <vcoscrato@users.noreply.github.com>
 
-pkgname=speshell-git
+pkgbase=speshell-git
+pkgname=(speshell-git speshell-system-git)
 pkgver=0
 pkgrel=1
 pkgdesc="A desktop shell for Wayland: a bar and its panels, a launcher, and animated themes"
@@ -24,9 +25,6 @@ depends=(
   'pipewire'
   'pipewire-pulse'
   'polkit'
-  'pyalpm'
-  'python'
-  'sudo'
   'systemd'
   'upower'
   'util-linux'
@@ -41,7 +39,6 @@ optdepends=(
   'hyprland: workspaces in the bar, the Displays panel, and turning the displays off on idle'
   'hyprshutdown: closing apps gracefully on logging out of Hyprland'
   'tailscale: Tailscale in the Network panel'
-  'paru: AUR packages in speshell system (or yay)'
   'power-profiles-daemon: the system power profile following the power mode'
   'greetd: the login screen'
   'matugen: theming other apps from the Speshell palette'
@@ -77,13 +74,15 @@ prepare() {
 
 build() {
   cd speshell
+  cargo build --release --locked --offline -p speshell-system
   # The binary finds its themes, icons, and scripts where package() puts shell/.
   # Keep the absolute path to Slint's generated Rust out of the executable.
-  SPESHELL_DIR=/usr/share/speshell cargo rustc --bin speshell --release --locked --offline \
+  SPESHELL_DIR=/usr/share/speshell cargo rustc -p speshell --bin speshell --release --locked --offline \
     -- --remap-path-prefix="$(pwd -P)=."
 }
 
-package() {
+package_speshell-git() {
+  depends+=('speshell-system-git')
   cd speshell
 
   install -Dm755 target/release/speshell "$pkgdir/usr/bin/speshell"
@@ -109,4 +108,17 @@ package() {
   install -d "$pkgdir"/usr/lib/{sysusers,tmpfiles}.d
   echo 'u greeter - "greetd greeter user" - /bin/bash' >"$pkgdir/usr/lib/sysusers.d/speshell.conf"
   echo 'd /var/lib/speshell/greeter 0755 greeter greeter -' >"$pkgdir/usr/lib/tmpfiles.d/speshell.conf"
+}
+
+package_speshell-system-git() {
+  pkgdesc="Plan and apply declarative Arch Linux configurations"
+  license=('GPL-3.0-only')
+  depends=('bash' 'coreutils' 'diffutils' 'gcc-libs' 'glibc' 'pacman' 'shadow' 'sudo' 'systemd' 'tar' 'zstd')
+  optdepends=('paru: AUR packages (or yay)')
+  provides=('speshell-system')
+  conflicts=('speshell-system')
+  cd speshell
+  install -Dm755 target/release/speshell-system "$pkgdir/usr/bin/speshell-system"
+  install -Dm644 docs/system.md "$pkgdir/usr/share/doc/speshell-system/README.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
