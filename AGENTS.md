@@ -1,7 +1,7 @@
 # Speshell
 
-Work on local `explore/*` branches only. Never push or touch `main`. No Claude or
-Co-Authored-By trailers. Keep scratch in `~/.cache/speshell-explore`. `/tmp` is RAM.
+Never push. No Claude or Co-Authored-By trailers.
+Keep scratch in `~/.cache/speshell-explore`. `/tmp` is RAM.
 
 ## Protect the desktop
 
