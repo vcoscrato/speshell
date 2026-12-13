@@ -42,6 +42,8 @@ Optional: the `optdepends` in [`packaging/PKGBUILD`](packaging/PKGBUILD), each w
 
 The native package replaces the Quickshell version of Speshell. It keeps the `speshell` command, the user service, your config and your data. After upgrading, log out and back in so the desktop starts a single shell with the new binary. Stop any separate preview first.
 
+If Paru reports that the justfile has no `shaders` recipe, it has cached the Quickshell build instructions. Run `paru -S --redownload speshell-git` to fetch the native recipe. Cargo now embeds the shaders during the build.
+
 The `quickshell` branch preserves the last [Quickshell](https://quickshell.outfoxxed.me/) version at commit `042a13f`.
 
 ### Arch Linux
