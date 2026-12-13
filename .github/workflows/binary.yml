@@ -1,0 +1,117 @@
+name: Binary release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version without the v (for example 0.1.0)
+        type: string
+        required: true
+      publish:
+        description: Publish a GitHub release and update speshell-bin on the AUR
+        type: boolean
+        default: false
+
+concurrency: speshell-bin
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: archlinux:latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Prepare Arch
+        id: arch
+        run: |
+          [[ $VERSION =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          pacman -Syu --noconfirm --needed base-devel git cargo libxkbcommon wayland fontconfig github-cli openssh jq
+          echo "rust=$(pacman -Q rust | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Reuse the published bytes on a retry
+        id: previous
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v$VERSION" --json tagName > /dev/null; then
+            [[ $(gh api "repos/$GH_REPO/commits/v$VERSION" --jq .sha) == "$GITHUB_SHA" ]]
+            gh release download "v$VERSION" -p "speshell-$VERSION-x86_64.tar.zst" -D dist
+            packaging/binary.sh "$VERSION" dist --published
+            echo 'reuse=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      # Dispatch on main so successive releases can see the same dependency cache.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: steps.previous.outputs.reuse != 'true'
+        with:
+          path: |
+            .cargo-ci/registry/index
+            .cargo-ci/registry/cache
+            target/release
+            !target/release/speshell
+          key: arch-x86_64-${{ steps.arch.outputs.rust }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
+          restore-keys: |
+            arch-x86_64-${{ steps.arch.outputs.rust }}-
+
+      - name: Build the release once
+        if: steps.previous.outputs.reuse != 'true'
+        run: |
+          export CARGO_HOME="$PWD/.cargo-ci"
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          packaging/binary.sh "$VERSION" dist
+
+      - name: Verify the AUR package as an unprivileged user
+        run: |
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          cp dist/* "$work/"
+          chown -R nobody "$work"
+          # shellcheck disable=SC2016 # The inner shell reads its own HOME.
+          runuser -u nobody -- env HOME="$work" bash -ec '
+            cd "$HOME"
+            makepkg --printsrcinfo > .SRCINFO
+            makepkg --nodeps --noconfirm
+            test -x pkg/speshell-bin/usr/bin/speshell
+            test -x pkg/speshell-bin/usr/bin/speshell-greeter
+            cmp src/usr/bin/speshell pkg/speshell-bin/usr/bin/speshell
+          '
+          cp "$work"/{.SRCINFO,*.pkg.tar.zst} dist/
+          grep -Fqx $'\tpkgver = '"$VERSION" dist/.SRCINFO
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: speshell-bin-${{ inputs.version }}
+          path: dist/
+          include-hidden-files: true
+          retention-days: 7
+
+      - name: Create the version tag and GitHub release
+        if: inputs.publish && steps.previous.outputs.reuse != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/$GH_REPO/commits/v$VERSION" --jq .sha > "$RUNNER_TEMP/tag" 2>/dev/null; then
+            [[ $(cat "$RUNNER_TEMP/tag") == "$GITHUB_SHA" ]]
+          fi
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Speshell $VERSION" \
+            --generate-notes "dist/speshell-$VERSION-x86_64.tar.zst" dist/*.pkg.tar.zst
+
+      - name: Publish speshell-bin
+        if: inputs.publish
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: packaging/publish-aur.sh dist

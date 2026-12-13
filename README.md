@@ -32,7 +32,7 @@ Panels for missing hardware or tools hide themselves. Speshell runs on any Wayla
 
 ## Requirements
 
-OpenGL through libglvnd (Mesa or NVIDIA), PipeWire with its PulseAudio server (`pipewire-pulse`) and WirePlumber, NetworkManager, BlueZ, UPower, polkit, PAM, curl, jq, sudo, and Python with pyalpm (`speshell system`). The package's `depends` are the full list; building needs Rust's `cargo`.
+OpenGL through libglvnd (Mesa or NVIDIA), PipeWire with its PulseAudio server (`pipewire-pulse`) and WirePlumber, NetworkManager, BlueZ, UPower, polkit, PAM, curl, jq, sudo, and Python with pyalpm (`speshell system`). The package's `depends` are the full list. Building from source also requires Rust's `cargo`.
 
 Optional: the `optdepends` in [`packaging/PKGBUILD`](packaging/PKGBUILD), each with what it adds, such as Hyprland for the workspaces and the Displays panel; the tools' programs are also under [Tools](#tools).
 
@@ -48,11 +48,14 @@ The `quickshell` branch preserves the last [Quickshell](https://quickshell.outfo
 
 ### Arch Linux
 
-Install from the AUR with
+Choose one AUR package. Both install the same command, user service and themes.
 
-```bash
-paru -S speshell-git
-```
+| Package | What you get | Install |
+| --- | --- | --- |
+| `speshell-bin` | Prebuilt x86_64 [releases](https://github.com/vcoscrato/speshell/releases), available after the first release | `paru -S speshell-bin` |
+| `speshell-git` | The latest commit, compiled locally | `paru -S speshell-git` |
+
+To switch, accept the prompt to remove the other package. If your system modules name the old package, update that entry too. Both packages provide `speshell`.
 
 Or build from a clone with
 

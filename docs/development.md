@@ -73,3 +73,29 @@ have separate lifecycles. The GL renderer shares its context with the effects.
 Run `just lint test` and use the [headless rig](../tests/rig/README.md) for
 desktop behavior. See [theme development](../shell/themes/README.md) for
 shader sources, painting wallpapers and comparing deterministic frames.
+
+## Arch releases
+
+`speshell-git` tracks the repository. The [AUR workflow](../.github/workflows/aur.yml)
+updates its recipe when the PKGBUILD changes. It never builds Rust.
+
+Use **Actions → Binary release → Run workflow** on `main` for `speshell-bin`.
+
+1. Enter a new version such as `0.1.0`. Leave **Publish** off for a rehearsal.
+   Download the resulting artifact to inspect the PKGBUILD and .SRCINFO or try
+   the package in the [rig](../tests/rig/README.md).
+2. To release, run the workflow with **Publish** on. The repository needs
+   permission for its workflow token to write contents. The existing
+   `AUR_SSH_PRIVATE_KEY` must belong to the AUR account maintaining both packages.
+3. The workflow creates `v0.1.0` at the selected commit and attaches the release
+   archive and installable Arch package. The AUR receives only a recipe and
+   .SRCINFO. The recipe verifies the archive's SHA-256 and installs it without
+   compiling Rust. If AUR publication fails, rerun the same workflow run on the
+   same commit. It reuses the published archive. Use a new version for new code.
+
+[The build script](../packaging/binary.sh) uses the source package's dependency
+list, build and installation functions. Keep shared metadata above `source=`
+in [PKGBUILD](../packaging/PKGBUILD). The workflow checks the binary package
+as an unprivileged user before publishing. Running on the default branch lets
+releases share the Cargo cache across versions. A compiler change starts a
+new cache and lockfile changes reuse compatible dependencies.

@@ -80,7 +80,7 @@ build() {
   # The binary finds its themes, icons, and scripts where package() puts shell/.
   # Keep the absolute path to Slint's generated Rust out of the executable.
   SPESHELL_DIR=/usr/share/speshell cargo rustc --bin speshell --release --locked --offline \
-    -- --remap-path-prefix="$srcdir/speshell=."
+    -- --remap-path-prefix="$(pwd -P)=."
 }
 
 package() {

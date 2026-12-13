@@ -59,6 +59,11 @@ fn inline(path: &Path) -> String {
 // SPESHELL_VERSION: the revision built, as the package's pkgver names it (r<commits>.g<hash>),
 // for Relaunch's tooltip and the config error's report; the crate's version outside a checkout.
 fn version() {
+    println!("cargo:rerun-if-env-changed=SPESHELL_RELEASE");
+    if let Ok(version) = std::env::var("SPESHELL_RELEASE") {
+        println!("cargo:rustc-env=SPESHELL_VERSION={version}");
+        return;
+    }
     let git = |args: &[&str]| {
         let out = Command::new("git").args(args).current_dir(std::env::var("CARGO_MANIFEST_DIR").unwrap()).output().ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())

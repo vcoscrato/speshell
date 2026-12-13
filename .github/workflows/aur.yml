@@ -6,22 +6,26 @@ on:
     paths: [packaging/PKGBUILD, .github/workflows/aur.yml]
   workflow_dispatch:
 
+permissions:
+  contents: read
 concurrency: aur
 
 jobs:
   publish:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Write PKGBUILD and .SRCINFO
         run: |
           set -eu
           aur="$RUNNER_TEMP/aur"
-          git clone https://aur.archlinux.org/speshell-git.git "$aur"
+          mkdir "$aur"
           pkgver="r$(git rev-list --count HEAD).g$(git rev-parse --short=7 HEAD)"
           sed "s/^pkgver=.*/pkgver=$pkgver/" packaging/PKGBUILD > "$aur/PKGBUILD"
           docker run --rm --user 65534:65534 --env HOME=/tmp \
@@ -29,23 +33,8 @@ jobs:
             --volume "$aur:/pkg:ro" --workdir /pkg \
             archlinux:latest makepkg --printsrcinfo > "$aur/.SRCINFO"
           grep -qx $'\tpkgver = '"$pkgver" "$aur/.SRCINFO"
-          echo "PKGVER=$pkgver" >> "$GITHUB_ENV"
 
-      - name: Push to the AUR
+      - name: Publish speshell-git
         env:
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
-        run: |
-          set -eu
-          install -d -m 700 ~/.ssh
-          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
-          chmod 600 ~/.ssh/aur
-          ssh-keyscan aur.archlinux.org >> ~/.ssh/known_hosts
-          cd "$RUNNER_TEMP/aur"
-          git add PKGBUILD .SRCINFO
-          if git diff --cached --quiet; then
-            exit 0
-          fi
-          git -c user.name="Victor Coscrato" -c user.email="vcoscrato@users.noreply.github.com" \
-            commit -m "Update to $PKGVER"
-          GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes" \
-            git push ssh://aur@aur.archlinux.org/speshell-git.git HEAD:master
+        run: packaging/publish-aur.sh "$RUNNER_TEMP/aur"
