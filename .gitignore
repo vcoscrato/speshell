@@ -9,5 +9,4 @@ __pycache__/
 /packaging/pkg/
 /packaging/src/
 /packaging/speshell/
-/.cargo-ci/
 /dist/

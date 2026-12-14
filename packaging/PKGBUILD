@@ -61,11 +61,13 @@ conflicts=('speshell')
 source=("speshell::git+${url}.git")
 sha256sums=('SKIP')
 
+_revision() {
+  printf 'r%s.g%s' "$(git rev-list --count "$1")" "$(git rev-parse --short=7 "$1")"
+}
+
 pkgver() {
   cd speshell
-  printf 'r%s.g%s' \
-    "$(git rev-list --count HEAD)" \
-    "$(git rev-parse --short=7 HEAD)"
+  _revision HEAD
 }
 
 prepare() {

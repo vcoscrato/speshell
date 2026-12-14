@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run as an unprivileged user in the Arch rig. All machine changes are fixtures.
+# Run as an unprivileged user in the Arch build container. All machine changes are fixtures.
 set -euo pipefail
 [[ -e /.dockerenv && $EUID != 0 ]] || exit 2
 manager=$(realpath "${1:?path to speshell-system}")

@@ -10,7 +10,7 @@ source packaging/PKGBUILD
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 ln -s "$root" "$work/speshell"
-tag=$(cd "$work" && pkgver)
+tag=$(_revision HEAD)
 
 archive() {
     tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" -I 'zstd -T0 -5' -cf "$@"
@@ -41,25 +41,23 @@ EOF
 # Keep makepkg and the manager integration test unprivileged in the CI container.
 verify() (
     cd "$out"
-    cp "$root/tests/rig/system.sh" .
+    runner=()
     if (( EUID == 0 )); then
         chown -R nobody .
         runner=(runuser -u nobody --)
-    else
-        runner=()
     fi
-    "${runner[@]}" env HOME="$PWD" bash -ec '
-        makepkg --printsrcinfo > .SRCINFO
-        makepkg --nodeps --noconfirm
-        cmp "src/usr/bin/$1" "pkg/$1-bin/usr/bin/$1"
-        if [[ $1 == speshell-system ]]; then
-            bash system.sh pkg/speshell-system-bin/usr/bin/speshell-system
-        else
-            test -x pkg/speshell-bin/usr/bin/speshell-greeter
-        fi
-    ' bash "$crate"
+    runner+=(env HOME="$PWD")
+    "${runner[@]}" makepkg --printsrcinfo > .SRCINFO
+    "${runner[@]}" makepkg --nodeps --noconfirm
+    bin="pkg/$crate-bin/usr/bin/$crate"
+    cmp "src/usr/bin/$crate" "$bin"
     cmp "$root/LICENSE" "pkg/$crate-bin/usr/share/licenses/$crate-bin/LICENSE"
-    rm -r src pkg system.sh
+    if [[ $crate == speshell-system ]]; then
+        "${runner[@]}" bash -s -- "$bin" < "$root/tests/system.sh"
+    else
+        test -x pkg/speshell-bin/usr/bin/speshell-greeter
+    fi
+    rm -r src pkg
 )
 
 component() (
@@ -72,7 +70,7 @@ component() (
     # A push can include several commits. The release tags HEAD, but each
     # package keeps the version of the last commit that affected it.
     revision=$(git log --first-parent -1 --format=%H -- "${paths[@]}")
-    pkgver="r$(git rev-list --count "$revision").g$(git rev-parse --short=7 "$revision")"
+    pkgver=$(_revision "$revision")
     pkgname=("$crate-bin")
     echo "Building $crate $pkgver"
     out="$root/dist/${pkgname[0]}"
@@ -84,12 +82,10 @@ component() (
     cd "$work"
     pkgdir="$work/$crate-root"
     "package_$crate-git"
-    archive "$out/binary.tar.zst" -C "$pkgdir" usr
-    digest=$(sha256sum "$out/binary.tar.zst")
-    digest=${digest%% *}
-    name="$crate-$pkgver-${digest:0:16}"
-    file="$name-x86_64.tar.zst"
-    mv "$out/binary.tar.zst" "$out/$file"
+    name="$crate-$pkgver"
+    file="$name-${arch[0]}.tar.zst"
+    archive "$out/$file" -C "$pkgdir" usr
+    digest=$(sha256sum "$out/$file" | cut -d' ' -f1)
     recipe > "$out/PKGBUILD"
     verify
 

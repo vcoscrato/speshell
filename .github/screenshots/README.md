@@ -1,6 +1,6 @@
 # Speshell’s themes
 
-These screenshots show the Rust and Slint shell running in the [headless desktop](../../tests/rig/README.md). Each theme has its own wallpaper, palette and clock face.
+Each theme has its own wallpaper, palette and clock face.
 
 ## Cosmos
 

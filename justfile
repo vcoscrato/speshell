@@ -1,7 +1,5 @@
-# Where cargo builds: CARGO_TARGET_DIR, else target/ in the checkout.
 target := env("CARGO_TARGET_DIR", justfile_directory() / "target")
 bin := target / "release" / "speshell"
-# A dev shell's scratch: its config, data, runtime files, and log.
 dev := env("XDG_CACHE_HOME", env("HOME") / ".cache") / "speshell-dev"
 export RUFF_CACHE_DIR := dev / "ruff"
 
@@ -9,7 +7,7 @@ export RUFF_CACHE_DIR := dev / "ruff"
 default:
     @just --list
 
-# Check the Rust's formatting and lints, every script, and the Python; any warning fails.
+# Check Rust, shell scripts and Python.
 lint:
     cargo fmt --all --check
     cargo clippy --workspace --release --all-targets --quiet -- -D warnings
@@ -31,7 +29,7 @@ format:
 build:
     cargo build --workspace --release --locked
 
-# Run this checkout's shell beside the session's, on its own socket and session bus, with scratch config, data, and runtime files in ~/.cache/speshell-dev.
+# Preview the shell on the current display with private config and D-Bus.
 run *args: build
     #!/bin/sh
     set -e
@@ -49,19 +47,20 @@ run *args: build
     for socket in hypr pulse; do
         if [ -e "$run/$socket" ]; then ln -sfn "$run/$socket" "{{ dev }}/run/$socket"; fi
     done
-    exec env XDG_RUNTIME_DIR="{{ dev }}/run" WAYLAND_DISPLAY="$display" XDG_CONFIG_HOME="{{ dev }}/config" \
+    exec env DBUS_SYSTEM_BUS_ADDRESS=unix:path=/dev/null XDG_RUNTIME_DIR="{{ dev }}/run" WAYLAND_DISPLAY="$display" XDG_CONFIG_HOME="{{ dev }}/config" \
         XDG_DATA_HOME="{{ dev }}/data" SPESHELL_SOCKET="{{ dev }}/run/ipc.sock" \
         dbus-run-session -- "{{ bin }}" {{ args }}
 
-# The test rig (tests/rig/rig.sh), its binary the shell just built.
-rig *args: build
-    SPESHELL_BIN="{{ bin }}" tests/rig/rig.sh {{ args }}
+# Run the isolated Wayland test. Pass an output directory to keep logs and screenshots there.
+[positional-arguments]
+smoke out=(dev / "smoke") *command: build
+    mkdir -p {{quote(out)}}
+    docker build --quiet -t speshell-smoke tests
+    shift && docker run --rm -i --network=none --shm-size=512m \
+        -v "{{absolute_path(bin)}}:/usr/local/bin/speshell:ro" -v "$PWD/shell:/speshell:ro" \
+        -v {{quote(absolute_path(out) + ":/out")}} speshell-smoke "$@"
 
-# Run the desktop smoke test in Docker. Supply an output directory to keep the log and snapshots.
-smoke *args: build
-    SPESHELL_BIN="{{ bin }}" tests/rig/smoke.sh {{ args }}
-
-# Render a theme's paintings into its wallpapers, shell/themes/THEME/*.jpg (or into PAINT_OUT), at WIDTH x HEIGHT (3840x2160); no theme: every theme's. Needs Wayland.
+# Render one or all themes’ wallpapers on Wayland.
 paint theme="": build
     #!/bin/sh
     set -e

@@ -1,0 +1,9 @@
+FROM archlinux:latest
+RUN pacman -Syu --noconfirm --needed sway mesa noto-fonts grim foot wtype wl-clipboard \
+        libnotify dbus jq python-dbusmock python-pillow \
+    && pacman -Scc --noconfirm && setcap -r /usr/bin/sway
+ENV HOME=/root XDG_RUNTIME_DIR=/run/desktop SPESHELL_DIR=/speshell \
+    WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+RUN mkdir -m 700 "$XDG_RUNTIME_DIR"
+COPY smoke.sh fixtures.py /
+ENTRYPOINT ["dbus-run-session", "--", "/smoke.sh"]

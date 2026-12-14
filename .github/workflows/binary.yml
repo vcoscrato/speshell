@@ -16,11 +16,12 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     outputs:
-      built: ${{ steps.packages.outputs.built }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - id: arch
         run: |
           pacman -Syu --noconfirm --needed base-devel git cargo libxkbcommon wayland fontconfig
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           echo "rust=$(pacman -Q rust)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -29,31 +30,27 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
-            .cargo-ci/registry
-            !.cargo-ci/registry/src
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
             target/release
           key: arch-${{ steps.arch.outputs.rust }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: arch-${{ steps.arch.outputs.rust }}-
-      - name: Build and test changed packages
-        id: packages
+      - run: packaging/binary.sh
         env:
           BEFORE: ${{ github.event.before }}
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          CARGO_HOME="$PWD/.cargo-ci" packaging/binary.sh
-          if test -d dist; then echo 'built=true' >> "$GITHUB_OUTPUT"; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: steps.packages.outputs.built
+        id: upload
         with:
           name: arch
           path: dist/
+          if-no-files-found: ignore
           include-hidden-files: true
           compression-level: 0
           retention-days: 7
 
   publish:
     needs: build
-    if: github.ref == 'refs/heads/main' && needs.build.outputs.built
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.artifact
     runs-on: ubuntu-latest
     container: archlinux:latest
     permissions:
