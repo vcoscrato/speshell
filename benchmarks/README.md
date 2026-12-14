@@ -24,17 +24,17 @@ measurements.
 <!-- bench:desktop -->
 AMD Ryzen 9 7900 12-Core Processor · 2026-12-14 · quickshell 0.3.2-1 · qt6-base 6.12.1-2 · mesa 1:26.3.1-3
 
-| Metric | Quickshell `042a13f` | Rust/Slint `e4039af` |
+| Metric | Quickshell `042a13f` | Rust/Slint `d61687e` |
 | --- | ---: | ---: |
-| Panel list (ms) | 17.95 | 2.17 |
-| Idle PSS (MiB) | 360.4 | 214.1 |
+| Panel list (ms) | 18.01 | 2.3 |
+| Idle PSS (MiB) | 356.2 | 214.6 |
 | Idle CPU (%) | 0.1 | 0.0 |
-| Clock PSS (MiB) | 375.2 | 225.2 |
-| Clock CPU (%) | 64.0 | 46.6 |
-| Clock buffers/s | 60.9 | 60.0 |
-| Launcher PSS (MiB) | 518.5 | 260.2 |
-| Launcher CPU (%) | 227.2 | 248.5 |
-| Launcher buffers/s | 57.2 | 61.1 |
+| Clock PSS (MiB) | 376.4 | 225.8 |
+| Clock CPU (%) | 63.4 | 45.2 |
+| Clock buffers/s | 61.0 | 60.0 |
+| Launcher PSS (MiB) | 519.3 | 260.7 |
+| Launcher CPU (%) | 225.7 | 246.4 |
+| Launcher buffers/s | 57.1 | 61.2 |
 <!-- /bench:desktop -->
 
 ## Laptop
