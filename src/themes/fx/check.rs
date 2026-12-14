@@ -7,19 +7,13 @@ use std::path::Path;
 
 use glow::HasContext;
 
-use crate::themes::air;
 use crate::themes::christmas::{self, Picks};
-use crate::themes::cosmos;
-use crate::themes::earth;
 use crate::themes::fire;
 use crate::themes::fx::clock::EffectClock;
 use crate::themes::fx::item::ShaderItem;
 use crate::themes::fx::knob::KnobEffect;
 use crate::themes::fx::palette::{Color, Palette};
 use crate::themes::fx::{Effect, Frame, InteractionEffect, LauncherEffect, Rect, Texture, Theme, gpu};
-use crate::themes::relampago;
-use crate::themes::sugar;
-use crate::themes::water;
 
 /// Draws `effect` over `base` (premultiplied RGBA8 rows the size of `target`), blending
 /// on the GPU as Qt blends into the scene it grabs, and reads the result back.
@@ -57,17 +51,6 @@ fn draw_over(target: &Texture, base: &[u8], effect: &mut dyn Effect) -> Vec<u8> 
 thread_local! {
     /// The GPU's time for the last `draw_over`'s effect.
     static GPU_TIME: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
-}
-
-/// Nothing drawn: the base as it is.
-struct Nothing;
-
-impl Effect for Nothing {
-    fn advance(&mut self, _dt: f64) {}
-    fn render(&mut self, _frame: &mut Frame) {}
-    fn animating(&self) -> bool {
-        false
-    }
 }
 
 /// Effects drawn in order, as siblings in a scene.
@@ -186,7 +169,7 @@ impl Effect for Painting {
 
 /// `fx-check paint THEME out=DIR [size=WxH]`: each of the theme's paintings, whole, at
 /// 3840 × 2160 or `size`, into DIR/<painting>.png, for `just paint` to make its wallpaper.
-pub fn paint_scene(theme: Theme, out: &Path, (w, h): (u32, u32)) -> Result<String, String> {
+fn paint_scene(theme: Theme, out: &Path, (w, h): (u32, u32)) -> Result<String, String> {
     crate::platform::gl::make_current();
     let prefix = format!("{}/", theme.id());
     let paintings: Vec<&str> = crate::themes::fx::SHADERS.iter().map(|s| s.0).filter(|n| n.starts_with(&prefix) && is_painting(n)).collect();
@@ -223,7 +206,7 @@ fn frames(times: &[f32]) -> Vec<u32> {
 /// `fx-check clock THEME out=DIR` renders the theme's faces (196 and 400 px) over its
 /// backdrop on its base color in a 708 × 448 item, ticking from 10:09:30 and still from
 /// 3 s, at 0.5, 1.5, 2 and 3.5 s. The frames are that item alone (the scene's 16, 16).
-pub fn clock_scene(theme: Theme, palette: &Palette, out: &Path) -> Result<String, String> {
+fn clock_scene(theme: Theme, palette: &Palette, out: &Path) -> Result<String, String> {
     crate::platform::gl::make_current();
     let (w, h) = (708, 448);
     let target = gpu().layer(w, h, false);
@@ -237,8 +220,8 @@ pub fn clock_scene(theme: Theme, palette: &Palette, out: &Path) -> Result<String
         let t = n as f32 / 60.0;
         let time = 10 * 3600 + 9 * 60 + 30 + t.floor() as i32;
         for f in faces.iter_mut() {
-            f.set_time(time / 3600 % 24, time / 60 % 60, time % 60);
-            f.set_running(t < 3.0);
+            f.time.set_time(time / 3600 % 24, time / 60 % 60, time % 60);
+            f.time.set_running(t < 3.0);
             f.advance(tick(n, 1));
         }
         if n % 2 == 1 || !wanted.contains(&(n / 2)) {
@@ -261,7 +244,7 @@ const MOCK_RADIUS: f32 = 16.0;
 /// scene's last frame), the dim, and MockLauncher grabbed alone (`panel`). The dim fades
 /// in Qt's own (real) time once the launcher closes, so `dims` gives its alpha at the
 /// frames after that, as measured from Qt's frames.
-pub struct LauncherInputs<'a> {
+struct LauncherInputs<'a> {
     pub out: &'a Path,
     pub wall: &'a Path,
     pub panel: &'a Path,
@@ -276,8 +259,8 @@ pub struct LauncherInputs<'a> {
 /// the transition picked at random as it closed in Qt's run. `on_step` runs after `advance` on
 /// every virtual frame `n` (with `capture` true when `draw_over` will run on this frame),
 /// so stateful GPU feedback passes like Fire's flames stay in lockstep with Qt's preview.
-pub fn launcher_scene<T: LauncherEffect>(
-    transition: T,
+fn launcher_scene<T: LauncherEffect + ?Sized>(
+    mut transition: Box<T>,
     closing: impl FnOnce(&mut T),
     mut on_step: impl FnMut(&mut T, &Texture, u32, bool),
     inputs: &LauncherInputs,
@@ -286,12 +269,10 @@ pub fn launcher_scene<T: LauncherEffect>(
     let (wall, w, h) = load(inputs.wall)?;
     let (panel, pw, ph) = load(inputs.panel)?;
     let target = gpu().layer(w, h, false);
+    transition.set_panel_image(&panel, pw, ph);
+    transition.set_active(true);
     let mut transition = Some(transition);
     let mut closing = Some(closing);
-    if let Some(t) = &mut transition {
-        t.set_panel_image(&panel, pw, ph);
-        t.set_active(true);
-    }
     std::fs::create_dir_all(inputs.out).map_err(|e| e.to_string())?;
     let wanted = frames(&inputs.times);
     let mut log = Vec::new();
@@ -324,10 +305,7 @@ pub fn launcher_scene<T: LauncherEffect>(
         if (opened || transition.is_some()) && !transition.as_ref().is_some_and(|t| t.capturing()) {
             over_at(&mut base, w, &panel, pw, MOCK_PANEL.x as u32, MOCK_PANEL.y as u32);
         }
-        let px = match &mut transition {
-            Some(t) => draw_over(&target, &base, t),
-            None => draw_over(&target, &base, &mut Nothing),
-        };
+        let px = draw_over(&target, &base, &mut transition);
         let path = inputs.out.join(format!("{k:04}.png"));
         save(&px, w, h, &path)?;
         log.push(path.display().to_string());
@@ -340,7 +318,7 @@ pub fn launcher_scene<T: LauncherEffect>(
 /// virtual frame `start` (from the scene's log). `on_step` runs after `advance` on every
 /// virtual frame `n` (with `capture` true when `draw_over` will run on this frame), so
 /// stateful GPU feedback passes like Fire's flames stay in lockstep with Qt's preview.
-pub fn wallpaper_scene<T: Effect>(
+fn wallpaper_scene<T: Effect>(
     out: &Path,
     outgoing: &Path,
     incoming: &Path,
@@ -376,10 +354,7 @@ pub fn wallpaper_scene<T: Effect>(
             continue;
         }
         let t0 = std::time::Instant::now();
-        let px = match &mut transition {
-            Some(t) => draw_over(&target, &b, t),
-            None => draw_over(&target, &b, &mut Nothing),
-        };
+        let px = draw_over(&target, &b, &mut transition);
         let spent = t0.elapsed();
         let path = out.join(format!("{:04}.png", n / 2));
         save(&px, w, h, &path)?;
@@ -576,7 +551,7 @@ fn ease(a: f32, b: f32, t0: f32, t1: f32, t: f32) -> f32 {
 /// segment picked, a switch turned on and off, and a square button picked, the theme's
 /// knobs on the thumbs and its interactions over all; the frames at the preview's strip
 /// times, and the GPU's time for every frame, by phase.
-pub fn controls_scene(theme: Theme, p: &Palette, out: &Path, speed: f32) -> Result<String, String> {
+fn controls_scene(theme: Theme, p: &Palette, out: &Path, speed: f32) -> Result<String, String> {
     use crate::themes::fx::knob::Hand;
     use crate::themes::fx::palette::alpha;
     crate::platform::gl::make_current();
@@ -753,7 +728,7 @@ pub fn controls_scene(theme: Theme, p: &Palette, out: &Path, speed: f32) -> Resu
 /// near its end, a bar icon, a panel's row clicked on its label, and a square button, the
 /// theme's pick effect from each click; the frames at the preview's strip times and around
 /// each later pick, and the GPU's time for every frame, by phase.
-pub fn picks_scene(theme: Theme, p: &Palette, out: &Path, speed: f32) -> Result<String, String> {
+fn picks_scene(theme: Theme, p: &Palette, out: &Path, speed: f32) -> Result<String, String> {
     use crate::themes::fx::palette::alpha;
     crate::platform::gl::make_current();
     let (w, h) = (420, 300);
@@ -827,6 +802,19 @@ fn fill_bar(base: &mut [u8], width: u32, height: u32, c: [u8; 4]) {
     }
 }
 
+// Fire's feedback texture advances even on frames the reference scene skips.
+// A captured even frame already steps it during the draw.
+fn step_fire(target: &Texture, n: u32, capture: bool, step: impl FnOnce(&mut Frame, bool)) {
+    if capture {
+        return;
+    }
+    let gpu = gpu();
+    let saved = gpu.save();
+    let mut frame = Frame::new(&gpu, target, (target.width as f32, target.height as f32), 1.0);
+    step(&mut frame, n.is_multiple_of(2));
+    gpu.restore(saved);
+}
+
 /// Parses `fx-check SCENE THEME key=value…` and runs the scene.
 pub fn run(args: &str) -> String {
     let mut words = args.split_whitespace();
@@ -871,42 +859,25 @@ pub fn run(args: &str) -> String {
             match theme {
                 Theme::Christmas => {
                     let tilt: f32 = get("tilt").and_then(|t| t.parse().ok()).ok_or("tilt= is missing")?;
-                    launcher_scene(christmas::LauncherTransition::new(&palette, MOCK_PANEL, MOCK_RADIUS, clock), |t| t.tilt = tilt, |_, _, _, _| {}, &inputs)
-                }
-                Theme::Cosmos => launcher_scene(cosmos::LauncherTransition::new(&palette, MOCK_PANEL, MOCK_RADIUS, clock), |_| {}, |_, _, _, _| {}, &inputs),
-                Theme::Air => launcher_scene(air::LauncherTransition::new(&palette, MOCK_PANEL, clock), |_| {}, |_, _, _, _| {}, &inputs),
-                Theme::Fire => {
                     launcher_scene(
-                        fire::LauncherTransition::new(&palette, MOCK_PANEL, MOCK_RADIUS, clock),
-                        |_| {},
-                        |t, target, n, capture| {
-                            if n % 2 == 1 {
-                                let gpu = gpu();
-                                let saved = gpu.save();
-                                let mut frame = Frame::new(&gpu, target, (target.width as f32, target.height as f32), 1.0);
-                                t.step_flames(&mut frame, false);
-                                gpu.restore(saved);
-                            } else {
-                                // Deliver the odd frame's scheduledUpdateCompleted, queuing the even frame's step.
-                                t.complete_flames_step();
-                                if !capture {
-                                    let gpu = gpu();
-                                    let saved = gpu.save();
-                                    let mut frame = Frame::new(&gpu, target, (target.width as f32, target.height as f32), 1.0);
-                                    t.step_flames(&mut frame, true);
-                                    gpu.restore(saved);
-                                }
-                            }
-                        },
+                        Box::new(christmas::LauncherTransition::new(&palette, MOCK_PANEL, MOCK_RADIUS, clock)),
+                        |t| t.tilt = tilt,
+                        |_, _, _, _| {},
                         &inputs,
                     )
                 }
-                Theme::Water => launcher_scene(water::LauncherTransition::new(&palette, MOCK_PANEL, MOCK_RADIUS, clock), |_| {}, |_, _, _, _| {}, &inputs),
-                Theme::Earth => launcher_scene(earth::LauncherTransition::new(&palette, MOCK_PANEL, MOCK_RADIUS, clock), |_| {}, |_, _, _, _| {}, &inputs),
-                Theme::Relampago => {
-                    launcher_scene(relampago::LauncherTransition::new(&palette, MOCK_PANEL, MOCK_RADIUS, clock), |_| {}, |_, _, _, _| {}, &inputs)
-                }
-                Theme::Sugar => launcher_scene(sugar::LauncherTransition::new(&palette, MOCK_PANEL, MOCK_RADIUS, clock), |_| {}, |_, _, _, _| {}, &inputs),
+                Theme::Fire => launcher_scene(
+                    Box::new(fire::LauncherTransition::new(&palette, MOCK_PANEL, MOCK_RADIUS, clock)),
+                    |_| {},
+                    |t, target, n, capture| {
+                        if n.is_multiple_of(2) {
+                            t.complete_flames_step();
+                        }
+                        step_fire(target, n, capture, |frame, complete| t.step_flames(frame, complete));
+                    },
+                    &inputs,
+                ),
+                _ => launcher_scene(theme.launcher_transition(&palette, MOCK_PANEL, MOCK_RADIUS, clock), |_| {}, |_, _, _, _| {}, &inputs),
             }
         }
         "wallpaper" => {
@@ -931,60 +902,6 @@ pub fn run(args: &str) -> String {
                         |_, _, _, _| {},
                     )
                 }
-                Theme::Cosmos => wallpaper_scene(
-                    out,
-                    outgoing,
-                    incoming,
-                    start,
-                    &times,
-                    |w, h, ta, _| cosmos::WallpaperTransition::new(&palette, w, h, ta, clock),
-                    |_, _, _, _| {},
-                ),
-                Theme::Air => wallpaper_scene(
-                    out,
-                    outgoing,
-                    incoming,
-                    start,
-                    &times,
-                    |w, h, ta, _| air::WallpaperTransition::new(&palette, w, h, ta, clock),
-                    |_, _, _, _| {},
-                ),
-                Theme::Water => wallpaper_scene(
-                    out,
-                    outgoing,
-                    incoming,
-                    start,
-                    &times,
-                    |w, h, ta, tb| water::WallpaperTransition::new(&palette, w, h, ta, tb, clock),
-                    |_, _, _, _| {},
-                ),
-                Theme::Sugar => wallpaper_scene(
-                    out,
-                    outgoing,
-                    incoming,
-                    start,
-                    &times,
-                    |w, h, ta, _| sugar::WallpaperTransition::new(&palette, w, h, ta, clock),
-                    |_, _, _, _| {},
-                ),
-                Theme::Relampago => wallpaper_scene(
-                    out,
-                    outgoing,
-                    incoming,
-                    start,
-                    &times,
-                    |w, h, ta, _| relampago::WallpaperTransition::new(&palette, w, h, ta, clock),
-                    |_, _, _, _| {},
-                ),
-                Theme::Earth => wallpaper_scene(
-                    out,
-                    outgoing,
-                    incoming,
-                    start,
-                    &times,
-                    |w, h, ta, _| earth::WallpaperTransition::new(&palette, w, h, ta, clock),
-                    |_, _, _, _| {},
-                ),
                 Theme::Fire => wallpaper_scene(
                     out,
                     outgoing,
@@ -993,26 +910,20 @@ pub fn run(args: &str) -> String {
                     &times,
                     |w, h, ta, _| fire::WallpaperTransition::new(&palette, w, h, ta, clock),
                     |t, target, n, capture| {
-                        if n % 2 == 1 {
-                            let gpu = gpu();
-                            let saved = gpu.save();
-                            let mut frame = Frame::new(&gpu, target, (target.width as f32, target.height as f32), 1.0);
-                            t.step_flames(&mut frame, false);
-                            gpu.restore(saved);
-                        } else {
-                            // Deliver the preceding odd frame's scheduledUpdateCompleted, queuing the even frame's step.
-                            if n > start + 1 {
-                                t.complete_flames_step();
-                            }
-                            if !capture {
-                                let gpu = gpu();
-                                let saved = gpu.save();
-                                let mut frame = Frame::new(&gpu, target, (target.width as f32, target.height as f32), 1.0);
-                                t.step_flames(&mut frame, true);
-                                gpu.restore(saved);
-                            }
+                        if n.is_multiple_of(2) && n > start + 1 {
+                            t.complete_flames_step();
                         }
+                        step_fire(target, n, capture, |frame, complete| t.step_flames(frame, complete));
                     },
+                ),
+                _ => wallpaper_scene(
+                    out,
+                    outgoing,
+                    incoming,
+                    start,
+                    &times,
+                    |w, h, ta, tb| theme.wallpaper_transition(&palette, w, h, ta, || tb, clock),
+                    |_, _, _, _| {},
                 ),
             }
         }

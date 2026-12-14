@@ -42,8 +42,6 @@ fn month_days(month: i32, today: chrono::NaiveDate) -> (Vec<Day>, String) {
     (days, first.format("%B %Y").to_string())
 }
 
-type Face = fx::Picture<Option<Box<dyn fx::target::ClockEffect>>>;
-
 struct ClockPart {
     /// The dropdown the panel shows in.
     window: PanelWindow,
@@ -51,7 +49,7 @@ struct ClockPart {
     month: Cell<i32>,
     days: Rc<VecModel<Day>>,
     /// The theme's face, made at the size of the dial once the panel shows it.
-    face: Option<Rc<RefCell<Face>>>,
+    face: Option<Rc<RefCell<fx::host::ClockFace>>>,
     _face_timer: Option<Rc<slint::Timer>>,
     minute: slint::Timer,
 }
@@ -116,8 +114,7 @@ fn arm(part: &Rc<ClockPart>) {
 }
 
 /// The theme's face, drawn into the panel's window before each of its frames.
-fn attach_face(window: &PanelWindow) -> (Rc<RefCell<Face>>, Rc<slint::Timer>) {
-    let size = Rc::new(Cell::new(0.0));
+fn attach_face(window: &PanelWindow) -> (Rc<RefCell<fx::host::ClockFace>>, Rc<slint::Timer>) {
     let picture = Rc::new(RefCell::new(fx::Picture::new(None, {
         let window = window.as_weak();
         move |image| {
@@ -131,27 +128,13 @@ fn attach_face(window: &PanelWindow) -> (Rc<RefCell<Face>>, Rc<slint::Timer>) {
         picture.clone(),
         {
             let window = window.as_weak();
-            let size = size.clone();
             move |p| {
                 let Some(window) = window.upgrade().filter(|w| w.get_panel() == "clock") else { return };
                 // The face is made at the dial's size, and again if that changes.
                 let want = window.global::<crate::Clock>().get_face_size();
                 let active = themes::active();
                 let Some(effects) = active.effects.filter(|_| want > 0.0) else { return };
-                if p.effect.is_none() || size.get() != want {
-                    size.set(want);
-                    p.effect = Some(effects.clock_face(&active.fx_palette, 0.0, 0.0, want));
-                }
-                // The time, before the step, as ClockTime's binding gives it to the face.
-                let now = chrono::Local::now();
-                if let Some(face) = p.effect.as_mut() {
-                    face.set_time(now.hour() as i32, now.minute() as i32, now.second() as i32);
-                    // Power saver keeps it still.
-                    face.set_running(fx::host::frame_rate().is_some());
-                }
-                // Drawn at the scale of the screen the panel shows on, its texture made as it
-                // first shows.
-                p.fit(want, want, window.window().scale_factor());
+                p.update_clock(effects, &active.fx_palette, want, window.window().scale_factor(), true);
             }
         },
         |_| {},
@@ -170,7 +153,10 @@ fn attach_face(window: &PanelWindow) -> (Rc<RefCell<Face>>, Rc<slint::Timer>) {
     );
     {
         let picture = picture.clone();
-        themes::add_report(move || picture.borrow().report(&format!("clock face {}px", size.get())));
+        themes::add_report(move || {
+            let p = picture.borrow();
+            p.report(&format!("clock face {}px", p.effect.as_ref().map_or(0.0, |f| f.size)))
+        });
     }
     (picture, timer)
 }

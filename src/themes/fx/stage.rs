@@ -3,7 +3,7 @@ use crate::themes::fx::clock::EffectClock;
 use crate::themes::fx::gpu::{Gpu, Texture};
 use crate::themes::fx::item::ShaderItem;
 use crate::themes::fx::palette::{Color, Palette};
-use crate::themes::fx::target::{ClockEffect, Effect, Frame};
+use crate::themes::fx::target::{Effect, Frame};
 
 /// The hands' turns from twelve, the second hand ticking into each
 /// second over a fifth of a second, and the ambient `clock`, still while not running.
@@ -280,18 +280,6 @@ pub struct Face {
 impl Face {
     pub fn new(shader: &'static str, colors: Vec<(&'static str, Color)>, x: f32, y: f32, size: f32) -> Face {
         Face { time: ClockTime::default(), x, y, size, colors, uniforms: |_, _| {}, item: ShaderItem::new(shader) }
-    }
-}
-
-impl ClockEffect for Face {
-    /// Hours (0..23), minutes, and seconds, as Speshell sets them once a second.
-    fn set_time(&mut self, hours: i32, minutes: i32, seconds: i32) {
-        self.time.set_time(hours, minutes, seconds);
-    }
-
-    /// False in power saver: hours and minutes only, still.
-    fn set_running(&mut self, running: bool) {
-        self.time.set_running(running);
     }
 }
 

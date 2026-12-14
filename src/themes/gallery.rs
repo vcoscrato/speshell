@@ -13,13 +13,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::Timelike;
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::core::{hyprland, settings, windows};
 use crate::platform::{self, LayerSpec, gl};
-use crate::themes::fx::{self, Effect, Frame, Texture, gpu, item::ShaderItem, target::ClockEffect};
+use crate::themes::fx::{self, Effect, Frame, Texture, gpu, item::ShaderItem};
 use crate::themes::library::{self, Library};
 use crate::themes::wallpaper::{self, Fade, Source};
 use crate::themes::{self, Shown, palette};
@@ -102,7 +101,6 @@ impl Effect for Backdrop {
     }
 }
 
-type Face = Option<Box<dyn ClockEffect>>;
 type Preview = (fx::Theme, fx::palette::Palette);
 /// Wallpapers by path, with their titles.
 type Titled = Vec<(PathBuf, String)>;
@@ -142,7 +140,7 @@ struct Part {
     /// The effects whose clock face shows, with their palette.
     face_theme: Cell<Option<Preview>>,
     backdrop: Option<Rc<RefCell<fx::Picture<Backdrop>>>>,
-    face: Option<Rc<RefCell<fx::Picture<Face>>>>,
+    face: Option<Rc<RefCell<fx::host::ClockFace>>>,
     _timers: Vec<Rc<slint::Timer>>,
     settle: slint::Timer,
     fade: slint::Timer,
@@ -269,7 +267,7 @@ fn make() -> Rc<Part> {
         picture
     });
     let face = draws.then(|| {
-        let picture: Rc<RefCell<fx::Picture<Face>>> = Rc::new(RefCell::new(fx::Picture::new(None, {
+        let picture: Rc<RefCell<fx::host::ClockFace>> = Rc::new(RefCell::new(fx::Picture::new(None, {
             let window = window.as_weak();
             move |image| {
                 if let Some(w) = window.upgrade() {
@@ -292,17 +290,11 @@ fn make() -> Rc<Part> {
                         made = None;
                         return;
                     };
-                    let key = (want, theme, palette);
-                    if p.effect.is_none() || made != Some(key) {
-                        made = Some(key);
-                        p.effect = Some(theme.clock_face(&palette, 0.0, 0.0, want));
+                    if made != face_theme {
+                        made = face_theme;
+                        p.effect = None;
                     }
-                    let now = chrono::Local::now();
-                    if let Some(face) = p.effect.as_mut() {
-                        face.set_time(now.hour() as i32, now.minute() as i32, now.second() as i32);
-                        face.set_running(fx::host::frame_rate().is_some());
-                    }
-                    p.fit(want, want, w.window().scale_factor());
+                    p.update_clock(theme, &palette, want, w.window().scale_factor(), true);
                 }
             },
             |_| {},

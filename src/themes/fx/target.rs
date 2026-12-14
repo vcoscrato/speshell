@@ -46,12 +46,6 @@ pub trait InteractionEffect: Effect {
     fn toggle(&mut self, area: Rect, on: bool);
 }
 
-/// A clock face with separate time and animation controls.
-pub trait ClockEffect: Effect {
-    fn set_time(&mut self, hours: i32, minutes: i32, seconds: i32);
-    fn set_running(&mut self, running: bool);
-}
-
 /// A theme's effect, chosen when the shell starts (see fx::Theme).
 impl<E: Effect + ?Sized> Effect for Box<E> {
     fn advance(&mut self, dt: f64) {

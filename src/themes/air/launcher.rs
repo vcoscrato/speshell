@@ -33,7 +33,7 @@ pub struct LauncherTransition {
 impl LauncherTransition {
     /// Created when the launcher opens; call `set_active(true)` to play the entrance.
     /// `clock` carries the user's launcherTransitionSpeed and the power mode's frame rate.
-    pub fn new(t: &Palette, panel_rect: Rect, clock: EffectClock) -> LauncherTransition {
+    pub fn new(t: &Palette, panel_rect: Rect, _radius: f32, clock: EffectClock) -> LauncherTransition {
         LauncherTransition {
             panel_rect,
             stage: LauncherStage::new(ENTER_TIME, EXIT_TIME, TAIL_TIME, clock),

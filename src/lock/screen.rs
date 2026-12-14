@@ -22,8 +22,6 @@ use crate::platform::{self, LayerSpec};
 use crate::themes::{self, fx};
 use crate::{GreeterWindow, LockWindow};
 
-type Face = fx::Picture<Option<Box<dyn fx::target::ClockEffect>>>;
-
 /// What the screens are: the lock's, or the login screen's.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -103,7 +101,7 @@ impl WeakSurface {
 struct Screen {
     output: String,
     window: Surface,
-    face: Option<(Rc<RefCell<Face>>, Rc<slint::Timer>)>,
+    face: Option<(Rc<RefCell<fx::host::ClockFace>>, Rc<slint::Timer>)>,
 }
 
 impl Drop for Screen {
@@ -430,8 +428,7 @@ fn show_wallpaper(output: &str, window: &Surface) {
 
 /// The theme's clock face, drawn into `window` before each of its frames while it shows the
 /// card.
-fn attach_face(window: &Surface) -> (Rc<RefCell<Face>>, Rc<slint::Timer>) {
-    let size = Rc::new(Cell::new(0.0));
+fn attach_face(window: &Surface) -> (Rc<RefCell<fx::host::ClockFace>>, Rc<slint::Timer>) {
     let picture = Rc::new(RefCell::new(fx::Picture::new(None, {
         let window = window.weak();
         move |image| {
@@ -450,16 +447,7 @@ fn attach_face(window: &Surface) -> (Rc<RefCell<Face>>, Rc<slint::Timer>) {
                 let want = each!(&window, w => w.get_face_size());
                 let active = themes::active();
                 let Some(effects) = active.effects.filter(|_| want > 0.0) else { return };
-                if p.effect.is_none() || size.get() != want {
-                    size.set(want);
-                    p.effect = Some(effects.clock_face(&active.fx_palette, 0.0, 0.0, want));
-                }
-                let now = chrono::Local::now();
-                if let Some(face) = p.effect.as_mut() {
-                    face.set_time(now.hour() as i32, now.minute() as i32, now.second() as i32);
-                    face.set_running(fx::host::frame_rate().is_some() && !RESTING.get());
-                }
-                p.fit(want, want, window.window().scale_factor());
+                p.update_clock(effects, &active.fx_palette, want, window.window().scale_factor(), !RESTING.get());
             }
         },
         |_| {},

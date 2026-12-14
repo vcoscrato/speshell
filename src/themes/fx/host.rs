@@ -10,7 +10,25 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::themes::fx::{Effect, Frame, Texture, gpu, item::ShaderItem};
+use chrono::Timelike;
+
+use crate::themes::fx::{Effect, Frame, Texture, Theme, gpu, item::ShaderItem, palette::Palette, stage::Face};
+
+pub type ClockFace = Picture<Option<Face>>;
+
+impl ClockFace {
+    /// Theme changes clear the old face. Resizing only needs a new face when the logical dial size changes.
+    pub fn update_clock(&mut self, theme: Theme, palette: &Palette, size: f32, scale: f32, awake: bool) {
+        if self.effect.as_ref().is_some_and(|face| face.size != size) {
+            self.effect = None;
+        }
+        let face = self.effect.get_or_insert_with(|| theme.clock_face(palette, 0.0, 0.0, size));
+        let now = chrono::Local::now();
+        face.time.set_time(now.hour() as i32, now.minute() as i32, now.second() as i32);
+        face.time.set_running(awake && frame_rate().is_some());
+        self.fit(size, size, scale);
+    }
+}
 
 /// The pictures a window draws as its frame begins, in the order attached.
 type Hosted = Rc<RefCell<Vec<Rc<RefCell<dyn Drawn>>>>>;
