@@ -96,7 +96,7 @@ package_speshell-git() {
   ln -s ../share/speshell/greeter/speshell-greeter "$pkgdir/usr/bin/speshell-greeter"
 
   install -d "$pkgdir/usr/share/doc/speshell"
-  sed -E "s@\\]\\((docs/|shell/|packaging/|\\.github/)@]($url/blob/main/\\1@g" README.md \
+  sed -E "s@\\]\\((shell/|\\.github/)@]($url/blob/main/\\1@g" README.md \
     > "$pkgdir/usr/share/doc/speshell/README.md"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   ln -s "../../licenses/$pkgname/LICENSE" "$pkgdir/usr/share/doc/speshell/LICENSE"
@@ -124,6 +124,9 @@ package_speshell-system-git() {
   conflicts=('speshell-system')
   cd speshell
   install -Dm755 target/release/speshell-system "$pkgdir/usr/bin/speshell-system"
-  install -Dm644 docs/system.md "$pkgdir/usr/share/doc/speshell-system/README.md"
+  local guide="$pkgdir/usr/share/doc/speshell-system/README.md"
+  install -d "$pkgdir/usr/share/doc/speshell-system"
+  awk '/^## / { show = ($0 == "## System manager") } show' README.md > "$guide"
+  test -s "$guide" || return 1
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

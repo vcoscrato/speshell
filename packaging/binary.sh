@@ -94,7 +94,7 @@ component() (
     mkdir -p "$work/$crate-src/source/.cargo"
     cd "$work/$crate-src"
     if [[ $crate == speshell-system ]]; then
-        git -C "$root" archive HEAD system Cargo.lock LICENSE docs/system.md packaging | tar -xf - -C source
+        git -C "$root" archive HEAD system Cargo.lock LICENSE README.md packaging | tar -xf - -C source
         git -C "$root" show HEAD:Cargo.toml | sed -n '/^\[profile.release\]/,$p' >source/Cargo.toml
     else
         git -C "$root" archive HEAD | tar -xf - -C source

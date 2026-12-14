@@ -15,6 +15,7 @@ for _ in {1..100}; do
     sleep 0.1
 done
 [[ -n ${WAYLAND_DISPLAY:-} ]] || { cat /out/sway.log >&2; exit 1; }
+if [[ ${1:-} == --bare ]]; then shift; exec "$@"; fi
 python /fixtures.py > /out/services.log 2>&1 &
 if (( $# )); then exec "$@"; fi
 

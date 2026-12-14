@@ -1,4 +1,4 @@
-FROM archlinux:latest
+FROM archlinux:latest AS desktop
 RUN pacman -Syu --noconfirm --needed sway mesa noto-fonts grim foot wtype wl-clipboard \
         libnotify dbus jq python-dbusmock python-pillow \
     && pacman -Scc --noconfirm && setcap -r /usr/bin/sway
@@ -7,3 +7,11 @@ ENV HOME=/root XDG_RUNTIME_DIR=/run/desktop SPESHELL_DIR=/speshell \
 RUN mkdir -m 700 "$XDG_RUNTIME_DIR"
 COPY smoke.sh fixtures.py /
 ENTRYPOINT ["dbus-run-session", "--", "/smoke.sh"]
+
+FROM desktop AS benchmark
+RUN pacman -Syu --noconfirm --needed quickshell qt6-shadertools just procps-ng networkmanager pipewire \
+    && pacman -Scc --noconfirm
+ENV LP_NUM_THREADS=4 LIBGL_ALWAYS_SOFTWARE=1 WAYLAND_DEBUG=server
+COPY benchmark.py /
+
+FROM desktop AS smoke
