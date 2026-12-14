@@ -11,6 +11,6 @@ ENTRYPOINT ["dbus-run-session", "--", "/smoke.sh"]
 FROM desktop AS benchmark
 RUN pacman -Syu --noconfirm --needed quickshell qt6-shadertools just procps-ng networkmanager pipewire \
     && pacman -Scc --noconfirm
-ENV LP_NUM_THREADS=4 LIBGL_ALWAYS_SOFTWARE=1 WAYLAND_DEBUG=server
+ENV WAYLAND_DEBUG=server
 
 FROM desktop AS smoke
