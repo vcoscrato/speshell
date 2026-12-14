@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
 # Called only by the publish steps. The initial SSH clone also creates a new AUR repository.
 set -euo pipefail
-base=https://vcoscrato.github.io/speshell
-for archive in dist/*-bin/*-{source,x86_64}.tar.zst; do
-    curl -fsSL --retry 5 --retry-all-errors "$base/${archive##*/}" | cmp "$archive" -
-done
-
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 (umask 077; printf '%s\n' "${AUR_SSH_PRIVATE_KEY:?Missing AUR deploy key}" > "$work/key")

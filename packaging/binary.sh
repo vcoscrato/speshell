@@ -10,6 +10,7 @@ source packaging/PKGBUILD
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 ln -s "$root" "$work/speshell"
+tag=$(cd "$work" && pkgver)
 
 archive() {
     tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" -I 'zstd -T0 -5' -cf "$@"
@@ -28,7 +29,7 @@ recipe() {
     done
     cat <<EOF
 options=('!strip' '!debug')
-source=('https://vcoscrato.github.io/speshell/$file')
+source=('$url/releases/download/$tag/$file')
 sha256sums=('$digest')
 
 package() {
@@ -64,27 +65,21 @@ verify() (
 component() (
     crate=$1; shift
     paths=("$@" Cargo.toml Cargo.lock LICENSE packaging/PKGBUILD packaging/binary.sh)
+    if [[ -n ${BEFORE:-} ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
+       git diff --quiet "$BEFORE" HEAD -- "${paths[@]}"; then
+        exit 0
+    fi
+    # A push can include several commits. The release tags HEAD, but each
+    # package keeps the version of the last commit that affected it.
     revision=$(git log --first-parent -1 --format=%H -- "${paths[@]}")
     pkgver="r$(git rev-list --count "$revision").g$(git rev-parse --short=7 "$revision")"
     pkgname=("$crate-bin")
-    if [[ ${GITHUB_REF:-} == refs/heads/main ]]; then
-        # Compare to the live recipe so a failed or superseded run is retried.
-        git clone -q --depth=1 "https://aur.archlinux.org/${pkgname[0]}.git" "$work/${pkgname[0]}"
-        info="$work/${pkgname[0]}/.SRCINFO"
-        if [[ -f $info ]]; then
-            published=$(awk '$1=="pkgver"{print $3}' "$info")
-            [[ $(vercmp "$pkgver" "$published") == 1 ]] || exit 0
-        fi
-    elif [[ -n ${BEFORE:-} ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
-         git diff --quiet "$BEFORE" HEAD -- "${paths[@]}"; then
-        exit 0
-    fi
-
     echo "Building $crate $pkgver"
     out="$root/dist/${pkgname[0]}"
     mkdir -p "$out"
     export SPESHELL_REVISION="$pkgver"
     SOURCE_DATE_EPOCH=$(git log -1 --format=%ct "$revision")
+    export SOURCE_DATE_EPOCH
     _compile "$crate"
     cd "$work"
     pkgdir="$work/$crate-root"
@@ -103,10 +98,10 @@ component() (
     mkdir -p "$work/$crate-src/source/.cargo"
     cd "$work/$crate-src"
     if [[ $crate == speshell-system ]]; then
-        git -C "$root" archive "$revision" system Cargo.lock LICENSE docs/system.md packaging | tar -xf - -C source
-        git -C "$root" show "$revision:Cargo.toml" | sed -n '/^\[profile.release\]/,$p' >source/Cargo.toml
+        git -C "$root" archive HEAD system Cargo.lock LICENSE docs/system.md packaging | tar -xf - -C source
+        git -C "$root" show HEAD:Cargo.toml | sed -n '/^\[profile.release\]/,$p' >source/Cargo.toml
     else
-        git -C "$root" archive "$revision" | tar -xf - -C source
+        git -C "$root" archive HEAD | tar -xf - -C source
     fi
     (
         cd source
@@ -117,14 +112,8 @@ component() (
     archive "$out/$name-source.tar.zst" source
 )
 
-component speshell-system system docs/system.md
-component speshell src shell build.rs README.md 'packaging/speshell*'
-
-# Pages replaces the entire site. Preserve the archives named by both live recipes.
+component speshell-system system
+component speshell src shell build.rs 'packaging/speshell*'
 if [[ -d dist ]]; then
-    for info in "$work"/*-bin/.SRCINFO; do
-        [[ -f $info ]] || continue
-        mkdir -p dist/previous
-        cp "$info" "dist/previous/$(basename "$(dirname "$info")")"
-    done
+    echo "$tag" >dist/tag
 fi

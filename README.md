@@ -12,7 +12,8 @@ Slint and the animated themes share an OpenGL context.
 
 Install `paru -S speshell-bin` on x86_64. It pulls in `speshell-system-bin`.
 For the [system manager](docs/system.md) alone, run `paru -S speshell-system-bin`.
-GitHub Actions builds each package from `main` when its files change.
+Each package gets a new build on [GitHub Releases](https://github.com/vcoscrato/speshell/releases)
+when its files change on `main`.
 
 Switching from `speshell-git`? Change the package name in your system modules
 and accept the conflict prompt during installation. Config and data under

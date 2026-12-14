@@ -58,16 +58,18 @@ See the [desktop rules](../AGENTS.md#protect-the-desktop).
 
 ## Rolling Arch packages
 
-[One workflow](../.github/workflows/binary.yml) builds `speshell-bin` and
-`speshell-system-bin` independently. Each uses `r<count>.g<hash>` from the
-last commit affecting it. Shared build inputs can change both versions.
-Branch pushes produce test packages. Only `main` deploys.
+[GitHub Actions](../.github/workflows/binary.yml) builds only the packages
+affected by a push. Each package keeps the `r<count>.g<hash>` version of the
+last commit that changed it. Shared build inputs trigger both builds.
 
-Enable **Settings → Pages → Source → GitHub Actions** and set
-`AUR_SSH_PRIVATE_KEY` for the maintainer of both AUR package bases.
-The first publication creates the manager package before the shell.
-[Pages](https://vcoscrato.github.io/speshell/) hosts each binary with its
-corresponding source. Rerun a failed publication from Actions.
+On `main`, the workflow tags the pushed commit and publishes the tested Arch
+packages, binary archives, offline sources and checksums on [GitHub Releases](https://github.com/vcoscrato/speshell/releases).
+It verifies the public downloads before updating the AUR, manager first.
+Other branches produce test artifacts. Documentation-only pushes skip packaging.
+
+Set the repository secret `AUR_SSH_PRIVATE_KEY` to a key with access to both
+AUR packages. The built-in GitHub token publishes releases. If publication
+fails, choose **Re-run failed jobs** in Actions to reuse the tested build.
 
 For an offline rebuild, extract the source archive and run
 `SPESHELL_DIR=/usr/share/speshell cargo build --release --locked --offline`

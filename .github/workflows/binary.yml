@@ -2,11 +2,14 @@ name: Arch packages
 on:
   push:
     branches: ['**']
+    paths-ignore: ['*.md', 'docs/**', '.github/screenshots/**']
   workflow_dispatch:
 
 permissions:
   contents: read
-concurrency: arch-${{ github.ref }}
+concurrency:
+  group: arch-${{ github.ref }}
+  queue: max
 
 jobs:
   build:
@@ -53,13 +56,10 @@ jobs:
     if: github.ref == 'refs/heads/main' && needs.build.outputs.built
     runs-on: ubuntu-latest
     container: archlinux:latest
-    environment: github-pages
     permissions:
-      contents: read
-      pages: write
-      id-token: write
+      contents: write
     steps:
-      - run: pacman -Syu --noconfirm --needed git openssh diffutils
+      - run: pacman -Syu --noconfirm --needed git github-cli openssh diffutils
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
@@ -67,11 +67,9 @@ jobs:
         with:
           name: arch
           path: dist
-      - run: packaging/pages.sh
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
-        with:
-          path: site
-      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+      - run: packaging/release.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: packaging/publish-aur.sh
         env:
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
