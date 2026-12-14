@@ -1,9 +1,10 @@
 # Speshell benchmarks
 
 `just bench` compares the local release build with the [Quickshell archive](https://github.com/vcoscrato/speshell/tree/quickshell).
-Use `just bench desktop` or `just bench laptop` to replace only that machine’s table.
+Use `just bench desktop` or `just bench laptop` to replace only that machine’s table,
+and `just bench laptop-battery` on battery for the laptop’s saver comparison.
 Run from a full clone with Python 3, Docker, GPU access and the [build dependencies](../README.md#development).
-Allow about four minutes after building. Plug in the laptop and close busy apps.
+Allow about four minutes after building. Plug in the laptop, except for its battery run, and close busy apps.
 
 The test uses the focused Hyprland output’s resolution and refresh rate, at scale 1.
 It selects the only GPU or the boot GPU. To choose explicitly, or set a mode outside Hyprland, use
@@ -56,5 +57,58 @@ quickshell 0.3.2-1 · qt6-base 6.12.1-2 · NVIDIA 620.85.02
 ## Laptop
 
 <!-- bench:laptop -->
-Run `just bench laptop` on the laptop to record its first comparison.
+Intel(R) Core(TM) i7-9850H CPU @ 2.60GHz · Mesa Intel(R) UHD Graphics 630 (CFL GT2) · 1920x1080@59.977 Hz · 2026-12-14
+
+quickshell 0.3.2-1 · qt6-base 6.12.1-2 · mesa 1:26.3.1-3
+
+| Metric | Quickshell `042a13f` | Rust/Slint `918c76f` |
+| --- | ---: | ---: |
+| Panel list (ms) | 21.18 | 2.15 |
+| Idle PSS (MiB) | 209.8 | 130.2 |
+| Idle CPU (%) | 0.08 | 0 ticks |
+| Clock PSS (MiB) | 227.8 | 129.9 |
+| Clock CPU (%) | 4.41 | 4.08 |
+| Clock buffers/s | 61.8 | 60.8 |
+| Clock CPU ms/buffer | 0.715 | 0.671 |
+| Launcher PSS (MiB) | 254.9 | 130.5 |
+| Launcher CPU (%) | 4.83 | 2.83 |
+| Launcher buffers/s | 61.7 | 61.2 |
+| Launcher CPU ms/buffer | 0.783 | 0.463 |
+| After closing PSS (MiB) | 230.0 | 130.6 |
+| After closing CPU (%) | 0 ticks | 0 ticks |
 <!-- /bench:laptop -->
+
+## Laptop on battery
+
+On battery both shells default to **saver** (`saverOnBattery`): no theme effects and no
+interface motion. The container cannot see UPower, so this run sets saver itself and the
+real session supplies the battery’s CPU and GPU limits and power profile. Buffers/s may be
+zero here, as nothing animates. **Battery draw** averages the whole machine’s discharge
+each second, screen and other processes included, so compare the two columns rather than
+reading it as the shell’s own cost. The battery drains across the run, Quickshell first.
+
+<!-- bench:laptop-battery -->
+Intel(R) Core(TM) i7-9850H CPU @ 2.60GHz · Mesa Intel(R) UHD Graphics 630 (CFL GT2) · 1920x1080@59.977 Hz · on battery, saver mode · 2026-12-14
+
+quickshell 0.3.2-1 · qt6-base 6.12.1-2 · mesa 1:26.3.1-3
+
+| Metric | Quickshell `042a13f` | Rust/Slint `918c76f` |
+| --- | ---: | ---: |
+| Panel list (ms) | 65.41 | 6.52 |
+| Idle PSS (MiB) | 212.6 | 131.3 |
+| Idle CPU (%) | 0.16 | 0.04 |
+| Idle battery draw (W) | 14.62 | 12.55 |
+| Clock PSS (MiB) | 223.7 | 129.9 |
+| Clock CPU (%) | 0 ticks | 0 ticks |
+| Clock battery draw (W) | 14.25 | 12.05 |
+| Clock buffers/s | 0.0 | 0.0 |
+| Clock CPU ms/buffer | – | – |
+| Launcher PSS (MiB) | 234.1 | 130.5 |
+| Launcher CPU (%) | 0.29 | 0.29 |
+| Launcher battery draw (W) | 14.7 | 12.17 |
+| Launcher buffers/s | 2.0 | 2.0 |
+| Launcher CPU ms/buffer | 1.429 | 1.429 |
+| After closing PSS (MiB) | 223.8 | 130.6 |
+| After closing CPU (%) | 0 ticks | 0.04 |
+| After closing battery draw (W) | 13.06 | 12.02 |
+<!-- /bench:laptop-battery -->

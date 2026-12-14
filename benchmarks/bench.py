@@ -34,27 +34,54 @@ def usage(pid):
     return ticks, pss
 
 
-def measure_scene(pid, trace, surface):
+def battery_watts():
+    """The whole machine's draw from its batteries in watts, or None unless one discharges."""
+    watts = None
+    for supply in Path("/sys/class/power_supply").glob("*"):
+        try:
+            if (supply / "type").read_text().strip() != "Battery":
+                continue
+            if (supply / "status").read_text().strip() != "Discharging":
+                continue
+            if (power := supply / "power_now").is_file():
+                draw = int(power.read_text()) / 1e6
+            else:
+                draw = int((supply / "current_now").read_text()) * int((supply / "voltage_now").read_text()) / 1e12
+        except (FileNotFoundError, ValueError):
+            continue
+        watts = (watts or 0) + draw
+    return watts
+
+
+def measure_scene(pid, trace, surface, battery):
     ticks, _ = usage(pid)
     trace.seek(0, os.SEEK_END)
     start = time.monotonic()
-    memory = []
-    for _ in range(3):
-        time.sleep(8)
-        end, pss = usage(pid)
-        memory.append(pss)
+    memory, watts = [], []
+    for second in range(1, 25):
+        time.sleep(1)
+        if battery:
+            if (draw := battery_watts()) is None:
+                sys.exit("The battery stopped discharging during the run")
+            watts.append(draw)
+        if second % 8 == 0:
+            end, pss = usage(pid)
+            memory.append(pss)
     elapsed = time.monotonic() - start
     cpu_seconds = (end - ticks) / os.sysconf("SC_CLK_TCK")
     metrics = {
         "PSS (MiB)": round(median(memory) / 1024, 1),
         "CPU (%)": round(cpu_seconds * 100 / elapsed, 2) if cpu_seconds else "0 ticks",
     }
+    if battery:
+        metrics["battery draw (W)"] = round(sum(watts) / len(watts), 2)
     if surface:
         submissions = trace.read().count(b"wl_surface#" + surface + b".attach(wl_buffer#")
-        if submissions < elapsed * 2:
+        # Saver stills the theme's effects, so only maximum must animate.
+        if not battery and submissions < elapsed * 2:
             sys.exit("Expected continuous animation on the selected surface")
         metrics["buffers/s"] = round(submissions / elapsed, 1)
-        metrics["CPU ms/buffer"] = round(cpu_seconds * 1000 / submissions, 3)
+        metrics["CPU ms/buffer"] = round(cpu_seconds * 1000 / submissions, 3) if submissions else "–"
     return metrics
 
 
@@ -135,9 +162,14 @@ def measure(legacy):
             sys.exit(response)
         return response
 
+    # Without UPower in the container, neither shell knows it runs on battery. The battery run
+    # sets saver, the mode saverOnBattery picks there by default.
+    battery = os.getenv("BENCH_POWER") == "battery"
+    if battery and battery_watts() is None:
+        sys.exit("The container cannot read the discharging battery")
     config = Path("/root/.config/speshell/config.ini")
     config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text("[Power]\nmode = maximum\nsaverOnBattery = false\n")
+    config.write_text(f"[Power]\nmode = {'saver' if battery else 'maximum'}\nsaverOnBattery = false\n")
     results = {}
     with Path("/out/sway.log").open("rb") as trace, Path("/out/shell.log").open("w") as log:
         proc = sp.Popen(command, stdout=log, stderr=log)
@@ -184,7 +216,7 @@ def measure(legacy):
                 if not ids:
                     sys.exit(f"No {namespace} layer surface")
                 surface = ids[-1]
-            for key, value in measure_scene(proc.pid, trace, surface).items():
+            for key, value in measure_scene(proc.pid, trace, surface, battery).items():
                 results[f"{scene} {key}"] = value
         proc.terminate()
         proc.wait(timeout=5)
@@ -196,8 +228,13 @@ def measure(legacy):
 
 
 def compare(binary, machine):
-    if machine not in ("", "desktop", "laptop"):
-        sys.exit("Use just bench [desktop|laptop]")
+    if machine not in ("", "desktop", "laptop", "laptop-battery"):
+        sys.exit("Use just bench [desktop|laptop|laptop-battery]")
+    battery = machine == "laptop-battery"
+    if battery and battery_watts() is None:
+        sys.exit("Unplug the charger: laptop-battery measures the machine on battery")
+    if not battery and battery_watts() is not None:
+        sys.exit("Plug in the charger, or use just bench laptop-battery")
     paths = ["Cargo.toml", "Cargo.lock", "build.rs", "src", "shell"]
     revision = sp.check_output(["git", "log", "-1", "--format=%h", "--", *paths], text=True).strip()
     if sp.check_output(["git", "status", "--porcelain", "--", *paths]):
@@ -208,7 +245,7 @@ def compare(binary, machine):
     archive = sp.check_output(["git", "archive", ARCHIVE, "shell", "justfile"])
     image = sp.check_output(["docker", "build", "-q", "--target", "benchmark", "tests"], text=True).strip()
     run = ["docker", "run", "-i", "--rm", "--network=none", "--shm-size=512m", "--tmpfs", "/out"]
-    run += gpu_options + ["-e", f"BENCH_MODE={mode}"]
+    run += gpu_options + ["-e", f"BENCH_MODE={mode}", "-e", f"BENCH_POWER={'battery' if battery else 'ac'}"]
     run += ["-v", f"{Path(binary).resolve()}:/usr/local/bin/speshell:ro", "-v", f"{Path.cwd()}/shell:/speshell:ro"]
     run += ["-v", f"{Path(__file__).resolve()}:/bench.py:ro", image, "--bare", "python", "/bench.py"]
     gpu, actual, versions, old = json.loads(sp.check_output([*run, "--quickshell"], input=archive))
@@ -223,7 +260,7 @@ def compare(binary, machine):
         if line.startswith("model name")
     )
     rows = [
-        f"{cpu} · {gpu} · {actual} Hz · {date.today().isoformat()}",
+        f"{cpu} · {gpu} · {actual} Hz{' · on battery, saver mode' if battery else ''} · {date.today().isoformat()}",
         "",
         " · ".join(versions),
         "",
