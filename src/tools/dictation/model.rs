@@ -102,7 +102,7 @@ async fn download(model: &Path, base: &str, hash: Option<&str>, on_progress: imp
     let mut cmd = Command::new("curl");
     cmd.args(["-L", "-f", "--connect-timeout", "30", "-#", "-o"]).arg(part.path()).arg(format!("{base}{name}"));
     let mut child =
-        super::with_pdeathsig(cmd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn().map_err(|_| fail_dl())?;
+        crate::core::with_pdeathsig(cmd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn().map_err(|_| fail_dl())?;
     let mut stderr = child.stderr.take().ok_or_else(fail_dl)?;
     let (mut chunk, mut tail, mut last_report) = ([0u8; 512], String::new(), Instant::now() - Duration::from_secs(1));
     while let Ok(n) = stderr.read(&mut chunk).await {

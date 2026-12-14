@@ -1,9 +1,6 @@
-//! NetworkManager's VPN and WireGuard profiles. Connecting runs a conversation through
-//! Speshell's network/vpn.sh: whatever the login asks that nothing saved answers becomes a
-//! prompt on the row, and the answers that are credentials are saved in the Secret Service
-//! once the connection comes up. OpenConnect profiles log in with openconnect
-//! --authenticate and hand NetworkManager the session cookie; the others run nmcli --ask
-//! with the saved secrets. The processes are read and awaited on the loop.
+//! NetworkManager owns the VPN and WireGuard profiles. Its CLI handles plugin
+//! prompts. OpenConnect authenticates first, with its private output piped to
+//! NetworkManager separately from the prompts shown in the panel.
 
 use std::{
     cell::RefCell,
@@ -15,13 +12,12 @@ use std::{
     time::Duration,
 };
 
-use async_process::{Child, ChildStdin, ChildStdout};
 use futures_lite::{AsyncReadExt, AsyncWriteExt};
 use slint::{ModelRc, SharedString, VecModel};
 
 use super::nm;
 use crate::VpnItem;
-use crate::core::{self, paths, windows};
+use crate::core::{self, bus, windows};
 
 enum Kind {
     Connect,
@@ -65,6 +61,7 @@ struct Session {
     authgroup: String,
     password: String,
     used_saved: bool,
+    tried: std::collections::HashSet<String>,
     /// The nmcli secret the waiting prompt asks for, as "vpn.secrets.password".
     field: String,
     answers: Vec<(String, String)>,
@@ -96,34 +93,15 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
 
-/// Starts vpn.sh with `args`, in a process group of its own, its output piped.
-fn run(args: &[String]) -> Option<(Child, ChildStdin, ChildStdout)> {
-    let mut command = Command::new(paths::shell_dir().join("network/vpn.sh"));
-    command.args(args).process_group(0);
-    unsafe {
-        command.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            Ok(())
-        });
-    }
-    let mut child = core::adopt(command).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    let (stdin, stdout) = (child.stdin.take()?, child.stdout.take()?);
-    Some((child, stdin, stdout))
-}
-
-/// What vpn.sh `args` prints, fed `input`.
-async fn output(args: &[String], input: &str) -> String {
-    let Some((mut child, mut stdin, mut stdout)) = run(args) else { return String::new() };
-    let _ = stdin.write_all(input.as_bytes()).await;
-    drop(stdin);
-    let mut text = String::new();
-    let _ = stdout.read_to_string(&mut text).await;
-    let _ = child.status().await;
-    text
-}
-
-fn strings(items: &[&str]) -> Vec<String> {
-    items.iter().map(|s| s.to_string()).collect()
+async fn saved(uuid: &str, key: &str) -> String {
+    core::command("secret-tool")
+        .args(["lookup", "speshell-vpn", uuid, "field", key])
+        .output()
+        .await
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_owned())
+        .unwrap_or_default()
 }
 
 pub fn connect(uuid: &str, fresh: bool) {
@@ -138,50 +116,53 @@ pub fn connect(uuid: &str, fresh: bool) {
         s.session = Some(Session { uuid: uuid.into(), fresh, ..Default::default() });
     });
     publish();
+    let generation = with(|s| s.generation);
     let uuid = uuid.to_string();
     let _ = slint::spawn_local(async move {
-        let info = output(&strings(&["prepare", &uuid]), "").await;
-        if with(|s| s.op.is_some() && s.session.as_ref().is_some_and(|x| x.uuid == uuid)) {
-            prepared(&info);
+        let settings = nm::vpn_settings(&uuid).await;
+        if !current(generation) {
+            return;
         }
+        let settings = match settings {
+            Ok(settings) => settings,
+            Err(error) => return fail(error, false),
+        };
+        if !bus::text(&settings, "service-type").is_some_and(|service| service.ends_with(".openconnect")) {
+            let mut cmd = Command::new("nmcli");
+            cmd.args(["--ask", "connection", "up", "uuid", &uuid]);
+            launch_session(cmd, None);
+            return;
+        }
+        let data = bus::get::<HashMap<String, String>>(&settings, "data").unwrap_or_default();
+        let user = saved(&uuid, "user").await;
+        let group = saved(&uuid, "authgroup").await;
+        let password = if fresh { String::new() } else { saved(&uuid, "password").await };
+        if !current(generation) {
+            return;
+        }
+        let ready = with(|s| {
+            let x = s.session.as_mut().unwrap();
+            x.openconnect = true;
+            x.gateway = data.get("gateway").cloned().unwrap_or_default();
+            x.protocol = data.get("protocol").cloned().unwrap_or_else(|| "anyconnect".into());
+            x.form = data
+                .iter()
+                .filter_map(|(k, v)| {
+                    k.strip_prefix("form:")?.split_once(':').filter(|(a, b)| !a.is_empty() && !b.is_empty()).map(|(a, b)| format!("{a}:{b}={v}"))
+                })
+                .collect();
+            x.saved_user = user;
+            x.user = if x.saved_user.is_empty() { bus::text(&settings, "user-name").unwrap_or_default() } else { x.saved_user.clone() };
+            x.authgroup = group;
+            x.password = password;
+            !x.user.is_empty() && !x.password.is_empty()
+        });
+        if ready { start_openconnect() } else { ask_login("") }
     });
 }
 
-fn prepared(info: &str) {
-    let info: HashMap<&str, &str> = info.lines().filter_map(|l| l.split_once('=')).collect();
-    let field = |k| info.get(k).copied().unwrap_or_default().to_string();
-    let next = with(|s| {
-        let x = s.session.as_mut()?;
-        x.openconnect = field("service").ends_with(".openconnect");
-        if !x.openconnect {
-            x.used_saved = field("savedFields").parse().unwrap_or(0) > 0 && !x.fresh;
-            return Some(Next::Nmcli(strings(&["nmcli", &x.uuid, if x.fresh { "1" } else { "0" }])));
-        }
-        let data = vpn_data(&field("data"));
-        let value = |k: &str| data.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
-        x.gateway = value("gateway").unwrap_or_default();
-        x.protocol = value("protocol").unwrap_or_else(|| "anyconnect".into());
-        x.form = data
-            .iter()
-            .filter_map(|(k, v)| k.strip_prefix("form:")?.split_once(':').filter(|(a, b)| !a.is_empty() && !b.is_empty()).map(|(a, b)| format!("{a}:{b}={v}")))
-            .collect();
-        x.saved_user = field("savedUser");
-        x.user = if x.saved_user.is_empty() { field("user") } else { x.saved_user.clone() };
-        x.authgroup = field("savedAuthgroup");
-        Some(if x.user.is_empty() || field("savedPassword") != "yes" || x.fresh { Next::Login } else { Next::Openconnect })
-    });
-    match next {
-        Some(Next::Login) => ask_login(""),
-        Some(Next::Openconnect) => start_openconnect(),
-        Some(Next::Nmcli(args)) => launch_session(args, None),
-        None => {}
-    }
-}
-
-enum Next {
-    Login,
-    Openconnect,
-    Nmcli(Vec<String>),
+fn current(generation: u32) -> bool {
+    with(|s| s.generation == generation && s.session.is_some())
 }
 
 /// `message` says why the login form came back; `live` when openconnect waits at it.
@@ -224,50 +205,119 @@ pub fn submit_login(user: &str, password: &str) {
 }
 
 fn start_openconnect() {
-    let Some((args, password)) = with(|s| {
+    let Some((cmd, password)) = with(|s| {
         let x = s.session.as_ref()?;
-        let mut args = strings(&["openconnect", &x.uuid, &x.protocol, &x.gateway, &x.user, &x.authgroup]);
-        args.extend(x.form.iter().cloned());
-        Some((args, x.password.clone()))
+        let mut cmd = Command::new("openconnect");
+        cmd.args(["--authenticate", "--non-inter", "--passwd-on-stdin"]).arg(format!("--protocol={}", x.protocol));
+        if !x.user.is_empty() {
+            cmd.arg(format!("--user={}", x.user));
+        }
+        if !x.authgroup.is_empty() {
+            cmd.arg(format!("--authgroup={}", x.authgroup));
+        }
+        for field in &x.form {
+            cmd.arg(format!("--form-entry={field}"));
+        }
+        cmd.args(["--", &x.gateway]);
+        Some((cmd, x.password.clone()))
     }) else {
         return;
     };
-    launch_session(args, Some(password));
+    launch_session(cmd, Some(password));
 }
 
-/// Runs the session's process, writing `first` as its first line; a process still running
-/// from before is stopped.
-fn launch_session(args: Vec<String>, first: Option<String>) {
-    stop_process();
-    let Some((mut child, stdin, mut stdout)) = run(&args) else {
-        return fail("Could not start the VPN login.".into(), false);
-    };
-    // Answers are written as they are given: a pipe takes a line whole.
-    let Some(mut stdin) = core::writer(stdin) else {
-        return fail("Could not start the VPN login.".into(), false);
-    };
-    if let Some(first) = first {
-        let _ = writeln!(stdin, "{first}");
+/// Parse shell quoting without executing the response. No token is displayed or put on argv.
+fn credentials(output: &str) -> Option<String> {
+    let mut fields = HashMap::new();
+    for line in output.lines() {
+        let values = shlex::split(line)?;
+        if let [assignment] = values.as_slice()
+            && let Some((key, value)) = assignment.split_once('=')
+            && !value.contains(['\r', '\n'])
+        {
+            fields.insert(key.to_string(), value.to_string());
+        }
     }
+    let get = |field: &str| fields.get(field).filter(|v| !v.is_empty());
+    let cookie = get("COOKIE")?;
+    let gateway = get("CONNECT_URL").or_else(|| get("HOST"))?;
+    let fingerprint = get("FINGERPRINT")?;
+    let mut data = format!("vpn.secrets.cookie:{cookie}\nvpn.secrets.gateway:{gateway}\nvpn.secrets.gwcert:{fingerprint}\n");
+    if let Some(value) = get("RESOLVE") {
+        data.push_str(&format!("vpn.secrets.resolve:{value}\n"));
+    }
+    Some(data)
+}
+
+fn launch_session(cmd: Command, password: Option<String>) {
+    stop_process();
     let generation = with(|s| {
         s.generation += 1;
         if let Some(x) = s.session.as_mut() {
             x.transcript.clear();
-            x.stdin = Some(stdin);
-            x.group = Some(child.id() as i32);
         }
         s.generation
     });
     let _ = slint::spawn_local(async move {
-        let mut buf = vec![0u8; 4096];
-        while let Ok(n @ 1..) = stdout.read(&mut buf).await {
-            heard(generation, &String::from_utf8_lossy(&buf[..n]));
+        if !current(generation) {
+            return;
         }
-        let code = child.status().await.ok().and_then(|s| s.code()).unwrap_or(-1);
-        if with(|s| s.generation == generation) {
-            exited(code);
+        let result = converse(cmd, password, generation).await;
+        if current(generation) {
+            match result {
+                Ok(code) => exited(code),
+                Err(e) => fail(format!("VPN login failed: {e}"), false),
+            }
         }
     });
+}
+
+async fn converse(mut cmd: Command, password: Option<String>, generation: u32) -> std::io::Result<i32> {
+    let (reader, writer) = std::io::pipe()?;
+    let mut prompts = async_io::Async::new(reader)?;
+    cmd.env("LC_ALL", "C").process_group(0);
+    let mut command = core::with_pdeathsig(cmd);
+    let stdout = if password.is_some() { Stdio::piped() } else { writer.try_clone()?.into() };
+    let mut child = command.stdin(Stdio::piped()).stdout(stdout).stderr(writer).kill_on_drop(true).spawn()?;
+    drop(command);
+    let mut stdin = core::writer(child.stdin.take().unwrap()).ok_or(std::io::ErrorKind::BrokenPipe)?;
+    if let Some(first) = &password {
+        writeln!(stdin, "{first}")?;
+    }
+    with(|s| {
+        if let Some(x) = s.session.as_mut() {
+            x.stdin = Some(stdin);
+            x.group = Some(child.id() as i32);
+        }
+    });
+    let read = async {
+        let mut buf = [0; 4096];
+        while let Ok(n @ 1..) = prompts.read(&mut buf).await {
+            heard(generation, &String::from_utf8_lossy(&buf[..n]));
+        }
+    };
+    let (output, ()) = futures_lite::future::zip(child.output(), read).await;
+    let output = output?;
+    if !current(generation) || !output.status.success() || password.is_none() {
+        return Ok(output.status.code().unwrap_or(-1));
+    }
+    let data = credentials(&String::from_utf8_lossy(&output.stdout)).ok_or_else(|| std::io::Error::other("Incomplete OpenConnect response"))?;
+    let uuid = with(|s| s.session.as_ref().unwrap().uuid.clone());
+    let mut cmd = Command::new("nmcli");
+    cmd.args(["connection", "up", "uuid", &uuid, "passwd-file", "/dev/stdin"]).process_group(0);
+    let mut nm = core::with_pdeathsig(cmd).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn()?;
+    with(|s| {
+        let x = s.session.as_mut().unwrap();
+        x.stdin = None;
+        x.group = Some(nm.id() as i32);
+        x.transcript.clear();
+    });
+    nm.stdin.take().unwrap().write_all(data.as_bytes()).await?;
+    let result = nm.output().await?;
+    if current(generation) && !result.status.success() {
+        heard(generation, &String::from_utf8_lossy(&result.stderr));
+    }
+    Ok(result.status.code().unwrap_or(-1))
 }
 
 fn stop_process() {
@@ -297,6 +347,7 @@ fn heard(generation: u32, chunk: &str) {
 
 enum Ask {
     Prompt(Prompt),
+    Lookup(Prompt, String, u32),
     /// The login form came back: the server rejected the credentials.
     Login,
     Fail(&'static str),
@@ -312,9 +363,12 @@ fn prompted() {
         if !x.openconnect {
             let (label, field) = nmcli_prompt(tail).unwrap_or_else(|| (tail.trim().trim_end_matches(':').to_string(), String::new()));
             let masked = !one_time(&format!("{label} {field}"));
-            let ask = Ask::Prompt(Prompt { masked, ..prompt("question", label) });
-            x.field = field;
-            return Some(ask);
+            let prompt = Prompt { masked, ..prompt("question", label) };
+            x.field = field.clone();
+            if masked && !x.fresh && field.contains('.') && x.tried.insert(field.clone()) {
+                return Some(Ask::Lookup(prompt, field, s.generation));
+            }
+            return Some(Ask::Prompt(prompt));
         }
         let lower = x.transcript.to_lowercase();
         if lower.contains("saml") || lower.contains("single sign-on") {
@@ -331,6 +385,21 @@ fn prompted() {
         Some(Ask::Prompt(Prompt { masked, ..prompt("question", tail.trim().trim_end_matches(':').to_string()) }))
     });
     match ask {
+        Some(Ask::Lookup(prompt, field, generation)) => {
+            let _ = slint::spawn_local(async move {
+                let value = saved(&prompt.uuid, &field).await;
+                if !current(generation) || !with(|s| s.session.as_ref().is_some_and(|x| x.field == field)) {
+                    return;
+                }
+                if value.is_empty() {
+                    with(|s| s.prompt = Some(prompt));
+                    publish();
+                } else {
+                    with(|s| s.session.as_mut().unwrap().used_saved = true);
+                    reply(&value);
+                }
+            });
+        }
         Some(Ask::Prompt(prompt)) => {
             with(|s| s.prompt = Some(prompt));
             publish();
@@ -364,22 +433,6 @@ fn one_time(text: &str) -> bool {
     let lower = text.to_lowercase();
     let pin = lower.match_indices("pin").any(|(i, _)| !lower[i + 3..].starts_with(|c: char| c.is_alphanumeric() || c == '_'));
     pin || ["otp", "token", "challenge", "code"].iter().any(|w| lower.contains(w))
-}
-
-/// vpn.data as nmcli prints it, "key = value, key = value", in order.
-fn vpn_data(text: &str) -> Vec<(String, String)> {
-    let mut items = Vec::new();
-    let mut start = 0;
-    for (at, _) in text.match_indices(", ") {
-        // A separator is one followed by "key = ".
-        let rest = &text[at + 2..];
-        if rest.find(" = ").is_some_and(|eq| eq > 0 && !rest[..eq].contains([',', '='])) {
-            items.push(&text[start..at]);
-            start = at + 2;
-        }
-    }
-    items.push(&text[start..]);
-    items.iter().filter_map(|i| i.split_once(" = ").filter(|(k, _)| !k.is_empty())).map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }
 
 pub fn answer(text: &str) {
@@ -453,11 +506,22 @@ fn save(x: &Session) {
     if fields.is_empty() {
         return;
     }
-    let input: String = fields.iter().map(|(k, v)| format!("{k}\n{v}\n")).collect();
     let name = nm::vpns().into_iter().find(|(p, _)| p.uuid == x.uuid).map_or("VPN".into(), |(p, _)| p.id);
-    let args = strings(&["store", &x.uuid, &name]);
+    let uuid = x.uuid.clone();
     let _ = slint::spawn_local(async move {
-        output(&args, &input).await;
+        for (field, value) in fields {
+            let Ok(mut child) = core::command("secret-tool")
+                .args(["store", &format!("--label={name} VPN · {field}"), "speshell-vpn", &uuid, "field", &field])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            else {
+                return;
+            };
+            let _ = child.stdin.take().unwrap().write_all(value.as_bytes()).await;
+            let _ = child.status().await;
+        }
     });
 }
 
@@ -573,11 +637,13 @@ mod tests {
     }
 
     #[test]
-    fn reads_vpn_data() {
-        let data = vpn_data("gateway = vpn.example.com, protocol = anyconnect, form:main:group = Staff, Ops");
-        let get = |k: &str| data.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
-        assert_eq!(get("gateway"), Some("vpn.example.com"));
-        assert_eq!(get("protocol"), Some("anyconnect"));
-        assert_eq!(get("form:main:group"), Some("Staff, Ops"));
+    fn parses_only_complete_openconnect_responses() {
+        let reply = "COOKIE='a=b c'\nHOST='host'\nCONNECT_URL='https://vpn.example/'\nFINGERPRINT='pin'\nRESOLVE='host:ip'\n";
+        assert_eq!(
+            credentials(reply).unwrap(),
+            "vpn.secrets.cookie:a=b c\nvpn.secrets.gateway:https://vpn.example/\nvpn.secrets.gwcert:pin\nvpn.secrets.resolve:host:ip\n"
+        );
+        assert!(credentials("COOKIE='incomplete'").is_none());
+        assert!(credentials("COOKIE='bad\nHOST=x\nFINGERPRINT=y").is_none());
     }
 }

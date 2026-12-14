@@ -45,6 +45,21 @@ pub fn adopt(command: std::process::Command) -> async_process::Command {
     command.into()
 }
 
+/// Stop a helper if the shell exits before it can clean up its children.
+pub fn with_pdeathsig(mut cmd: std::process::Command) -> async_process::Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: only the prctl syscall runs between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    adopt(cmd)
+}
+
 fn drive() {
     use std::future::Future;
     thread_local!(static DRIVEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });

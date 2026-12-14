@@ -13,7 +13,6 @@ use transcript::{Pass, StreamState, closest_language, speech_seconds, speech_thr
 use std::{
     cell::RefCell,
     fs, io,
-    os::unix::process::CommandExt,
     path::PathBuf,
     process::{Command, Stdio},
     rc::Rc,
@@ -37,18 +36,6 @@ const FRAME: usize = 480; // 30 ms loudness frames
 const CARD_WIDTH: i32 = 400;
 const DOCK_SNAP: i32 = 24;
 const SPACING_SMALL: i32 = 8;
-
-/// `cmd`, ended with the shell should it die first, awaited on the loop; its stdio goes on
-/// what this returns.
-fn with_pdeathsig(mut cmd: Command) -> async_process::Command {
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            Ok(())
-        });
-    }
-    core::adopt(cmd)
-}
 
 /// Asks `child` to stop with `sig`, and kills it if it hasn't within `grace`.
 fn stop_child_async(child: Option<Child>, sig: libc::c_int, grace: Duration) {
@@ -545,7 +532,7 @@ fn start_recorder(generation: u64) -> Result<Recording, String> {
     let err = || "Couldn't record the microphone.".to_string();
     let mut cmd = Command::new("pw-record");
     cmd.args(["--raw", &format!("--rate={RATE}"), "--channels=1", "--format=s16", "-"]);
-    let mut child = with_pdeathsig(cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| err())?;
+    let mut child = core::with_pdeathsig(cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| err())?;
     let mut stdout = child.stdout.take().ok_or_else(err)?;
     let reader_task = core::spawn(async move {
         let (mut buf, mut last_level) = ([0u8; 1600], Instant::now() - Duration::from_secs(1));

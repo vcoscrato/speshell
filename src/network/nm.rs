@@ -978,6 +978,14 @@ pub fn disconnect() {
     });
 }
 
+/// Fetch the current profile when connecting. WireGuard has no VPN section.
+pub async fn vpn_settings(uuid: &str) -> Result<bus::Props, String> {
+    let conn = conn().ok_or("NetworkManager isn't running.")?;
+    let (profile, _) = vpns().into_iter().find(|(p, _)| p.uuid == uuid).ok_or("Unknown VPN profile.")?;
+    let mut settings: HashMap<String, bus::Props> = bus::call(&conn, NM, &profile.path, PROFILE, "GetSettings", &()).await.map_err(|e| error_text(&e))?;
+    Ok(settings.remove("vpn").unwrap_or_default())
+}
+
 /// Deactivates the active connection at `active`; its error, if any.
 pub async fn deactivate(active: String) -> Result<(), String> {
     let conn = conn().ok_or("NetworkManager isn't running.")?;

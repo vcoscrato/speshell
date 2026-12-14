@@ -91,7 +91,7 @@ pub(super) async fn start(model: &std::path::Path) -> Result<(async_process::Chi
     drop(probe);
     let mut cmd = std::process::Command::new("whisper-server");
     cmd.arg("-m").arg(model).args(["--host", "127.0.0.1", "--port", &port.to_string(), "-sns"]);
-    let mut child = super::with_pdeathsig(cmd)
+    let mut child = crate::core::with_pdeathsig(cmd)
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

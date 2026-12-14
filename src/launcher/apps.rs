@@ -140,14 +140,16 @@ pub(super) enum Hit {
 impl App {
     /// Use the configured terminal for terminal applications.
     pub fn launch(&self) {
-        let mut argv = exec_argv(&self.exec);
+        let argv = exec_argv(&self.exec);
         if argv.is_empty() {
             return;
         }
+        let dir = Some(self.path.as_str()).filter(|p| !p.is_empty());
         if self.terminal {
-            argv.insert(0, paths::shell_dir().join("core/terminal.sh").to_string_lossy().into_owned());
+            launch::in_terminal(&self.id, &argv, dir);
+        } else {
+            launch::run(&self.id, &argv, dir);
         }
-        launch::run(&self.id, &argv, Some(self.path.as_str()).filter(|p| !p.is_empty()));
     }
 }
 

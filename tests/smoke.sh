@@ -130,6 +130,19 @@ wtype -k Shift_L -s 400 -k Shift_L -s 150 '=2+3' -s 250
 wtype -k Shift_L -s 400 -k Return -s 250
 [[ $(timeout 3 wl-paste --no-newline) == 5 ]]
 
+# Capture the isolated output and verify the native clipboard receives the saved PNG.
+expect ok msg tool screenshot screen
+for _ in {1..60}; do
+    if grep -qx image/png <<<"$(wl-paste --list-types 2>/dev/null)"; then break; fi
+    sleep 0.1
+done
+wl-paste --type image/png --no-newline | python -c '
+import sys
+from pathlib import Path
+file, = (Path.home() / "Pictures/Screenshots").glob("*.png")
+assert file.read_bytes() == sys.stdin.buffer.read()
+'
+
 wait_for_reply 'adapter=true' shell msg bluetooth status
 wait_for_reply 'playing: Test Tone' shell msg media
 expect ok msg media toggle

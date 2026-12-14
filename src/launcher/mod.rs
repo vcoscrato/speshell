@@ -450,9 +450,8 @@ pub fn start() {
                         true
                     }
                     Action::Command(cmd @ ("apply" | "update")) => {
-                        let terminal = paths::shell_dir().join("core/terminal.sh").to_string_lossy().into_owned();
-                        let engine = paths::system_manager().to_string_lossy().into_owned();
-                        launch::run("speshell-system", &[terminal, engine, (*cmd).into(), "--hold".into()], None);
+                        let engine = paths::system_manager().display().to_string();
+                        launch::in_terminal("speshell-system", &[engine, (*cmd).into(), "--hold".into()], None);
                         true
                     }
                     Action::Command("theme") => {

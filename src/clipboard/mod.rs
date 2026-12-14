@@ -353,13 +353,19 @@ fn on_selection(offer: Option<platform::SelectionOffer>) {
 }
 
 pub fn copy_text(text: &str) -> bool {
-    if text.is_empty() {
+    copy_data(text.as_bytes(), false)
+}
+
+pub fn copy_data(data: &[u8], image: bool) -> bool {
+    if data.is_empty() {
         return false;
     }
-    let ok = platform::set_clipboard(TEXT_MIMES, text.as_bytes().to_vec());
+    let mimes: &[&str] = if image { &["image/png"] } else { TEXT_MIMES };
+    let ok = platform::set_clipboard(mimes, data.to_vec());
     if ok
+        && data.len() <= if image { MAX_BINARY_BYTES } else { MAX_TEXT_BYTES }
         && STATE.with(|s| s.borrow().phase != Phase::Unavailable)
-        && let Some(id) = store_bytes(TEXT_MIMES[0], true, text.as_bytes().to_vec())
+        && let Some(id) = store_bytes(mimes[0], !image, data.to_vec())
     {
         STATE.with(|s| s.borrow_mut().last_copied_id = id);
         publish();

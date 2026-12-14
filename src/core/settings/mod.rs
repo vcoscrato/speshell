@@ -239,8 +239,7 @@ pub fn describe() -> String {
 /// Opens config.ini in the user's editor, in its own systemd scope.
 pub fn open_config() {
     set_feedback("", Tone::Neutral);
-    let edit = paths::shell_dir().join("core/terminal.sh");
-    crate::core::launch::run("editor", &[edit.display().to_string(), "--edit".into(), path().display().to_string()], None);
+    crate::core::launch::edit(&path());
 }
 
 /// Update one value while retaining comments and line endings.

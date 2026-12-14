@@ -408,9 +408,8 @@ fn show_wallpaper(shown: Shown) {
     wallpaper::show(draw.then(|| wallpaper_source(&active)), active.effects, &active.fx_palette, shown.instant, shown.placed);
 }
 
-/// Writes the palette other apps take to palette.json, as theme.sh's palette step does,
-/// when it changed: GNOME's color scheme follows its mode, and matugen, when it is set up,
-/// renders it into the apps' themes. A palette changed meanwhile is written after.
+/// Export changes to palette.json, the desktop color scheme and optional matugen templates.
+/// If the palette changes during export, write the latest version next.
 fn export_palette() {
     let (text, dark) = palette::app_palette(&active().palette);
     let busy = EXPORT.with(|e| {

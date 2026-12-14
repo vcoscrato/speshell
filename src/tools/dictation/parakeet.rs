@@ -1,7 +1,8 @@
 //! On-demand CPU inference. A child of this executable owns ONNX and its thread
 //! pools so unloading releases the entire runtime, even after a failed load.
 
-use super::{RATE, transcript::Word, with_pdeathsig};
+use super::{RATE, transcript::Word};
+use crate::core::with_pdeathsig;
 use crate::core::{self, Task};
 use async_channel::Sender;
 use async_process::Child;

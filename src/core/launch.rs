@@ -66,3 +66,64 @@ pub fn has_command(name: &str) -> bool {
 fn executable(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
+
+/// Resolve a terminal without passing application arguments through a shell.
+fn terminal(preferred: &str, installed: impl Fn(&str) -> bool) -> Option<Vec<String>> {
+    if let Some(mut cmd) = shlex::split(preferred)
+        && cmd.first().is_some_and(|name| installed(name))
+    {
+        cmd.push("-e".into());
+        return Some(cmd);
+    }
+    for prefix in ["xdg-terminal-exec", "kitty", "foot", "ghostty -e", "alacritty -e", "wezterm start --", "konsole -e", "gnome-terminal --", "xterm -e"] {
+        if installed(prefix.split_whitespace().next()?) {
+            return Some(prefix.split_whitespace().map(String::from).collect());
+        }
+    }
+    None
+}
+
+pub fn in_terminal(name: &str, args: &[String], dir: Option<&str>) {
+    if !try_terminal(name, args, dir) {
+        crate::notifications::toast("No terminal found", "Set $TERMINAL or install a terminal emulator.", &[], None);
+    }
+}
+
+fn try_terminal(name: &str, args: &[String], dir: Option<&str>) -> bool {
+    let Some(mut argv) = terminal(&std::env::var("TERMINAL").unwrap_or_default(), has_command) else {
+        return false;
+    };
+    argv.extend_from_slice(args);
+    run(name, &argv, dir);
+    true
+}
+
+pub fn edit(path: &Path) {
+    let file = path.display().to_string();
+    for key in ["VISUAL", "EDITOR"] {
+        if let Ok(value) = std::env::var(key)
+            && let Some(mut args) = shlex::split(&value)
+            && args.first().is_some_and(|program| has_command(program))
+        {
+            args.push(file.clone());
+            if try_terminal("editor", &args, None) {
+                return;
+            }
+            break;
+        }
+    }
+    run("xdg-open", &["xdg-open".into(), file], None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_preserves_arguments_and_falls_back_to_installed_programs() {
+        assert_eq!(terminal("foot --title 'A B'", |_| true).unwrap(), ["foot", "--title", "A B", "-e"]);
+        assert_eq!(terminal("missing", |t| t == "wezterm").unwrap(), ["wezterm", "start", "--"]);
+        assert_eq!(terminal("", |_| true).unwrap(), ["xdg-terminal-exec"]);
+        assert_eq!(terminal("", |_| false), None);
+    }
+}

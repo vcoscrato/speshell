@@ -54,7 +54,8 @@ Night light needs exclusive control of gamma.
 <details>
 <summary>Optional greetd login screen</summary>
 
-Set the default session in `/etc/greetd/config.toml`.
+Install `greetd` and `sway` for a minimal login desktop. Set the default
+session in `/etc/greetd/config.toml`.
 
 ```toml
 [default_session]
@@ -62,9 +63,15 @@ command = "speshell-greeter"
 user = "greeter"
 ```
 
+Sway runs only the login screen. The session you select starts after it exits.
+Add monitor or input overrides in `/etc/speshell/greeter.sway`. An existing
+`/etc/speshell/greeter.lua` keeps the Hyprland greeter until you provide a Sway
+config. Hyprland also serves as the fallback if Sway is absent.
+
 Enable `greetd` in place of your display manager. Enable and start
 `speshell-greeter-theme@$USER.path` to copy your wallpaper and palette to
-`/var/lib/speshell/theme`. Add monitor settings to `/etc/speshell/greeter.lua`.
+`/var/lib/speshell/theme`. For startup logs, use
+`journalctl -t speshell-greeter -t speshell-session`.
 
 </details>
 
@@ -80,18 +87,25 @@ Invalid edits keep the last valid settings. With weather enabled, a blank
 location uses [ipinfo.io](https://ipinfo.io/) to estimate your location.
 Forecasts come from [Open-Meteo](https://open-meteo.com/).
 
+The Network panel lists NetworkManager VPN and WireGuard profiles.
+OpenConnect logins require `openconnect`. Install `libsecret` and a Secret
+Service keyring to remember credentials. Browser-based VPN logins need
+an external client.
+
 <details>
 <summary>Optional tools and their Arch packages</summary>
 
 The Tools panel shows each action when its dependencies are installed.
+Speshell copies directly through Wayland data control. Install `wl-clipboard`
+for the fallback on other compositors.
 
 | Command | Packages |
 | --- | --- |
-| `speshell tool screenshot` | `grim slurp wl-clipboard` and optionally `swappy` for annotations |
-| `speshell tool ocr` | `grim slurp wl-clipboard tesseract` and language data such as `tesseract-data-eng` |
-| `speshell tool qr` | `grim slurp wl-clipboard zbar` |
+| `speshell tool screenshot` | `grim slurp` and optionally `swappy` for annotations |
+| `speshell tool ocr` | `grim slurp tesseract` and language data such as `tesseract-data-eng` |
+| `speshell tool qr` | `grim slurp zbar` |
 | `speshell tool record` | `wf-recorder slurp` |
-| `speshell tool color` | `hyprpicker wl-clipboard` |
+| `speshell tool color` | `hyprpicker` |
 
 </details>
 
@@ -204,8 +218,11 @@ for an interactive desktop and start `speshell &` inside it. `just run` previews
 on your own display with private config and D-Bus.
 
 For a built-in theme, register its module in `src/themes/mod.rs` and effects
-in `src/themes/fx/theme.rs`. Render lowercase painting shaders with
-`just paint NAME`. Commit the shaders and JPEGs together.
+in `src/themes/fx/theme.rs`. The lowercase painting shaders in
+`src/themes/NAME/shaders/` generate the static wallpapers. Run `just paint NAME`
+and commit the shaders and JPEGs together. The gallery, greeter and software
+renderer can then load the same image from `shell/themes/NAME/` without GL.
+The shell renders animated effects live.
 
 [Actions](.github/workflows/binary.yml) builds each changed package at its
 last relevant Git revision. On `main` it verifies public downloads before
@@ -225,5 +242,4 @@ hardware, models and power settings specific to each PC.
 ## License
 
 Copyright © 2026 Victor Coscrato. Speshell is free software under the
-[GNU GPL version 3 only](LICENSE), without warranty. The [Tabler icons](shell/icons/tabler/NOTICE.md)
-retain their MIT license.
+[GNU GPL version 3 only](LICENSE), without warranty.

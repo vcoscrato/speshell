@@ -7,7 +7,7 @@ pkgrel=1
 pkgdesc="A desktop shell for Wayland: a bar and its panels, a launcher, and animated themes"
 arch=('x86_64')
 url="https://github.com/vcoscrato/speshell"
-license=('GPL-3.0-only' 'MIT')
+license=('GPL-3.0-only')
 depends=(
   'bash'
   'bluez'
@@ -41,6 +41,7 @@ optdepends=(
   'tailscale: Tailscale in the Network panel'
   'power-profiles-daemon: the system power profile following the power mode'
   'greetd: the login screen'
+  'sway: minimal compositor for the login screen'
   'matugen: theming other apps from the Speshell palette'
   'openconnect: OpenConnect VPN logins'
   'libsecret: remembering VPN passwords in the keyring'
@@ -52,7 +53,7 @@ optdepends=(
   'wf-recorder: record tool'
   'onnxruntime-cpu: local Parakeet dictation on CPU'
   'whisper-cpp: dictation with Whisper models or a language list'
-  'wl-clipboard: the tools copying what they capture'
+  'wl-clipboard: fallback copying on compositors without data control'
   'wtype: dictation tool, typing the text'
   'zbar: scan code tool'
 )
@@ -100,8 +101,6 @@ package_speshell-git() {
     > "$pkgdir/usr/share/doc/speshell/README.md"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   ln -s "../../licenses/$pkgname/LICENSE" "$pkgdir/usr/share/doc/speshell/LICENSE"
-  install -Dm644 shell/icons/tabler/LICENSE \
-    "$pkgdir/usr/share/licenses/$pkgname/LICENSE.tabler-icons"
 
   install -Dm644 packaging/speshell.service "$pkgdir/usr/lib/systemd/user/speshell.service"
   install -Dm644 -t "$pkgdir/usr/lib/systemd/system" packaging/speshell-greeter-theme@.{path,service}

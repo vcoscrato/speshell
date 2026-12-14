@@ -51,11 +51,6 @@ pub fn system_manager() -> PathBuf {
     std::env::current_exe().map(|exe| exe.with_file_name(name)).ok().filter(|p| p.is_file()).unwrap_or_else(|| name.into())
 }
 
-/// The tool script `name`.sh, in shell_dir()'s tools/.
-pub fn tool_script(name: &str) -> PathBuf {
-    shell_dir().join("tools").join(format!("{name}.sh"))
-}
-
 /// The file a file:// URL names, its %-escapes decoded; None for another kind of URL.
 pub fn from_file_url(url: &str) -> Option<PathBuf> {
     let url = url.strip_prefix("file://")?.as_bytes();

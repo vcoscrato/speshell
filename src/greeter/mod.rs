@@ -1,5 +1,5 @@
-//! Speshell's login screen, greetd's greeter: `speshell --greeter`, in the bare Hyprland
-//! greeter/hyprland.lua starts. It reads no config.ini and nothing in anyone's home: it wears
+//! The greetd login screen runs in a private Wayland session.
+//! It reads no config.ini and nothing in anyone's home. It wears
 //! the theme speshell-greeter-theme copied for the account picked to /var/lib/speshell, lists
 //! the accounts and the Wayland sessions, asks for the password on the gate the lock screen
 //! shows, and talks to greetd itself. It remembers the account and the session for next
@@ -413,7 +413,15 @@ fn launch(serial: u64) {
         format!("XDG_SESSION_DESKTOP={}", session.id),
         format!("XDG_CURRENT_DESKTOP={}", if session.desktop.is_empty() { &session.id } else { &session.desktop }),
     ];
-    send(Step::Start { serial, cmd: session.command, env });
+    let mut cmd = session.command;
+    // Keep compositor startup logs off the login VT while greetd hands the seat over.
+    if cmd.first().and_then(|arg| Path::new(arg).file_name()).is_some_and(|name| name == "start-hyprland" || name == "Hyprland")
+        && Path::new("/run/systemd/journal/stdout").exists()
+        && crate::core::launch::has_command("systemd-cat")
+    {
+        cmd.splice(..0, ["systemd-cat", "-t", "speshell-session", "--"].map(String::from));
+    }
+    send(Step::Start { serial, cmd, env });
 }
 
 /// Talks to greetd, one step at a time, until the session starts.

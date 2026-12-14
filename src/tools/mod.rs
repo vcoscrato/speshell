@@ -2,27 +2,24 @@
 //! the Tools panel, `msg tool` IPC, activity chips in the bar, themed `slurp` selection,
 //! and in-process toasts with actions. Zero timers, children, or threads run at idle.
 
+mod capture;
 pub mod dictation;
 
 use std::{
     cell::RefCell,
     fs,
-    os::unix::process::CommandExt,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
+    path::Path,
     rc::Rc,
     time::{Duration, SystemTime},
 };
 
-use async_process::{Child, ChildStdout};
-use futures_lite::{AsyncBufReadExt, AsyncReadExt, io::BufReader};
 use slint::{Color, ModelRc, VecModel};
 
 use crate::ToolRow;
 use crate::bar::activity::{self, ActivityAction, ActivityEntry};
 use crate::bar::panels;
-use crate::core::{self, Task, hyprland, ipc, launch, paths, settings, windows};
-use crate::{notifications, platform, themes};
+use crate::core::{self, Task, hyprland, ipc, launch, paths, windows};
+use crate::{notifications, platform};
 
 struct ToolSpec {
     id: &'static str,
@@ -40,34 +37,13 @@ const CATALOG: &[ToolSpec] = &[
         label: "Copy text",
         detail: "Read the text in an area",
         icon: "text-scan",
-        requires: &["grim", "slurp", "tesseract", "wl-copy"],
+        requires: &["grim", "slurp", "tesseract"],
         screen_mode: false,
     },
-    ToolSpec {
-        id: "screenshot",
-        label: "Screenshot",
-        detail: "Save and copy an area",
-        icon: "screenshot",
-        requires: &["grim", "slurp", "wl-copy"],
-        screen_mode: true,
-    },
+    ToolSpec { id: "screenshot", label: "Screenshot", detail: "Save and copy an area", icon: "screenshot", requires: &["grim", "slurp"], screen_mode: true },
     ToolSpec { id: "record", label: "Record", detail: "Record an area with sound", icon: "record", requires: &["wf-recorder", "slurp"], screen_mode: true },
-    ToolSpec {
-        id: "qr",
-        label: "Scan code",
-        detail: "Copy a QR code or barcode",
-        icon: "qrcode",
-        requires: &["grim", "slurp", "zbarimg", "wl-copy"],
-        screen_mode: false,
-    },
-    ToolSpec {
-        id: "color",
-        label: "Pick color",
-        detail: "Copy a pixel's color",
-        icon: "color-picker",
-        requires: &["hyprpicker", "wl-copy"],
-        screen_mode: false,
-    },
+    ToolSpec { id: "qr", label: "Scan code", detail: "Copy a QR code or barcode", icon: "qrcode", requires: &["grim", "slurp", "zbarimg"], screen_mode: false },
+    ToolSpec { id: "color", label: "Pick color", detail: "Copy a pixel's color", icon: "color-picker", requires: &["hyprpicker"], screen_mode: false },
 ];
 
 struct ActiveRecording {
@@ -119,38 +95,6 @@ fn focused_output() -> String {
     if !s.is_empty() { s } else { platform::outputs().into_iter().next().map_or_default(|o| o.0) }
 }
 
-/// Tool `script`, what it prints piped back, awaited on the loop.
-fn build_command(script: &Path, mode: &str, detach_session: bool) -> async_process::Command {
-    let palette = &themes::active().palette;
-    let (crust, accent) = (palette.get("crust"), palette.get("accent"));
-    let mut cmd = Command::new(script);
-    if !mode.is_empty() {
-        cmd.arg(mode);
-    }
-    if let Some(env) = launch::start_env() {
-        cmd.env_clear().envs(env.iter().cloned());
-    }
-    cmd.envs([
-        ("SPESHELL_OUTPUT", focused_output()),
-        ("SPESHELL_SELECT_SHADE", selection_color(crust, 0.45)),
-        ("SPESHELL_SELECT_BORDER", selection_color(accent, 1.0)),
-        ("SPESHELL_SELECT_FILL", selection_color(accent, 0.12)),
-        ("SPESHELL_SELECT_BOXES", selection_color(accent, 0.20)),
-        ("SPESHELL_OCR_LANGUAGES", settings::get().tools.ocr_languages.clone()),
-    ]);
-    if detach_session {
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
-    }
-    let mut cmd = core::adopt(cmd);
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    cmd
-}
-
 fn toast_open(summary: &str, body: &str, target: &str) {
     if launch::has_command("xdg-open") {
         let target = target.to_string();
@@ -167,10 +111,6 @@ fn toast_open(summary: &str, body: &str, target: &str) {
     } else {
         notifications::toast(summary, body, &[], None);
     }
-}
-
-fn parse_result(raw: &str) -> (&str, &str) {
-    raw.split_once('\n').map_or((raw.trim(), ""), |(t, r)| (t.trim(), r))
 }
 
 // ── Activity & panel rows ────────────────────────────────────────────────────
@@ -275,16 +215,12 @@ fn sync_all() {
 
 // ── Recording detection (survives Relaunch) ──────────────────────────────────
 
-fn record_runtime_dir() -> PathBuf {
-    paths::own_runtime_dir()
-}
-
 fn is_wf_recorder(pid: libc::pid_t) -> bool {
     pid > 0 && fs::read_to_string(format!("/proc/{pid}/comm")).ok().is_some_and(|c| c.trim() == "wf-recorder")
 }
 
 fn read_running_recorder_pid() -> Option<(libc::pid_t, SystemTime, Option<String>)> {
-    let dir = record_runtime_dir();
+    let dir = paths::own_runtime_dir();
     let pid_path = dir.join("record.pid");
     let pid: libc::pid_t = fs::read_to_string(&pid_path).ok()?.trim().parse().ok()?;
     if !is_wf_recorder(pid) {
@@ -323,7 +259,7 @@ fn detect_recording() {
                 if fs::metadata(&path).is_ok_and(|m| m.len() > 0) {
                     toast_open("Recording saved", basename(&path), &path);
                 } else {
-                    let log = fs::read_to_string(record_runtime_dir().join("record.log")).unwrap_or_default();
+                    let log = fs::read_to_string(paths::own_runtime_dir().join("record.log")).unwrap_or_default();
                     let last = log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("Couldn't save the recording.");
                     notifications::toast("Recording failed", &preview(last), &[], None);
                 }
@@ -345,115 +281,6 @@ fn stop_recording() -> bool {
         return true;
     }
     false
-}
-
-// ── Running capture scripts ──────────────────────────────────────────────────
-
-fn run_oneshot(id: &'static str, mode: String) {
-    let Ok(mut child) = build_command(&paths::tool_script(id), &mode, false).spawn() else {
-        return notifications::toast(&format!("{id} failed"), "Couldn't run the tool script.", &[], None);
-    };
-    let Some(mut stdout) = child.stdout.take() else { return };
-    let _ = slint::spawn_local(async move {
-        let mut out = String::new();
-        let _ = stdout.read_to_string(&mut out).await;
-        let ok = child.status().await.is_ok_and(|s| s.success());
-        handle_oneshot_output(id, ok, &out);
-    });
-}
-
-fn handle_oneshot_output(id: &str, ok: bool, out: &str) {
-    let (tag, rest) = parse_result(out);
-    if tag.is_empty() && ok {
-        return;
-    }
-    match (id, tag) {
-        ("screenshot", "ok") => {
-            let file = rest.trim().to_string();
-            let saved = format!("Saved as {}", basename(&file));
-            if launch::has_command("swappy") {
-                let target = file.clone();
-                notifications::toast(
-                    "Screenshot copied",
-                    &saved,
-                    &[("edit", "Annotate")],
-                    Some(Rc::new(move |act| {
-                        if act == "edit" {
-                            launch::run("swappy", &["swappy".into(), "-f".into(), target.clone(), "-o".into(), target.clone()], None);
-                        }
-                    })),
-                );
-            } else {
-                toast_open("Screenshot copied", &saved, &file);
-            }
-        }
-        ("screenshot", _) => {
-            notifications::toast("Screenshot failed", if rest.trim().is_empty() { "Couldn't capture the screen." } else { rest.trim() }, &[], None)
-        }
-        ("ocr", "ok") => notifications::toast("Text copied", &preview(rest), &[], None),
-        ("ocr", "empty") => notifications::toast("No text found", "Try a larger area or sharper text.", &[], None),
-        ("ocr", _) => notifications::toast("Couldn't read the text", &preview(rest), &[], None),
-        ("qr", "ok") => {
-            let text = rest.trim();
-            if text.starts_with("http://") || text.starts_with("https://") {
-                toast_open("Link copied", &preview(text), text);
-            } else {
-                notifications::toast("Code copied", &preview(text), &[], None);
-            }
-        }
-        ("qr", "empty") => notifications::toast("No code found", "Drag around the whole QR code or barcode.", &[], None),
-        ("color", "ok") => notifications::toast("Color copied", rest.trim(), &[], None),
-        _ => {}
-    }
-}
-
-fn run_record(mode: String) {
-    if stop_recording() || mode == "stop" {
-        return;
-    }
-    let Ok(mut child) = build_command(&paths::tool_script("record"), &mode, true).spawn() else {
-        return notifications::toast("Recording failed", "Couldn't run record.sh.", &[], None);
-    };
-    let Some(stdout) = child.stdout.take() else { return };
-    let _ = slint::spawn_local(run_record_reader(child, stdout));
-}
-
-async fn run_record_reader(mut child: Child, stdout: ChildStdout) {
-    let (mut reader, mut line, mut started_pid, mut rest) = (BufReader::new(stdout), String::new(), None, String::new());
-    while let Ok(n) = reader.read_line(&mut line).await {
-        if n == 0 {
-            break;
-        }
-        if started_pid.is_none()
-            && let Some(info) = line.strip_prefix("started\t")
-        {
-            if let Some(pid) = info.split('\t').next().and_then(|p| p.trim().parse::<libc::pid_t>().ok()) {
-                started_pid = Some(pid);
-                with(|s| s.recording = Some(ActiveRecording { pid, started_at: SystemTime::now(), _watch: None }));
-                sync_all();
-            }
-            line.clear();
-            continue;
-        }
-        rest.push_str(&line);
-        line.clear();
-    }
-    let _ = child.status().await;
-    if let Some(pid) = started_pid
-        && with(|s| {
-            s.recording.as_ref().is_some_and(|r| r.pid == pid) && {
-                s.recording = None;
-                true
-            }
-        })
-    {
-        sync_all();
-    }
-    match parse_result(&rest) {
-        ("ok", payload) if !payload.trim().is_empty() => toast_open("Recording saved", basename(payload.trim()), payload.trim()),
-        ("err", payload) => notifications::toast("Recording failed", &preview(payload), &[], None),
-        _ => {}
-    }
 }
 
 // ── Dispatch & IPC ───────────────────────────────────────────────────────────
@@ -497,8 +324,14 @@ pub fn run(id: &str, mode: &str, close_panels: bool) -> Result<(), String> {
                 dictation::toggle(!close_panels);
             }
         }
-        "record" => run_record(mode_owned),
-        other => run_oneshot(other, mode_owned),
+        "record" if stop_recording() || mode_owned == "stop" => {}
+        other => {
+            let _ = slint::spawn_local(async move {
+                if let Err(error) = capture::run(other, &mode_owned).await {
+                    notifications::toast(&format!("{} failed", spec.label), &error.to_string(), &[], None);
+                }
+            });
+        }
     };
     let stopping_record = spec.id == "record" && (mode == "stop" || with(|s| s.recording.is_some()));
     if (close_panels || spec.id == "dictate") && !panels::showing().is_empty() {

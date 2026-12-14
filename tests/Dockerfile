@@ -1,5 +1,5 @@
 FROM archlinux:latest AS desktop
-RUN pacman -Syu --noconfirm --needed sway mesa noto-fonts grim foot wtype wl-clipboard \
+RUN pacman -Syu --noconfirm --needed sway mesa noto-fonts grim slurp foot wtype wl-clipboard \
         libnotify dbus jq python-dbusmock python-pillow \
     && pacman -Scc --noconfirm && setcap -r /usr/bin/sway
 ENV HOME=/root XDG_RUNTIME_DIR=/run/desktop SPESHELL_DIR=/speshell \
