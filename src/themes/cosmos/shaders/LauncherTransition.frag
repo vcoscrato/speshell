@@ -169,6 +169,10 @@ float belt(vec2 p, vec2 v) {
 vec4 twinkles(vec4 dst, vec2 p) {
     const float CELL = 78.0;
     vec2 g = floor(p / CELL);
+    // The center sits in the middle 40% of the cell. Even the longest
+    // rays (12 px + 1.5 px coverage) cannot reach the outer 12%.
+    if (any(greaterThan(abs(p / CELL - g - 0.5), vec2(0.38))))
+        return dst;
     vec3 h = vec3(hash(g + 31.0), hash(g + 57.0), hash(g + 83.0));
     vec2 rel = (p - u.rect.xy) / u.rect.zw * 2.0 - 1.0;
     if (h.x > 0.2 * (1.0 - smoothstep(0.55, 1.0, length(rel))))
@@ -207,9 +211,14 @@ void main() {
 
     // Orbit lines, faint and a little heavier on the near side.
     vec2 q = rot(p - u.center, -TILT);
+    float orbitalRadius = length(vec2(q.x, q.y / RATIO));
     for (int i = 0; i < 5; i++) {
         vec3 pp = planetParams(i);
         float A = pp.x * u.scale;
+        // Away from the denominator clamp, |dl| >= RATIO * |orbitalRadius - A|.
+        // Only evaluate the precise line coverage near this ellipse.
+        if (abs(orbitalRadius - A) > 6.0 && orbitalRadius > 1e-4 * A * A)
+            continue;
         vec2 e = vec2(A, A * RATIO);
         float f = length(q / e);
         float dl = (f - 1.0) * f / max(length(q / (e * e)), 1e-4);
@@ -226,6 +235,11 @@ void main() {
     vec4 bodies = vec4(0.0);
     for (int pass = 0; pass < 2; pass++) {
         for (int i = 0; i < 5; i++) {
+            // Even at maximum near-side scale, nothing beyond this band can
+            // pass the screen-space distance test below. Include rings and moons.
+            vec3 pp = planetParams(i);
+            if (abs(orbitalRadius - pp.x * u.scale) * RATIO > pp.y * (1.36 * 2.8) + 2.1)
+                continue;
             vec2 pv = inPlane(i);
             float z = pv.y / (planetParams(i).x * u.scale);
             if ((z > 0.0) != (pass == 1))
