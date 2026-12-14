@@ -2,7 +2,7 @@ name: Arch packages
 on:
   push:
     branches: ['**']
-    paths-ignore: ['*.md', '.github/screenshots/**']
+    paths-ignore: ['*.md', 'benchmarks/**', '.github/screenshots/**']
   workflow_dispatch:
 
 permissions:

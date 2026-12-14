@@ -1,8 +1,8 @@
 # Speshell
 
 The workspace builds a Wayland shell (`speshell`) and an independent Arch CLI and library
-(`speshell-system`). [README.md](README.md) covers setup, configuration, machine modules,
-benchmarks and packaging. The `quickshell` branch is the archived implementation.
+(`speshell-system`). [README.md](README.md) covers setup, configuration, machine modules and packaging.
+[benchmarks/](benchmarks/README.md) holds the comparison script and measurements. The `quickshell` branch is the archived implementation.
 
 ## Where to work
 

@@ -118,7 +118,7 @@ def compare(binary, machine):
     image = sp.check_output(["docker", "build", "-q", "--target", "benchmark", "tests"], text=True).strip()
     run = ["docker", "run", "-i", "--rm", "--network=none", "--shm-size=512m", "--tmpfs", "/out"]
     run += ["-v", f"{Path(binary).resolve()}:/usr/local/bin/speshell:ro", "-v", f"{Path.cwd()}/shell:/speshell:ro"]
-    run += [image, "--bare", "python", "/benchmark.py"]
+    run += ["-v", f"{Path(__file__).resolve()}:/bench.py:ro", image, "--bare", "python", "/bench.py"]
     versions, old = json.loads(sp.check_output([*run, "--quickshell"], input=archive))
     _, new = json.loads(sp.check_output([*run, "--native"], input=b""))
     cpu = next(
@@ -136,7 +136,7 @@ def compare(binary, machine):
     table = "\n".join(rows)
     print(table)
     if machine:
-        path = Path("README.md")
+        path = Path(__file__).with_name("README.md")
         text = path.read_text()
         start, end = f"<!-- bench:{machine} -->", f"<!-- /bench:{machine} -->"
         before, after = text.split(start)

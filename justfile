@@ -60,9 +60,9 @@ smoke out=(dev / "smoke") *command: build
         -v "{{absolute_path(bin)}}:/usr/local/bin/speshell:ro" -v "$PWD/shell:/speshell:ro" \
         -v {{quote(absolute_path(out) + ":/out")}} speshell-smoke "$@"
 
-# Compare with Quickshell. Use desktop or laptop to record this run in the README.
+# Compare with Quickshell. Use desktop or laptop to record this run in benchmarks/.
 bench machine="": build
-    python tests/benchmark.py "{{bin}}" {{quote(machine)}}
+    python benchmarks/bench.py "{{bin}}" {{quote(machine)}}
 
 # Render one or all themes’ wallpapers on Wayland.
 paint theme="": build

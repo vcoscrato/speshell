@@ -96,7 +96,7 @@ package_speshell-git() {
   ln -s ../share/speshell/greeter/speshell-greeter "$pkgdir/usr/bin/speshell-greeter"
 
   install -d "$pkgdir/usr/share/doc/speshell"
-  sed -E "s@\\]\\((shell/|\\.github/)@]($url/blob/main/\\1@g" README.md \
+  sed -E "s@\\]\\((shell/|benchmarks/|\\.github/)@]($url/blob/main/\\1@g" README.md \
     > "$pkgdir/usr/share/doc/speshell/README.md"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   ln -s "../../licenses/$pkgname/LICENSE" "$pkgdir/usr/share/doc/speshell/LICENSE"
