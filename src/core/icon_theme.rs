@@ -1,9 +1,6 @@
-//! Icons by name, from the icon theme the desktop is set to, as the freedesktop icon theme spec
-//! finds them: in that theme, the themes it inherits, hicolor, then the loose pixmaps; and the
-//! decoding of what is found. The tray, the launcher and the notifications all look here.
+//! Icons by name, from the desktop's icon theme (freedesktop icon theme spec) and decoding.
 
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     time::Duration,
@@ -11,9 +8,8 @@ use std::{
 
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
-use super::paths;
+use super::{paths, settings::Ini};
 
-/// What an icon file can be: Slint and image read these.
 const EXTENSIONS: [&str; 2] = ["svg", "png"];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -23,9 +19,7 @@ enum Kind {
     Threshold,
 }
 
-/// One of a theme's directories, as its index.theme describes it.
 struct Dir {
-    /// Where it is, relative to the theme's folder.
     path: String,
     size: u32,
     scale: u32,
@@ -36,7 +30,6 @@ struct Dir {
 }
 
 impl Dir {
-    /// DirectoryMatchesSize.
     fn matches(&self, size: u32) -> bool {
         self.scale == 1
             && match self.kind {
@@ -46,7 +39,6 @@ impl Dir {
             }
     }
 
-    /// DirectorySizeDistance.
     fn distance(&self, size: u32) -> u32 {
         let (low, high) = match self.kind {
             Kind::Fixed => (self.size, self.size),
@@ -58,37 +50,30 @@ impl Dir {
     }
 }
 
-/// A theme: its name, its directories, and the folders it is in.
 struct Theme {
     name: String,
     dirs: Vec<Dir>,
     roots: Vec<PathBuf>,
 }
 
-/// The themes to look in, in order: the desktop's, what it inherits, and hicolor.
 struct Chain {
     themes: Vec<Theme>,
 }
 
 struct Known {
-    /// The desktop's theme, once asked ("" for none); None until it has answered.
     name: Option<String>,
-    /// The chain last made, and the theme it was made for.
     chain: Option<(String, Arc<Chain>)>,
 }
 
 static KNOWN: Mutex<Known> = Mutex::new(Known { name: None, chain: None });
 static ANSWERED: Condvar = Condvar::new();
 
-/// The folders icon themes are in: ~/.icons, then XDG_DATA_HOME's and each XDG_DATA_DIRS's.
 fn bases() -> Vec<PathBuf> {
     let mut bases = vec![paths::home().join(".icons")];
     bases.extend(paths::data_dirs().into_iter().map(|d| d.join("icons")));
     bases
 }
 
-/// The icon theme the desktop is set to: GNOME's setting (which GTK and the portal follow),
-/// else GTK's settings.ini, else KDE's; "" for none.
 async fn desktop_theme() -> String {
     if super::launch::has_command("gsettings") {
         let asked = super::command("gsettings").args(["get", "org.gnome.desktop.interface", "icon-theme"]).stderr(std::process::Stdio::null()).output();
@@ -102,28 +87,18 @@ async fn desktop_theme() -> String {
     toolkit_theme()
 }
 
-/// The icon theme GTK's settings.ini names, else KDE's kdeglobals; "" for none.
 fn toolkit_theme() -> String {
     let config = paths::config_home();
-    let setting = |file: &str, section: &str, key: &str| {
-        let text = std::fs::read_to_string(config.join(file)).ok()?;
-        let mut inside = false;
-        text.lines().map(str::trim).find_map(|line| {
-            if line.starts_with('[') {
-                inside = line == section;
-                return None;
-            }
-            let (k, v) = line.split_once('=')?;
-            (inside && k.trim() == key).then(|| v.trim().to_string()).filter(|v| !v.is_empty())
+    [("gtk-4.0/settings.ini", "Settings", "gtk-icon-theme-name"), ("gtk-3.0/settings.ini", "Settings", "gtk-icon-theme-name"), ("kdeglobals", "Icons", "Theme")]
+        .into_iter()
+        .find_map(|(file, section, key)| {
+            let text = std::fs::read_to_string(config.join(file)).ok()?;
+            let val = Ini::read(&text).value(section, key).to_string();
+            (!val.is_empty()).then_some(val)
         })
-    };
-    setting("gtk-4.0/settings.ini", "[Settings]", "gtk-icon-theme-name")
-        .or_else(|| setting("gtk-3.0/settings.ini", "[Settings]", "gtk-icon-theme-name"))
-        .or_else(|| setting("kdeglobals", "[Icons]", "Theme"))
         .unwrap_or_default()
 }
 
-/// Asks the desktop for its icon theme, on the loop.
 pub fn start() {
     let _ = slint::spawn_local(async {
         let name = desktop_theme().await;
@@ -132,50 +107,33 @@ pub fn start() {
     });
 }
 
-/// Reads theme `name`'s index.theme from the first folder that has it.
 fn read_theme(name: &str, bases: &[PathBuf]) -> Option<(Theme, Vec<String>)> {
     let roots: Vec<PathBuf> = bases.iter().map(|b| b.join(name)).filter(|r| r.is_dir()).collect();
     let text = roots.iter().find_map(|r| std::fs::read_to_string(r.join("index.theme")).ok())?;
-    let mut sections: HashMap<&str, HashMap<&str, &str>> = HashMap::new();
-    let mut section = "";
-    for line in text.lines().map(str::trim) {
-        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            section = name;
-        } else if let Some((k, v)) = line.split_once('=') {
-            sections.entry(section).or_default().insert(k.trim(), v.trim());
-        }
-    }
-    let head = sections.get("Icon Theme")?;
-    let list = |key| head.get(key).map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_else(Vec::new);
-    let mut names: Vec<String> = list("Directories");
+    let ini = Ini::read(&text);
+    ini.section("Icon Theme").next()?;
+    let list = |key| ini.value("Icon Theme", key).split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let mut names = list("Directories");
     names.extend(list("ScaledDirectories"));
     let dirs = names
         .into_iter()
         .filter_map(|path| {
-            let s = sections.get(path.as_str())?;
-            let num = |key, default| s.get(key).and_then(|v| v.parse().ok()).unwrap_or(default);
+            if ini.section(&path).next().is_none() || !roots.iter().any(|r| r.join(&path).is_dir()) {
+                return None;
+            }
+            let num = |key, default| ini.value(&path, key).parse().unwrap_or(default);
             let size = num("Size", 0);
-            let kind = match s.get("Type").copied() {
-                Some("Fixed") => Kind::Fixed,
-                Some("Scalable") => Kind::Scalable,
+            let kind = match ini.value(&path, "Type") {
+                "Fixed" => Kind::Fixed,
+                "Scalable" => Kind::Scalable,
                 _ => Kind::Threshold,
             };
-            // Only the directories some folder has.
-            roots.iter().any(|r| r.join(&path).is_dir()).then(|| Dir {
-                size,
-                scale: num("Scale", 1),
-                kind,
-                min: num("MinSize", size),
-                max: num("MaxSize", size),
-                threshold: num("Threshold", 2),
-                path,
-            })
+            Some(Dir { size, scale: num("Scale", 1), kind, min: num("MinSize", size), max: num("MaxSize", size), threshold: num("Threshold", 2), path })
         })
         .collect();
     Some((Theme { name: name.to_string(), dirs, roots }, list("Inherits")))
 }
 
-/// The theme `name`, what it inherits (depth first, each once), and hicolor last.
 fn chain(name: &str) -> Chain {
     let bases = bases();
     let mut themes = Vec::new();
@@ -195,35 +153,36 @@ fn chain(name: &str) -> Chain {
     Chain { themes }
 }
 
-/// The chain for the desktop's theme. A thread waits a little for the desktop's answer at
-/// start; the loop never waits, and makes do with GTK's and KDE's files until it comes.
 fn current() -> Arc<Chain> {
-    let mut known = KNOWN.lock().unwrap();
-    if known.name.is_none() && std::thread::current().name() != Some("main") {
-        known = ANSWERED.wait_timeout_while(known, Duration::from_secs(1), |k| k.name.is_none()).unwrap().0;
-    }
-    let name = match (&known.name, &known.chain) {
-        (Some(name), _) => name.clone(),
-        (None, Some((_, chain))) => return chain.clone(),
-        (None, None) => toolkit_theme(),
+    let name = {
+        let mut known = KNOWN.lock().unwrap();
+        if known.name.is_none() && std::thread::current().name() != Some("main") {
+            known = ANSWERED.wait_timeout_while(known, Duration::from_secs(1), |k| k.name.is_none()).unwrap().0;
+        }
+        match (&known.name, &known.chain) {
+            (Some(n), Some((made_for, c))) if made_for == n => return c.clone(),
+            (Some(n), _) => Some(n.clone()),
+            (None, Some((_, c))) => return c.clone(),
+            (None, None) => None,
+        }
     };
-    if let Some((made_for, chain)) = &known.chain
+    // Perform directory/INI I/O without holding KNOWN so the UI thread never blocks.
+    let name = name.unwrap_or_else(toolkit_theme);
+    let made = Arc::new(chain(&name));
+    let mut known = KNOWN.lock().unwrap();
+    if let Some((made_for, c)) = &known.chain
         && *made_for == name
     {
-        return chain.clone();
+        return c.clone();
     }
-    let made = Arc::new(chain(&name));
     known.chain = Some((name, made.clone()));
     made
 }
 
-/// Looks for `name` in `theme`'s directories under `roots`: one at `size`, an SVG first, as it
-/// draws sharp at any scale; else the nearest size.
 fn find_in(theme: &Theme, roots: &[PathBuf], name: &str, size: u32) -> Option<PathBuf> {
     let (mut exact, mut nearest): (Option<PathBuf>, Option<(u32, PathBuf)>) = (None, None);
     for dir in &theme.dirs {
         let matches = dir.matches(size);
-        // Once one at the size is found, only a scalable one at the size can do better.
         if exact.is_some() && !(matches && dir.kind == Kind::Scalable) {
             continue;
         }
@@ -241,9 +200,6 @@ fn find_in(theme: &Theme, roots: &[PathBuf], name: &str, size: u32) -> Option<Pa
     exact.or(nearest.map(|(_, file)| file))
 }
 
-/// The file of icon `name` at about `size` pixels: a path as it is; else from the desktop's
-/// icon theme. `extra` is a folder its app adds to the search, as a tray item's
-/// IconThemePath: its loose files first, then the themes' layout inside it.
 pub fn find(name: &str, size: u32, extra: Option<&Path>) -> Option<PathBuf> {
     if name.is_empty() {
         return None;
@@ -262,15 +218,12 @@ pub fn find(name: &str, size: u32, extra: Option<&Path>) -> Option<PathBuf> {
     chain.themes.iter().find_map(|t| find_in(t, &t.roots, name, size)).or_else(|| loose(Path::new("/usr/share/pixmaps")))
 }
 
-/// An icon read from its file, ready to show.
 pub enum Decoded {
-    /// Drawn by Slint at whatever size it shows.
     Svg(PathBuf),
     Pixels(SharedPixelBuffer<Rgba8Pixel>),
 }
 
 impl Decoded {
-    /// The image, made on the loop.
     pub fn into_image(self) -> Option<Image> {
         match self {
             Self::Svg(path) => Image::load_from_path(&path).ok(),
@@ -279,13 +232,11 @@ impl Decoded {
     }
 }
 
-/// Pixels no larger than `max` on a side.
 pub fn pixels(image: image::RgbaImage, max: u32) -> Decoded {
     let image = if image.width() > max || image.height() > max { image::DynamicImage::ImageRgba8(image).thumbnail(max, max).to_rgba8() } else { image };
     Decoded::Pixels(SharedPixelBuffer::clone_from_slice(image.as_raw(), image.width(), image.height()))
 }
 
-/// Reads an icon file, off the loop: an SVG as it is, else its pixels no larger than `max`.
 pub fn decode_file(path: &Path, max: u32) -> Option<Decoded> {
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz")) {
         return Some(Decoded::Svg(path.to_path_buf()));
@@ -293,7 +244,6 @@ pub fn decode_file(path: &Path, max: u32) -> Option<Decoded> {
     Some(pixels(image::open(path).ok()?.into_rgba8(), max))
 }
 
-/// Reads an icon from its encoded bytes (a PNG an app sends), no larger than `max`.
 pub fn decode_bytes(raw: &[u8], max: u32) -> Option<Decoded> {
     Some(pixels(image::load_from_memory(raw).ok()?.into_rgba8(), max))
 }

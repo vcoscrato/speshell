@@ -1,26 +1,23 @@
 //! Shipped and user themes, wallpaper discovery and the selection saved for the greeter.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use crate::core::{files, paths, settings::Ini};
 use crate::themes::{fx, palette};
 
 pub const DEFAULT: &str = "cosmos";
 
-/// A theme, read from its theme.ini: what it is called and says of itself, the effects it
-/// wears, its colors, and the problems in its theme.ini (it applies without the keys at fault).
 #[derive(Clone)]
 pub struct Theme {
     pub id: String,
     pub name: String,
     pub description: String,
-    /// The name of the built-in effects, empty if disabled.
     pub effects: String,
     pub palette: palette::Palette,
     pub errors: Vec<String>,
-    /// Only explicit, valid overrides go into the greeter snapshot.
-    colors: Vec<(String, String)>,
+    colors: BTreeMap<String, String>,
 }
 
 impl Theme {
@@ -39,14 +36,14 @@ impl Theme {
         if !effects.is_empty() && effects != id && fx::Theme::named(&effects).is_none() {
             errors.push(format!("theme '{effects}' has no effects"));
         }
-        let mut colors = Vec::new();
+        let mut colors = BTreeMap::new();
         for (key, value, line) in ini.section("Colors") {
             if !palette::known(key) {
                 errors.push(format!("line {line}: unknown color '{key}'"));
             } else if !palette::valid_hex(value) {
                 errors.push(format!("line {line}: {key} must be #rrggbb"));
             } else {
-                colors.push((key.to_owned(), value.to_owned()));
+                colors.insert(key.to_owned(), value.to_owned());
             }
         }
         Theme {
@@ -60,7 +57,6 @@ impl Theme {
         }
     }
 
-    /// Stands in for Cosmos when its folder is missing, as in a broken install.
     fn fallback() -> Theme {
         Theme {
             id: DEFAULT.into(),
@@ -68,12 +64,11 @@ impl Theme {
             description: String::new(),
             effects: String::new(),
             palette: palette::from_colors([]),
-            colors: Vec::new(),
+            colors: BTreeMap::new(),
             errors: Vec::new(),
         }
     }
 
-    /// Its effects, when the shell has them.
     pub fn fx(&self) -> Option<fx::Theme> {
         fx::Theme::named(&self.effects)
     }
@@ -81,41 +76,32 @@ impl Theme {
 
 pub struct Wallpaper {
     pub theme: String,
-    /// Its place in its theme, "theme/file", by which a user's folder replaces a shipped one.
     place: String,
     pub path: PathBuf,
     pub title: String,
 }
 
+#[derive(Default)]
 pub struct Library {
-    /// By name, Cosmos among them even when its folder is missing.
     pub themes: Vec<Theme>,
-    /// By theme, then by title.
     pub wallpapers: Vec<Wallpaper>,
-    /// The themes folders: the shipped one, then the user's.
     pub dirs: [PathBuf; 2],
 }
 
-/// The selection theme.json keeps: the theme, its wallpaper, and the wallpaper last set for
-/// each theme, in the order they were first set.
 #[derive(Default, Clone, PartialEq)]
 pub struct Saved {
     pub theme: String,
     pub wallpaper: String,
-    pub chosen: Vec<(String, String)>,
+    pub chosen: BTreeMap<String, String>,
 }
 
 impl Saved {
     pub fn chosen(&self, id: &str) -> Option<&str> {
-        self.chosen.iter().find(|c| c.0 == id).map(|c| c.1.as_str())
+        self.chosen.get(id).map(String::as_str)
     }
 
-    /// Records `wallpaper` as the one last set for theme `id`.
     pub fn remember(&mut self, id: &str, wallpaper: &str) {
-        match self.chosen.iter_mut().find(|c| c.0 == id) {
-            Some(c) => c.1 = wallpaper.to_string(),
-            None => self.chosen.push((id.to_string(), wallpaper.to_string())),
-        }
+        self.chosen.insert(id.to_string(), wallpaper.to_string());
     }
 }
 
@@ -123,56 +109,63 @@ pub fn state_path() -> PathBuf {
     paths::data_dir().join("theme.json")
 }
 
-/// theme.json read over `current`, as finishStateLoad does: the selection only when it names
-/// a theme, the wallpapers chosen only when they are there; a file that doesn't read (half
-/// written, say) changes nothing.
-pub fn read_saved(current: Saved) -> Saved {
-    let raw = std::fs::read_to_string(state_path()).unwrap_or_default();
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { return current };
-    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
-    let mut s = current;
-    if let Some(theme) = v["theme"].as_str().filter(|t| !t.is_empty()) {
-        s.theme = theme.into();
-        s.wallpaper = text(&v["wallpaper"]);
+#[derive(Deserialize)]
+struct RawSaved {
+    #[serde(default)]
+    theme: String,
+    #[serde(default)]
+    wallpaper: String,
+    #[serde(default)]
+    wallpapers: Option<BTreeMap<String, String>>,
+}
+
+pub fn read_saved(mut s: Saved) -> Saved {
+    let Ok(raw) = std::fs::read_to_string(state_path()) else { return s };
+    let Ok(v) = serde_json::from_str::<RawSaved>(&raw) else { return s };
+    if !v.theme.is_empty() {
+        s.theme = v.theme;
+        s.wallpaper = v.wallpaper;
     }
-    if let Some(o) = v["wallpapers"].as_object() {
-        // serde_json's maps keep keys sorted: the order they were set in is read from the text.
-        let mut chosen: Vec<(String, String)> = o.iter().map(|(k, v)| (k.clone(), text(v))).collect();
-        let after = raw.find("\"wallpapers\"").map_or("", |i| &raw[i..]);
-        chosen.sort_by_key(|(k, _)| after.find(&quoted(k)).unwrap_or(usize::MAX));
-        s.chosen = chosen;
+    if let Some(wallpapers) = v.wallpapers {
+        s.chosen = wallpapers;
     }
     s
 }
 
-/// A JSON string.
-fn quoted(text: &str) -> String {
-    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into())
+#[derive(Serialize)]
+struct SavedFile<'a> {
+    theme: &'a str,
+    wallpaper: &'a str,
+    wallpapers: &'a BTreeMap<String, String>,
+    snapshot: Snapshot<'a>,
 }
 
-/// Save the selection and greeter snapshot only when their contents change.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Snapshot<'a> {
+    id: &'a str,
+    name: &'a str,
+    effects: &'a str,
+    effects_dir: String,
+    colors: &'a BTreeMap<String, String>,
+    errors: [&'static str; 0],
+}
+
 pub fn save(saved: &Saved, theme: &Theme) -> std::io::Result<bool> {
-    // Keep the legacy effectsDir field for readers of existing snapshots.
     let effects_dir = theme.fx().map(|fx| paths::shell_dir().join("themes").join(fx.id()).display().to_string()).unwrap_or_default();
-    let pairs = |list: &[(String, String)]| list.iter().map(|(k, v)| format!("{}:{}", quoted(k), quoted(v))).collect::<Vec<_>>().join(",");
-    let text = format!(
-        r#"{{"theme":{},"wallpaper":{},"wallpapers":{{{}}},"snapshot":{{"id":{},"name":{},"effects":{},"effectsDir":{},"colors":{{{}}},"errors":[]}}}}"#,
-        quoted(&saved.theme),
-        quoted(&saved.wallpaper),
-        pairs(&saved.chosen),
-        quoted(&theme.id),
-        quoted(&theme.name),
-        quoted(&theme.effects),
-        quoted(&effects_dir),
-        pairs(&theme.colors),
-    );
+    let file = SavedFile {
+        theme: &saved.theme,
+        wallpaper: &saved.wallpaper,
+        wallpapers: &saved.chosen,
+        snapshot: Snapshot { id: &theme.id, name: &theme.name, effects: &theme.effects, effects_dir, colors: &theme.colors, errors: [] },
+    };
+    let text = serde_json::to_string(&file).map_err(std::io::Error::other)?;
     if std::fs::read_to_string(state_path()).is_ok_and(|old| old == text) {
         return Ok(false);
     }
     files::write_atomic(&state_path(), &text).map(|_| true)
 }
 
-/// "Fir village" for "fir-village.jpg", or for a folder "fir_village".
 fn title(name: &str) -> String {
     let stem = Path::new(name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let spaced = stem.split(['-', '_']).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ");
@@ -185,7 +178,6 @@ fn is_image(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["jpg", "jpeg", "png", "webp"].iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
-/// Follow links when looking for wallpapers, with a depth limit for cycles.
 fn images(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for path in entries.flatten().map(|e| e.path()) {
@@ -201,8 +193,6 @@ fn images(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 }
 
 impl Library {
-    /// The shipped themes, then the user's, a later theme.ini or wallpaper replacing one of
-    /// the same theme or place.
     pub fn scan() -> Library {
         let dirs = [paths::shell_dir().join("themes"), paths::config_dir().join("themes")];
         let mut inis = BTreeMap::new();
@@ -219,7 +209,6 @@ impl Library {
                 if let Some(text) = ini {
                     inis.insert(id.clone(), text);
                 } else if !found.is_empty() {
-                    // Adding pictures alone keeps the shipped theme's colors and effects.
                     inis.entry(id.clone()).or_default();
                 }
                 for path in found {
@@ -242,7 +231,6 @@ impl Library {
         self.themes.iter().any(|t| t.id == id)
     }
 
-    /// Theme `id`, or Cosmos for one that isn't there.
     pub fn theme(&self, id: &str) -> &Theme {
         self.themes.iter().find(|t| t.id == id).or_else(|| self.themes.iter().find(|t| t.id == DEFAULT)).expect("Cosmos is always there")
     }
@@ -251,18 +239,10 @@ impl Library {
         self.themes.iter().map(|t| t.id.as_str()).collect()
     }
 
-    /// The wallpapers of theme `id`, by title.
     pub fn wallpapers_of<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Wallpaper> + 'a {
         self.wallpapers.iter().filter(move |w| w.theme == id)
     }
 
-    /// Number of wallpapers belonging to theme `id`.
-    pub fn wallpaper_count(&self, id: &str) -> usize {
-        self.wallpapers_of(id).count()
-    }
-
-    /// Whether `path` is one of a theme's wallpapers: matched by its place in the theme,
-    /// so a path into another install of Speshell matches the same wallpaper here.
     pub fn own(&self, id: &str, path: &str) -> Option<PathBuf> {
         if path.is_empty() {
             return None;
@@ -270,12 +250,10 @@ impl Library {
         self.wallpapers_of(id).find(|w| w.path.as_os_str() == path || path.ends_with(&format!("/{}", w.place))).map(|w| w.path.clone())
     }
 
-    /// The wallpaper a theme comes with: the one last set for it, otherwise its first.
     pub fn wallpaper_for(&self, id: &str, saved: &Saved) -> Option<PathBuf> {
         saved.chosen(id).and_then(|p| self.own(id, p)).or_else(|| self.wallpapers_of(id).next().map(|w| w.path.clone()))
     }
 
-    /// The theme folder holding `path`: the folder under a themes folder it is inside.
     pub fn theme_for(&self, path: &Path) -> Option<String> {
         let relative = self.dirs.iter().find_map(|dir| path.strip_prefix(dir).ok())?;
         let mut parts = relative.components();
@@ -283,20 +261,17 @@ impl Library {
         parts.next().map(|_| folder)
     }
 
-    /// A random theme other than `current`.
     pub fn random_theme(&self, current: &str) -> Option<String> {
         let pool: Vec<&Theme> = self.themes.iter().filter(|t| t.id != current).collect();
         (!pool.is_empty()).then(|| pool[random_index(pool.len())].id.clone())
     }
 
-    /// A random wallpaper of theme `id` other than `current`.
     pub fn random_wallpaper(&self, id: &str, current: Option<&Path>) -> Option<PathBuf> {
         let pool: Vec<&Wallpaper> = self.wallpapers_of(id).filter(|w| Some(w.path.as_path()) != current).collect();
         (!pool.is_empty()).then(|| pool[random_index(pool.len())].path.clone())
     }
 }
 
-/// A random index below `n`.
 fn random_index(n: usize) -> usize {
     ((fx::random() * n as f64) as usize).min(n - 1)
 }
@@ -321,7 +296,7 @@ mod tests {
     fn rejected_overrides_do_not_reach_effects_or_the_greeter_snapshot() {
         let theme = Theme::parse("custom", "[Colors]\nbase = #ff000000\naccent = #00ff00\naccent = #ff0000\nunknown = #abcdef");
         assert_eq!(theme.errors.len(), 3);
-        assert_eq!(theme.colors, [("accent".to_string(), "#00ff00".to_string())]);
+        assert_eq!(theme.colors, BTreeMap::from([("accent".to_string(), "#00ff00".to_string())]));
         let effects = fx::palette::Palette::from(&theme.palette);
         assert_eq!(effects.bg, fx::palette::Palette::from(&Theme::fallback().palette).bg);
         assert_eq!(effects.accent, fx::palette::Color::rgba(0.0, 1.0, 0.0, 1.0));

@@ -18,10 +18,63 @@ const HELP: &str = "Manage this Arch machine from ~/.config/speshell/system/
   speshell-system enable MODULE | disable MODULE
   speshell-system adopt FILE | restore FILE";
 
+enum Action<'a> {
+    Help,
+    Init,
+    Add(&'a str, &'a [String]),
+    Remove(&'a [String]),
+    Switch(&'a str, bool),
+    HomeFile(&'a str, bool),
+    Status { remove: Vec<String> },
+    Apply { yes: bool, after: bool, remove: Vec<String> },
+    Update { raw_args: &'a [String] },
+}
+
+fn parse(argv: &[String]) -> Result<(Action<'_>, bool)> {
+    let (cmd, args) = argv.split_first().map_or(("status", &[][..]), |(c, a)| (c.as_str(), a));
+    if matches!(cmd, "help" | "-h" | "--help") {
+        return Ok((Action::Help, false));
+    }
+    let action = match (cmd, args) {
+        ("init", []) => (Action::Init, false),
+        ("add", [id, names @ ..]) if !names.is_empty() => (Action::Add(id, names), false),
+        ("remove", names) if !names.is_empty() => (Action::Remove(names), false),
+        ("enable" | "disable", [id]) => (Action::Switch(id, cmd == "enable"), false),
+        ("adopt" | "restore", [path]) => (Action::HomeFile(path, cmd == "adopt"), false),
+        ("status" | "apply" | "update", _) => {
+            let (mut yes, mut hold, mut after, mut remove) = (false, false, false, Vec::new());
+            let mut iter = args.iter();
+            while let Some(arg) = iter.next() {
+                match arg.as_str() {
+                    "--yes" if cmd != "status" => yes = true,
+                    "--hold" if cmd != "status" => hold = true,
+                    "--after-update" if cmd == "apply" => after = true,
+                    "--remove" if cmd != "update" => {
+                        let Some(pkg) = iter.next() else { bail!("--remove takes a package") };
+                        remove.push(pkg.clone());
+                    }
+                    _ => bail!("{HELP}"),
+                }
+            }
+            let act = match cmd {
+                "status" => Action::Status { remove },
+                "apply" => Action::Apply { yes, after, remove },
+                _ => Action::Update { raw_args: args },
+            };
+            (act, hold)
+        }
+        _ => bail!("{HELP}"),
+    };
+    Ok(action)
+}
+
 fn main() -> ExitCode {
-    let args = env::args().skip(1).collect::<Vec<_>>();
-    let hold = args.iter().any(|s| s == "--hold");
-    let result = dispatch(&args);
+    let args: Vec<_> = env::args().skip(1).collect();
+    let (parsed, hold) = match parse(&args) {
+        Ok((act, hold)) => (Ok(act), hold),
+        Err(e) => (Err(e), false),
+    };
+    let result = parsed.and_then(run_action);
     if let Err(e) = &result {
         eprintln!("speshell-system: {e:#}");
         if hold {
@@ -41,55 +94,36 @@ fn prompt(question: &str) -> Result<bool> {
     Ok(io::stdin().read_line(&mut answer)? > 0 && matches!(answer.trim().to_ascii_lowercase().as_str(), "" | "y" | "yes"))
 }
 
-fn dispatch(argv: &[String]) -> Result<()> {
-    let (cmd, args) = argv.split_first().map_or(("status", &[][..]), |(cmd, args)| (cmd.as_str(), args));
-    if matches!(cmd, "help" | "-h" | "--help") {
+fn run_action(action: Action<'_>) -> Result<()> {
+    if matches!(action, Action::Help) {
         println!("{HELP}");
         return Ok(());
     }
     let host = Host::current()?;
-    let _lock = if cmd == "status" { None } else { Some(host.lock()?) };
-    match (cmd, args) {
-        ("init", []) => {
-            let len = host.init()?;
-            println!("Wrote {}.conf with {len} packages.", host.name);
+    let _lock = if matches!(action, Action::Status { .. }) { None } else { Some(host.lock()?) };
+    match action {
+        Action::Help => unreachable!(),
+        Action::Init => println!("Wrote {}.conf with {} packages.", host.name, host.init()?),
+        Action::Add(id, names) => host.add(id, names)?,
+        Action::Remove(names) => host.remove(names)?,
+        Action::Switch(id, on) => host.switch(id, on)?,
+        Action::HomeFile(path, adopt) => host.home_file(path, adopt)?,
+        Action::Update { raw_args } => {
+            println!(":: Updating the system");
+            let executable = env::current_exe()?;
+            host.upgrade()?;
+            // A pacman upgrade may have replaced both this executable and libalpm.
+            return Err(Command::new(executable).args(["apply", "--after-update"]).args(raw_args).exec().into());
         }
-        ("add", [id, names @ ..]) => host.add(id, names)?,
-        ("remove", names) => host.remove(names)?,
-        ("enable" | "disable", [id]) => host.switch(id, cmd == "enable")?,
-        ("adopt" | "restore", [path]) => host.home_file(path, cmd == "adopt")?,
-        ("status" | "apply" | "update", _) => {
-            let mut yes = false;
-            let mut after = false;
-            let mut remove = vec![];
-            let mut args_iter = args.iter();
-            while let Some(arg) = args_iter.next() {
-                match arg.as_str() {
-                    "--yes" if cmd != "status" => yes = true,
-                    "--hold" if cmd != "status" => {}
-                    "--after-update" if cmd == "apply" => after = true,
-                    "--remove" if cmd != "update" => {
-                        let Some(pkg) = args_iter.next() else { bail!("--remove takes a package") };
-                        remove.push(pkg.clone());
-                    }
-                    _ => bail!("{HELP}"),
-                }
-            }
-            if cmd == "update" {
-                println!(":: Updating the system");
-                let executable = env::current_exe()?;
-                host.upgrade()?;
-                // A pacman upgrade may have replaced both this executable and libalpm.
-                return Err(Command::new(executable).args(["apply", "--after-update"]).args(args).exec().into());
-            }
+        Action::Status { remove } => print_plan(&host, &host.plan(&remove)?),
+        Action::Apply { yes, after, remove } => {
             let plan = host.plan(&remove)?;
             print_plan(&host, &plan);
-            if cmd == "apply" && !plan.changes().is_empty() && (yes || (after && !plan.destructive()) || prompt("\nApply? [Y/n] ")?) {
+            if !plan.changes().is_empty() && (yes || (after && !plan.destructive()) || prompt("\nApply? [Y/n] ")?) {
                 plan.apply()?;
                 println!("\nApplied the plan for {}.", host.name);
             }
         }
-        _ => bail!("{HELP}"),
     }
     Ok(())
 }

@@ -11,7 +11,7 @@ use smithay_client_toolkit::seat::{
 };
 use smithay_client_toolkit::shell::WaylandSurface;
 use wayland_client::{
-    Connection, QueueHandle,
+    Connection, Proxy, QueueHandle,
     protocol::{wl_keyboard, wl_pointer, wl_seat, wl_surface::WlSurface},
 };
 
@@ -19,7 +19,7 @@ use super::{Shell, clipboard, cursor, event_loop};
 
 impl Shell {
     pub(super) fn apply_focused_cursor(&mut self, force: bool) {
-        let (Some(pointer), Some(focus)) = (&self.pointer, &self.pointer_focus) else { return };
+        let (Some((_, pointer)), Some(focus)) = (&self.pointer, &self.pointer_focus) else { return };
         let want = if let Some(window) = self.window_for(focus) {
             window.cursor_dirty.set(false);
             window.cursor.get()
@@ -40,8 +40,6 @@ impl Shell {
     }
 }
 
-/// SCTK gives text to presses only, where none means a compose in progress: a release, or
-/// a repeat from the compositor, is of the key's character.
 fn with_char(mut event: KeyEvent) -> KeyEvent {
     if event.utf8.is_none() {
         event.utf8 = event.keysym.key_char().filter(|c| !c.is_control()).map(String::from);
@@ -71,7 +69,6 @@ fn key_text(event: &KeyEvent) -> Option<SharedString> {
         return Some(key.into());
     }
     match event.utf8.as_deref() {
-        // With Ctrl held, xkb turns letters into control codes; Slint's shortcuts want the letter.
         Some(t) if t.chars().any(char::is_control) => event.keysym.key_char().filter(|c| !c.is_control()).map(|c| c.into()),
         Some(t) if !t.is_empty() => Some(t.into()),
         _ => None,
@@ -90,28 +87,30 @@ impl SeatHandler for Shell {
         clipboard::bind_seat(&seat, qh);
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             let handle = self.loop_handle.clone();
-            self.keyboard = self
-                .seat_state
-                .get_keyboard_with_repeat(
-                    qh,
-                    &seat,
-                    None,
-                    handle,
-                    Box::new(|shell: &mut Shell, _, event| shell.key(&event, |text| WindowEvent::KeyPressRepeated { text })),
-                )
-                .ok();
+            if let Ok(kb) = self.seat_state.get_keyboard_with_repeat(
+                qh,
+                &seat,
+                None,
+                handle,
+                Box::new(|shell: &mut Shell, _, event| shell.key(&event, |text| WindowEvent::KeyPressRepeated { text })),
+            ) {
+                self.keyboard = Some((seat.clone(), kb));
+            }
         }
         if capability == Capability::Pointer && self.pointer.is_none() {
             let surface = self.compositor.create_surface(qh);
             let (name, size) = cursor::theme_spec();
-            self.pointer =
-                self.seat_state.get_pointer_with_theme::<Shell, ()>(qh, &seat, self.shm.wl_shm(), surface, ThemeSpec::Named { name: &name, size }).ok();
+            if let Ok(ptr) = self.seat_state.get_pointer_with_theme::<Shell, ()>(qh, &seat, self.shm.wl_shm(), surface, ThemeSpec::Named { name: &name, size })
+            {
+                self.pointer = Some((seat, ptr));
+            }
         }
     }
-    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, capability: Capability) {
-        // No leave comes after the device goes: the windows hear it here.
-        if capability == Capability::Keyboard {
-            if let Some(k) = self.keyboard.take() {
+    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: wl_seat::WlSeat, capability: Capability) {
+        if capability == Capability::Keyboard
+            && let Some((_, k)) = self.keyboard.take_if(|(owner, _)| *owner == seat)
+        {
+            if k.version() >= 3 {
                 k.release();
             }
             if let Some(window) = self.keyboard_focus.take().and_then(|f| self.window_for(&f)) {
@@ -119,17 +118,17 @@ impl SeatHandler for Shell {
             }
             self.modifiers = Modifiers::default();
         }
-        if capability == Capability::Pointer {
+        if capability == Capability::Pointer && self.pointer.take_if(|(owner, _)| *owner == seat).is_some() {
             self.pointer_focus = None;
             self.applied_cursor = None;
             for s in self.surfaces.iter().filter(|s| s.role.is_some()) {
                 s.adapter.window.dispatch_event(WindowEvent::PointerExited);
             }
-            self.pointer = None;
         }
     }
     fn remove_seat(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
         let replacement = self.seat_state.seats().find(|s| s != &seat);
+        clipboard::on_seat_removed(&seat, replacement.as_ref(), qh);
         self.idle.on_seat_removed(&seat, replacement, qh);
     }
 }
@@ -147,14 +146,12 @@ impl KeyboardHandler for Shell {
             window.window.dispatch_event(WindowEvent::WindowActiveChanged(false));
         }
         self.keyboard_focus = None;
-        // Slint forgets the held modifiers when a window goes inactive.
         self.modifiers = Modifiers::default();
     }
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, serial: u32, event: KeyEvent) {
         clipboard::input_serial(serial);
         self.key(&event, |text| WindowEvent::KeyPressed { text });
     }
-    /// The compositor's own repeat (wl_seat 10).
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
         self.key(&with_char(event), |text| WindowEvent::KeyPressRepeated { text });
     }
@@ -162,8 +159,6 @@ impl KeyboardHandler for Shell {
         clipboard::input_serial(serial);
         self.key(&with_char(event), |text| WindowEvent::KeyReleased { text });
     }
-    /// Slint tracks modifiers from the presses and releases of the modifier keys, so each
-    /// change in the compositor's modifier state becomes one.
     fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, held: Modifiers, _: RawModifiers, _: u32) {
         event_loop::set_caps_lock(held.caps_lock);
         let Some(window) = self.keyboard_focus.as_ref().and_then(|f| self.window_for(f)) else { return };
@@ -200,10 +195,8 @@ impl PointerHandler for Shell {
                 if entered {
                     self.apply_focused_cursor(true);
                 }
-                if let PointerEventKind::Press { .. } = event.kind
-                    && let Some(hook) = self.hooks.dim_clicked.as_mut()
-                {
-                    hook();
+                if let PointerEventKind::Press { .. } = event.kind {
+                    event_loop::emit_dim_clicked();
                 }
                 continue;
             }

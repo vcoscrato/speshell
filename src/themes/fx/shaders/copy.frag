@@ -1,6 +1,5 @@
 #version 440
-// Samples a texture verbatim, used to composite a bottom-up (flip_y) pass back into a
-// top-down target.
+// Samples a texture verbatim, used to composite a bottom-up (flip_y) pass back into a top-down target.
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {

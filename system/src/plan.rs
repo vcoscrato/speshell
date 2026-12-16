@@ -86,6 +86,10 @@ impl Change {
     }
 }
 
+pub(crate) fn canonical_unit(unit: &str) -> String {
+    if unit.contains('.') { unit.to_owned() } else { format!("{unit}.service") }
+}
+
 #[derive(Default)]
 pub(crate) struct Desired {
     pub packages: IndexSet<String>,
@@ -103,7 +107,7 @@ impl Desired {
         for id in config.active {
             let m = &config.modules[&id];
             desired.packages.extend(m.packages.iter().cloned());
-            desired.units.extend(m.services.iter().cloned());
+            desired.units.extend(m.services.iter().map(|(u, s)| (*u, canonical_unit(s))));
             desired.groups.extend(m.groups.iter().cloned());
             desired.linger |= m.linger;
             desired.hooks.extend(m.triggers.iter().cloned());
@@ -119,13 +123,13 @@ impl Desired {
         Ok(desired)
     }
 
-    pub fn triggers(&self, host: &Host, paths: &[PathBuf]) -> IndexMap<String, bool> {
-        let mut result = IndexMap::new();
+    pub fn triggers(&self, host: &Host, paths: &[PathBuf]) -> IndexSet<(String, bool)> {
+        let mut result = IndexSet::new();
         for path in paths {
             let shown = host.show(path);
             for (pattern, cmd) in &self.hooks {
                 if pattern.matches(&shown) {
-                    result.entry(cmd.clone()).or_insert_with(|| !pattern.as_str().starts_with('/'));
+                    result.insert((cmd.clone(), !pattern.as_str().starts_with('/')));
                 }
             }
         }
@@ -187,7 +191,7 @@ impl Plan {
                     retire.push(Change::Explicit(have));
                 }
             } else {
-                ensure!(m.db.localdb().group(name.as_str()).is_err(), "{name} is a group, list its packages individually");
+                ensure!(!m.is_group(name), "{name} is a group, list its packages individually");
                 self.changes.push(Change::Install(name.clone()));
             }
         }
@@ -195,16 +199,19 @@ impl Plan {
             ensure!(explicit.contains(name), "{name} is not explicitly installed");
             ensure!(!providers.contains(name) && !self.desired.packages.contains(name), "a module still requires {name}");
         }
+        let mut retiring = Vec::new();
         for name in explicit {
             if providers.contains(&name) {
                 continue;
             }
             if !self.state.packages.contains(&name) && !remove.contains(&name) {
                 self.undeclared.push(name);
-                continue;
+            } else {
+                retiring.push(name);
             }
-            let required = m.db.localdb().pkg(name.as_str())?.required_by().into_iter().collect::<Vec<_>>();
-            retire.push(if required.is_empty() { Change::Remove(name) } else { Change::Demote(name, required) });
+        }
+        for (name, required) in m.remaining_users(retiring.iter().map(String::as_str))? {
+            retire.push(if required.is_empty() { Change::Remove(name.into()) } else { Change::Demote(name.into(), required) });
         }
         retire.sort_by_key(|step| matches!(step, Change::Remove(_)));
         Ok(retire)
@@ -213,15 +220,24 @@ impl Plan {
     fn units(&mut self, enable: bool) -> Result<()> {
         for user in [false, true] {
             let scope = if user { "user " } else { "system " };
-            let units: Vec<_> = if enable {
-                self.desired.units.iter().filter(|(u, _)| *u == user).map(|(_, s)| s.as_str()).collect()
+            let units: Vec<String> = if enable {
+                self.desired.units.iter().filter(|(u, _)| *u == user).map(|(_, s)| s.clone()).collect()
             } else {
-                self.state.services.iter().filter_map(|s| s.strip_prefix(scope)).filter(|v| !self.desired.units.contains(&(user, (*v).to_owned()))).collect()
+                self.state
+                    .services
+                    .iter()
+                    .filter_map(|s| s.strip_prefix(scope).map(canonical_unit))
+                    .filter(|v| !self.desired.units.contains(&(user, v.clone())))
+                    .collect::<IndexSet<_>>()
+                    .into_iter()
+                    .collect()
             };
-            for (unit, word) in units.iter().zip(machine::unit_states(user, &units)?) {
+            let refs: Vec<&str> = units.iter().map(String::as_str).collect();
+            let states = machine::unit_states(user, &refs)?;
+            for (unit, word) in units.into_iter().zip(states) {
                 let enabled = matches!(word.as_str(), "enabled" | "enabled-runtime");
                 if enabled != enable && !(enable && matches!(word.as_str(), "static" | "indirect" | "generated" | "alias")) {
-                    self.changes.push(Change::Unit { unit: unit.to_string(), user, enable });
+                    self.changes.push(Change::Unit { unit, user, enable });
                 }
             }
         }
@@ -296,31 +312,39 @@ impl Plan {
     }
 }
 
-fn root_action(file: &Placement, previous: Option<&Record>) -> Result<Option<(FileAction, bool, bool)>> {
-    let target = &file.target;
-    let sudoers = target == Path::new("/etc/sudoers") || target.starts_with("/etc/sudoers.d");
-    let mode = file.mode.unwrap_or(if sudoers {
+pub(crate) fn effective_mode(file: &Placement) -> Result<u32> {
+    let sudoers = file.target == Path::new("/etc/sudoers") || file.target.starts_with("/etc/sudoers.d");
+    Ok(file.mode.unwrap_or(if sudoers {
         0o440
     } else if file.source.metadata()?.mode() & 0o111 != 0 {
         0o755
     } else {
         0o644
-    });
-    let (meta, hidden) = match target.metadata() {
+    }))
+}
+
+fn root_action(file: &Placement, previous: Option<&Record>) -> Result<Option<(FileAction, bool, bool)>> {
+    let target = &file.target;
+    let sudoers = target == Path::new("/etc/sudoers") || target.starts_with("/etc/sudoers.d");
+    let mode = effective_mode(file)?;
+    let (meta, hidden) = match target.symlink_metadata() {
         Ok(meta) => (Some(meta), false),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (None, false),
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => (None, true),
         Err(e) => return Err(e).with_context(|| target.display().to_string()),
     };
-    ensure!(meta.as_ref().is_none_or(|m| m.is_file()), "{} is not a regular file", target.display());
-    let keep = previous.is_none() && (hidden || meta.is_some() || target.is_symlink());
+    let is_symlink = meta.as_ref().is_some_and(|m| m.file_type().is_symlink());
+    ensure!(meta.as_ref().is_none_or(|m| m.is_file() || m.file_type().is_symlink()), "{} is not a regular file", target.display());
+    let keep = previous.is_none() && (hidden || meta.is_some());
     let source = files::hash(&file.source)?;
-    let same = if let Ok(actual) = files::hash(target) {
-        actual == source
-    } else if let Some(Record::Copy { sha, size, mtime, .. }) = previous {
-        sha == &source && (hidden || meta.as_ref().is_some_and(|m| Some(m.size()) == *size && Some(m.mtime()) == *mtime))
+    let (same, prev_mode) = if is_symlink {
+        (false, None)
+    } else if let Ok(actual) = files::hash(target) {
+        (actual == source, None)
+    } else if let Some(Record::Copy { sha, size, mtime, mode: rec_mode, .. }) = previous {
+        (sha == &source && (hidden || meta.as_ref().is_some_and(|m| Some(m.size()) == *size && Some(m.mtime()) == *mtime)), *rec_mode)
     } else {
-        false
+        (false, None)
     };
     if !same {
         if sudoers {
@@ -334,9 +358,8 @@ fn root_action(file: &Placement, previous: Option<&Record>) -> Result<Option<(Fi
         }
         return Ok(Some((FileAction::Copy(mode), keep, true)));
     }
-    if let Some(m) = meta
-        && (m.mode() & 0o7777 != mode || m.uid() != 0 || m.gid() != 0)
-    {
+    let bad_mode = meta.as_ref().is_some_and(|m| m.mode() & 0o7777 != mode || m.uid() != 0 || m.gid() != 0) || (hidden && prev_mode.is_some_and(|m| m != mode));
+    if bad_mode {
         return Ok(Some((FileAction::Mode(mode), keep, false)));
     }
     Ok(keep.then_some((FileAction::Keep, true, false)))

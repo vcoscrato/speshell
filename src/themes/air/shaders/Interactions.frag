@@ -1,28 +1,15 @@
 #version 440
-#extension GL_GOOGLE_include_directive : enable
-// One particle of Air's control effects, by `kind`: 0 a wisp of wind, a bent stroke
-// that streams out and blows away along its path (the item turns with it); 1 a leaf,
-// tumbling; 2 a curl of wind, arms spiralling out around a point; 3 a speck of dust.
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
-    float qt_Opacity;
-    float age;          // 0..1 over its life
-    float seed;
-    float kind;
-    float size;         // px across
-    vec4 cWind;
-    vec4 cLeaf;
-    vec4 cLeafBack;
-    vec4 cOutline;
+    float qt_Opacity, age, seed, kind, size;
+    vec4 cWind, cLeaf, cLeafBack, cOutline;
 } u;
 #include "../../fx/shaders/common.glsl"
 
 vec4 wisp(vec2 p, float R) {
     float bend = (hash(vec2(u.seed, 1.0)) - 0.5) * 0.9;
-    // Along the stroke from its tail (-R) to its head (R); the visible piece streams out
-    // ahead, then the tail catches up.
     float t = (p.x + R) / (2.0 * R);
     float head = min(1.0, 0.25 + u.age * 2.2), tail = max(0.0, u.age * 1.3 - 0.3);
     float along = (t - tail) / max(head - tail, 0.01);
@@ -32,7 +19,6 @@ vec4 wisp(vec2 p, float R) {
     float w = 0.6 + 1.7 * sin(3.1415927 * along) * along;
     float dist = abs(p.y - cy);
     float fade = (0.55 + 0.45 * along) * (1.0 - u.age * u.age);
-    // Outlined, as Air's strokes are, so it reads on light and dark alike.
     vec4 c = over(vec4(0.0), u.cOutline.rgb, cover(w + 1.1 - dist) * fade * 0.7);
     return over(c, u.cWind.rgb, cover(w - dist + 0.3) * fade);
 }
@@ -51,19 +37,20 @@ vec4 leaf(vec2 p, float R) {
 }
 
 vec4 eddy(vec2 p, float R) {
-    float grow = 1.0 - pow(1.0 - u.age, 2.0);
+    float rem = 1.0 - u.age;
+    float grow = 1.0 - rem * rem;
     float r = length(p);
     float a = atan(p.y, p.x);
     vec4 c = vec4(0.0);
     for (int i = 0; i < 3; i++) {
         float fi = float(i);
         float spin = a - fi * 2.0943951 - u.age * 5.0 - u.seed * 6.0;
-        float th = mod(spin, 6.2831853);                    // along the arm, 0 at its head
+        float th = mod(spin, 6.2831853);
         float rs = R * grow * (0.95 - 0.09 * th) * (0.85 + 0.15 * hash(vec2(fi, u.seed)));
         float len = 3.2 * (1.0 - 0.4 * u.age);
         if (th > len || rs < 2.0)
             continue;
-        float along = 1.0 - th / len;                       // 1 at its head
+        float along = 1.0 - th / len;
         float w = 0.8 + 1.8 * along * (1.0 - along * 0.5);
         float fade = (0.6 + 0.4 * along) * (1.0 - u.age * u.age);
         c = over(c, u.cOutline.rgb, cover(w + 1.1 - abs(r - rs)) * fade * 0.7);

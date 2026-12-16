@@ -8,6 +8,8 @@ pub mod item;
 pub mod knob;
 pub mod palette;
 pub mod particles;
+#[cfg(feature = "diagnostics")]
+mod scenes;
 pub mod stage;
 pub mod target;
 pub mod theme;
@@ -25,9 +27,15 @@ pub fn shader_source(name: &str) -> Option<&'static str> {
     SHADERS.binary_search_by(|s| s.0.cmp(name)).ok().map(|i| SHADERS[i].1)
 }
 
+/// A theme's wallpaper painting shader: lowercase filename ("air/cloud-sea.frag"), as
+/// opposed to PascalCase effect shaders.
+pub fn is_painting(name: &str) -> bool {
+    name.split_once('/').is_some_and(|(_, file)| file.starts_with(|c: char| c.is_ascii_lowercase()) && file.ends_with(".frag"))
+}
+
 /// Each fragment has one vertex stage. Most draw a plain rectangle, even when
 /// another pass in the same effect needs a mesh.
-fn vertex_shader(frag: &str) -> &'static str {
+pub(crate) fn vertex_shader(frag: &str) -> &'static str {
     match frag {
         "air/Debris.frag" => "air/Debris.vert",
         "christmas/LauncherTransition.decor.frag" => "christmas/LauncherTransition.decor.vert",
@@ -41,21 +49,11 @@ fn vertex_shader(frag: &str) -> &'static str {
     }
 }
 
-thread_local! {
-    /// Numbers for random() to give first, in order: a Qt run's, replayed by fx-check.
-    static REPLAY: std::cell::RefCell<std::collections::VecDeque<f64>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
-}
-
-/// Makes random() give `values` first, in order, as fx-check replays the Math.random()
-/// values a Qt run logged; returns how many the last replay left unused.
-pub fn replay_random(values: Vec<f64>) -> usize {
-    REPLAY.with(|r| r.replace(values.into()).len())
-}
-
-/// Math.random(): a number in 0..1, for the choices effects make at random.
+/// A random number in 0..1 for effect variation.
 pub fn random() -> f64 {
-    if let Some(v) = REPLAY.with(|r| r.borrow_mut().pop_front()) {
-        return v;
+    #[cfg(feature = "diagnostics")]
+    if let Some(value) = scenes::next_random() {
+        return value;
     }
     use std::hash::{BuildHasher, Hasher};
     // Each RandomState is keyed afresh, so hashing nothing gives a new number each time.
@@ -63,7 +61,6 @@ pub fn random() -> f64 {
     (bits >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// Math.round, as V4 has it: half up.
-pub fn js_round(v: f64) -> f64 {
-    (v + 0.5).floor()
+pub fn rnd(a: f64, b: f64) -> f64 {
+    a + random() * (b - a)
 }

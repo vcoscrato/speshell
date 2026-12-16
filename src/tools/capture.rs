@@ -4,10 +4,11 @@
 use std::{
     fs::{self, File},
     io,
-    os::unix::process::CommandExt,
+    os::unix::process::{CommandExt, ExitStatusExt},
     path::PathBuf,
     process::{Command, Stdio},
     rc::Rc,
+    time::SystemTime,
 };
 
 use super::{basename, focused_output, preview, selection_color, toast_open};
@@ -74,12 +75,12 @@ async fn destination(kind: &str, folder: &str, stem: &str, extension: &str) -> i
     Ok(dir.join(format!("{stem}_{stamp}.{extension}")))
 }
 
-async fn copy(bytes: &[u8], image: bool) -> io::Result<()> {
+pub(super) async fn copy(bytes: &[u8], image: bool) -> io::Result<()> {
     let mime = if image { "image/png" } else { "text/plain;charset=utf-8" };
     if clipboard::copy_data(bytes, image) {
         return Ok(());
     }
-    let mut child = core::command("wl-copy").args(["--type", mime]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
+    let mut child = core::command("wl-copy").args(["--type", mime]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     child.stdin.take().unwrap().write_all(bytes).await?;
     if child.status().await?.success() { Ok(()) } else { Err(io::Error::other("Could not copy to the clipboard.")) }
 }
@@ -124,20 +125,25 @@ async fn recognize(mut grim: Command, ocr: bool) -> io::Result<()> {
         reader.args(["-q", "--raw", "-1", "-"]);
     }
     let output = core::with_pdeathsig(reader).stdin(pipe).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?.output().await?;
-    if !capture.status().await?.success() {
+    let cap_status = capture.status().await?;
+    let reader_err = !output.status.success() && (ocr || output.status.code() != Some(4));
+    // Report the reader's error if it exited early and gave grim SIGPIPE (or if grim succeeded).
+    if reader_err && (cap_status.success() || cap_status.signal() == Some(libc::SIGPIPE)) {
+        let err = preview(&String::from_utf8_lossy(&output.stderr));
+        return Err(io::Error::other(if err.is_empty() { "Could not read the selection.".into() } else { err }));
+    }
+    if !cap_status.success() {
         return Err(io::Error::other("Could not capture the selection."));
     }
-    if !output.status.success() && (ocr || output.status.code() != Some(4)) {
+    if reader_err {
         return Err(io::Error::other(preview(&String::from_utf8_lossy(&output.stderr))));
     }
     let value = String::from_utf8_lossy(&output.stdout).replace('\u{c}', "");
     let text = value.trim_end_matches(['\r', '\n']);
     if text.is_empty() {
-        if ocr {
-            notifications::toast("No text found", "Try a larger area or sharper text.", &[], None);
-        } else {
-            notifications::toast("No code found", "Drag around the whole QR code or barcode.", &[], None);
-        }
+        let (title, body) =
+            if ocr { ("No text found", "Try a larger area or sharper text.") } else { ("No code found", "Drag around the whole QR code or barcode.") };
+        notifications::toast(title, body, &[], None);
     } else {
         copy(text.as_bytes(), false).await?;
         if !ocr && (text.starts_with("http://") || text.starts_with("https://")) {
@@ -163,17 +169,14 @@ async fn record(mut cmd: Command) -> io::Result<()> {
         cmd.pre_exec(|| if libc::setsid() == -1 { Err(io::Error::last_os_error()) } else { Ok(()) });
     }
     let mut recorder = core::adopt(cmd).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).spawn()?;
-    let pid = recorder.id().to_string();
+    let pid = recorder.id();
     let pid_file = dir.join("record.pid");
     let file = dir.join("record.file");
-    if let Err(e) = files::write_atomic(&file, target.as_os_str().as_encoded_bytes()).and_then(|()| files::write_atomic(&pid_file, &pid)) {
+    if let Err(e) = files::write_atomic(&file, target.as_os_str().as_encoded_bytes()).and_then(|()| files::write_atomic(&pid_file, pid.to_string())) {
         let _ = recorder.kill();
         return Err(e);
     }
-    super::detect_recording();
-    recorder.status().await?;
-    let _ = fs::remove_file(pid_file);
-    let _ = fs::remove_file(file);
+    super::track_recording(pid as libc::pid_t, SystemTime::now(), Some(target.display().to_string()), Some(recorder));
     Ok(())
 }
 

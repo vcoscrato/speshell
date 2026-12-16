@@ -13,7 +13,7 @@ if command -v sway >/dev/null && { [ -f /etc/speshell/greeter.sway ] || [ ! -f /
         echo 'xwayland disable'
         keyboard=/etc/X11/xorg.conf.d/00-keyboard.conf
         if [ -r "$keyboard" ]; then
-            awk -F'"' '$2 ~ /^Xkb(Layout|Variant|Model|Options)$/ {
+            awk -F'"' '!/^[[:space:]]*#/ && $1 ~ /^[[:space:]]*Option[[:space:]]+$/ && $2 ~ /^Xkb(Layout|Variant|Model|Options)$/ {
                 print "input type:keyboard xkb_" tolower(substr($2, 4)) " \"" $4 "\""
             }' "$keyboard"
         fi

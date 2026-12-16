@@ -17,7 +17,7 @@ impl Color {
         [self.r * self.a, self.g * self.a, self.b * self.a, self.a]
     }
 
-    /// Qt.lighter(c, factor): brighter in HSV value, losing saturation past white.
+    /// Brighter in HSV value, losing saturation past white.
     pub fn lighter(&self, factor: f32) -> Color {
         let (h, mut s, v) = rgb_to_hsv(self.r, self.g, self.b);
         let mut v = v * factor;
@@ -30,19 +30,18 @@ impl Color {
     }
 }
 
-/// Colors.mix: a blended toward b by t (0..1), opaque.
+/// `a` blended toward `b` by `t` (0..1), opaque.
 pub fn mix(a: Color, b: Color, t: f32) -> Color {
     Color::rgba(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1.0)
 }
 
-/// Colors.alpha: c with alpha a.
+/// `c` with alpha `a`.
 pub fn alpha(c: Color, a: f32) -> Color {
     Color { a, ..c }
 }
 
 fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
     let d = max - min;
     let s = if max > 0.0 { d / max } else { 0.0 };
     let h = if d == 0.0 {
@@ -88,7 +87,6 @@ pub struct Palette {
     pub accent: Color,
     pub pink: Color,
     pub success: Color,
-    pub warning: Color,
     pub error: Color,
     pub teal: Color,
     pub sky: Color,
@@ -104,7 +102,6 @@ impl From<&crate::themes::palette::Palette> for Palette {
             let c = palette.get(key);
             Color::rgba(c.red() as f32 / 255.0, c.green() as f32 / 255.0, c.blue() as f32 / 255.0, 1.0)
         };
-        let yellow = get("yellow");
         Self {
             bg: get("base"),
             mantle: get("mantle"),
@@ -119,13 +116,12 @@ impl From<&crate::themes::palette::Palette> for Palette {
             accent: get("accent"),
             pink: get("pink"),
             success: get("green"),
-            warning: yellow,
             error: get("red"),
             teal: get("teal"),
             sky: get("sky"),
             blue: get("blue"),
             peach: get("peach"),
-            yellow,
+            yellow: get("yellow"),
             rosewater: get("rosewater"),
         }
     }

@@ -109,38 +109,49 @@ pub fn init(wl_display: *mut c_void) -> Result<(), String> {
     let api = unsafe { egl::DynamicInstance::<egl::EGL1_4>::load_required() }.map_err(|e| format!("libEGL: {e}"))?;
     let display = unsafe { api.get_display(wl_display as egl::NativeDisplayType) }.ok_or("no EGL display")?;
     api.initialize(display).map_err(|e| format!("initialize: {e}"))?;
-    // Desktop GL 4.5 core, where the themes' GLSL 4.40 compiles as it is; SPESHELL_GL=es for GLES 3.
-    let desktop = desktop();
-    api.bind_api(if desktop { egl::OPENGL_API } else { egl::OPENGL_ES_API }).map_err(|e| format!("bind API: {e}"))?;
-    let attrs = [
-        egl::SURFACE_TYPE,
-        egl::WINDOW_BIT,
-        egl::RENDERABLE_TYPE,
-        if desktop { egl::OPENGL_BIT } else { egl::OPENGL_ES3_BIT },
-        egl::RED_SIZE,
-        8,
-        egl::GREEN_SIZE,
-        8,
-        egl::BLUE_SIZE,
-        8,
-        egl::ALPHA_SIZE,
-        8,
-        egl::STENCIL_SIZE,
-        8,
-        egl::NONE,
-    ];
-    let config = api.choose_first_config(display, &attrs).ok().flatten().ok_or("no EGL config")?;
-    const CONTEXT_MINOR_VERSION: i32 = 0x30FB;
-    const CONTEXT_OPENGL_PROFILE_MASK: i32 = 0x30FD;
-    const CONTEXT_OPENGL_CORE_PROFILE_BIT: i32 = 1;
-    let context_attrs: &[i32] = if desktop {
-        &[egl::CONTEXT_MAJOR_VERSION, 4, CONTEXT_MINOR_VERSION, 5, CONTEXT_OPENGL_PROFILE_MASK, CONTEXT_OPENGL_CORE_PROFILE_BIT, egl::NONE]
-    } else {
-        &[egl::CONTEXT_MAJOR_VERSION, 3, egl::NONE]
+    let res = (|| {
+        let desktop = desktop();
+        api.bind_api(if desktop { egl::OPENGL_API } else { egl::OPENGL_ES_API }).map_err(|e| format!("bind API: {e}"))?;
+        let attrs = [
+            egl::SURFACE_TYPE,
+            egl::WINDOW_BIT,
+            egl::RENDERABLE_TYPE,
+            if desktop { egl::OPENGL_BIT } else { egl::OPENGL_ES3_BIT },
+            egl::RED_SIZE,
+            8,
+            egl::GREEN_SIZE,
+            8,
+            egl::BLUE_SIZE,
+            8,
+            egl::ALPHA_SIZE,
+            8,
+            egl::STENCIL_SIZE,
+            8,
+            egl::NONE,
+        ];
+        let config = api.choose_first_config(display, &attrs).ok().flatten().ok_or("no EGL config")?;
+        const CONTEXT_MINOR_VERSION: i32 = 0x30FB;
+        const CONTEXT_OPENGL_PROFILE_MASK: i32 = 0x30FD;
+        const CONTEXT_OPENGL_CORE_PROFILE_BIT: i32 = 1;
+        let context_attrs: &[i32] = if desktop {
+            &[egl::CONTEXT_MAJOR_VERSION, 4, CONTEXT_MINOR_VERSION, 5, CONTEXT_OPENGL_PROFILE_MASK, CONTEXT_OPENGL_CORE_PROFILE_BIT, egl::NONE]
+        } else {
+            &[egl::CONTEXT_MAJOR_VERSION, 3, egl::NONE]
+        };
+        let context = api.create_context(display, config, None, context_attrs).map_err(|e| format!("context: {e}"))?;
+        if let Err(e) = api.make_current(display, None, None, Some(context)) {
+            let _ = api.destroy_context(display, context);
+            return Err(format!("make current: {e}"));
+        }
+        Ok((config, context))
+    })();
+    let (config, context) = match res {
+        Ok(ok) => ok,
+        Err(e) => {
+            let _ = api.terminate(display);
+            return Err(e);
+        }
     };
-    let context = api.create_context(display, config, None, context_attrs).map_err(|e| format!("context: {e}"))?;
-    api.make_current(display, None, None, Some(context)).map_err(|e| format!("make current: {e}"))?;
-    // SAFETY: the context is current and the EGL library outlives its GL entry points.
     let gl = unsafe {
         glow::Context::from_loader_function_cstr(|name| {
             name.to_str().ok().and_then(|n| api.get_proc_address(n)).map_or(std::ptr::null(), |f| f as *const c_void)

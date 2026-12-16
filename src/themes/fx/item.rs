@@ -3,67 +3,46 @@ use std::rc::Rc;
 
 use glow::HasContext;
 
-use crate::themes::fx::gpu::{self, Gpu, Kind, Member, Program, Texture};
+use crate::themes::fx::gpu::{self, Gpu, Kind, Member, Program, Texture, as_bytes};
 use crate::themes::fx::palette::Color;
 
-/// A uniform's value, converted to the member's type as Qt converts properties.
+/// A uniform's value.
 #[derive(Clone, Copy, Debug)]
 pub enum Value {
     Float(f32),
-    Int(i32),
-    Bool(bool),
     Vec2([f32; 2]),
-    Vec3([f32; 3]),
     Vec4([f32; 4]),
     Mat4([f32; 16]),
 }
 
-impl From<f32> for Value {
-    fn from(v: f32) -> Self {
-        Value::Float(v)
-    }
+macro_rules! from_value {
+    ($($ty:ty => |$v:ident| $expr:expr),+ $(,)?) => {
+        $(impl From<$ty> for Value {
+            fn from($v: $ty) -> Self { $expr }
+        })+
+    };
 }
-impl From<i32> for Value {
-    fn from(v: i32) -> Self {
-        Value::Int(v)
-    }
+
+from_value! {
+    f32 => |v| Value::Float(v),
+    bool => |v| Value::Float(if v { 1.0 } else { 0.0 }),
+    [f32; 2] => |v| Value::Vec2(v),
+    (f32, f32) => |v| Value::Vec2([v.0, v.1]),
+    [f32; 4] => |v| Value::Vec4(v),
+    Color => |c| Value::Vec4(c.premultiplied()),
+    Rect => |r| Value::Vec4([r.x, r.y, r.w, r.h]),
 }
-impl From<bool> for Value {
-    fn from(v: bool) -> Self {
-        Value::Bool(v)
-    }
+
+/// Sets multiple uniforms on a `ShaderItem` (returns `&mut ShaderItem`).
+#[macro_export]
+macro_rules! fx_set {
+    ($item:expr, $($k:expr => $v:expr),+ $(,)?) => { ($item)$(.set($k, $v))+ };
 }
-impl From<[f32; 2]> for Value {
-    fn from(v: [f32; 2]) -> Self {
-        Value::Vec2(v)
-    }
-}
-impl From<(f32, f32)> for Value {
-    fn from(v: (f32, f32)) -> Self {
-        Value::Vec2([v.0, v.1])
-    }
-}
-impl From<[f32; 3]> for Value {
-    fn from(v: [f32; 3]) -> Self {
-        Value::Vec3(v)
-    }
-}
-impl From<[f32; 4]> for Value {
-    fn from(v: [f32; 4]) -> Self {
-        Value::Vec4(v)
-    }
-}
-/// A color goes in premultiplied, as Qt passes QColor to a vec4.
-impl From<Color> for Value {
-    fn from(c: Color) -> Self {
-        Value::Vec4(c.premultiplied())
-    }
-}
-/// A rect goes in as vec4(x, y, width, height), as Qt passes QRectF.
-impl From<Rect> for Value {
-    fn from(r: Rect) -> Self {
-        Value::Vec4([r.x, r.y, r.w, r.h])
-    }
+
+/// Attaches multiple static uniforms on a `ShaderItem` builder (returns `ShaderItem`).
+#[macro_export]
+macro_rules! fx_with {
+    ($item:expr, $($k:expr => $v:expr),+ $(,)?) => { ($item)$(.with($k, $v))+ };
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -90,11 +69,10 @@ enum Filter {
     Trilinear,
 }
 
-struct Objects {
+struct Mesh {
     vao: glow::VertexArray,
     vbo: glow::Buffer,
     ibo: glow::Buffer,
-    ubo: glow::Buffer,
     indices: i32,
     geometry: Option<(f32, f32, u32, u32)>,
 }
@@ -104,24 +82,22 @@ pub struct ShaderItem {
     pub rect: Rect,
     pub visible: bool,
     pub opacity: f32,
-    /// ShaderEffect.blending: premultiplied over what is there, or replace it.
+    /// Premultiplied over what is there, or replace it.
     pub blending: bool,
-    /// Item.rotation: degrees clockwise about the rect's center (the default transformOrigin).
+    /// Degrees clockwise about the rect's center.
     pub rotation: f32,
-    /// Draw with Qt OpenGL's bottom-up Y clip orientation (row 0 at the bottom of the
-    /// framebuffer), so `dFdy()` has Qt OpenGL's sign.
-    pub flip_y: bool,
     grid: (u32, u32),
     program: Option<Option<Rc<Program>>>,
     ubo: Vec<u8>,
-    ubo_dirty: bool,
+    /// Static uniforms applied once when the program first links (safe before GL is current).
+    static_uniforms: Vec<(&'static str, Value)>,
     textures: Vec<(String, glow::Texture, Filter)>,
-    objects: Option<Objects>,
+    /// Allocated only for non-unit meshes or custom vertex shaders; 1×1 qt.vert items share Gpu::quad_vao.
+    mesh: Option<Mesh>,
 }
 
 impl ShaderItem {
     pub fn new(frag: &'static str) -> ShaderItem {
-        gpu::want(frag);
         ShaderItem {
             frag,
             rect: Rect::default(),
@@ -129,14 +105,34 @@ impl ShaderItem {
             opacity: 1.0,
             blending: true,
             rotation: 0.0,
-            flip_y: false,
             grid: (1, 1),
             program: None,
             ubo: Vec::new(),
-            ubo_dirty: true,
+            static_uniforms: Vec::new(),
             textures: Vec::new(),
-            objects: None,
+            mesh: None,
         }
+    }
+
+    pub fn blending(mut self, blending: bool) -> Self {
+        self.blending = blending;
+        self
+    }
+
+    pub fn grid_size(mut self, nx: u32, ny: u32) -> Self {
+        self.grid = (nx.max(1), ny.max(1));
+        self
+    }
+
+    /// Queues a static uniform to apply once the shader links (does not require GL to be current).
+    pub fn with(mut self, name: &'static str, value: impl Into<Value>) -> Self {
+        self.static_uniforms.push((name, value.into()));
+        self
+    }
+
+    pub fn with_colors(mut self, colors: impl IntoIterator<Item = (&'static str, Color)>) -> Self {
+        self.static_uniforms.extend(colors.into_iter().map(|(n, c)| (n, c.into())));
+        self
     }
 
     // Built on first use, in a frame, where the context is current.
@@ -145,14 +141,17 @@ impl ShaderItem {
             let p = gpu::gpu().program(self.frag);
             if let Some(p) = &p {
                 self.ubo = vec![0; p.ubo_size];
+                for (name, value) in std::mem::take(&mut self.static_uniforms) {
+                    if let Some(m) = p.member(name) {
+                        write_member(&mut self.ubo, m, value, self.frag);
+                    }
+                }
             }
             self.program = Some(p);
         }
         self.program.clone().flatten()
     }
 
-    /// GridMesh's resolution: the item drawn as nx × ny cells, for vertex shaders that move
-    /// pieces on their own quads.
     pub fn grid(&mut self, nx: u32, ny: u32) -> &mut Self {
         self.grid = (nx.max(1), ny.max(1));
         self
@@ -163,111 +162,116 @@ impl ShaderItem {
         self
     }
 
-    /// Sets the uniform `name` in either shader; a name neither declares is ignored, as Qt
-    /// ignores properties its shaders don't read.
+    pub fn set_box(&mut self, r: Rect) -> &mut Self {
+        self.rect = r;
+        self
+    }
+
+    pub fn set_source(&mut self, tex: Option<&Texture>) -> &mut Self {
+        if let Some(t) = tex {
+            self.set_texture("source", t, true);
+        }
+        self
+    }
+
+    /// Sets the uniform `name` in either shader; a name neither declares is ignored.
     pub fn set(&mut self, name: &str, value: impl Into<Value>) -> &mut Self {
         if let Some(p) = self.program()
             && let Some(m) = p.member(name)
         {
             write_member(&mut self.ubo, m, value.into(), self.frag);
-            self.ubo_dirty = true;
         }
         self
     }
 
-    /// Binds a texture to the sampler `name`; `smooth` is linear filtering (ShaderEffectSource.smooth),
-    /// between mip levels too when the texture has them (ShaderEffectSource.mipmap).
+    /// Binds a texture to the sampler `name`.
     pub fn set_texture(&mut self, name: &str, tex: &Texture, smooth: bool) -> &mut Self {
-        let filter = match (smooth, tex.mipmaps) {
+        let filter = match (smooth, tex.mipmaps.get()) {
             (false, _) => Filter::Nearest,
             (true, false) => Filter::Linear,
             (true, true) => Filter::Trilinear,
         };
         match self.textures.iter_mut().find(|t| t.0 == name) {
-            Some(t) => {
-                t.1 = tex.id;
-                t.2 = filter;
-            }
+            Some(t) => (t.1, t.2) = (tex.id, filter),
             None => self.textures.push((name.to_string(), tex.id, filter)),
         }
         self
     }
 
-    /// Draws the item into the bound framebuffer, which is `size` logical px; false when
-    /// there is nothing to draw.
-    pub(crate) fn draw(&mut self, gpu: &Gpu, size: (f32, f32), window: bool) -> bool {
+    /// Draws the item into the bound framebuffer (`size` logical px).
+    pub(crate) fn draw(&mut self, gpu: &Gpu, size: (f32, f32), window: bool) {
         let r = self.rect;
         if !self.visible || r.w <= 0.0 || r.h <= 0.0 || self.opacity <= 0.0 {
-            return false;
+            return;
         }
-        let Some(p) = self.program() else { return false };
-        // qt_Matrix maps the item's own px to clip space with rows top first, as Qt's
-        // Vulkan path and the textures' (and Slint's) top-left origin have them; `flip_y`
-        // maps top to +1 (bottom-up), matching Qt OpenGL's FBO orientation and dFdy sign.
-        // When drawing on the window itself, GL already expects the top at +1.
-        let (sx, sy, y0) = if self.flip_y != window { (2.0 / size.0, -2.0 / size.1, 1.0) } else { (2.0 / size.0, 2.0 / size.1, -1.0) };
+        let Some(p) = self.program() else { return };
+        let (sx, sy, y0) = if window { (2.0 / size.0, -2.0 / size.1, 1.0) } else { (2.0 / size.0, 2.0 / size.1, -1.0) };
+        let unit_quad = self.grid == (1, 1) && super::vertex_shader(self.frag) == "qt.vert";
+        let (sw, sh) = if unit_quad { (r.w, r.h) } else { (1.0, 1.0) };
         let m = if self.rotation == 0.0 {
-            [sx, 0.0, 0.0, 0.0, 0.0, sy, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, r.x * sx - 1.0, r.y * sy + y0, 0.0, 1.0]
+            [sx * sw, 0.0, 0.0, 0.0, 0.0, sy * sh, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, r.x * sx - 1.0, r.y * sy + y0, 0.0, 1.0]
         } else {
-            // As Qt builds a turned item's matrix (QMatrix4x4, floats): to its place, to its
-            // center, turned, and back from its center.
             let (c, s) = turn(self.rotation);
             let (ox, oy) = (r.w / 2.0, r.h / 2.0);
-            let tx = (r.x + ox) + (c * -ox + -s * -oy);
+            let tx = (r.x + ox) + (c * -ox - s * -oy);
             let ty = (r.y + oy) + (s * -ox + c * -oy);
-            [sx * c, sy * s, 0.0, 0.0, sx * -s, sy * c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, tx * sx - 1.0, ty * sy + y0, 0.0, 1.0]
+            [sx * c * sw, sy * s * sw, 0.0, 0.0, sx * -s * sh, sy * c * sh, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, tx * sx - 1.0, ty * sy + y0, 0.0, 1.0]
         };
-        self.set("qt_Matrix", Value::Mat4(m));
-        self.set("qt_Opacity", self.opacity);
+        if let Some(mem) = p.member("qt_Matrix") {
+            write_member(&mut self.ubo, mem, Value::Mat4(m), self.frag);
+        }
+        if let Some(mem) = p.member("qt_Opacity") {
+            write_member(&mut self.ubo, mem, Value::Float(self.opacity), self.frag);
+        }
         let gl = &gpu.gl;
         unsafe {
-            let o = self.objects.get_or_insert_with(|| {
-                let vao = gl.create_vertex_array().expect("vao");
-                let (vbo, ibo, ubo) = (gl.create_buffer().expect("vbo"), gl.create_buffer().expect("ibo"), gl.create_buffer().expect("ubo"));
-                gl.bind_vertex_array(Some(vao));
-                gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-                gl.enable_vertex_attrib_array(0);
-                gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 16, 0);
-                gl.enable_vertex_attrib_array(1);
-                gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, 16, 8);
-                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ibo));
-                Objects { vao, vbo, ibo, ubo, indices: 0, geometry: None }
-            });
-            gl.bind_vertex_array(Some(o.vao));
-            let geometry = (r.w, r.h, self.grid.0, self.grid.1);
-            if o.geometry != Some(geometry) {
-                let (nx, ny) = self.grid;
-                let mut v = Vec::with_capacity(((nx + 1) * (ny + 1) * 4) as usize);
-                for j in 0..=ny {
-                    for i in 0..=nx {
-                        let (u, t) = (i as f32 / nx as f32, j as f32 / ny as f32);
-                        v.extend_from_slice(&[u * r.w, t * r.h, u, t]);
+            let indices = if unit_quad {
+                gl.bind_vertex_array(Some(gpu.quad_vao));
+                6
+            } else {
+                let o = self.mesh.get_or_insert_with(|| {
+                    let vao = gl.create_vertex_array().expect("vao");
+                    let (vbo, ibo) = (gl.create_buffer().expect("vbo"), gl.create_buffer().expect("ibo"));
+                    gl.bind_vertex_array(Some(vao));
+                    gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+                    gl.enable_vertex_attrib_array(0);
+                    gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 16, 0);
+                    gl.enable_vertex_attrib_array(1);
+                    gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, 16, 8);
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ibo));
+                    Mesh { vao, vbo, ibo, indices: 0, geometry: None }
+                });
+                gl.bind_vertex_array(Some(o.vao));
+                let geometry = (r.w, r.h, self.grid.0, self.grid.1);
+                if o.geometry != Some(geometry) {
+                    let (nx, ny) = self.grid;
+                    let mut v = Vec::with_capacity(((nx + 1) * (ny + 1) * 4) as usize);
+                    for j in 0..=ny {
+                        for i in 0..=nx {
+                            let (u, t) = (i as f32 / nx as f32, j as f32 / ny as f32);
+                            v.extend_from_slice(&[u * r.w, t * r.h, u, t]);
+                        }
                     }
-                }
-                // Each cell's two triangles as the strip of Qt's GridMesh (every ShaderEffect's
-                // mesh, 1 × 1 by default) draws them, split from its top-left to its
-                // bottom-right corner, so varyings interpolate as in Qt.
-                let mut idx: Vec<u32> = Vec::with_capacity((nx * ny * 6) as usize);
-                for j in 0..ny {
-                    for i in 0..nx {
-                        let a = j * (nx + 1) + i;
-                        let b = a + nx + 1;
-                        idx.extend_from_slice(&[a, b, b + 1, a, b + 1, a + 1]);
+                    let mut idx: Vec<u32> = Vec::with_capacity((nx * ny * 6) as usize);
+                    for j in 0..ny {
+                        for i in 0..nx {
+                            let a = j * (nx + 1) + i;
+                            let b = a + nx + 1;
+                            idx.extend_from_slice(&[a, b, b + 1, a, b + 1, a + 1]);
+                        }
                     }
+                    gl.bind_buffer(glow::ARRAY_BUFFER, Some(o.vbo));
+                    gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, as_bytes(&v), glow::STATIC_DRAW);
+                    gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, as_bytes(&idx), glow::STATIC_DRAW);
+                    o.indices = idx.len() as i32;
+                    o.geometry = Some(geometry);
                 }
-                gl.bind_buffer(glow::ARRAY_BUFFER, Some(o.vbo));
-                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, as_bytes(&v), glow::STATIC_DRAW);
-                gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, as_bytes(&idx), glow::STATIC_DRAW);
-                o.indices = idx.len() as i32;
-                o.geometry = Some(geometry);
-            }
-            if self.ubo_dirty {
-                gl.bind_buffer(glow::UNIFORM_BUFFER, Some(o.ubo));
-                gl.buffer_data_u8_slice(glow::UNIFORM_BUFFER, &self.ubo, glow::DYNAMIC_DRAW);
-                self.ubo_dirty = false;
-            }
+                o.indices
+            };
+            gl.bind_buffer(glow::UNIFORM_BUFFER, Some(gpu.ubo));
+            gl.buffer_data_u8_slice(glow::UNIFORM_BUFFER, &self.ubo, glow::STREAM_DRAW);
             gl.use_program(Some(p.id));
-            gl.bind_buffer_base(glow::UNIFORM_BUFFER, 0, Some(o.ubo));
+            gl.bind_buffer_base(glow::UNIFORM_BUFFER, 0, Some(gpu.ubo));
             for (name, unit) in &p.textures {
                 let (tex, filter) = self.textures.iter().find(|t| &t.0 == name).map_or((gpu.blank, Filter::Linear), |t| (t.1, t.2));
                 gl.active_texture(glow::TEXTURE0 + unit);
@@ -291,36 +295,29 @@ impl ShaderItem {
             } else {
                 gl.disable(glow::BLEND);
             }
-            gl.draw_elements(glow::TRIANGLES, o.indices, glow::UNSIGNED_INT, 0);
+            gl.draw_elements(glow::TRIANGLES, indices, glow::UNSIGNED_INT, 0);
         }
-        true
     }
 }
 
 impl Drop for ShaderItem {
     fn drop(&mut self) {
-        if let Some(o) = self.objects.take() {
-            gpu::discard(&[o.vbo, o.ibo, o.ubo], o.vao);
+        if let Some(o) = self.mesh.take() {
+            gpu::discard(&[o.vbo, o.ibo], o.vao);
         }
     }
 }
 
-/// QMatrix4x4::rotate's cosine and sine of `degrees`, exact at the quarter turns.
 fn turn(degrees: f32) -> (f32, f32) {
     match degrees {
         90.0 | -270.0 => (0.0, 1.0),
         -90.0 | 270.0 => (0.0, -1.0),
         180.0 | -180.0 => (-1.0, 0.0),
         _ => {
-            let a = degrees * (std::f64::consts::PI / 180.0) as f32;
+            let a = degrees.to_radians();
             (a.cos(), a.sin())
         }
     }
-}
-
-fn as_bytes<T: Copy>(v: &[T]) -> &[u8] {
-    // SAFETY: f32 and u32 have no padding or invalid bit patterns.
-    unsafe { std::slice::from_raw_parts(v.as_ptr().cast(), std::mem::size_of_val(v)) }
 }
 
 fn put(ubo: &mut [u8], offset: u32, words: &[u32]) {
@@ -334,19 +331,11 @@ fn put(ubo: &mut [u8], offset: u32, words: &[u32]) {
 }
 
 fn write_member(ubo: &mut [u8], m: &Member, v: Value, shader: &str) {
-    let f = |x: f32| x.to_bits();
+    let f = f32::to_bits;
     match (m.kind, v) {
         (Kind::F32, Value::Float(x)) => put(ubo, m.offset, &[f(x)]),
-        (Kind::F32, Value::Int(x)) => put(ubo, m.offset, &[f(x as f32)]),
-        (Kind::F32, Value::Bool(x)) => put(ubo, m.offset, &[f(x as u8 as f32)]),
-        (Kind::I32 | Kind::U32 | Kind::Bool, Value::Int(x)) => put(ubo, m.offset, &[x as u32]),
-        (Kind::I32 | Kind::U32 | Kind::Bool, Value::Bool(x)) => put(ubo, m.offset, &[x as u32]),
-        (Kind::Bool, Value::Float(x)) => put(ubo, m.offset, &[(x != 0.0) as u32]),
-        (Kind::I32 | Kind::U32, Value::Float(x)) => put(ubo, m.offset, &[x as i32 as u32]),
         (Kind::Vec2, Value::Vec2(a)) => put(ubo, m.offset, &a.map(f)),
-        (Kind::Vec3, Value::Vec3(a)) => put(ubo, m.offset, &a.map(f)),
         (Kind::Vec4, Value::Vec4(a)) => put(ubo, m.offset, &a.map(f)),
-        (Kind::Vec3, Value::Vec4(a)) => put(ubo, m.offset, &[f(a[0]), f(a[1]), f(a[2])]),
         (Kind::Mat4, Value::Mat4(a)) => put(ubo, m.offset, &a.map(f)),
         _ => {
             if cfg!(debug_assertions) {

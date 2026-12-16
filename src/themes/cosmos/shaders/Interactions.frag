@@ -1,24 +1,10 @@
 #version 440
-#extension GL_GOOGLE_include_directive : enable
-// One particle of Cosmos's control effects, by `kind`: 0 a mote of star dust,
-// twinkling as it drifts; 1 a glint, a star flaring with four rays; 2 a constellation
-// drawing itself out from the center, star by star, off the control it was picked on.
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
-    float qt_Opacity;
-    float age;          // 0..1 over its life
-    float seed;
-    float kind;
-    float size;         // px across
-    float room;         // px of the layer above the center, so nothing leans off its top
-    vec4 keepOff;       // px from the center: the picked control's rect, which a
-                        // constellation keeps off; empty for none
-    vec4 cStar;
-    vec4 cHot;
-    vec4 cGlow;
-    vec4 cHaze;
+    float qt_Opacity, age, seed, kind, size, room;
+    vec4 keepOff, cStar, cHot, cGlow, cHaze;
 } u;
 #include "../../fx/shaders/common.glsl"
 
@@ -44,7 +30,6 @@ vec4 glint(vec2 p, float R) {
     return o;
 }
 
-// A star of radius r and brightness b, with rays if it is a bright one.
 vec4 star(vec4 o, vec2 p, float r, float b, float rays) {
     vec2 a = abs(p);
     float ray = rays * max(cover(0.7 - a.y * (1.0 + 2.5 * a.x / r)) * step(a.x, r * 3.2),
@@ -54,7 +39,6 @@ vec4 star(vec4 o, vec2 p, float r, float b, float rays) {
     return over(o, u.cHot.rgb, cover(r - length(p)) * b);
 }
 
-// How far p lies outside the control to keep off, < 0 inside; far away if none.
 float offControl(vec2 p) {
     if (u.keepOff.z <= 0.0)
         return 1e3;
@@ -64,8 +48,6 @@ float offControl(vec2 p) {
 }
 
 vec4 constellation(vec2 p, float R) {
-    // A chain of stars wandering out from the center, and one branching off the third,
-    // heading away from the control and kept off it, so only the first star is on it.
     vec2 pos[6];
     pos[0] = vec2(0.0);
     vec2 ac = u.keepOff.xy + u.keepOff.zw * 0.5;
@@ -81,7 +63,6 @@ vec4 constellation(vec2 p, float R) {
             a = -a;
             next = from + stepLen * vec2(cos(a), sin(a) * 0.72);
         }
-        // Landed on the control: out past its nearest edge.
         float inside = offControl(next);
         if (inside < 8.0) {
             vec2 h = u.keepOff.zw * 0.5, o = next - u.keepOff.xy - h;
@@ -106,8 +87,7 @@ vec4 constellation(vec2 p, float R) {
         vec2 from = i == 5 ? pos[2] : pos[i - 1];
         vec2 to = mix(from, pos[i], k);
         float d = sdSeg(p, from, to);
-        // Faint where a line crosses the control, out of the way of its label.
-        float onIt = 1.0 - 0.75 * smoothstep(2.0, -2.0, offControl(p));
+        float onIt = 1.0 - 0.75 * (1.0 - smoothstep(-2.0, 2.0, offControl(p)));
         o = over(o, mix(u.cGlow.rgb, u.cStar.rgb, 0.4), cover(0.75 - d) * 0.75 * fade * onIt);
     }
     for (int i = 0; i < 6; i++) {
@@ -121,7 +101,6 @@ vec4 constellation(vec2 p, float R) {
         float r = (1.5 + 1.3 * h) * (i == 0 ? 1.3 : 1.0) * mix(1.0, flare, 0.5);
         float b = min(1.0, fade * twinkle * flare);
         float rays = step(0.55, h) + (i == 0 ? 1.0 : 0.0);
-        // The first, on the control, flares and dims, rayless, off its label.
         if (i == 0 && u.keepOff.z > 0.0) {
             b *= 1.0 - 0.7 * smoothstep(0.1, 0.3, since);
             rays = 0.0;

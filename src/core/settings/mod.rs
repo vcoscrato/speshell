@@ -10,12 +10,10 @@ use std::{
     rc::Rc,
 };
 
-use crate::core::{files, paths, watch};
+use crate::core::{Listeners, Task, files, paths, watch};
 pub use schema::*;
 use schema::{parse, trim};
 
-/// Where the settings stand: "loading" until the first read ends, then valid or invalid,
-/// kept through the reads that follow until one finds the file fixed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
     Loading,
@@ -34,19 +32,10 @@ pub enum Tone {
 struct State {
     phase: Phase,
     settings: Rc<Settings>,
-    /// config.ini's text as last read valid.
     source: String,
     errors: Vec<Diagnostic>,
     feedback: (String, Tone),
-}
-
-type OnChange = Rc<dyn Fn(&Settings)>;
-
-#[derive(Default)]
-struct Listeners {
-    changed: Vec<OnChange>,
-    phase: Vec<Rc<dyn Fn()>>,
-    valid: Vec<Box<dyn FnOnce()>>,
+    target_watch: Option<(PathBuf, Task)>,
 }
 
 thread_local! {
@@ -56,15 +45,17 @@ thread_local! {
         source: String::new(),
         errors: Vec::new(),
         feedback: (String::new(), Tone::Neutral),
+        target_watch: None,
     });
-    static LISTENERS: RefCell<Listeners> = RefCell::default();
+    static CHANGED: Listeners<dyn Fn(&Settings)> = const { Listeners::new() };
+    static PHASE_LISTENERS: Listeners = const { Listeners::new() };
+    static VALID_ONCE: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn path() -> PathBuf {
     paths::config_dir().join("config.ini")
 }
 
-/// The settings in force: config.ini as last read valid, or the defaults before it is.
 pub fn get() -> Rc<Settings> {
     STATE.with(|s| s.borrow().settings.clone())
 }
@@ -73,7 +64,6 @@ pub fn phase() -> Phase {
     STATE.with(|s| s.borrow().phase)
 }
 
-/// What the last copy or reload says, with its tone.
 pub fn feedback() -> (String, Tone) {
     STATE.with(|s| s.borrow().feedback.clone())
 }
@@ -83,29 +73,24 @@ pub fn set_feedback(text: impl Into<String>, tone: Tone) {
     notify_phase();
 }
 
-/// Runs `f` with the settings whenever they change after start.
 pub fn on_change(f: impl Fn(&Settings) + 'static) {
-    LISTENERS.with(|l| l.borrow_mut().changed.push(Rc::new(f)));
+    CHANGED.with(|l| l.add(Rc::new(f)));
 }
 
-/// Runs `f` when the phase, the errors or the feedback change.
 pub fn on_phase(f: impl Fn() + 'static) {
-    LISTENERS.with(|l| l.borrow_mut().phase.push(Rc::new(f)));
+    PHASE_LISTENERS.with(|l| l.add(Rc::new(f)));
 }
 
-/// Runs `f` once config.ini reads valid: now if it does.
 pub fn when_valid(f: impl FnOnce() + 'static) {
     if phase() == Phase::Valid {
         f();
     } else {
-        LISTENERS.with(|l| l.borrow_mut().valid.push(Box::new(f)));
+        VALID_ONCE.with(|l| l.borrow_mut().push(Box::new(f)));
     }
 }
 
 fn notify_phase() {
-    for f in LISTENERS.with(|l| l.borrow().phase.clone()) {
-        f();
-    }
+    PHASE_LISTENERS.with(Listeners::notify);
 }
 
 fn apply(settings: Settings, source: String) {
@@ -120,13 +105,10 @@ fn apply(settings: Settings, source: String) {
     });
     if changed {
         let settings = get();
-        for f in LISTENERS.with(|l| l.borrow().changed.clone()) {
-            f(&settings);
-        }
+        CHANGED.with(|l| l.each(|f| f(&settings)));
     }
 }
 
-/// Seed once. A dangling link is an existing config and must be reported.
 fn read_or_seed(path: &Path, example: &Path) -> io::Result<String> {
     if !path.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
         return fs::read_to_string(path);
@@ -149,7 +131,22 @@ fn read() -> Result<(Settings, String), Vec<Diagnostic>> {
     Ok((parse(&text)?, text))
 }
 
-/// Reads config.ini again, from scratch.
+/// Ensures any symlink target of `config.ini` is watched, even if created/relinked after startup.
+fn sync_target_watch() {
+    let path = path();
+    let target = fs::canonicalize(&path).ok().filter(|t| *t != path);
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.target_watch.as_ref().map(|(p, _)| p) == target.as_ref() {
+            return;
+        }
+        s.target_watch = target.and_then(|t| {
+            let (dir, name) = (t.parent()?, t.file_name()?);
+            watch::file_task(dir, name.to_os_string(), changed_outside).map(|task| (t, task))
+        });
+    });
+}
+
 pub fn load() {
     let was = phase();
     match read() {
@@ -162,7 +159,7 @@ pub fn load() {
             });
             apply(settings, text);
             if was != Phase::Valid {
-                for f in LISTENERS.with(|l| std::mem::take(&mut l.borrow_mut().valid)) {
+                for f in VALID_ONCE.with(|l| std::mem::take(&mut *l.borrow_mut())) {
                     f();
                 }
             }
@@ -179,17 +176,17 @@ pub fn load() {
             });
         }
     }
+    sync_target_watch();
     notify_phase();
 }
 
-/// A change made outside: invalid, it is read again from scratch; valid, a fixed file
-/// applies, and a broken one leaves the previous settings in force.
 fn changed_outside() {
+    sync_target_watch();
     match phase() {
         Phase::Loading => {}
         Phase::Invalid => load(),
         Phase::Valid => {
-            let Ok(text) = std::fs::read_to_string(path()) else { return };
+            let Ok(text) = fs::read_to_string(path()) else { return };
             if trim(&text).is_empty() || STATE.with(|s| s.borrow().source == text) {
                 return;
             }
@@ -209,7 +206,6 @@ fn changed_outside() {
     }
 }
 
-/// The report the error window shows and copies.
 pub fn error_report() -> String {
     STATE.with(|s| {
         let s = s.borrow();
@@ -227,7 +223,6 @@ pub fn error_report() -> String {
     })
 }
 
-/// Where the settings stand, for `msg config`.
 pub fn describe() -> String {
     match phase() {
         Phase::Loading => "loading".into(),
@@ -236,13 +231,11 @@ pub fn describe() -> String {
     }
 }
 
-/// Opens config.ini in the user's editor, in its own systemd scope.
 pub fn open_config() {
     set_feedback("", Tone::Neutral);
     crate::core::launch::edit(&path());
 }
 
-/// Update one value while retaining comments and line endings.
 fn set_ini_property(text: &str, section_name: &str, key_name: &str, new_value: &str) -> String {
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<&str> = text.lines().collect();
@@ -294,8 +287,6 @@ fn set_ini_property(text: &str, section_name: &str, key_name: &str, new_value: &
     lines.join(newline)
 }
 
-/// Sets `key` in `[section]` and writes `config.ini` atomically, keeping comments and
-/// outside edits; applies the validated settings immediately.
 pub fn set_property(section: &str, key: &str, value: &str) -> Result<(), String> {
     if phase() != Phase::Valid {
         return Err("Configuration is not valid.".into());
@@ -306,8 +297,6 @@ pub fn set_property(section: &str, key: &str, value: &str) -> Result<(), String>
     Ok(())
 }
 
-/// Always edit the current file. Replaying a cached copy after a read failure
-/// could destroy an external edit or replace a broken symbolic link.
 fn edit_file(path: &Path, section: &str, key: &str, value: &str) -> Result<(Settings, String), String> {
     let read_error = |e| format!("Could not read config.ini: {e}");
     let target = path.canonicalize().map_err(read_error)?;
@@ -315,7 +304,6 @@ fn edit_file(path: &Path, section: &str, key: &str, value: &str) -> Result<(Sett
     if trim(&base).is_empty() {
         return Err("The configuration file is empty.".into());
     }
-    // Check the original too. A panel must not hide a typo in the very key it edits.
     let validate = |text: &str| parse(text).map_err(|errs| errs[0].text());
     validate(&base)?;
     let next = set_ini_property(&base, section, key, value);
@@ -330,10 +318,8 @@ fn edit_file(path: &Path, section: &str, key: &str, value: &str) -> Result<(Sett
     Ok((parsed, next))
 }
 
-/// Reads config.ini and follows changes to it, and to the file it links to.
 pub fn start() {
     crate::core::ipc::register("config", "[status]", |args| match args {
-        // As `speshell` asks, to tell why a part's command is missing.
         "status" => match phase() {
             Phase::Loading => "loading",
             Phase::Valid => "valid",
@@ -342,23 +328,16 @@ pub fn start() {
         .into(),
         _ => describe(),
     });
+    let dir = paths::config_dir();
+    let _ = fs::create_dir_all(&dir);
     load();
-    let path = path();
-    let watched = |p: &std::path::Path| p.parent().zip(p.file_name()).map(|(d, n)| (d.to_path_buf(), n.to_os_string()));
-    let mut places: Vec<_> = watched(&path).into_iter().collect();
-    if let Some(target) = std::fs::canonicalize(&path).ok().filter(|t| *t != path).and_then(|t| watched(&t)) {
-        places.push(target);
-    }
-    for (dir, name) in places {
-        watch::file(&dir, name, changed_outside);
-    }
+    watch::file(&dir, "config.ini".into(), changed_outside);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The shipped example, which a first run reads, holds only keys the shell knows, each valid.
     #[test]
     fn example_reads_valid() {
         let example = include_str!("../../../shell/config.example.ini");

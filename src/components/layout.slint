@@ -1,0 +1,260 @@
+// Panel structure: headers, setting/device/action rows, notices, and empty states.
+import { Theme } from "theme.slint";
+import { Icon, Label, LabelRole, FocusRing, IconDisc, Pill } from "base.slint";
+import { Pressable, Button, IconButton, Action } from "controls.slint";
+
+export component PanelHeader {
+    in property <string> icon;
+    in property <string> title;
+    in property <int> count;
+    min-height: Theme.control-height-small; max-height: self.min-height;
+    HorizontalLayout {
+        spacing: Theme.spacing-small;
+        if root.icon != "": Icon { cross-axis-self-alignment: center; name: root.icon; size: Theme.icon-small; tint: Theme.subtext; }
+        Label { role: LabelRole.section; text: root.title; horizontal-stretch: 0; }
+        if root.count > 0: Pill {
+            cross-axis-self-alignment: center; text: root.count; tone: Theme.overlay; text-color: Theme.subtext;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        HorizontalLayout {
+            spacing: Theme.spacing-tiny;
+            @children
+        }
+    }
+}
+
+export component SectionHeader {
+    in property <string> title;
+    in property <int> count;
+    in property <string> status;
+    in property <bool> status-active;
+    min-height: Theme.icon-medium + Theme.spacing-tiny * 3; max-height: self.min-height;
+    HorizontalLayout {
+        padding-bottom: Theme.spacing-tiny * 2; spacing: Theme.spacing-small;
+        Label { role: LabelRole.section; text: root.title; horizontal-stretch: 0; }
+        if root.count > 0: Pill {
+            cross-axis-self-alignment: center; text: root.count; tone: Theme.overlay; text-color: Theme.subtext;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if root.status != "": Label {
+            role: LabelRole.caption; text: root.status; color: root.status-active ? Theme.accent : Theme.overlay;
+            horizontal-stretch: 0;
+        }
+    }
+    Rectangle { y: parent.height - Theme.spacing-tiny - self.height; height: Theme.border-width; background: Theme.control-fill; }
+}
+
+export component SettingRow {
+    in property <string> label;
+    in property <string> caption;
+    in property <bool> enabled: true;
+    min-height: max(Theme.control-height, layout.min-height); preferred-height: max(Theme.control-height, layout.preferred-height);
+    layout := HorizontalLayout {
+        spacing: Theme.spacing-medium;
+        VerticalLayout {
+            alignment: center; spacing: Theme.spacing-micro; horizontal-stretch: 1; opacity: root.enabled ? 1 : Theme.disabled-opacity;
+            Label { text: root.label; }
+            if root.caption != "": Label { role: LabelRole.caption; text: root.caption; wrap: word-wrap; }
+        }
+        VerticalLayout {
+            alignment: center; horizontal-stretch: 0;
+            @children
+        }
+    }
+}
+
+export component DeviceRow inherits Pressable {
+    in property <string> title;
+    in property <string> detail;
+    in property <color> detail-color: Theme.subtext;
+    in property <string> icon;
+    in property <bool> current;
+    in property <bool> busy;
+    in property <[Action]> actions;
+    callback action(string);
+    property <int> focused-action: -1;
+    property <bool> revealed: root.hovered || root.focused || root.focused-action >= 0;
+    changed actions => { root.focused-action = -1; }
+    picks: !root.current; pick-x: disc.absolute-position.x; pick-y: disc.absolute-position.y; pick-width: disc.width;
+    pick-height: disc.height; min-height: layout.min-height; preferred-height: layout.preferred-height; accessible-role: button;
+    accessible-label: root.title; accessible-description: root.detail; accessible-checkable: true; accessible-checked: root.current;
+    layout := VerticalLayout {
+        padding-top: Theme.spacing-tiny; padding-bottom: Theme.spacing-tiny;
+        HorizontalLayout {
+            spacing: Theme.spacing-medium;
+            min-height: max(Theme.control-height, Theme.line-title + Theme.spacing-micro + Theme.line-caption);
+            disc := IconDisc { cross-axis-self-alignment: center; icon: root.icon; busy: root.busy; lit: root.current; }
+            VerticalLayout {
+                alignment: center; spacing: Theme.spacing-micro; horizontal-stretch: 1;
+                Label {
+                    role: LabelRole.title; text: root.title; color: root.hovered ? Theme.accent : Theme.text; accessible-role: none;
+                }
+                if root.detail != "": Label {
+                    role: LabelRole.caption; text: root.detail; color: root.detail-color; accessible-role: none;
+                }
+            }
+            if root.actions.length > 0: Rectangle {
+                horizontal-stretch: 0; min-width: trailing.min-width; preferred-width: trailing.preferred-width;
+                opacity: root.revealed ? 1 : 0;
+                animate opacity { duration: Theme.anim-fast; }
+                trailing := HorizontalLayout {
+                    spacing: Theme.spacing-tiny; alignment: end;
+                    for action[index] in root.actions: Button {
+                        cross-axis-self-alignment: center; compact: true; text: action.text; icon: action.icon; kind: action.kind;
+                        enabled: !action.disabled;
+                        clicked => { root.action(action.id); }
+                        changed focused => {
+                            if self.focused { root.focused-action = index; }
+                            else if root.focused-action == index { root.focused-action = -1; }
+                        }
+                    }
+                }
+            }
+            if root.current && !root.busy: Icon {
+                cross-axis-self-alignment: center; name: "check"; size: Theme.icon-small; tint: Theme.accent;
+            }
+        }
+        HorizontalLayout {
+            padding-left: Theme.control-height + Theme.spacing-medium;
+            VerticalLayout {
+                spacing: Theme.spacing-small;
+                Rectangle { max-height: 0px; }
+                @children
+            }
+        }
+    }
+    FocusRing { shown: root.focused; }
+}
+
+// A flat horizontal tool/action row with an icon disc, title/detail, and optional secondary action.
+export component ActionTile {
+    in property <string> label;
+    in property <string> detail;
+    in property <string> icon;
+    in property <color> tone: Theme.accent;
+    in property <bool> active;
+    in property <bool> busy;
+    in property <bool> enabled: true;
+    in property <string> secondary-icon;
+    in property <string> secondary-label;
+    out property <bool> hovered: press.hovered;
+    callback activated();
+    callback secondary-activated();
+    property <bool> hot: root.active || (press.hovered && !root.busy);
+    min-height: max(Theme.control-height, Theme.line-title + Theme.spacing-micro + Theme.line-caption) + Theme.spacing-small * 2;
+    max-height: self.min-height; min-width: Theme.control-height * 2; horizontal-stretch: 1;
+    opacity: root.enabled ? 1 : Theme.disabled-opacity; forward-focus: press;
+    press := Pressable {
+        width: 100%; height: 100%; enabled: root.enabled; picks: !root.busy; accessible-role: button; accessible-label: root.label;
+        accessible-description: root.detail;
+        clicked => { if !root.busy { root.activated(); } }
+        Rectangle {
+            border-radius: Theme.border-radius;
+            background: root.active ? root.tone.with-alpha(Theme.tint-strong)
+                : root.hot ? root.tone.with-alpha(Theme.tint-subtle)
+                : Theme.control-fill.with-alpha(0);
+            border-width: Theme.border-width;
+            border-color: root.active ? root.tone.with-alpha(Theme.tint-outline-strong)
+                : root.hot ? root.tone.with-alpha(Theme.tint-outline)
+                : root.tone.with-alpha(0);
+            animate background, border-color { duration: Theme.anim-fast; }
+        }
+        HorizontalLayout {
+            width: 100%; height: 100%; padding: Theme.spacing-small; spacing: Theme.spacing-small;
+            IconDisc { cross-axis-self-alignment: center; icon: root.icon; tone: root.tone; lit: root.hot; busy: root.busy; }
+            VerticalLayout {
+                alignment: center; spacing: Theme.spacing-micro; horizontal-stretch: 1;
+                Label { role: LabelRole.title; text: root.label; accessible-role: none; }
+                if root.detail != "": Label {
+                    role: LabelRole.caption; text: root.detail; color: root.active ? root.tone : Theme.subtext; accessible-role: none;
+                }
+            }
+            if root.secondary-icon != "": IconButton {
+                cross-axis-self-alignment: center; icon: root.secondary-icon; label: root.secondary-label; icon-size: Theme.icon-small;
+                tint: self.hovered ? root.tone : Theme.subtext-bright; hover-fill: root.tone.with-alpha(Theme.tint-strong);
+                clicked => { root.secondary-activated(); }
+            }
+        }
+        FocusRing { shown: press.focused; }
+    }
+}
+
+export component Notice inherits Rectangle {
+    in property <string> heading;
+    in property <string> detail;
+    in property <string> icon: "alert";
+    in property <color> tone: Theme.warning;
+    in property <float> progress: -1;
+    in property <[Action]> actions;
+    callback action(string);
+    min-height: layout.min-height; preferred-height: layout.preferred-height; border-radius: Theme.border-radius;
+    background: root.tone.with-alpha(Theme.tint-subtle); border-width: Theme.border-width;
+    border-color: root.tone.with-alpha(Theme.tint-outline); clip: true; accessible-role: text;
+    accessible-label: root.heading != "" && root.detail != "" ? root.heading + ". " + root.detail : root.heading + root.detail;
+    layout := HorizontalLayout {
+        padding: Theme.spacing-small; padding-right: root.actions.length > 0 ? Theme.spacing-tiny : Theme.spacing-small;
+        spacing: Theme.spacing-small;
+        VerticalLayout {
+            alignment: start;
+            Rectangle {
+                height: Theme.line-body; width: Theme.icon-small;
+                Icon { name: root.icon; size: Theme.icon-small; tint: root.tone; }
+            }
+        }
+        VerticalLayout {
+            alignment: center; spacing: Theme.spacing-micro; horizontal-stretch: 1;
+            if root.heading != "": Label {
+                text: root.heading; font-weight: 700; color: root.tone; wrap: word-wrap; accessible-role: none;
+            }
+            if root.detail != "": Label {
+                text: root.detail; color: root.heading != "" ? Theme.text : root.tone; wrap: word-wrap; accessible-role: none;
+            }
+            VerticalLayout {
+                spacing: Theme.spacing-tiny; cross-axis-alignment: start;
+                Rectangle { max-height: 0px; }
+                @children
+            }
+        }
+        if root.actions.length > 0: HorizontalLayout {
+            spacing: Theme.spacing-tiny; alignment: center;
+            for action in root.actions: Button {
+                compact: true; text: action.text; icon: action.icon; kind: action.kind; enabled: !action.disabled;
+                clicked => { root.action(action.id); }
+            }
+        }
+    }
+    if root.progress >= 0: Rectangle {
+        x: 0; y: parent.height - self.height; width: parent.width * clamp(root.progress, 0, 1); height: Theme.outline-width;
+        background: root.tone;
+    }
+}
+
+export component EmptyState {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> detail;
+    in property <string> action-label;
+    in property <string> action-icon;
+    in property <bool> busy;
+    callback activated();
+    min-height: layout.min-height; preferred-height: layout.preferred-height;
+    layout := HorizontalLayout {
+        alignment: center;
+        VerticalLayout {
+            max-width: 300px; padding-top: Theme.spacing-xl; padding-bottom: Theme.spacing-xl; spacing: Theme.spacing-small;
+            HorizontalLayout {
+                alignment: center; padding-bottom: Theme.spacing-tiny;
+                IconDisc { size: Theme.control-height * 1.5; icon: root.icon; busy: root.busy; }
+            }
+            Label { role: LabelRole.title; text: root.title; horizontal-alignment: center; wrap: word-wrap; }
+            if root.detail != "": Label { text: root.detail; color: Theme.subtext; horizontal-alignment: center; wrap: word-wrap; }
+            HorizontalLayout {
+                alignment: center; padding-top: root.action-label != "" ? Theme.spacing-tiny : 0;
+                if root.action-label != "": Button {
+                    kind: primary; text: root.action-label; icon: root.action-icon;
+                    clicked => { root.activated(); }
+                }
+            }
+        }
+    }
+}

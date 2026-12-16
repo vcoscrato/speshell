@@ -15,11 +15,11 @@ enum Token {
     End,
 }
 
+const KEYWORDS: &[&str] = &["floor", "round", "sqrt", "ceil", "abs", "sin", "cos", "tan", "log", "min", "max", "ln", "pi", "e"];
+
 fn tokenize(src: &str) -> Result<Vec<Token>, String> {
     let (mut tokens, b, mut i) = (Vec::new(), src.as_bytes(), 0);
     while i < b.len() {
-        // Operators, functions and parentheses can recurse. Bound the parser stack
-        // even when a large expression is pasted all at once.
         if tokens.len() >= 512 {
             return Err("Expression is too long.".into());
         }
@@ -168,6 +168,10 @@ impl Parser {
     }
 }
 
+fn snap_trig(v: f64) -> f64 {
+    if v.abs() < 1e-15 { 0.0 } else { v }
+}
+
 fn apply_fn(name: &str, args: &[f64]) -> Result<f64, String> {
     match (name, args) {
         ("sqrt", [x]) => Ok(x.sqrt()),
@@ -175,9 +179,9 @@ fn apply_fn(name: &str, args: &[f64]) -> Result<f64, String> {
         ("round", [x]) => Ok((*x + 0.5).floor()),
         ("floor", [x]) => Ok(x.floor()),
         ("ceil", [x]) => Ok(x.ceil()),
-        ("sin", [x]) => Ok(x.sin()),
-        ("cos", [x]) => Ok(x.cos()),
-        ("tan", [x]) => Ok(x.tan()),
+        ("sin", [x]) => Ok(snap_trig(x.sin())),
+        ("cos", [x]) => Ok(snap_trig(x.cos())),
+        ("tan", [x]) => Ok(snap_trig(x.tan())),
         ("log", [x]) => Ok(x.log10()),
         ("ln", [x]) => Ok(x.ln()),
         ("min", [a, rest @ ..]) => Ok(rest.iter().copied().fold(*a, f64::min)),
@@ -186,16 +190,13 @@ fn apply_fn(name: &str, args: &[f64]) -> Result<f64, String> {
     }
 }
 
-fn format_num(mut v: f64) -> String {
-    if v.abs() < 1e-14 {
-        v = 0.0;
-    }
-    if v.fract() == 0.0 && v.abs() < 1e15 {
-        return format!("{}", v as i64);
+fn format_num(v: f64) -> String {
+    if v == 0.0 {
+        return "0".into();
     }
     let sci = format!("{v:.11e}");
     let r: f64 = sci.parse().unwrap_or(v);
-    if r.abs() < 1e-14 {
+    if r == 0.0 {
         return "0".into();
     }
     if r.fract() == 0.0 && r.abs() < 1e15 {
@@ -208,43 +209,34 @@ fn format_num(mut v: f64) -> String {
         .map_or_else(|| format!("{r}"), |(m, e)| format!("{}e{}{e}", m.trim_end_matches('0').trim_end_matches('.'), if e.starts_with('-') { "" } else { "+" }))
 }
 
-const KEYWORDS: &[&str] = &["floor", "round", "sqrt", "ceil", "abs", "sin", "cos", "tan", "log", "min", "max", "ln", "pi", "e"];
-
-pub fn is_candidate(query: &str) -> bool {
-    let val = query.trim();
-    if val.starts_with('=') {
-        return true;
+fn candidate_tokens(raw: &str) -> Option<Result<Vec<Token>, String>> {
+    if let Some(rest) = raw.strip_prefix('=') {
+        let expr = rest.trim();
+        return Some(if expr.is_empty() { Err("Enter an expression after '='.".into()) } else { tokenize(expr) });
     }
-    if !val.bytes().any(|b| b.is_ascii_digit()) {
-        return false;
+    if !raw.bytes().any(|b| b.is_ascii_digit()) {
+        return None;
     }
-    let (lower, mut i, mut has_op) = (val.to_ascii_lowercase(), 0, false);
-    let b = lower.as_bytes();
-    while i < b.len() {
-        if b[i].is_ascii_whitespace() || b[i].is_ascii_digit() || matches!(b[i], b'.' | b',') {
-            i += 1;
-        } else if "+-*/%^()".contains(b[i] as char) {
-            has_op = true;
-            i += 1;
-        } else if let Some(kw) = KEYWORDS.iter().find(|kw| lower[i..].starts_with(**kw)) {
-            i += kw.len();
-        } else {
-            return false;
+    let tokens = tokenize(raw).ok()?;
+    let mut has_op = false;
+    for t in &tokens {
+        match t {
+            Token::Number(_) | Token::End | Token::Op(',') => {}
+            Token::Op(_) => has_op = true,
+            Token::Ident(id) if KEYWORDS.contains(&id.as_str()) => {}
+            Token::Ident(_) => return None,
         }
     }
-    has_op
+    has_op.then_some(Ok(tokens))
 }
 
 pub fn evaluate(query: &str) -> CalcResult {
     let raw = query.trim();
-    if !is_candidate(raw) {
+    let Some(tokenized) = candidate_tokens(raw) else {
         return CalcResult::NotCandidate;
-    }
+    };
     let expr = raw.strip_prefix('=').map_or(raw, str::trim);
-    if expr.is_empty() {
-        return CalcResult::Err { expression: String::new(), error: "Enter an expression after '='.".into() };
-    }
-    let res = tokenize(expr).and_then(|tokens| {
+    let res = tokenized.and_then(|tokens| {
         let mut p = Parser { tokens, index: 0 };
         let v = p.expr()?;
         if *p.peek() != Token::End {
@@ -278,6 +270,7 @@ mod tests {
         assert_eq!(evaluate("2024"), CalcResult::NotCandidate);
         assert_eq!(evaluate("3d"), CalcResult::NotCandidate);
         assert_eq!(evaluate("2e3"), CalcResult::NotCandidate);
+        assert_eq!(evaluate("1sine2 + 1"), CalcResult::NotCandidate);
         assert_eq!(ok("=2024"), "2024");
         assert_eq!(ok("= pi"), "3.14159265359");
         assert!(matches!(evaluate("="), CalcResult::Err { .. }));
@@ -296,6 +289,8 @@ mod tests {
         assert_eq!(ok("0.1 + 0.2"), "0.3");
         assert_eq!(evaluate("sin(pi)"), CalcResult::NotCandidate);
         assert_eq!(ok("=sin(pi)"), "0");
+        assert_eq!(ok("=cos(pi / 2)"), "0");
+        assert_eq!(ok("=1e-15 * 2"), "2e-15");
         assert_eq!(ok("cos(0) + abs(-4) + floor(2.9) + ceil(2.1) + round(2.5)"), "13");
         assert_eq!(ok("log(1000) + ln(e^2)"), "5");
         assert_eq!(ok("min(4, 2, 9) + max(1, 7, 3)"), "9");

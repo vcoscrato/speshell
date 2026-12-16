@@ -52,10 +52,9 @@ fn error() -> String {
 fn publish() {
     let (available, on, error) = (platform::gamma_supported(), enabled() && platform::gamma_supported(), error());
     windows::publish("display.night", move |w| {
-        let g = w.global::<crate::Display>();
-        g.set_night_available(available);
-        g.set_night_on(on);
-        g.set_night_error(error.as_str().into());
+        crate::slint_set!(w.global::<crate::Display>(),
+            set_night_available => available, set_night_on => on, set_night_error => error.as_str().into(),
+        );
     });
 }
 

@@ -2,7 +2,7 @@
 # Run only inside tests/Dockerfile. Nothing here needs access to the host session.
 set -euo pipefail
 [[ -e /.dockerenv && $SPESHELL_DIR == /speshell ]] || exit 2
-trap 'echo "Failed at line $LINENO: $BASH_COMMAND" >&2; tail -50 /out/shell.log >&2' ERR
+trap 'echo "Failed at line $LINENO: $BASH_COMMAND" >&2; [[ -f /out/shell.log ]] && tail -50 /out/shell.log >&2' ERR
 DBUS_SYSTEM_BUS_ADDRESS=$(dbus-daemon --session --fork --print-address=1)
 export DBUS_SYSTEM_BUS_ADDRESS
 printf '%s\n' 'output HEADLESS-1 mode 1920x1080' 'default_border none' 'xwayland disable' > /sway.conf
@@ -96,6 +96,9 @@ shell timer pause Tea
 grep -q '^paused .* Tea$' <<< "$(shell timer get)"
 shell timer stop Tea
 expect idle timer get
+shell activity set backup busy 'Saving "my files"' '50% complete'
+shell msg activity list | jq -e 'any(.[]; .id == "backup" and .label == "Saving \"my files\"" and .detail == "50% complete")' >/dev/null
+shell activity clear backup
 
 for theme in cosmos fire; do
     shell theme set "$theme"
@@ -123,6 +126,23 @@ for name in ("screen", "snapshot"):
         if light - dark < 12:
             raise SystemExit(f"No orbits below the launcher in {name}")
 '
+    if [[ $(shell msg) == *", frames,"* ]]; then
+        [[ $(shell msg frames) == *" frames, mean "* ]]
+        [[ $(speshell msg fx-shaders) == *'failed: []' ]]
+        scene() {
+            local name=$1 theme=$2 result
+            shift 2
+            result=$(speshell msg fx-check "$name" "$theme" "out=/out/fx/$name/$theme" "$@")
+            [[ $result == /out/fx/* ]] || { echo "$result" >&2; return 1; }
+        }
+        scene clock cosmos
+        scene controls cosmos
+        scene picks cosmos
+        scene paint water size=640x360
+        scene paint fire size=640x360
+        scene launcher fire wall=/out/fx/paint/water/polar-night.png panel=/out/cosmos.png times=0.25,0.6 close=0.4
+        scene wallpaper christmas outgoing=/out/fx/paint/water/polar-night.png incoming=/out/fx/paint/fire/ember-dusk.png times=0.1,0.45
+    fi
 fi
 # Start a virtual keyboard, give the compositor time to bind it, then type.
 wtype -k Shift_L -s 400 -k Shift_L -s 150 '=2+3' -s 250

@@ -33,7 +33,7 @@ pub struct Config {
 }
 
 pub(crate) fn package(s: &str) -> bool {
-    s != "linger"
+    !matches!(s, "use" | "service" | "user-service" | "group" | "linger" | "run" | "on")
         && s.as_bytes().first().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'@')
         && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"@._+-".contains(&b))
 }
@@ -43,8 +43,7 @@ fn name(s: &str) -> bool {
 }
 
 pub(crate) fn split_comment(line: &str) -> (&str, &str) {
-    let mut quote = None;
-    let mut space = true;
+    let (mut quote, mut space) = (None, true);
     for (i, c) in line.char_indices() {
         if quote == Some(c) {
             quote = None;
@@ -75,6 +74,7 @@ impl Config {
             for entry in fs::read_dir(&host.config)? {
                 let path = entry?.path();
                 let Some(id) = path.file_name().and_then(|s| s.to_str()).and_then(|s| s.strip_suffix(".conf")).filter(|s| name(s)) else { continue };
+                ensure!(path.is_file(), "{} is not a regular file", host.show(&path));
                 let mut module = Module::default();
                 for (i, line) in fs::read_to_string(&path).with_context(|| host.show(&path))?.lines().enumerate() {
                     let text = split_comment(line).0;
@@ -95,8 +95,10 @@ impl Config {
             }
         }
         ensure!(errors.is_empty(), "{}", errors.join("\n"));
+        let matches: Vec<_> = modules.keys().filter(|id| id.eq_ignore_ascii_case(&host.name)).collect();
+        ensure!(matches.len() <= 1, "multiple modules match this host: {}", matches.iter().map(|s| format!("{s}.conf")).collect::<Vec<_>>().join(", "));
         let mut active = Vec::new();
-        if let Some(id) = modules.keys().find(|id| id.eq_ignore_ascii_case(&host.name)) {
+        if let Some(&id) = matches.first() {
             visit(id, &modules, &mut Vec::new(), &mut active)?;
         }
         Ok(Self { modules, active })
@@ -107,7 +109,7 @@ impl Config {
     }
 }
 
-fn visit<'a>(id: &'a str, modules: &'a BTreeMap<String, Module>, stack: &mut Vec<&'a str>, order: &mut Vec<String>) -> Result<()> {
+pub(crate) fn visit<'a>(id: &'a str, modules: &'a BTreeMap<String, Module>, stack: &mut Vec<&'a str>, order: &mut Vec<String>) -> Result<()> {
     if order.iter().any(|v| v == id) {
         return Ok(());
     }

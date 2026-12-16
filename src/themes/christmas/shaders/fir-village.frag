@@ -1,11 +1,4 @@
 #version 440
-#extension GL_GOOGLE_include_directive : enable
-// Fir village on Christmas Eve: a snowed-in village of steep-roofed cottages lies in
-// a valley under a full moon, its windows lit and smoke curling from its chimneys.
-// In the square stands a giant fir, its boughs heavy with snow, strung with swags of
-// fairy lights and hung with baubles, a gold star glowing in rings on its top. Snowy
-// ridges rise behind under the moonlight, a path lit by lanterns leads in between
-// drifts, smaller firs stand at the edges, and snow falls near and far.
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {
@@ -16,15 +9,8 @@ layout(std140, binding = 0) uniform buf {
 #include "../../fx/shaders/common.glsl"
 #include "../../fx/shaders/landscape.glsl"
 
-float PX;       // one pixel, in q
 vec2 MOON;
 
-// Coverage of a signed distance in q, without derivatives, so it is safe anywhere.
-float fill(float d) {
-    return smoothstep(PX, -PX, d);
-}
-
-// Five-stop night ramp, horizon to zenith.
 vec3 sky(float t) {
     vec3 a = rgb(112, 146, 150), b = rgb(54, 90, 98), c = rgb(28, 56, 62), d = rgb(16, 34, 38), e = rgb(9, 19, 19);
     if (t < 0.16) return mix(a, b, t / 0.16);
@@ -33,7 +19,6 @@ vec3 sky(float t) {
     return mix(d, e, (t - 0.7) / 0.3);
 }
 
-// A five-pointed star of radius r, its inner corners rf of the way in.
 float sdStar5(vec2 p, float r, float rf) {
     const vec2 k1 = vec2(0.809016994, -0.587785252);
     const vec2 k2 = vec2(-k1.x, k1.y);
@@ -49,10 +34,6 @@ float sdStar5(vec2 p, float r, float rf) {
 
 // ── Mountains ──
 
-// A range of snowy mountains on the line `base`, about `cell` apart, each in one of
-// three depths so the nearer stand in front of the farther: lopsided, with a lower
-// summit on one shoulder and a frayed crest. Faces toward the moon are lit and the
-// rest in shade with ribs of rock; a rim of moonlight runs along the lit slopes.
 vec3 range(vec3 col, vec2 q, float base, float cell, float tall, float seed, vec3 lit, vec3 shade, vec3 rock, vec3 rim) {
     if (q.y > base + tall * 1.3)
         return col;
@@ -69,14 +50,12 @@ vec3 range(vec3 col, vec2 q, float base, float cell, float tall, float seed, vec
             float wl = cell * mix(0.8, 1.5, h2), wr = cell * mix(0.8, 1.5, h3);
             float d = q.x - cx;
             float hp = pow(max(0.0, 1.0 - (d < 0.0 ? -d / wl : d / wr)), 1.25);
-            // The shoulder summit, on the gentler side.
             float so = h2 > h3 ? -0.45 * wl : 0.45 * wr;
             float hs = mix(0.5, 0.72, h0) * pow(max(0.0, 1.0 - abs(d - so) / (0.4 * cell)), 1.5);
             float prof = max(hp, hs);
             float h = base - 0.02 + ht * prof + (zig(q.x / 0.008, seed + c) * 0.005 + zig(q.x / 0.0028, seed + c + 1.0) * 0.0018) * smoothstep(0.0, 0.3, prof);
             if (q.y > h + PX * 2.0)
                 continue;
-            // The spine runs down from each summit, leaning and wandering.
             float sx = hp >= hs ? cx : cx + so;
             float sy = base - 0.02 + ht * (hp >= hs ? 1.0 : mix(0.5, 0.72, h0));
             float spine = sx + (sy - q.y) * (0.35 + 0.3 * h3) + (vnoise(vec2(q.y * 50.0, seed + c)) - 0.5) * 0.025;
@@ -93,8 +72,6 @@ vec3 range(vec3 col, vec2 q, float base, float cell, float tall, float seed, vec
 
 // ── Firs ──
 
-// The geometry of tier i of a fir (0 the top) at height x: the hem at the axis, the
-// apex, and the reach left and right.
 vec4 firTier(float i, float n, vec2 b, float h, float w, float seed) {
     float trunk = h * 0.07;
     float span = h - trunk;
@@ -106,15 +83,11 @@ vec4 firTier(float i, float n, vec2 b, float h, float w, float seed) {
     return vec4(hem, apex, reach * (1.0 + lop), reach * (1.0 - lop));
 }
 
-// The x of a fir's trunk at height y: leaning a little and wandering.
 float firAxis(float y, vec2 b, float h, float w, float seed) {
     float t = (y - b.y) / h;
     return b.x + w * (0.05 * (hash(vec2(seed, 9.0)) - 0.5) * t * 2.0 + 0.025 * sin(t * 5.0 + seed));
 }
 
-// Tier i's outline at x: its hem there (the bough tips hang in teeth of uneven
-// length, drooping toward the ends), the top of its slant, and x across it (-1 at
-// the left tip, 1 at the right).
 vec3 tierShape(vec4 t, float i, float x, float axis, float w, float seed) {
     float dx = x - axis;
     float reach = dx < 0.0 ? t.z : t.w;
@@ -132,15 +105,12 @@ vec3 tierShape(vec4 t, float i, float x, float axis, float w, float seed) {
 }
 
 struct Fir {
-    vec3 col;       // premultiplied
+    vec3 col;
     float a;
-    float tier;     // the tier in front at q, or -1
+    float tier;
     float s;
 };
 
-// A fir on its foot b, h tall and w half wide at the foot, of n tiers: drooping
-// boughs, each tier lopsided and the higher in front, lit on the moon's side, in
-// shadow under the tier above, with snow along their tops.
 Fir fir(vec2 q, vec2 b, float h, float w, float n, float seed, vec3 gLit, vec3 gMid, vec3 gShade, vec3 sLit, vec3 sShade, vec3 bark) {
     Fir r;
     r.col = vec3(0.0);
@@ -159,25 +129,20 @@ Fir fir(vec2 q, vec2 b, float h, float w, float n, float seed, vec3 gLit, vec3 g
         vec4 t = firTier(i, n, b, h, w, seed);
         vec3 sh = tierShape(t, i, q.x, axis, w, seed);
         float reach = sh.z < 0.0 ? t.z : t.w;
-        // Needles fraying the slant.
         float fray = (t.y - t.x) * 0.035 * zig((q.x - axis) / (w * 0.03), seed + i) * smoothstep(0.05, 0.3, abs(sh.z));
         float inside = fill(sh.x - q.y) * fill(q.y - sh.y - fray) * fill((abs(sh.z) - 1.0) * reach);
         if (inside > 0.0) {
             float th = t.y - t.x;
             float e = PX / reach;
-            // Lit toward the moon, shaded away, the bands frayed like needles.
             float lu = -sh.z + 0.12 * (vnoise(vec2(q.y / (th * 0.12), i + seed)) - 0.5);
             vec3 g = mix(gShade, gMid, smoothstep(-0.3 - e, -0.3 + e, lu));
             g = mix(g, gLit, smoothstep(0.42 - e, 0.42 + e, lu));
-            // Snow lying in clumps along the top of the boughs, deepest toward the tips but
-            // never deeper than two fifths of the bough, so green shows under it to the tip.
             float clump = smoothstep(0.22, 0.5, vnoise(vec2((q.x - axis) / (w * 0.07), i * 5.3 + seed)));
             float snowT = min(th * (0.08 + 0.12 * lobes(q.x / (w * 0.13), 1.0, seed + i)), (sh.y - sh.x) * 0.4)
                 * smoothstep(0.2, 0.5, abs(sh.z)) * clump;
             float snow = fill(sh.y - snowT - q.y);
             vec3 sc = mix(sShade, sLit, smoothstep(-0.15 - e, -0.15 + e, lu));
             g = mix(g, sc, snow);
-            // The shadow of the tier above, following its teeth.
             float shadow = step(sUp, 1.0) * fill(hemUp - th * 0.13 - q.y);
             g = mix(g, gShade, shadow * (1.0 - snow));
             g = mix(g, sShade * 0.8, shadow * snow);
@@ -193,7 +158,6 @@ Fir fir(vec2 q, vec2 b, float h, float w, float n, float seed, vec3 gLit, vec3 g
         hemUp = sh.x;
         sUp = abs(sh.z);
     }
-    // The trunk under the lowest boughs.
     float dx = q.x - axis;
     float trunk = fill(abs(dx) - w * 0.065) * fill(b.y - q.y) * fill(q.y - b.y - h * 0.2);
     vec3 tc = mix(bark, bark * 0.6, step(0.0, dx));
@@ -202,19 +166,14 @@ Fir fir(vec2 q, vec2 b, float h, float w, float n, float seed, vec3 gLit, vec3 g
     return r;
 }
 
-vec3 drawFir(vec3 col, Fir f) {
-    return col * (1.0 - f.a) + f.col;
-}
+vec3 drawFir(vec3 col, Fir f) { return col * (1.0 - f.a) + f.col; }
 
 // ── Cottages ──
 
-// The top of the chimney of a cottage (see cottage()).
 vec2 chimneyTop(vec2 b, vec4 dims, float side, float cf) {
     return vec2(b.x + side * (dims.x * 0.5 + cf * dims.y), b.y + dims.z + dims.w * 1.32);
 }
 
-// A window centered on c, half size hs, lit or dark: a frame, a cross of glazing
-// bars, a sill of snow, and warm light round it on the wall.
 vec3 window(vec3 col, vec2 p, vec2 c, vec2 hs, bool lit, vec3 wallC, vec3 frame, vec3 snow) {
     vec2 d = abs(p - c);
     float glowD = max(d.x - hs.x * 1.9, d.y - hs.y * 1.6);
@@ -231,11 +190,6 @@ vec3 window(vec3 col, vec2 p, vec2 c, vec2 hs, bool lit, vec3 wallC, vec3 frame,
     return mix(col, snow, sill);
 }
 
-// A cottage on its front corner b, seen from a little to the side: its gable end gw
-// wide beside its long side lw wide (dims), walls wh high under a gable rh high, the
-// gable to the left (side 1, facing the moon) or right (-1). Its walls are `wall`,
-// its roof heaped with snow, its windows lit or dark, and a chimney stands cf along
-// the ridge.
 vec3 cottage(vec3 col, vec2 q, vec2 b, vec4 dims, float side, float cf, vec3 wall, float seed, vec3 hz, float haze) {
     float gw = dims.x, lw = dims.y, wh = dims.z, rh = dims.w;
     vec2 p = vec2((q.x - b.x) * side, q.y - b.y);
@@ -249,14 +203,12 @@ vec3 cottage(vec3 col, vec2 q, vec2 b, vec4 dims, float side, float cf, vec3 wal
     vec3 frame = wall * 0.45;
     vec3 snowLit = rgb(222, 232, 232), snowMid = rgb(184, 202, 210), snowShade = rgb(128, 152, 166);
     float k = rh / (gw * 0.5);
-    // The long wall, and the gable end with its triangle.
     float inLong = fill(max(max(gw - p.x, p.x - gw - lw), max(-p.y, p.y - wh)));
     m = mix(m, longC, inLong);
     float gy = wh + rh - k * abs(p.x - gw * 0.5);
     float inGable = fill(max(max(-p.x, p.x - gw), max(-p.y, p.y - gy)));
     m = mix(m, gableC, inGable);
     cov = max(cov, max(inLong, inGable));
-    // Windows on the long side, and a door; one on the gable, and one in its peak.
     float nw = max(1.0, floor(lw / (wh * 0.62)));
     float two = step(1.15, wh / gw);
     for (int i = 0; i < 4; i++) {
@@ -269,7 +221,6 @@ vec3 cottage(vec3 col, vec2 q, vec2 b, vec4 dims, float side, float cf, vec3 wal
             vec2 dd = abs(p - vec2(x, wh * 0.27));
             m = mix(m, frame, fill(max(dd.x - wh * 0.13, dd.y - wh * 0.27)));
             m = mix(m, wall * 0.3, fill(max(dd.x - wh * 0.1, dd.y - wh * 0.25)));
-            // A wreath on it, tied with a red bow.
             float wr = length(p - vec2(x, wh * 0.36));
             m = mix(m, rgb(46, 92, 62), fill(abs(wr - wh * 0.055) - wh * 0.025));
             m = mix(m, rgb(200, 54, 60), fill(length(p - vec2(x, wh * 0.29)) - wh * 0.022));
@@ -287,23 +238,19 @@ vec3 cottage(vec3 col, vec2 q, vec2 b, vec4 dims, float side, float cf, vec3 wal
     m = mix(m, window(m, p, vec2(gw * 0.5, two > 0.5 ? wh * 0.5 : wh * 0.45), vec2(gw * 0.11, wh * 0.14), gLit, gableC, frame, snowMid), inGable);
     if (rh > gw * 0.55)
         m = mix(m, window(m, p, vec2(gw * 0.5, wh + rh * 0.36), vec2(gw * 0.06, gw * 0.07), hash(vec2(seed, 6.0)) < 0.6, gableC, frame, snowMid), inGable);
-    // The roof over the long side: a slab of snow from the eaves to the ridge.
     float y0 = wh - ov * 0.7, y1 = wh + rh;
     float xl = gw - (p.y - wh) / rh * gw * 0.5;
     float inSlab = fill(max(max(xl - p.x, p.x - xl - lw - ov), max(y0 - p.y, p.y - y1)));
-    // Its eave: a dark board under the snow, lumps of snow hanging over it.
     float board = y0 + ov * 0.4;
     float lump = ov * 0.45 * lobes(p.x / (gw * 0.11), 1.0, seed + 2.0);
     vec3 slab = mix(snowMid, frame, fill(p.y - board) * fill(board - lump - p.y));
     m = mix(m, slab, inSlab);
     cov = max(cov, inSlab);
-    // Snow heaped along the ridge.
     float ridgeX0 = gw * 0.5, ridgeX1 = gw * 0.5 + lw + ov;
     float rs = ov * (0.6 + 0.5 * lobes(p.x / (gw * 0.16), 1.0, seed + 8.0));
     float inRidge = fill(max(max(ridgeX0 - p.x, p.x - ridgeX1 - rs * 0.5), max(y1 - ov * 0.2 - p.y, p.y - y1 - rs)));
     m = mix(m, snowLit, inRidge);
     cov = max(cov, inRidge);
-    // The chimney, bricks under a cap of snow.
     float cx = gw * 0.5 + cf * lw, cw = gw * 0.09;
     float ctop = wh + rh * 1.32;
     float inCh = fill(max(abs(p.x - cx) - cw, max(wh + rh * 0.5 - p.y, p.y - ctop)));
@@ -312,7 +259,6 @@ vec3 cottage(vec3 col, vec2 q, vec2 b, vec4 dims, float side, float cf, vec3 wal
     float cap = fill(max(abs(p.x - cx) - cw * 1.35, abs(p.y - ctop - cw * 0.25) - cw * 0.45));
     m = mix(m, snowLit, cap);
     cov = max(cov, max(inCh, cap));
-    // The gable's roof edges: boards under a thick rim of snow.
     vec2 apex = vec2(gw * 0.5, wh + rh);
     for (int s = 0; s < 2; s++) {
         float sx = s == 0 ? -1.0 : 1.0;
@@ -335,9 +281,6 @@ vec3 cottage(vec3 col, vec2 q, vec2 b, vec4 dims, float side, float cf, vec3 wal
     return mix(col, mix(m, hz, haze), cov);
 }
 
-// Smoke rising h from a chimney top c: a ribbon that widens, sways, and drifts with
-// the breeze as it climbs, lit on the moon's side, breaking into wisps that thin
-// away.
 vec3 smoke(vec3 col, vec2 q, vec2 c, float h, float w0, float seed, vec3 lit, vec3 shade) {
     float t = (q.y - c.y) / h;
     if (t < 0.0 || t > 1.0)
@@ -346,7 +289,6 @@ vec3 smoke(vec3 col, vec2 q, vec2 c, float h, float w0, float seed, vec3 lit, ve
     float w = w0 * (1.0 + 3.2 * t) * (0.8 + 0.4 * vnoise(vec2(t * 7.0, seed)));
     float dx = q.x - xc;
     float body = fill(abs(dx) - w);
-    // Wisps breaking off as it thins.
     float holes = vnoise(vec2(dx / w * 1.3 + seed, q.y / (w0 * 2.5)));
     body *= fill(t * 0.95 - 0.12 - holes);
     float a = mix(0.85, 0.0, smoothstep(0.15, 1.0, t));
@@ -356,8 +298,6 @@ vec3 smoke(vec3 col, vec2 q, vec2 c, float h, float w0, float seed, vec3 lit, ve
 
 // ── The great fir's finery ──
 
-// Its swags of fairy lights, on the tier in front at q (f): a string looping from
-// bough to bough across the tier, warm bulbs along it, each ringed with its light.
 vec3 lights(vec3 col, vec2 q, Fir f, vec2 b, float h, float w, float n, float seed) {
     if (f.tier < 0.5 || f.tier > n - 1.5)
         return col;
@@ -368,7 +308,6 @@ vec3 lights(vec3 col, vec2 q, Fir f, vec2 b, float h, float w, float n, float se
     float swags = 3.0 + step(0.5, hash(vec2(i, seed + 20.0)));
     float tilt = (hash(vec2(i, seed + 21.0)) - 0.5) * 0.5;
     float reachL = t.z, reachR = t.w;
-    // y of the string at s across the tier.
     #define STRING(s) (t.x - sp * 0.55 * (s) * (s) + sp * (0.62 + tilt * (s)) - sp * 0.34 * 4.0 * fract(((s) + 0.92) / 1.84 * swags) * (1.0 - fract(((s) + 0.92) / 1.84 * swags)))
     float dx = q.x - axis;
     float s = dx / (dx < 0.0 ? reachL : reachR);
@@ -393,8 +332,6 @@ vec3 lights(vec3 col, vec2 q, Fir f, vec2 b, float h, float w, float n, float se
     return col;
 }
 
-// Its baubles, cranberry and gold, each hanging under a bough tip: lit toward the
-// moon, a crescent of shade away from it, a glint, and a little cap.
 vec3 baubles(vec3 col, vec2 q, vec2 b, float h, float w, float n, float seed) {
     for (int k = 2; k < 12; k++) {
         float i = float(k);
@@ -429,8 +366,6 @@ vec3 baubles(vec3 col, vec2 q, vec2 b, float h, float w, float n, float seed) {
     return col;
 }
 
-// The gold star on its top c, r its radius: faceted, each point lit on the side
-// toward the moon, glowing in rings.
 vec3 topStar(vec3 col, vec2 q, vec2 c, float r) {
     vec2 p = q - c;
     float d = length(p);
@@ -448,36 +383,32 @@ vec3 topStar(vec3 col, vec2 q, vec2 c, float r) {
 
 // ── The square ──
 
-// The path's middle and half width at height y, from the foreground to the square
-// at its end e.
 vec2 path(float y, vec2 e, float aspect) {
     float f = clamp(y / e.y, 0.0, 1.0);
     return vec2(mix(aspect * 0.42, e.x, f) + 0.09 * sin(f * 3.1416) * (1.0 - f * 0.4), mix(0.13, 0.028, pow(f, 0.8)));
 }
 
-// A lantern on a post at foot b, s tall: a dark post, a hooded lantern with a warm
-// flame, rings of its light round it, and a pool of it on the snow.
 vec3 lantern(vec3 col, vec2 q, vec2 b, float s) {
     vec2 p = (q - b) / s;
     if (abs(p.x) > 3.5 || p.y < -0.6 || p.y > 2.0)
         return col;
     float e = PX / s;
     float pool = length(p * vec2(0.7, 2.6));
-    col = mix(col, mix(col, rgb(243, 199, 102), 0.18), smoothstep(1.0 + e * 2.0, 1.0 - e * 2.0, pool));
+    col = mix(col, mix(col, rgb(243, 199, 102), 0.18), 1.0 - smoothstep(1.0 - e * 2.0, 1.0 + e * 2.0, pool));
     vec2 lc = vec2(0.0, 1.22);
     float halo = length(p - lc);
-    col = mix(col, mix(col, rgb(243, 199, 102), 0.12), smoothstep(0.7 + e, 0.7 - e, halo));
-    col = mix(col, mix(col, rgb(243, 199, 102), 0.2), smoothstep(0.42 + e, 0.42 - e, halo));
+    col = mix(col, mix(col, rgb(243, 199, 102), 0.12), 1.0 - smoothstep(0.7 - e, 0.7 + e, halo));
+    col = mix(col, mix(col, rgb(243, 199, 102), 0.2), 1.0 - smoothstep(0.42 - e, 0.42 + e, halo));
     vec3 iron = rgb(22, 30, 32);
-    float post = smoothstep(e, -e, abs(p.x) - 0.035) * step(0.0, p.y) * step(p.y, 1.05);
+    float post = (1.0 - smoothstep(-e, e, abs(p.x) - 0.035)) * step(0.0, p.y) * step(p.y, 1.05);
     col = mix(col, iron, post);
-    float box = smoothstep(e, -e, max(abs(p.x) - 0.12 + (p.y - 1.05) * 0.12, abs(p.y - 1.2) - 0.15));
+    float box = 1.0 - smoothstep(-e, e, max(abs(p.x) - 0.12 + (p.y - 1.05) * 0.12, abs(p.y - 1.2) - 0.15));
     col = mix(col, iron, box);
-    float flame = smoothstep(e, -e, max(abs(p.x) - 0.08 + (p.y - 1.05) * 0.1, abs(p.y - 1.2) - 0.11));
+    float flame = 1.0 - smoothstep(-e, e, max(abs(p.x) - 0.08 + (p.y - 1.05) * 0.1, abs(p.y - 1.2) - 0.11));
     col = mix(col, rgb(252, 214, 130), flame);
-    float hood = smoothstep(e, -e, max(abs(p.x) - 0.17 + (p.y - 1.35) * 1.2, abs(p.y - 1.4) - 0.06));
+    float hood = 1.0 - smoothstep(-e, e, max(abs(p.x) - 0.17 + (p.y - 1.35) * 1.2, abs(p.y - 1.4) - 0.06));
     col = mix(col, iron, hood);
-    float cap = smoothstep(e, -e, length((p - vec2(0.0, 1.47)) * vec2(1.0, 1.8)) - 0.13) * step(1.44, p.y);
+    float cap = (1.0 - smoothstep(-e, e, length((p - vec2(0.0, 1.47)) * vec2(1.0, 1.8)) - 0.13)) * step(1.44, p.y);
     return mix(col, rgb(214, 226, 228), cap);
 }
 
@@ -489,7 +420,6 @@ void main() {
     MOON = vec2(aspect * 0.2, 0.79);
     float dm = length(q - MOON);
     float horizon = 0.42;
-
     // ── Sky in flat bands, a glow low over the ridges, stars overhead ──
     float t = clamp((q.y - horizon) / (1.0 - horizon), 0.0, 1.0);
     t = pow(t, 0.8) - 0.1 * exp(-dm * 3.0) + (fbm(vec2(q.x * 1.2, q.y * 4.0)) - 0.5) * 0.04;
@@ -497,7 +427,6 @@ void main() {
     float stars = max(starField(q, 0.022, 0.1, 1.0, 0.0016, PX * 0.9, PX),
                       starField(q + 0.31, 0.05, 0.22, 7.0, 0.0026, PX, PX));
     col = mix(col, rgb(242, 238, 228), stars * smoothstep(0.55, 0.8, q.y) * smoothstep(0.1, 0.3, dm));
-
     // ── The moon in rings of light, its seas faint on its face ──
     col = mix(col, mix(col, rgb(196, 220, 214), 0.08), fill(dm - 0.25));
     col = mix(col, mix(col, rgb(206, 226, 218), 0.1), fill(dm - 0.165));
@@ -508,7 +437,6 @@ void main() {
     mc = mix(mc, rgb(224, 218, 204), band(seas, 0.55));
     mc = mix(mc, rgb(210, 206, 194), band(seas, 0.66));
     col = mix(col, mc, fill(dm - 0.068));
-
     // ── Snowy mountains far off, and nearer ridges billowing under the moon ──
     col = range(col, q, horizon, 0.42, 0.22, 3.0, rgb(130, 160, 166), rgb(82, 110, 122), rgb(68, 92, 104), rgb(184, 204, 204));
     float r1 = horizon - 0.02 + 0.045 * billows(q.x + 0.3, 2.6, 7.0);
@@ -516,14 +444,12 @@ void main() {
     float u1 = r1 - 0.03 + 0.02 * billows(q.x + 2.1, 5.0, 8.0);
     col = mix(col, rgb(84, 112, 126), below(u1, q.y) * below(r1, q.y));
     col = mix(col, rgb(196, 214, 214), below(r1, q.y) * (1.0 - below(r1 - 0.004, q.y)));
-    // Pines darken the foot of the slopes.
     float fx = q.x / 0.007 + 0.4 * vnoise(vec2(q.x * 30.0, 3.0));
     float fc = floor(fx);
     float fy = horizon - 0.04 + 0.012 * vnoise(vec2(q.x * 5.0, 4.0));
     float fh = 0.008 + 0.014 * hash(vec2(fc, 2.0)) * step(0.25, hash(vec2(fc, 5.0)));
     float pine = fill(abs(fract(fx) - 0.5) * 0.007 - (fy + fh - q.y) * 0.28) * fill(q.y - fy - fh);
     col = mix(col, rgb(22, 44, 42), max(pine, fill(q.y - fy)));
-
     // ── The far snowfield, with cottages at its edge ──
     vec3 hz = rgb(112, 142, 150);
     vec3 smLit = rgb(196, 212, 214), smShade = rgb(126, 150, 162);
@@ -538,8 +464,6 @@ void main() {
     col = cottage(col, q, vec2(1.6, 0.368), vec4(0.026, 0.026, 0.026, 0.03), 1.0, 0.5, rgb(170, 150, 120), 6.0, hz, 0.35);
     col = smoke(col, q, chimneyTop(vec2(0.6, 0.362), vec4(0.034, 0.056, 0.024, 0.024), 1.0, 0.7), 0.1, 0.003, 1.0, smLit, smShade);
     col = smoke(col, q, chimneyTop(vec2(1.48, 0.364), vec4(0.03, 0.04, 0.023, 0.028), -1.0, 0.5), 0.09, 0.003, 2.0, smLit, smShade);
-
-    // A bank of snow, and the middle row of cottages.
     float hB = 0.34 + 0.014 * billows(q.x + 0.6, 5.0, 22.0);
     col = mix(col, rgb(134, 160, 170), below(hB, q.y));
     col = mix(col, rgb(116, 142, 154), below(hB - 0.02 + 0.012 * billows(q.x + 3.1, 8.0, 23.0), q.y));
@@ -553,8 +477,6 @@ void main() {
     col = smoke(col, q, chimneyTop(vec2(0.15, 0.296), vec4(0.054, 0.066, 0.042, 0.052), 1.0, 0.65), 0.15, 0.004, 3.0, smLit, smShade);
     col = smoke(col, q, chimneyTop(vec2(0.66, 0.294), vec4(0.056, 0.084, 0.04, 0.042), 1.0, 0.25), 0.14, 0.004, 4.0, smLit, smShade);
     col = smoke(col, q, chimneyTop(vec2(1.58, 0.296), vec4(0.056, 0.064, 0.048, 0.05), -1.0, 0.35), 0.14, 0.004, 5.0, smLit, smShade);
-
-    // The nearer ground the square lies on, its light warm round the great fir.
     float hC = 0.262 + 0.016 * billows(q.x + 1.4, 3.6, 24.0);
     col = mix(col, rgb(124, 150, 162), below(hC, q.y));
     col = mix(col, rgb(108, 134, 148), below(hC - 0.022 + 0.014 * billows(q.x + 5.3, 6.0, 25.0), q.y));
@@ -564,21 +486,18 @@ void main() {
     float glow = length((q - tb) * vec2(0.6, 2.4));
     col = mix(col, mix(col, rgb(243, 199, 102), 0.1), fill(glow - 0.11) * fill(q.y - 0.27));
     col = mix(col, mix(col, rgb(243, 199, 102), 0.1), fill(glow - 0.065) * fill(q.y - 0.27));
-
     // ── The great fir and its finery ──
     Fir great = fir(q, tb, th, tw, tn, 3.0, rgb(66, 116, 88), rgb(36, 76, 60), rgb(20, 46, 40), rgb(232, 238, 234), rgb(146, 170, 180), rgb(70, 46, 38));
     col = drawFir(col, great);
     col = lights(col, q, great, tb, th, tw, tn, 3.0);
     col = baubles(col, q, tb, th, tw, tn, 3.0);
     col = topStar(col, q, vec2(firAxis(tb.y + th, tb, th, tw, 3.0), tb.y + th + 0.016), 0.034);
-
     // ── Cottages round the square ──
     col = cottage(col, q, vec2(0.36, 0.214), vec4(0.086, 0.11, 0.066, 0.08), 1.0, 0.7, rgb(150, 62, 62), 21.0, hz, 0.0);
     col = cottage(col, q, vec2(0.68, 0.226), vec4(0.062, 0.028, 0.084, 0.074), 1.0, 0.5, rgb(176, 160, 134), 22.0, hz, 0.0);
     col = cottage(col, q, vec2(1.62, 0.2), vec4(0.09, 0.07, 0.07, 0.066), -1.0, 0.3, rgb(90, 120, 116), 23.0, hz, 0.0);
     col = smoke(col, q, chimneyTop(vec2(0.36, 0.214), vec4(0.086, 0.11, 0.066, 0.08), 1.0, 0.7), 0.22, 0.006, 6.0, smLit, smShade);
     col = smoke(col, q, chimneyTop(vec2(1.62, 0.2), vec4(0.09, 0.07, 0.07, 0.066), -1.0, 0.3), 0.2, 0.006, 7.0, smLit, smShade);
-
     // ── The path in, between drifts, lanterns along it ──
     vec2 pe = vec2(tb.x - 0.05, 0.205);
     vec2 pth = path(q.y, pe, aspect);
@@ -586,15 +505,13 @@ void main() {
     float onPath = fill(abs(q.x - pxc) - pw) * fill(q.y - 0.205);
     col = mix(col, rgb(100, 126, 140), onPath);
     col = mix(col, rgb(88, 114, 128), onPath * band(vnoise(vec2((q.x - pxc) / pw * 3.0, q.y * 60.0)), 0.68));
-    // Its edges: the bank on its right catches the moon.
     col = mix(col, rgb(196, 212, 214), fill(abs(q.x - pxc - pw) - PX * 2.5 - pw * 0.04) * fill(q.y - 0.205));
     col = mix(col, rgb(70, 94, 108), fill(abs(q.x - pxc + pw) - PX * 2.0 - pw * 0.03) * fill(q.y - 0.205));
     vec2 la = path(0.13, pe, aspect), lb = path(0.045, pe, aspect);
     col = lantern(col, q, vec2(la.x + la.y * 1.25, 0.13), 0.05);
     col = lantern(col, q, vec2(lb.x - lb.y * 1.2, 0.045), 0.085);
-
     // ── Drifts in the foreground, with firs framing the edges ──
-    float hL = 0.1 + 0.07 * smoothstep(0.55, 0.0, q.x) + 0.025 * billows(q.x + 0.2, 4.0, 31.0);
+    float hL = 0.1 + 0.07 * (1.0 - smoothstep(0.0, 0.55, q.x)) + 0.025 * billows(q.x + 0.2, 4.0, 31.0);
     float lm = fill(q.x - (pxc - pw * 1.1)) ;
     col = mix(col, rgb(58, 82, 96), below(hL, q.y) * lm);
     col = mix(col, rgb(46, 68, 82), below(hL - 0.04 + 0.02 * billows(q.x + 1.7, 7.0, 32.0), q.y) * lm);
@@ -609,7 +526,6 @@ void main() {
     col = drawFir(col, fir(q, vec2(0.235, 0.12), 0.3, 0.075, 6.0, 12.0, eLit, eMid, eShade, esLit, esShade, eBark));
     col = drawFir(col, fir(q, vec2(aspect - 0.07, 0.12), 0.46, 0.115, 7.0, 13.0, eLit, eMid, eShade, esLit, esShade, eBark));
     col = drawFir(col, fir(q, vec2(aspect - 0.2, 0.1), 0.2, 0.055, 5.0, 14.0, eLit, eMid, eShade, esLit, esShade, eBark));
-
     // ── Snow falling, far flakes small and dim, near ones large ──
     for (int l = 0; l < 4; l++) {
         float fl = float(l);
@@ -623,6 +539,5 @@ void main() {
             col = mix(col, mix(rgb(176, 198, 204), rgb(242, 238, 228), fl / 3.0), fill(length(sq - c) - r) * mix(0.6, 0.92, fl / 3.0));
         }
     }
-
     fragColor = vec4(col, 1.0);
 }

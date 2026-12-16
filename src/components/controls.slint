@@ -1,0 +1,583 @@
+// Interactive controls: buttons, text fields, switches, segmented controls, menus, sliders.
+import { Theme } from "theme.slint";
+import { Icon, Label, FocusRing, PopupFrame, Tooltip } from "base.slint";
+import { Fx, ThemeKnob } from "fx.slint";
+
+export component Pressable {
+    in property <bool> enabled: true;
+    in property <bool> focusable: true;
+    out property <bool> hovered: touch.has-hover && root.enabled;
+    out property <bool> pressed: touch.pressed && root.enabled;
+    out property <bool> focused: focus.has-focus;
+    in property <bool> picks;
+    in property <length> pick-x: root.absolute-position.x;
+    in property <length> pick-y: root.absolute-position.y;
+    in property <length> pick-width: root.width;
+    in property <length> pick-height: root.height;
+    callback clicked();
+    callback key-pressed(event: KeyEvent) -> EventResult;
+    function picked(at-x: length, at-y: length) {
+        if root.picks {
+            Fx.pick(root.pick-x, root.pick-y, root.pick-width, root.pick-height, at-x, at-y);
+        }
+    }
+    forward-focus: focus; accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled { root.clicked(); }
+    }
+    focus := FocusScope {
+        enabled: root.enabled && root.focusable; focus-on-click: false;
+        key-pressed(event) => {
+            if root.key-pressed(event) == EventResult.accept { return accept; }
+            if event.text == Key.Space || event.text == Key.Return {
+                if !event.repeat {
+                    root.picked(root.pick-x + root.pick-width / 2, root.pick-y + root.pick-height / 2);
+                    root.clicked();
+                }
+                return accept;
+            }
+            reject
+        }
+        touch := TouchArea {
+            enabled: root.enabled; mouse-cursor: pointer;
+            clicked => {
+                root.picked(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                root.clicked();
+            }
+            @children
+        }
+    }
+}
+
+export enum ButtonKind { secondary, primary, danger, flat }
+
+export struct Action { id: string, text: string, icon: string, kind: ButtonKind, disabled: bool }
+
+export component Button inherits Pressable {
+    in property <string> text;
+    in property <string> icon;
+    in property <ButtonKind> kind: secondary;
+    in property <bool> checked;
+    in property <bool> compact;
+    property <bool> primary: root.kind == ButtonKind.primary;
+    property <bool> danger: root.kind == ButtonKind.danger;
+    property <bool> flat: root.kind == ButtonKind.flat;
+    property <color> ink: root.primary ? Theme.text-on-accent
+        : root.danger ? Theme.error
+        : root.checked || root.hovered ? Theme.accent
+        : Theme.text;
+    picks: true; min-height: root.compact ? Theme.control-height-small : Theme.control-height; max-height: self.min-height;
+    min-width: self.min-height; preferred-width: max(self.min-height, content.preferred-width); horizontal-stretch: 0;
+    opacity: root.enabled ? 1 : Theme.disabled-opacity; accessible-role: button; accessible-label: root.text;
+    accessible-checked: root.checked;
+    Rectangle {
+        border-radius: Theme.border-radius;
+        background: root.primary ? (root.pressed ? Theme.accent.mix(Theme.crust, 0.85) : root.hovered ? Theme.accent.mix(Theme.text, 0.88) : Theme.accent)
+            : root.danger ? Theme.error.with-alpha(root.pressed ? Theme.tint-outline : root.hovered ? Theme.tint-strong : Theme.tint-subtle)
+            : root.pressed ? Theme.pressed-fill
+            : root.checked ? Theme.selected-fill
+            : root.hovered ? Theme.card-hover
+            : root.flat ? Theme.card-hover.with-alpha(0)
+            : Theme.control-fill;
+        border-width: Theme.border-width;
+        border-color: root.primary ? Theme.crust.with-alpha(Theme.tint-outline)
+            : root.danger ? Theme.error.with-alpha(root.hovered ? Theme.tint-outline-strong : Theme.tint-outline)
+            : root.checked ? Theme.selected-border
+            : root.hovered ? Theme.accent.with-alpha(Theme.tint-outline)
+            : root.flat ? Theme.control-border.with-alpha(0)
+            : Theme.control-border;
+        animate background, border-color { duration: Theme.anim-fast; }
+    }
+    content := HorizontalLayout {
+        padding-left: root.compact ? Theme.spacing-small : Theme.spacing-medium; padding-right: self.padding-left;
+        spacing: Theme.spacing-tiny; alignment: center;
+        if root.icon != "": Icon { cross-axis-self-alignment: center; name: root.icon; size: Theme.icon-small; tint: root.ink; }
+        if root.text != "": Label { text: root.text; font-weight: 600; color: root.ink; }
+    }
+    FocusRing { shown: root.focused; }
+}
+
+export component IconButton inherits Pressable {
+    in property <string> icon;
+    in property <string> label;
+    in property <length> size: Theme.control-height;
+    in property <length> icon-size: Theme.icon-medium;
+    in property <bool> checked;
+    in property <bool> busy;
+    in property <color> tint: root.busy || root.checked ? Theme.accent : root.hovered ? Theme.text : Theme.subtext-bright;
+    in property <color> hover-fill: Theme.card-hover;
+    in property <bool> tooltip-below;
+    in property <angle> icon-rotation: 0deg;
+    min-width: root.size; max-width: root.size; min-height: root.size; max-height: root.size;
+    opacity: root.enabled ? 1 : Theme.disabled-opacity; accessible-role: button; accessible-label: root.label;
+    accessible-checked: root.checked;
+    Rectangle {
+        border-radius: Theme.border-radius;
+        background: root.pressed ? Theme.pressed-fill
+            : root.checked ? Theme.selected-fill
+            : root.hovered ? root.hover-fill
+            : root.hover-fill.with-alpha(0);
+        border-width: root.checked ? Theme.border-width : 0; border-color: Theme.selected-border;
+        animate background { duration: Theme.anim-fast; }
+    }
+    Icon {
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; name: root.icon; busy: root.busy;
+        size: root.icon-size; tint: root.tint;
+        transform-rotation: root.busy ? mod(animation-tick() / 1ms, 900) / 900 * 360deg : root.icon-rotation;
+        animate transform-rotation { duration: Theme.anim-fast; }
+    }
+    FocusRing { shown: root.focused; }
+    Tooltip { width: 100%; height: 100%; text: root.label; shown: root.hovered || root.focused; below: root.tooltip-below; }
+}
+
+export component HeaderButton inherits IconButton {
+    size: Theme.control-height-small; icon-size: Theme.icon-small;
+    tint: root.busy || root.checked ? Theme.accent : root.hovered ? Theme.text : Theme.subtext;
+}
+
+export component Field {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <string> icon;
+    in property <bool> clearable;
+    in property <bool> password;
+    in property <bool> compact;
+    in property <bool> enabled: true;
+    out property <bool> has-focus: input.has-focus;
+    callback accepted(string);
+    callback edited(string);
+    callback cancelled();
+    public function clear() {
+        root.text = "";
+        root.edited("");
+    }
+    public function cursor-to-end() {
+        input.set-selection-offsets(2147483647, 2147483647);
+    }
+    property <bool> clear-shown: root.clearable && root.text != "";
+    min-height: root.compact ? Theme.control-height-small : Theme.control-height; max-height: self.min-height;
+    min-width: Theme.control-height * 3; preferred-width: Theme.panel-width; horizontal-stretch: 1;
+    opacity: root.enabled ? 1 : Theme.disabled-opacity; forward-focus: input;
+    Rectangle {
+        border-radius: Theme.border-radius; background: Theme.control-fill; border-width: Theme.border-width;
+        border-color: input.has-focus ? Theme.accent : hover.has-hover && root.enabled ? Theme.overlay.with-alpha(Theme.tint-outline) : Theme.control-border;
+        animate border-color { duration: Theme.anim-fast; }
+    }
+    hover := TouchArea {
+        enabled: root.enabled; mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+        HorizontalLayout {
+            padding-left: Theme.spacing-small; padding-right: root.clear-shown ? Theme.spacing-tiny : Theme.spacing-small;
+            spacing: Theme.spacing-small;
+            if root.icon != "": Icon {
+                cross-axis-self-alignment: center; name: root.icon; size: Theme.icon-small;
+                tint: input.has-focus ? Theme.accent : Theme.subtext;
+                animate tint { duration: Theme.anim-fast; }
+            }
+            Rectangle {
+                clip: true;
+                input := TextInput {
+                    width: 100%; height: 100%;
+                    text <=> root.text;
+                    enabled: root.enabled; vertical-alignment: center; input-type: root.password ? InputType.password : InputType.text;
+                    font-family: Theme.font-family; font-size: Theme.font-small; color: Theme.text;
+                    selection-background-color: Theme.accent; selection-foreground-color: Theme.text-on-accent;
+                    accessible-label: root.placeholder; accessible-placeholder-text: root.placeholder;
+                    accepted => { root.accepted(self.text); }
+                    edited => { root.edited(self.text); }
+                    key-pressed(event) => {
+                        if event.text != Key.Escape { return reject; }
+                        if !root.clearable {
+                            root.cancelled();
+                            return accept;
+                        }
+                        if self.text == "" { return reject; }
+                        root.clear();
+                        accept
+                    }
+                }
+                Label {
+                    width: 100%; height: 100%; visible: root.text == "" && input.preedit-text == ""; text: root.placeholder;
+                    color: Theme.overlay;
+                }
+            }
+            if root.clear-shown: IconButton {
+                cross-axis-self-alignment: center; icon: "close"; label: "Clear"; size: Theme.control-height-small;
+                icon-size: Theme.icon-tiny; tint: self.hovered ? Theme.text : Theme.subtext;
+                clicked => {
+                    root.clear();
+                    input.focus();
+                }
+            }
+        }
+    }
+}
+
+export component ToggleSwitch inherits Pressable {
+    in-out property <bool> checked;
+    in property <string> label;
+    callback toggled(bool);
+    property <length> thumb: Theme.icon-small;
+    property <length> inset: (self.min-height - root.thumb) / 2;
+    property <bool> themed: Fx.knobs && Theme.motion;
+    min-height: Theme.control-height-small - Theme.spacing-tiny; max-height: self.min-height;
+    min-width: self.min-height + root.thumb + Theme.spacing-micro; max-width: self.min-width;
+    opacity: root.enabled ? 1 : Theme.disabled-opacity; accessible-role: switch; accessible-label: root.label;
+    accessible-checkable: true; accessible-checked: root.checked;
+    clicked => {
+        root.checked = !root.checked;
+        root.toggled(root.checked);
+        Fx.toggle(root.absolute-position.x, root.absolute-position.y, root.width, root.height, root.checked);
+    }
+    Rectangle {
+        border-radius: self.height / 2;
+        background: root.checked ? (root.hovered ? Theme.accent.mix(Theme.text, 0.88) : Theme.accent) : Theme.track-fill;
+        border-width: Theme.border-width;
+        border-color: root.checked ? Theme.accent : root.hovered ? Theme.overlay.with-alpha(Theme.tint-outline) : Theme.control-border;
+        animate background, border-color { duration: Theme.anim; }
+    }
+    thumb := Rectangle {
+        width: root.pressed ? root.thumb + Theme.spacing-micro : root.thumb; height: root.thumb;
+        x: root.checked ? root.width - self.width - root.inset : root.inset; y: root.inset; border-radius: self.height / 2;
+        background: root.themed ? transparent : root.checked ? Theme.bg : root.hovered ? Theme.subtext-bright : Theme.subtext;
+        animate x, width { duration: Theme.anim; easing: ease-out; }
+        animate background { duration: Theme.anim; }
+        if root.themed: ThemeKnob {
+            x: (thumb.width - root.thumb) / 2; width: root.thumb; height: root.thumb; travel: thumb.x; checked: root.checked;
+            hovered: root.hovered; pressed: root.pressed; area-x: -thumb.x - self.x; area-y: -thumb.y; area-width: root.width;
+            area-height: root.height;
+        }
+    }
+    FocusRing { shown: root.focused; border-radius: self.height / 2; }
+}
+
+// One choice among short options (with optional parallel icon names).
+export component SegmentedControl {
+    in property <[string]> options;
+    in property <[string]> icons;
+    in-out property <int> current: -1;
+    in property <bool> enabled: true;
+    callback selected(int);
+    function pick(index: int) {
+        root.choose(index, root.absolute-position.x + root.inset + (index + 0.5) * root.segment-width, root.absolute-position.y + root.height / 2);
+    }
+    function choose(index: int, at-x: length, at-y: length) {
+        if root.enabled && index >= 0 && index < root.options.length && index != root.current {
+            Fx.pick(root.absolute-position.x + root.inset + index * root.segment-width, root.absolute-position.y + root.inset, root.segment-width, root.height - root.inset * 2, at-x, at-y);
+            root.current = index;
+            root.selected(index);
+        }
+    }
+    property <length> inset: Theme.spacing-micro;
+    property <length> segment-width: (root.width - root.inset * 2) / max(1, root.options.length);
+    property <length> base-widest;
+    changed options => { root.base-widest = 0px; }
+    min-height: Theme.control-height-small + root.inset * 2; max-height: self.min-height;
+    min-width: root.options.length * Theme.control-height + root.inset * 2;
+    preferred-width: root.options.length * (root.base-widest * Theme.text-scale + Theme.spacing-small * 2) + root.inset * 2;
+    horizontal-stretch: 0; opacity: root.enabled ? 1 : Theme.disabled-opacity; forward-focus: focus; accessible-role: radio-group;
+    focus := FocusScope {
+        enabled: root.enabled; focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                root.pick(root.current < 0 ? 0 : root.current + 1);
+                return accept;
+            }
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow {
+                root.pick(root.current < 0 ? 0 : root.current - 1);
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            border-radius: Theme.border-radius; background: Theme.control-fill; border-width: Theme.border-width;
+            border-color: Theme.control-border;
+        }
+        Rectangle {
+            visible: root.current >= 0 && root.current < root.options.length;
+            x: root.inset + max(0, root.current) * root.segment-width; y: root.inset; width: root.segment-width;
+            height: root.height - root.inset * 2; border-radius: Theme.border-radius;
+            background: Theme.accent.with-alpha(Theme.tint-strong); border-width: Theme.border-width;
+            border-color: Theme.selected-border;
+            animate x { duration: Theme.anim; easing: ease-out; }
+        }
+        for option[index] in root.options: cell := Rectangle {
+            property <bool> selected: index == root.current;
+            property <string> icon: index < root.icons.length ? root.icons[index] : "";
+            x: root.inset + index * root.segment-width; y: root.inset; width: root.segment-width; height: root.height - root.inset * 2;
+            border-radius: Theme.border-radius;
+            background: segment.has-hover && !self.selected && root.enabled ? (segment.pressed ? Theme.pressed-fill : Theme.control-fill) : Theme.control-fill.with-alpha(0);
+            animate background { duration: Theme.anim-fast; }
+            accessible-role: radio-button; accessible-label: option; accessible-checkable: true; accessible-checked: self.selected;
+            accessible-action-default => { root.pick(index); }
+            init => { root.base-widest = max(root.base-widest, content.preferred-width / max(0.5, Theme.text-scale)); }
+            content := HorizontalLayout {
+                padding-left: Theme.spacing-tiny; padding-right: Theme.spacing-tiny; spacing: Theme.spacing-tiny; alignment: center;
+                if cell.icon != "": Icon {
+                    cross-axis-self-alignment: center; name: cell.icon; size: Theme.icon-small;
+                    tint: cell.selected ? Theme.accent : segment.has-hover ? Theme.text : Theme.subtext;
+                }
+                Label {
+                    horizontal-alignment: center; text: option; font-weight: 700;
+                    color: cell.selected || segment.has-hover ? Theme.text : Theme.subtext;
+                    animate color { duration: Theme.anim; }
+                }
+            }
+            segment := TouchArea {
+                enabled: root.enabled; mouse-cursor: pointer;
+                clicked => { root.choose(index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+            }
+        }
+        FocusRing { shown: focus.has-focus; }
+    }
+}
+
+export component SelectMenu inherits Pressable {
+    in property <[string]> options;
+    in-out property <int> current: -1;
+    in property <string> placeholder;
+    callback selected(int);
+    property <bool> open: popup.is-open;
+    property <int> highlighted;
+    property <bool> valid: root.current >= 0 && root.current < root.options.length;
+    property <string> shown-text: root.valid ? root.options[root.current] : root.placeholder;
+    function show-menu() {
+        if root.options.length == 0 {
+            return;
+        }
+        root.highlighted = clamp(root.current, 0, root.options.length - 1);
+        popup.show();
+    }
+    function pick(index: int) {
+        popup.close();
+        if index >= 0 && index < root.options.length && index != root.current {
+            Fx.pick(root.absolute-position.x, root.absolute-position.y, root.width, root.height, root.absolute-position.x + root.width / 2, root.absolute-position.y + root.height / 2);
+            root.current = index;
+            root.selected(index);
+        }
+    }
+    min-height: Theme.control-height-small + Theme.spacing-micro * 2; max-height: self.min-height; min-width: Theme.control-height * 2;
+    max-width: Theme.panel-width / 2; preferred-width: row.preferred-width; horizontal-stretch: 0;
+    opacity: root.enabled ? 1 : Theme.disabled-opacity; accessible-role: combobox; accessible-value: root.shown-text;
+    accessible-expandable: true; accessible-expanded: root.open;
+    clicked => { root.show-menu(); }
+    key-pressed(event) => {
+        if event.text == Key.DownArrow {
+            root.show-menu();
+            return accept;
+        }
+        reject
+    }
+    Rectangle {
+        border-radius: Theme.border-radius;
+        background: root.pressed ? Theme.pressed-fill : root.hovered || root.open ? Theme.card-hover : Theme.control-fill;
+        border-width: Theme.border-width; border-color: root.open ? Theme.selected-border : Theme.control-border;
+        animate background, border-color { duration: Theme.anim-fast; }
+    }
+    row := HorizontalLayout {
+        padding-left: Theme.spacing-small; padding-right: Theme.spacing-small; spacing: Theme.spacing-tiny;
+        Label { text: root.shown-text; font-weight: 700; color: root.valid ? Theme.text : Theme.subtext; }
+        Icon {
+            cross-axis-self-alignment: center; name: "chevron-down"; size: Theme.icon-tiny;
+            tint: root.hovered || root.open ? Theme.text : Theme.subtext; transform-rotation: root.open ? 180deg : 0deg;
+            animate transform-rotation { duration: Theme.anim; easing: ease-out; }
+        }
+    }
+    FocusRing { shown: root.focused; }
+    popup := PopupWindow {
+        x: root.width - self.width; y: root.height + Theme.spacing-tiny;
+        width: max(root.width, Theme.panel-width / 2, menu.preferred-width); height: menu.preferred-height;
+        close-policy: close-on-click-outside; forward-focus: keys;
+        keys := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.DownArrow {
+                    root.highlighted = min(root.highlighted + 1, max(0, root.options.length - 1));
+                    return accept;
+                }
+                if event.text == Key.UpArrow {
+                    root.highlighted = max(root.highlighted - 1, 0);
+                    return accept;
+                }
+                if event.text == Key.Return || event.text == Key.Space {
+                    root.pick(root.highlighted);
+                    return accept;
+                }
+                if event.text == Key.Escape || event.text == Key.Tab {
+                    popup.close();
+                    return accept;
+                }
+                reject
+            }
+            PopupFrame {}
+            menu := VerticalLayout {
+                padding: Theme.spacing-tiny;
+                for option[index] in root.options: Rectangle {
+                    height: max(Theme.control-height-small, item-label.preferred-height + Theme.spacing-micro * 2);
+                    border-radius: Theme.border-radius;
+                    background: index == root.highlighted ? Theme.card-hover : Theme.card-hover.with-alpha(0);
+                    accessible-role: list-item; accessible-label: option; accessible-item-selectable: true;
+                    accessible-item-selected: index == root.current; accessible-item-index: index;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        moved => { root.highlighted = index; }
+                        changed has-hover => { if self.has-hover { root.highlighted = index; } }
+                        clicked => { root.pick(index); }
+                    }
+                    HorizontalLayout {
+                        padding-left: Theme.spacing-small; padding-right: Theme.spacing-small; spacing: Theme.spacing-small;
+                        item-label := Label { text: option; color: index == root.current ? Theme.accent : Theme.text; }
+                        Icon {
+                            cross-axis-self-alignment: center; name: "check"; size: Theme.icon-tiny; tint: Theme.accent;
+                            opacity: index == root.current ? 1 : 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Slider {
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <float> step: 1;
+    in-out property <float> value;
+    in property <bool> enabled: true;
+    in property <color> fill: Theme.accent;
+    in property <string> label;
+    out property <bool> dragging: touch.pressed;
+    callback changed(float);
+    callback released(float);
+    property <length> knob: Theme.icon-medium;
+    property <length> travel: root.width - root.knob;
+    property <float> ratio: root.maximum > root.minimum ? clamp((root.value - root.minimum) / (root.maximum - root.minimum), 0, 1) : 0;
+    property <length> wheel;
+    property <bool> themed: Fx.knobs && Theme.motion;
+    function set(next: float) {
+        if !root.enabled { return; }
+        let stepped = root.step > 0 ? round((next - root.minimum) / root.step) * root.step + root.minimum : next;
+        let clamped = clamp(stepped, root.minimum, root.maximum);
+        if clamped != root.value {
+            let before = root.ratio * root.travel;
+            root.value = clamped;
+            root.changed(clamped);
+            Fx.slide(knob.absolute-position.x + knob.width / 2, knob.absolute-position.y + knob.height / 2, root.ratio * root.travel - before);
+        }
+    }
+    function nudge(direction: int) {
+        root.set(root.value + direction * (root.step > 0 ? root.step : (root.maximum - root.minimum) / 20));
+    }
+    function at(x: length) {
+        root.set(root.minimum + (x - root.knob / 2) / max(1px, root.travel) * (root.maximum - root.minimum));
+    }
+    min-height: Theme.control-height; max-height: self.min-height; min-width: Theme.control-height * 2;
+    preferred-width: Theme.panel-width / 2; horizontal-stretch: 1; opacity: root.enabled ? 1 : Theme.disabled-opacity;
+    forward-focus: focus; accessible-role: slider; accessible-label: root.label; accessible-value: round(root.value);
+    accessible-value-minimum: root.minimum; accessible-value-maximum: root.maximum; accessible-value-step: root.step;
+    accessible-enabled: root.enabled;
+    accessible-action-increment => { root.nudge(1); }
+    accessible-action-decrement => { root.nudge(-1); }
+    accessible-action-set-value(text) => { root.set(text.to-float()); }
+    Rectangle {
+        y: (parent.height - self.height) / 2; height: Theme.spacing-small; border-radius: self.height / 2;
+        background: Theme.track-fill; clip: true;
+        Rectangle {
+            x: 0; width: root.knob / 2 + root.ratio * root.travel; border-radius: parent.border-radius; background: root.fill;
+            animate background { duration: Theme.anim; }
+        }
+    }
+    knob := Rectangle {
+        property <length> size: touch.has-hover || touch.pressed ? root.knob + Theme.spacing-micro : root.knob;
+        x: root.ratio * root.travel + (root.knob - self.size) / 2; y: (parent.height - self.size) / 2; width: self.size;
+        height: self.size; border-radius: self.size / 2; background: root.themed ? transparent : Theme.bg;
+        border-width: root.themed ? 0 : Theme.outline-width; border-color: root.fill;
+        animate size { duration: Theme.anim; easing: ease-out; }
+        if root.themed: ThemeKnob {
+            width: parent.width; height: parent.height; travel: knob.x; hovered: touch.has-hover; pressed: touch.pressed;
+            pointer-x: touch.mouse-x - knob.x; pointer-y: touch.mouse-y - knob.y;
+        }
+        FocusRing {
+            x: -Theme.outline-width; y: -Theme.outline-width; width: parent.width + Theme.outline-width * 2;
+            height: parent.height + Theme.outline-width * 2; border-radius: self.height / 2; shown: focus.has-focus;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled; mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.cancel {
+                root.released(root.value);
+                Fx.release(knob.absolute-position.x + knob.width / 2, knob.absolute-position.y + knob.height / 2);
+                return;
+            }
+            if event.button != PointerEventButton.left { return; }
+            if event.kind == PointerEventKind.down {
+                root.at(self.mouse-x);
+            } else if event.kind == PointerEventKind.up {
+                root.released(root.value);
+                Fx.release(knob.absolute-position.x + knob.width / 2, knob.absolute-position.y + knob.height / 2);
+            }
+        }
+        moved => { if self.pressed { root.at(self.mouse-x); } }
+        scroll-event(event) => {
+            root.wheel += event.delta-y;
+            if abs(root.wheel) >= 20px {
+                root.nudge(root.wheel > 0 ? 1 : -1);
+                root.wheel = 0;
+                root.released(root.value);
+            }
+            accept
+        }
+    }
+    focus := FocusScope {
+        x: 0; y: 0; width: 0; height: 0; enabled: root.enabled; focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.RightArrow || event.text == Key.UpArrow { root.nudge(1); return accept; }
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow { root.nudge(-1); return accept; }
+            if event.text == Key.Home { root.set(root.minimum); return accept; }
+            if event.text == Key.End { root.set(root.maximum); return accept; }
+            reject
+        }
+        key-released(event) => {
+            if event.text == Key.RightArrow || event.text == Key.UpArrow || event.text == Key.LeftArrow || event.text == Key.DownArrow || event.text == Key.Home || event.text == Key.End {
+                root.released(root.value);
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+export component LevelRow {
+    in property <string> icon;
+    in property <string> icon-label;
+    in property <string> value-text;
+    in-out property <float> value;
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <float> step: 1;
+    in property <bool> enabled: true;
+    in property <color> fill: Theme.accent;
+    in property <string> label;
+    callback changed(float);
+    callback icon-clicked();
+    min-height: Theme.control-height; max-height: self.min-height; min-width: layout.min-width;
+    preferred-width: layout.preferred-width; horizontal-stretch: 1;
+    layout := HorizontalLayout {
+        spacing: Theme.spacing-small;
+        if root.icon-label != "": IconButton { icon: root.icon; label: root.icon-label; clicked => { root.icon-clicked(); } }
+        if root.icon-label == "" && root.icon != "": Rectangle {
+            width: Theme.control-height;
+            Icon { name: root.icon; tint: Theme.subtext-bright; }
+        }
+        Slider {
+            value <=> root.value;
+            minimum: root.minimum; maximum: root.maximum; step: root.step; enabled: root.enabled; fill: root.fill; label: root.label;
+            changed(v) => { root.changed(v); }
+        }
+        Label {
+            min-width: muted.preferred-width; horizontal-stretch: 0; horizontal-alignment: right; text: root.value-text;
+            color: Theme.subtext;
+        }
+    }
+    muted := Label { visible: false; text: "Muted"; }
+}

@@ -1,13 +1,14 @@
-//! Index desktop entries, rank search results and launch apps in their own systemd scopes.
+//! Index applications and rank launcher results.
 
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    time::SystemTime,
 };
 
-use crate::core::{files, launch, paths};
+use crate::core::{desktop, files, launch, paths};
 
-/// The size an app's icon is looked up at.
 pub const ICON_PX: u32 = 48;
 
 pub struct App {
@@ -15,17 +16,14 @@ pub struct App {
     pub name: String,
     pub subtitle: String,
     pub icon: String,
-    /// StartupWMClass: the window class its windows have, where it isn't its id.
     pub wm_class: String,
     exec: String,
     terminal: bool,
-    /// The working directory, "" for the shell's.
     path: String,
     terms: Terms,
 }
 
 fn lower(text: &str) -> String {
-    // Fold common Latin accents before matching.
     text.chars()
         .flat_map(char::to_lowercase)
         .map(|c| match c {
@@ -58,7 +56,6 @@ fn initials(name: &str) -> String {
     words(&spaced).iter().filter_map(|w| w.chars().next()).collect()
 }
 
-/// Count the gaps in a fuzzy match without allocating a copy of the name.
 fn subsequence_spread(text: &str, word: &str) -> Option<i32> {
     let mut chars = text.chars();
     let mut needle = word.chars();
@@ -115,8 +112,6 @@ impl Terms {
     }
 }
 
-/// Non-app item (open window, hidden tray app, built-in command) ranked alongside apps
-/// when a non-empty query is typed.
 pub(super) struct Extra<T> {
     pub item: T,
     id: String,
@@ -138,9 +133,8 @@ pub(super) enum Hit {
 }
 
 impl App {
-    /// Use the configured terminal for terminal applications.
     pub fn launch(&self) {
-        let argv = exec_argv(&self.exec);
+        let argv = desktop::exec_argv(&self.exec);
         if argv.is_empty() {
             return;
         }
@@ -153,44 +147,6 @@ impl App {
     }
 }
 
-/// Exec's argv with field codes dropped, quoting per the desktop entry spec.
-fn exec_argv(exec: &str) -> Vec<String> {
-    let mut args = Vec::new();
-    let mut cur = String::new();
-    let mut quoted = false;
-    let mut chars = exec.chars();
-    let mut has = false;
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                has = true;
-            }
-            '\\' if quoted => {
-                if let Some(n) = chars.next() {
-                    cur.push(n);
-                }
-            }
-            ' ' | '\t' if !quoted => {
-                if has || !cur.is_empty() {
-                    args.push(std::mem::take(&mut cur));
-                    has = false;
-                }
-            }
-            '%' => {
-                if let Some('%') = chars.next() {
-                    cur.push('%')
-                }
-            }
-            c => cur.push(c),
-        }
-    }
-    if has || !cur.is_empty() {
-        args.push(cur);
-    }
-    args.into_iter().filter(|a| !a.is_empty()).collect()
-}
-
 fn desktop() -> String {
     std::env::var("XDG_CURRENT_DESKTOP")
         .ok()
@@ -198,13 +154,20 @@ fn desktop() -> String {
         .unwrap_or_else(|| if crate::core::hyprland::running() { "Hyprland".into() } else { String::new() })
 }
 
-fn scan(dir: &Path, prefix: &str, desktop: &str, seen: &mut HashSet<String>, out: &mut Vec<App>) {
+fn scan(dir: &Path, prefix: &str, desktop: &str, depth: u8, visited: &mut HashSet<(u64, u64)>, seen: &mut HashSet<String>, out: &mut Vec<App>) {
+    if depth >= 8 {
+        return;
+    }
+    let Ok(meta) = std::fs::metadata(dir) else { return };
+    if !meta.is_dir() || !visited.insert((meta.dev(), meta.ino())) {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if entry.file_type().is_ok_and(|t| t.is_dir()) {
-            scan(&path, &format!("{prefix}{name}-"), desktop, seen, out);
+        if std::fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
+            scan(&path, &format!("{prefix}{name}-"), desktop, depth + 1, visited, seen, out);
         } else if let Some(stem) = name.strip_suffix(".desktop") {
             let id = format!("{prefix}{stem}");
             if !seen.insert(id.clone()) {
@@ -219,18 +182,7 @@ fn scan(dir: &Path, prefix: &str, desktop: &str, seen: &mut HashSet<String>, out
 
 fn parse(path: &Path, id: String, desktop: &str) -> Option<App> {
     let text = std::fs::read_to_string(path).ok()?;
-    let mut in_entry = false;
-    let mut f: HashMap<&str, &str> = HashMap::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_entry = line == "[Desktop Entry]";
-            continue;
-        }
-        if in_entry && let Some((k, v)) = line.split_once('=') {
-            f.entry(k.trim()).or_insert(v.trim());
-        }
-    }
+    let f = desktop::fields(&text);
     if f.get("Type").copied() != Some("Application") || f.get("NoDisplay") == Some(&"true") || f.get("Hidden") == Some(&"true") {
         return None;
     }
@@ -238,6 +190,12 @@ fn parse(path: &Path, id: String, desktop: &str) -> Option<App> {
     if f.get("OnlyShowIn").is_some_and(|list| !matches_desktop(list)) || f.get("NotShowIn").is_some_and(matches_desktop) {
         return None;
     }
+    if let Some(try_exec) = f.get("TryExec").copied().filter(|t| !t.is_empty())
+        && !launch::has_command(try_exec)
+    {
+        return None;
+    }
+    let exec = f.get("Exec").copied().filter(|e| !e.is_empty())?.to_string();
     let name = f.get("Name")?.to_string();
     let generic = f.get("GenericName").unwrap_or(&"").to_string();
     let comment = f.get("Comment").unwrap_or(&"").to_string();
@@ -252,7 +210,7 @@ fn parse(path: &Path, id: String, desktop: &str) -> Option<App> {
         },
         icon: f.get("Icon").unwrap_or(&"").to_string(),
         wm_class: f.get("StartupWMClass").unwrap_or(&"").to_string(),
-        exec: f.get("Exec").unwrap_or(&"").to_string(),
+        exec,
         terminal: f.get("Terminal") == Some(&"true"),
         path: f.get("Path").unwrap_or(&"").to_string(),
         terms: Terms::new(&name, &generic, &searchable),
@@ -261,17 +219,25 @@ fn parse(path: &Path, id: String, desktop: &str) -> Option<App> {
     })
 }
 
+pub fn apps_stamp() -> Vec<(PathBuf, Option<SystemTime>)> {
+    paths::data_dirs()
+        .into_iter()
+        .map(|d| {
+            let p = d.join("applications");
+            let mtime = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+            (p, mtime)
+        })
+        .collect()
+}
+
 pub fn load() -> Vec<App> {
-    let mut seen = HashSet::new();
-    let desktop = desktop();
-    let mut apps = Vec::new();
+    let (mut seen, mut visited, desktop, mut apps) = (HashSet::new(), HashSet::new(), desktop(), Vec::new());
     for dir in paths::data_dirs() {
-        scan(&dir.join("applications"), "", &desktop, &mut seen, &mut apps);
+        scan(&dir.join("applications"), "", &desktop, 0, &mut visited, &mut seen, &mut apps);
     }
     apps
 }
 
-/// Resolve an application off the UI thread. Try the exact desktop ID first.
 pub fn entry_for(name: &str) -> Option<App> {
     let id = name.trim().trim_end_matches(".desktop");
     if id.is_empty() || id.contains('/') {
@@ -285,7 +251,6 @@ pub fn entry_for(name: &str) -> Option<App> {
     Some(apps.swap_remove(index))
 }
 
-/// Prefer exact IDs to namespaced IDs, window classes and display names.
 pub fn match_entry(apps: &[App], name: &str) -> Option<usize> {
     let id = name.trim().trim_end_matches(".desktop");
     if id.is_empty() {
@@ -309,7 +274,6 @@ pub fn usage() -> HashMap<String, f64> {
         .unwrap_or_default()
 }
 
-/// Increments `app_id`'s launch count in `launcher-usage.json` atomically.
 pub fn record_launch(app_id: &str) -> HashMap<String, f64> {
     let mut map = usage();
     if app_id.is_empty() {
@@ -324,7 +288,6 @@ pub fn record_launch(app_id: &str) -> HashMap<String, f64> {
     map
 }
 
-/// Matching apps and non-app extras, best first. Extras only match non-empty queries.
 pub(super) fn search_with_extras<T>(apps: &[App], extras: &[Extra<T>], query: &str, usage: &HashMap<String, f64>, limit: usize) -> Vec<Hit> {
     let words = words(query);
     let cap = if words.is_empty() { 320.0 } else { 25.0 };
@@ -359,7 +322,7 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn respects_desktop_lists_and_user_overrides() {
+    fn respects_desktop_lists_try_exec_and_user_overrides() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("editor.desktop");
         let entry = "[Desktop Entry]\nType=Application\nName=Editor\nExec=edit\n";
@@ -369,13 +332,16 @@ mod tests {
         fs::write(&file, format!("{entry}NotShowIn=GNOME;")).unwrap();
         assert!(parse(&file, "editor".into(), "GNOME:GNOME-Classic").is_none());
         assert!(parse(&file, "editor".into(), "").is_some());
+        fs::write(&file, format!("{entry}TryExec=/nonexistent/speshell-test-bin\n")).unwrap();
+        assert!(parse(&file, "editor".into(), "").is_none());
+        fs::write(&file, "[Desktop Entry]\nType=Application\nName=NoExec\n").unwrap();
+        assert!(parse(&file, "noexec".into(), "").is_none());
 
         let user = tempfile::tempdir().unwrap();
         fs::write(user.path().join("editor.desktop"), "[Desktop Entry]\nHidden=true\n").unwrap();
-        let mut seen = HashSet::new();
-        let mut apps = Vec::new();
-        scan(user.path(), "", "sway", &mut seen, &mut apps);
-        scan(dir.path(), "", "sway", &mut seen, &mut apps);
+        let (mut seen, mut visited, mut apps) = (HashSet::new(), HashSet::new(), Vec::new());
+        scan(user.path(), "", "sway", 0, &mut visited, &mut seen, &mut apps);
+        scan(dir.path(), "", "sway", 0, &mut visited, &mut seen, &mut apps);
         assert!(apps.is_empty());
     }
 

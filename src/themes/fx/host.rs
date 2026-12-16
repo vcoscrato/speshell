@@ -1,9 +1,7 @@
 //! An effect drawn into a Slint image or directly over the finished window. Before each frame of its
-//! window, outside Slint's drawing, the host brings it up to date with the window, it
-//! steps, and the host updates the window from it, so what the window shows follows it in
-//! the same frame. While it animates, frames come at the
-//! display's rate, or at the power mode's frame rate from a timer whose ticks alone step it.
-//! A window hosts any number of pictures, each stepped and drawn in the order attached.
+//! window, outside Slint's drawing, the host brings it up to date with the window, it steps, and the
+//! host updates the window from it. While it animates, frames come at the display's rate, or at the
+//! power mode's frame rate from a timer whose ticks alone step it.
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -30,7 +28,97 @@ impl ClockFace {
     }
 }
 
-/// The pictures a window draws as its frame begins, in the order attached.
+/// Hosts a themed clock face on `window`, rebuilding or clearing it whenever `want` changes.
+pub fn attach_clock_face<W: slint::ComponentHandle + 'static>(
+    window: &W,
+    set_face: impl Fn(&W, slint::Image) + 'static,
+    mut want: impl FnMut(&W) -> Option<(Theme, Palette, f32, bool)> + 'static,
+    showing: impl Fn(&W) -> bool + 'static,
+) -> (Rc<RefCell<ClockFace>>, HostHandle) {
+    let (w1, w2, w3, showing) = (window.as_weak(), window.as_weak(), window.as_weak(), Rc::new(showing));
+    let picture: Rc<RefCell<ClockFace>> = Rc::new(RefCell::new(Picture::new(None, move |img| {
+        if let Some(w) = w1.upgrade() {
+            set_face(&w, img);
+        }
+    })));
+    let (mut made, show_cb) = (None, showing.clone());
+    let handle = attach(
+        window.window(),
+        picture.clone(),
+        move |p| {
+            let Some(w) = w2.upgrade().filter(|w| show_cb(w)) else { return };
+            let Some((theme, palette, size, awake)) = want(&w).filter(|(_, _, s, _)| *s > 0.0) else {
+                (p.effect, made) = (None, None);
+                return;
+            };
+            if made != Some((theme, palette)) {
+                (made, p.effect) = (Some((theme, palette)), None);
+            }
+            p.update_clock(theme, &palette, size, w.window().scale_factor(), awake);
+        },
+        |_| {},
+        move || {
+            w3.upgrade().is_some_and(|w| {
+                let vis = w.window().is_visible() && showing(&w);
+                if vis {
+                    w.window().request_redraw();
+                }
+                vis
+            })
+        },
+    );
+    (picture, handle)
+}
+
+/// Shared timer pacer for capped-FPS animation loops (`attach` and live control knobs).
+#[derive(Default)]
+pub struct Pacer {
+    ticked: Rc<Cell<bool>>,
+    timer: slint::Timer,
+}
+
+impl Pacer {
+    pub fn take_tick(&self) -> bool {
+        self.ticked.replace(false)
+    }
+
+    pub fn stop(&self) {
+        self.timer.stop();
+    }
+
+    /// Updates pacing for `animating` at `rate`; returns whether display-rate frames are wanted.
+    pub fn update(&self, animating: bool, rate: Option<u32>, on_tick: impl Fn() -> bool + 'static) -> bool {
+        let fps = rate.unwrap_or(0);
+        if animating && fps > 0 {
+            let interval = Duration::from_secs_f64(1.0 / fps as f64);
+            if !(self.timer.running() && self.timer.interval() == interval) {
+                let ticked = self.ticked.clone();
+                self.timer.start(slint::TimerMode::Repeated, interval, move || {
+                    if on_tick() {
+                        ticked.set(true);
+                    }
+                });
+            }
+        } else {
+            self.timer.stop();
+        }
+        animating && fps == 0
+    }
+}
+
+/// Requests a redraw on `weak` when visible; returns whether it was visible.
+pub fn redraw_visible<W: slint::ComponentHandle + 'static>(weak: slint::Weak<W>) -> impl Fn() -> bool {
+    move || {
+        weak.upgrade().is_some_and(|w| {
+            let shown = w.window().is_visible();
+            if shown {
+                w.window().request_redraw();
+            }
+            shown
+        })
+    }
+}
+
 type Hosted = Rc<RefCell<Vec<Rc<RefCell<dyn Drawn>>>>>;
 
 thread_local! {
@@ -51,7 +139,6 @@ impl<E: Effect> Drawn for Picture<E> {
     }
 }
 
-/// The pictures `window` draws, its rendering notifier set as the first is attached.
 fn hosted(window: &slint::Window) -> Hosted {
     let adapter = crate::platform::adapter_of(window);
     HOSTS.with(|hosts| {
@@ -103,67 +190,36 @@ pub fn without_effects<T>(f: impl FnOnce() -> T) -> T {
 
 pub struct Picture<E: Effect> {
     pub effect: E,
-    // None for an overlay drawn after Slint, with no intermediate image.
     show: Option<Box<dyn Fn(slint::Image)>>,
     target: Option<Texture>,
-    straight: ShaderItem,
-    /// Covers its window: what it draws needs no turning into straight alpha.
     opaque: bool,
     size: (f32, f32),
     scale: f32,
     last: Option<Instant>,
-    pub frames: u32,
-    pub draw_time: Duration,
-    pub worst: Duration,
-    // When the host last asked for the picture, until its first frame is drawn; then how
-    // long that frame took to come and to draw.
-    requested: Option<Instant>,
-    first: Option<(Duration, Duration)>,
+    pub drawn: bool,
 }
 
 impl<E: Effect> Picture<E> {
-    /// A picture that `show` puts in its window; its texture is made when the host first
-    /// fits it to the window.
     pub fn new(effect: E, show: impl Fn(slint::Image) + 'static) -> Self {
         Self { show: Some(Box::new(show)), ..Self::overlay(effect) }
     }
 
-    /// A full-window effect that blends directly over the UI. Both use premultiplied alpha.
     pub fn overlay(effect: E) -> Self {
-        let mut straight = ShaderItem::new("unpremultiply.frag");
-        straight.blending = false;
-        Picture {
-            effect,
-            show: None,
-            target: None,
-            straight,
-            opaque: false,
-            size: (0.0, 0.0),
-            scale: 1.0,
-            last: None,
-            frames: 0,
-            draw_time: Duration::ZERO,
-            worst: Duration::ZERO,
-            requested: None,
-            first: None,
-        }
+        Picture { effect, show: None, target: None, opaque: false, size: (0.0, 0.0), scale: 1.0, last: None, drawn: false }
     }
 
-    /// A picture whose effect covers it opaquely (a wallpaper), drawn without the pass that
-    /// turns premultiplied colors into the straight ones Slint takes, as they are the same.
     pub fn opaque(mut self) -> Self {
         self.opaque = true;
         self
     }
 
-    /// A copy of what it last drew, as a texture of its size; None before it is fitted.
+    /// A copy of what it last drew, as a texture of its size; None before its first frame.
     pub fn snapshot(&self) -> Option<Texture> {
-        let target = self.target.as_ref()?;
+        let target = self.target.as_ref().filter(|_| self.drawn)?;
         let gpu = gpu();
         let copy = gpu.layer(target.width, target.height, true);
         let saved = gpu.save();
-        let mut blit = ShaderItem::new("copy.frag");
-        blit.blending = false;
+        let mut blit = ShaderItem::new("copy.frag").blending(false);
         blit.set_rect(0.0, 0.0, self.size.0, self.size.1).set_texture("source", target, false);
         Frame::new(&gpu, &copy, self.size, self.scale).draw(&mut [&mut blit]);
         gpu.restore(saved);
@@ -182,8 +238,6 @@ impl<E: Effect> Picture<E> {
         }
         let Some(show) = &self.show else { return true };
         let (w, h) = ((width * scale).round() as u32, (height * scale).round() as u32);
-        // Half floats: the straight alpha `draw` leaves keeps light brighter than its alpha
-        // above 1, and FemtoVG multiplies it back by the alpha unclamped.
         let t = self.target.insert(gpu().layer(w, h, true));
         // SAFETY: the texture is the shell's context's, and `free` swaps the image out of
         // the window before it deletes the texture.
@@ -194,29 +248,22 @@ impl<E: Effect> Picture<E> {
         true
     }
 
-    /// Takes the image out of the window and deletes the texture.
     fn free(&mut self) {
         if let Some(show) = &self.show {
             show(slint::Image::default());
         }
         crate::platform::gl::make_current();
         self.target = None;
+        self.drawn = false;
         gpu().collect();
     }
 
-    /// Frees the texture, until the host fits the picture again; the next step starts anew.
     pub fn release(&mut self) {
         self.free();
         self.size = (0.0, 0.0);
         self.last = None;
     }
 
-    /// The host asks for the picture: the report times its first frame from now.
-    pub fn request(&mut self) {
-        self.requested = Some(Instant::now());
-    }
-
-    /// Steps the effect by the real time since its last step, or by `first` for its first.
     pub fn step(&mut self, first: f64) {
         let now = Instant::now();
         let dt = self.last.map_or(first, |t| (now - t).as_secs_f64());
@@ -224,7 +271,6 @@ impl<E: Effect> Picture<E> {
         self.effect.advance(dt);
     }
 
-    /// Not shown for a while: the next step starts from then, not from before.
     pub fn pause(&mut self) {
         self.last = None;
     }
@@ -233,7 +279,6 @@ impl<E: Effect> Picture<E> {
         if self.size.0 <= 0.0 || self.size.1 <= 0.0 {
             return;
         }
-        let t = Instant::now();
         let gpu = gpu();
         gpu.collect();
         let saved = gpu.save();
@@ -245,58 +290,34 @@ impl<E: Effect> Picture<E> {
         if !frame.cleared {
             frame.draw(&mut []);
         }
-        // Effects draw premultiplied; Slint takes a borrowed texture as straight alpha.
         if !self.opaque
             && let Some(target) = &self.target
         {
-            gpu.texture_barrier();
-            self.straight.set_rect(0.0, 0.0, self.size.0, self.size.1).set_texture("source", target, false);
-            frame.draw(&mut [&mut self.straight]);
+            gpu.unpremultiply(&mut frame, target, self.size);
         }
         gpu.restore(saved);
-        let spent = t.elapsed();
-        if let Some(asked) = self.requested.take() {
-            self.first = Some((asked.elapsed(), spent));
-        }
-        self.frames += 1;
-        self.draw_time += spent;
-        self.worst = self.worst.max(spent);
-    }
-
-    pub fn report(&self, name: &str) -> String {
-        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
-        let first = self
-            .first
-            .map_or(String::new(), |(came, drew)| format!("; the last first frame {:.1} ms after the request, drawn in {:.3} ms", ms(came), ms(drew)));
-        format!(
-            "{name}: {} frames, mean {:.3} ms, worst {:.3} ms on the CPU{first}",
-            self.frames,
-            ms(self.draw_time) / self.frames.max(1) as f64,
-            ms(self.worst)
-        )
+        self.drawn = true;
     }
 }
 
-/// Shows `picture` in `window`, after any it shows already. Before each of the window's frames `prepare` brings the
-/// effect up to date with the window, the effect steps, and `follow` updates the window from
-/// it; the frame then draws it. While it animates, frames come at the display's rate, or at
-/// the power mode's frame rate until `redraw` (which redraws the window) says it is hidden.
-/// With effects off it stays as it is, and asks for no frames.
+/// Keeps an attached picture's timer alive while held.
+pub type HostHandle = Rc<Pacer>;
+
+/// Shows `picture` in `window`, stepping and pacing it according to the active power mode.
 pub fn attach<E: Effect + 'static>(
     window: &slint::Window,
     picture: Rc<RefCell<Picture<E>>>,
     mut prepare: impl FnMut(&mut Picture<E>) + 'static,
     mut follow: impl FnMut(&mut Picture<E>) + 'static,
     redraw: impl Fn() -> bool + 'static,
-) -> Rc<slint::Timer> {
-    let timer = Rc::new(slint::Timer::default());
+) -> HostHandle {
+    let pacer = Rc::new(Pacer::default());
     hosted(window).borrow_mut().push(picture.clone());
     let redraw = Rc::new(redraw);
-    // The timer ticked since the effect last stepped.
-    let ticked = Rc::new(Cell::new(false));
-    let weak = Rc::downgrade(&timer);
+    let weak = Rc::downgrade(&pacer);
     crate::platform::add_frame_hook(window, move || {
         let rate = FRAME_RATE.get();
+        let ticked = weak.upgrade().is_some_and(|p| p.take_tick());
         let animating = {
             let mut p = picture.borrow_mut();
             if let Some(fps) = rate {
@@ -304,36 +325,30 @@ pub fn attach<E: Effect + 'static>(
             }
             prepare(&mut p);
             match rate {
-                // With every display frame, by the frame's time.
                 Some(0) => p.step(0.0),
-                // At a frame rate, on the timer's ticks alone, as EffectClock's Timer ticks
-                // it, the first by a whole step; frames between them draw it as it is.
-                Some(fps) if ticked.replace(false) => p.step(1.0 / fps as f64),
+                Some(fps) if ticked => p.step(1.0 / fps as f64),
                 _ => {}
             }
             follow(&mut p);
-            rate.is_some() && p.effect.animating()
-        };
-        let fps = rate.unwrap_or(0);
-        if let Some(timer) = weak.upgrade() {
-            let interval = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
-            if animating && fps > 0 && !(timer.running() && timer.interval() == interval) {
-                let (redraw, picture, weak, ticked) = (redraw.clone(), picture.clone(), weak.clone(), ticked.clone());
-                timer.start(slint::TimerMode::Repeated, interval, move || {
-                    if redraw() {
-                        ticked.set(true);
-                    } else {
-                        picture.borrow_mut().pause();
-                        if let Some(t) = weak.upgrade() {
-                            t.stop();
-                        }
-                    }
-                });
-            } else if !animating || fps == 0 {
-                timer.stop();
+            let active = rate.is_some() && p.effect.animating();
+            if !active {
+                p.pause();
             }
-        }
-        animating && fps == 0
+            active
+        };
+        let Some(pacer) = weak.upgrade() else { return false };
+        let (redraw, picture, weak) = (redraw.clone(), picture.clone(), weak.clone());
+        pacer.update(animating, rate, move || {
+            if redraw() {
+                true
+            } else {
+                picture.borrow_mut().pause();
+                if let Some(p) = weak.upgrade() {
+                    p.stop();
+                }
+                false
+            }
+        })
     });
-    timer
+    pacer
 }

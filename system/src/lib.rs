@@ -33,7 +33,7 @@ impl Host {
         let uid = Uid::current();
         ensure!(!uid.is_root(), "run as your user. Only operations that need root use sudo");
         let user = User::from_uid(uid)?.context("no account for this user")?;
-        let home = env::var_os("HOME").map(PathBuf::from).unwrap_or(user.dir);
+        let home = env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or(user.dir);
         ensure!(home.is_absolute() && home != Path::new("/"), "invalid home directory");
         let xdg = |key, default| env::var_os(key).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(default)).join("speshell/system");
         Ok(Self {
@@ -81,7 +81,7 @@ struct State {
     ran: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum Record {
     Link {
@@ -92,6 +92,8 @@ enum Record {
         sha: String,
         size: Option<u64>,
         mtime: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<u32>,
         // Missing means the old manager never recorded whether an original existed.
         #[serde(skip_serializing_if = "Option::is_none")]
         original: Option<bool>,

@@ -4,16 +4,21 @@
 # wears it. speshell-greeter-theme@USER.path runs it as root on each theme change; it
 # reads the user's files as the user.
 set -euo pipefail
-user=${1:?usage: speshell-greeter-theme USER}
-home=$(getent passwd "$user" | cut -d: -f6) || { echo "speshell-greeter-theme: no user $user" >&2; exit 1; }
+arg=${1:?usage: speshell-greeter-theme USER}
+entry=$(getent passwd -- "$arg") || { echo "speshell-greeter-theme: no user $arg" >&2; exit 1; }
+IFS=: read -r user _ uid gid _ home _ <<<"$entry"
 cd /
-as_user() { setpriv --reuid="$user" --regid="$(id -g "$user")" --init-groups -- "$@"; }
+as_user() { setpriv --reuid="$uid" --regid="$gid" --init-groups -- "$@"; }
 
 # Like the wallpaper below: a regular file, read no further than 1 MiB and for no longer
 # than ten seconds.
 theme_file=$home/.local/share/speshell/theme.json
 as_user test -f "$theme_file" || { echo "speshell-greeter-theme: no $theme_file" >&2; exit 1; }
 state=$(as_user timeout 10 head -c $((1024 * 1024)) -- "$theme_file")
+if [ -z "$state" ] || ! jq -e 'type == "object"' >/dev/null <<<"$state"; then
+    echo "speshell-greeter-theme: invalid $theme_file" >&2
+    exit 1
+fi
 out=/var/lib/speshell/theme/$user
 install -d -m 0755 "$out"
 tmp=$(mktemp -d "$out/.next.XXXXXX")

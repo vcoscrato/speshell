@@ -1,28 +1,18 @@
 import { Theme } from "../components/theme.slint";
-import { Label } from "../components/text.slint";
-import { Dialog } from "../components/surfaces.slint";
-import { SelectMenu } from "../components/inputs.slint";
-import { SettingRow } from "../components/rows.slint";
-import { ButtonKind } from "../components/buttons.slint";
+import { Icon, Label, LabelRole } from "../components/base.slint";
+import { Button, ButtonKind, SelectMenu } from "../components/controls.slint";
+import { SettingRow } from "../components/layout.slint";
 import { Shaker, GatePassword } from "gate.slint";
 
-// The polkit prompt's state: what asks, as whom, and where the check is.
 export global Polkit {
-    // The action's message, as "Authentication is needed to run /usr/bin/true as root".
     in property <string> message;
-    // Who may answer, by name, and the one asked for.
     in property <[string]> identities;
     in property <int> identity;
-    // "starting" until the system asks, "prompt" while it waits for an answer, "checking"
-    // after, "failed" when it couldn't check at all.
     in property <string> phase: "starting";
-    // What the system asks for ("Password") and whether the answer may show.
     in property <string> prompt;
     in property <bool> prompt-visible;
-    // What the system said, or that the password was wrong.
     in property <string> note;
     in property <bool> note-is-error;
-    // Grows with each wrong password, so the prompt shakes.
     in property <int> failures;
     in property <bool> caps-lock;
     callback submit(string);
@@ -30,79 +20,72 @@ export global Polkit {
     callback pick-identity(int);
 }
 
-// The polkit prompt over the focused screen, dimmed around it, as pkexec asks for an
-// administrator's password. Escape cancels.
 export component PolkitWindow inherits Window {
     in-out property <string> draft;
-
     public function take-keys() {
         password.focus-field();
     }
-
     function send() {
         if Polkit.phase == "prompt" && root.draft != "" {
             Polkit.submit(root.draft);
         }
     }
-
-    background: Theme.crust.with-alpha(0.6);
-    default-font-family: Theme.font-family;
-    forward-focus: password;
-
+    background: Theme.crust.with-alpha(0.6); default-font-family: Theme.font-family; forward-focus: password;
     VerticalLayout {
         alignment: center;
         Shaker {
             count: Polkit.failures;
-            Dialog {
-                width: self.preferred-width;
-                icon: "lock";
-                title: "Authentication required";
-                detail: Polkit.message;
-                actions: [
-                    { id: "cancel", text: "Cancel" },
-                    { id: "submit", text: "Authenticate", kind: ButtonKind.primary, disabled: Polkit.phase != "prompt" || root.draft == "" },
-                ];
-                action(id) => {
-                    if id == "submit" {
-                        root.send();
-                    } else {
-                        Polkit.cancel();
-                    }
-                }
-                cancelled => {
-                    Polkit.cancel();
-                }
-
-                if Polkit.identities.length == 1: Label {
-                    text: "As " + Polkit.identities[0];
-                    color: Theme.subtext;
-                }
-                if Polkit.identities.length > 1: SettingRow {
-                    label: "As";
-                    SelectMenu {
-                        options: Polkit.identities;
-                        current: Polkit.identity;
-                        selected(index) => {
-                            Polkit.pick-identity(index);
-                            password.focus-field();
+            Rectangle {
+                width: Theme.panel-width + Theme.spacing-xl * 2; height: layout.preferred-height; border-radius: Theme.surface-radius;
+                background: Theme.bg; border-width: Theme.outline-width; border-color: Theme.frame;
+                FocusScope {
+                    focus-on-click: false;
+                    key-pressed(event) => {
+                        if event.text == Key.Escape {
+                            Polkit.cancel();
+                            return accept;
                         }
+                        reject
                     }
-                }
-                password := GatePassword {
-                    draft <=> root.draft;
-                    text-alignment: left;
-                    phase: Polkit.phase == "prompt" || Polkit.phase == "checking" ? Polkit.phase : "idle";
-                    enabled: Polkit.phase != "failed";
-                    prompt: Polkit.prompt;
-                    prompt-visible: Polkit.prompt-visible;
-                    message: Polkit.note;
-                    message-is-error: Polkit.note-is-error;
-                    caps-lock: Polkit.caps-lock;
-                    accepted => {
-                        root.send();
-                    }
-                    cancelled => {
-                        Polkit.cancel();
+                    layout := VerticalLayout {
+                        padding: Theme.spacing-xl; spacing: Theme.spacing-large;
+                        HorizontalLayout {
+                            spacing: Theme.spacing-medium;
+                            Icon { cross-axis-self-alignment: center; name: "lock"; size: Theme.icon-large; tint: Theme.accent; }
+                            VerticalLayout {
+                                alignment: center; spacing: Theme.spacing-micro;
+                                Label { role: LabelRole.heading; text: "Authentication required"; wrap: word-wrap; accessible-role: none; }
+                                if Polkit.message != "": Label { text: Polkit.message; color: Theme.subtext; wrap: word-wrap; }
+                            }
+                        }
+                        if Polkit.identities.length == 1: Label { text: "As " + Polkit.identities[0]; color: Theme.subtext; }
+                        if Polkit.identities.length > 1: SettingRow {
+                            label: "As";
+                            SelectMenu {
+                                options: Polkit.identities; current: Polkit.identity;
+                                selected(index) => {
+                                    Polkit.pick-identity(index);
+                                    password.focus-field();
+                                }
+                            }
+                        }
+                        password := GatePassword {
+                            draft <=> root.draft;
+                            text-alignment: left;
+                            phase: Polkit.phase == "prompt" || Polkit.phase == "checking" ? Polkit.phase : "idle";
+                            enabled: Polkit.phase != "failed"; prompt: Polkit.prompt; prompt-visible: Polkit.prompt-visible;
+                            message: Polkit.note; message-is-error: Polkit.note-is-error; caps-lock: Polkit.caps-lock;
+                            accepted => { root.send(); }
+                            cancelled => { Polkit.cancel(); }
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.spacing-small; alignment: end;
+                            Button { text: "Cancel"; clicked => { Polkit.cancel(); } }
+                            Button {
+                                text: "Authenticate"; kind: ButtonKind.primary; enabled: Polkit.phase == "prompt" && root.draft != "";
+                                clicked => { root.send(); }
+                            }
+                        }
                     }
                 }
             }

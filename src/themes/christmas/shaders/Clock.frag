@@ -1,47 +1,19 @@
 #version 440
-#extension GL_GOOGLE_include_directive : enable
-// Christmas's clock face: an evergreen wreath seen from above. Fir sprigs in three layers,
-// each casting shade on the one under it, each sprig a spray of needles swept toward its
-// tip and lit on the side toward the light; holly leaves and red berries at the hours,
-// more at twelve, three, and nine, and a red bow at six. Inside, a night with a few
-// snowflakes falling while the clock runs; gilt hands, a short broad hour hand and a long
-// slender minute hand with a star at its tip; and a bead of light that runs round inside
-// the wreath with the seconds, flaring at each tick, the last few seconds glowing behind.
+// Christmas's clock face: an evergreen wreath seen from above.
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
     float qt_Opacity;
-    vec2 area;          // the item's size, px
-    float hourTurn;     // each hand's turns from twelve, clockwise
-    float minuteTurn;
-    float secondTurn;
-    float ticking;      // 1 shows the bead of light
-    float sinceTick;    // s since the second last ticked
-    float time;         // s, for the falling snow
-    vec4 cNight;
-    vec4 cShadow;
-    vec4 cPineDeep;
-    vec4 cPine;
-    vec4 cPineLight;
-    vec4 cHolly;
-    vec4 cHollyLight;
-    vec4 cBerry;
-    vec4 cBerryDeep;
-    vec4 cBerryLight;
-    vec4 cGold;
-    vec4 cGoldDeep;
-    vec4 cGlint;
-    vec4 cGlow;
-    vec4 cSnow;
+    vec2 area;
+    float hourTurn, minuteTurn, secondTurn, ticking, sinceTick, time;
+    vec4 cNight, cShadow, cPineDeep, cPine, cPineLight, cHolly, cHollyLight, cBerry, cBerryDeep, cBerryLight;
+    vec4 cGold, cGoldDeep, cGlint, cGlow, cSnow;
 } u;
 #include "../../fx/shaders/common.glsl"
 
-const vec2 LIGHT = vec2(-0.6, -0.8);    // toward the light, up and to the left
+const vec2 LIGHT = vec2(-0.6, -0.8);
 
-// A fir sprig in its own frame (x across, y along from its base to its tip at L): a
-// spray of needles, widest a third of the way out, its edge serrated by needle tips swept
-// toward the tip. Returns (signed distance, > 0 inside; the phase between needles).
 vec2 sprig(vec2 q, float L, float W, float R) {
     float s = clamp(q.y / L, 0.0, 1.0);
     float w = W * sin(PI * pow(s, 0.75)) * (1.0 - s * 0.3);
@@ -50,8 +22,6 @@ vec2 sprig(vec2 q, float L, float W, float R) {
     return vec2(min(edge - abs(q.x), min(q.y, L - q.y)), teeth);
 }
 
-// One layer of n sprigs round the wreath, laid over o, each at its own radius, tilt, and
-// size, all sweeping clockwise; the layer's shade falls on what is under it.
 vec4 sprigs(vec4 o, vec2 p, float R, float turn, float n, float layer, vec3 shade, vec3 lit, vec3 deep) {
     float k = floor(turn * n);
     vec2 sh = vec2(R * 0.025, R * 0.035);
@@ -76,7 +46,6 @@ vec4 sprigs(vec4 o, vec2 p, float R, float turn, float n, float layer, vec3 shad
         vec2 rs = rel - sh;
         shadow = max(shadow, cover(sprig(vec2(dot(rs, acr), dot(rs, dir)), L, W, R).x));
         float c = cover(sd.x);
-        // Lit on the side facing the light, darker between the needles and at the twig.
         vec3 sc = mix(shade, lit, step(0.0, dot(acr * sign(q.x), LIGHT)));
         sc = mix(sc, deep, 0.55 * (1.0 - band(sd.y, 0.16)) * step(R * 0.008, abs(q.x)));
         sc = mix(sc, deep, 0.6 * (1.0 - band(abs(q.x), R * 0.007)));
@@ -87,16 +56,12 @@ vec4 sprigs(vec4 o, vec2 p, float R, float turn, float n, float layer, vec3 shad
     return over(o, col, cov);
 }
 
-// A holly leaf along y from its stem at 0 to its tip at len: a lens whose edges bite in
-// between spines. Signed distance, > 0 inside.
 float holly(vec2 q, float len, float w) {
     float t = clamp(q.y / len, 0.0, 1.0);
     float bite = abs(sin(t * PI * 3.5)) * w * 0.38 * smoothstep(0.05, 0.25, t) * (1.0 - smoothstep(0.8, 0.98, t));
     return min(w * sin(PI * t) - bite - abs(q.x), min(q.y, len - q.y));
 }
 
-// A berry of radius r at c: a red sphere lit from the upper left, with a glint and the
-// dark eye at its crown.
 vec4 berry(vec4 o, vec2 p, vec2 c, float r) {
     vec2 q = (p - c) / r;
     float l = length(q);
@@ -108,7 +73,6 @@ vec4 berry(vec4 o, vec2 p, vec2 c, float r) {
     return over(o, col, cover((1.0 - l) * r));
 }
 
-// A holly leaf at c pointing along turn a, lit and shaded about its midrib.
 vec4 hollyLeaf(vec4 o, vec2 p, vec2 c, float a, float len, float w) {
     vec2 q = handFrame(p - c, a);
     float d = holly(q, len, w);
@@ -120,8 +84,6 @@ vec4 hollyLeaf(vec4 o, vec2 p, vec2 c, float a, float len, float w) {
     return over(o, col, cover(d));
 }
 
-// The bow at six, centered at c and s px across: two loops of ribbon from a knot, and
-// two tails with notched ends; lit on its upper faces, folded into shade below.
 vec4 bow(vec4 o, vec2 p, vec2 c, float s) {
     vec2 q = (p - c) / s;
     float tails = 1e3;
@@ -137,7 +99,6 @@ vec4 bow(vec4 o, vec2 p, vec2 c, float s) {
     }
     o = over(o, u.cShadow.rgb, 0.45 * cover(-(tails - 0.05) * s));
     o = over(o, mix(u.cBerryDeep.rgb, u.cBerry.rgb, 0.3 + 0.5 * step(q.x, 0.0)), cover(-tails * s));
-    // Loops: lopsided ovals out to each side, each with the shaded hollow inside it.
     float loops = 1e3, hollow = 1e3;
     for (int i = 0; i < 2; i++) {
         float side = i == 0 ? -1.0 : 1.0;
@@ -157,15 +118,12 @@ vec4 bow(vec4 o, vec2 p, vec2 c, float s) {
     return o;
 }
 
-// A hand len long and w in half width along y from the pivot, widest at `waist` and
-// tapering to a point, with a short tail. Signed distance, > 0 inside.
 float hand(vec2 q, float len, float w, float waist, float tail) {
     float t = q.y / len;
     float hw = w * (t < waist ? mix(0.55, 1.0, sin(t / waist * PI * 0.5)) : pow(max(1.0 - t, 0.0) / (1.0 - waist), 0.8));
     return q.y < 0.0 ? min(w * 0.55 - abs(q.x), q.y + tail) : min(hw - abs(q.x), len - q.y);
 }
 
-// A five-pointed star of radius r, points along y. Signed distance, > 0 inside.
 float star(vec2 q, float r) {
     float a = abs(mod(atan(q.x, q.y) + PI / 5.0, TAU / 5.0) - PI / 5.0);
     vec2 f = length(q) * vec2(sin(a), cos(a));
@@ -175,7 +133,6 @@ float star(vec2 q, float r) {
     return -sdSeg(f, tip, notch) * sign(e.x * (f.y - tip.y) - e.y * (f.x - tip.x));
 }
 
-// Gilt, lit on the side of a hand's axis toward the light.
 vec3 gilt(vec2 q, float turn) {
     vec2 across = rot(vec2(1.0, 0.0), turn * TAU);
     return mix(u.cGoldDeep.rgb, u.cGold.rgb, 0.2 + 0.8 * step(0.0, dot(across * sign(q.x), LIGHT)));
@@ -187,14 +144,10 @@ void main() {
     float r = length(p);
     float turn = turnOf(p);
     vec4 o = vec4(0.0);
-
     // ── The wreath's shadow on the panel, and the night inside it ──
     o = over(o, u.cShadow.rgb, 0.4 * cover(R * 0.97 - length(p - vec2(R * 0.025, R * 0.04))));
     vec3 night = mix(u.cNight.rgb, u.cShadow.rgb, 0.3 * band(length(p - vec2(R * 0.04, R * 0.06)), R * 0.5));
     o = over(o, night, cover(R * 0.7 - r));
-
-    // Snowflakes falling through it while the clock runs, six-armed, each its own size,
-    // passing behind the wreath at the bottom and coming back in at the top.
     if (r < R * 0.68) {
         for (int i = 0; i < 6; i++) {
             float fi = float(i);
@@ -209,14 +162,12 @@ void main() {
             o = over(o, u.cSnow.rgb, 0.7 * cover(-d));
         }
     }
-
     // ── The wreath: a dark bed, then three layers of sprigs ──
     o = over(o, mix(u.cPineDeep.rgb, u.cShadow.rgb, 0.3), cover(R * 0.15 - abs(r - R * 0.8)));
     vec3 pineMid = mix(u.cPine.rgb, u.cPineLight.rgb, 0.45);
     o = sprigs(o, p, R, turn, 34.0, 0.0, u.cPineDeep.rgb, u.cPine.rgb, u.cShadow.rgb);
     o = sprigs(o, p, R, turn, 38.0, 1.0, u.cPine.rgb, pineMid, u.cPineDeep.rgb);
     o = sprigs(o, p, R, turn, 41.0, 2.0, mix(u.cPine.rgb, pineMid, 0.5), u.cPineLight.rgb, u.cPine.rgb);
-
     // ── Holly and berries at the hours, more at the quarters; a bow at six ──
     float hr = floor(turn * 12.0 + 0.5);
     for (int k = -1; k <= 1; k++) {
@@ -240,7 +191,6 @@ void main() {
     }
     if (turn > 0.36 && turn < 0.64)
         o = bow(o, p, at(0.5, R * 0.82), R * 0.36);
-
     // ── The bead of light with the seconds, inside the wreath ──
     float rB = R * 0.6;
     if (u.ticking > 0.5) {
@@ -255,7 +205,6 @@ void main() {
         o = over(o, u.cGlow.rgb, (0.25 + 0.3 * flare) * cover(R * 0.042 - d));
         o = over(o, mix(u.cGlow.rgb, u.cGlint.rgb, 0.5 + 0.5 * flare), cover(R * 0.026 - d));
     }
-
     // ── Gilt hands, their shadows first: a short broad hour hand, and a long slender
     // minute hand with a star at its tip ──
     vec2 sh = vec2(R * 0.025, R * 0.035);
@@ -273,10 +222,8 @@ void main() {
     o = over(o, gilt(mq, u.minuteTurn), cover(md));
     o = over(o, gilt(sq, u.minuteTurn), cover(sd));
     o = over(o, gilt(hq, u.hourTurn), cover(hd));
-    // The hub: a gilt boss with a glint.
     o = over(o, u.cGoldDeep.rgb, cover(R * 0.065 - r));
     o = over(o, u.cGold.rgb, cover(R * 0.05 - r));
     o = over(o, u.cGlint.rgb, 0.8 * cover(R * 0.018 - length(p - vec2(-R * 0.015, -R * 0.02))));
-
     fragColor = o * u.qt_Opacity;
 }

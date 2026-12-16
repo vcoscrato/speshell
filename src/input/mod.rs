@@ -1,6 +1,4 @@
-//! Keyboard layouts and touchpad toggle through Hyprland (gated on Hyprland running).
-//! Layouts read from Hyprland's `j/devices` with friendly names from xkb's `evdev.lst`.
-//! Touchpad off-state is saved per Hyprland instance in `$XDG_RUNTIME_DIR/speshell/touchpad-off`.
+//! Keyboard layouts and touchpad toggle through Hyprland.
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
@@ -9,43 +7,34 @@ use slint::{ModelRc, SharedString, VecModel};
 
 use crate::KeyboardLayout;
 use crate::bar::panels;
-use crate::core::{hyprland, ipc, paths, windows};
+use crate::core::{Coalesce, hyprland, ipc, paths, windows};
 use crate::notifications::osd;
-
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-enum Phase {
-    #[default]
-    Unavailable,
-    Loading,
-    Ready,
-}
 
 #[derive(Default, PartialEq, Debug)]
 struct Devices {
     touchpads: Vec<String>,
     layouts: Vec<(String, String)>,
     active_index: usize,
-    active_name: String,
 }
 
+#[derive(Default)]
 struct State {
-    phase: Phase,
     xkb_names: HashMap<String, String>,
     devices: Devices,
-    touchpad_enabled: bool,
+    touchpad_disabled: bool,
     instance: String,
     refresh_timer: slint::Timer,
+    coalesce: Coalesce,
 }
 
 thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State {
-        phase: Phase::Unavailable, xkb_names: HashMap::new(), devices: Devices::default(),
-        touchpad_enabled: true, instance: String::new(), refresh_timer: slint::Timer::default(),
-    });
+    static STATE: RefCell<State> = RefCell::default();
     static LAYOUT_MODEL: Rc<VecModel<KeyboardLayout>> = Rc::new(VecModel::default());
 }
+fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
+    STATE.with(|s| f(&mut s.borrow_mut()))
+}
 
-/// Parses xkb's `evdev.lst` into `"layout" -> name` and `"layout:variant" -> name`.
 fn parse_xkb_names(text: &str) -> HashMap<String, String> {
     let mut names = HashMap::new();
     let mut section = "";
@@ -68,7 +57,6 @@ fn parse_xkb_names(text: &str) -> HashMap<String, String> {
     names
 }
 
-/// Extracts touchpads and the main keyboard's layouts from `hyprctl devices -j`.
 fn parse_devices(parsed: &Value, xkb: &HashMap<String, String>) -> Devices {
     let touchpads: Vec<String> = parsed["mice"]
         .as_array()
@@ -107,76 +95,65 @@ fn parse_devices(parsed: &Value, xkb: &HashMap<String, String>) -> Devices {
             (code, name)
         })
         .collect();
-    Devices { touchpads, active_index: active_index.min(layouts.len().saturating_sub(1)), layouts, active_name: active_keymap }
+    Devices { touchpads, active_index: active_index.min(layouts.len().saturating_sub(1)), layouts }
 }
 
 fn publish() {
-    let (rows, active_index, active_code, active_name, multi) = STATE.with(|s| {
-        let s = s.borrow();
+    let (rows, active_index, hypr_code) = with(|s| {
         let rows: Vec<KeyboardLayout> = s.devices.layouts.iter().map(|(c, n)| KeyboardLayout { code: c.as_str().into(), name: n.as_str().into() }).collect();
         let idx = if rows.is_empty() { -1 } else { s.devices.active_index as i32 };
-        let code: SharedString = s.devices.layouts.get(s.devices.active_index).map_or("", |(c, _)| c.as_str()).into();
-        (rows, idx, code, SharedString::from(s.devices.active_name.as_str()), s.devices.layouts.len() > 1)
+        let hypr_code: SharedString =
+            (s.devices.layouts.len() > 1).then(|| s.devices.layouts.get(s.devices.active_index).map(|(c, _)| c.as_str())).flatten().unwrap_or("").into();
+        (rows, idx, hypr_code)
     });
     LAYOUT_MODEL.with(|m| crate::components::sync_rows(m, rows));
-    let hypr_code: SharedString = if multi { active_code.clone() } else { SharedString::new() };
     windows::publish("input.state", move |w| {
-        let g = w.global::<crate::Input>();
-        g.set_active_index(active_index);
-        g.set_active_code(active_code.clone());
-        g.set_active_name(active_name.clone());
+        w.global::<crate::Input>().set_active_index(active_index);
         w.global::<crate::Hyprland>().set_layout(hypr_code.clone());
     });
 }
 
 fn refresh_devices() {
-    if !hyprland::running() {
-        return;
+    if hyprland::running() {
+        with(|s| s.coalesce.run(read_devices));
     }
-    let _ = slint::spawn_local(async {
-        let raw = hyprland::json("devices").await;
-        let changed = STATE.with(|s| {
-            let mut s = s.borrow_mut();
+}
+
+async fn read_devices() {
+    let raw = hyprland::json("devices").await;
+    if raw.is_object()
+        && with(|s| {
             let parsed = parse_devices(&raw, &s.xkb_names);
-            let changed = s.phase != Phase::Ready || s.devices != parsed;
-            s.phase = Phase::Ready;
-            s.devices = parsed;
-            changed
-        });
-        if changed {
-            publish();
-        }
-    });
+            std::mem::replace(&mut s.devices, parsed) != s.devices
+        })
+    {
+        publish();
+    }
 }
 
 fn switch_layout(index: i32) {
-    if index >= 0 && (index as usize) < STATE.with(|s| s.borrow().devices.layouts.len()) {
+    if index >= 0 && (index as usize) < layouts() {
         hyprland::switch_xkb_layout(index as usize);
     }
 }
 
 fn step_layout(delta: i32) {
-    let next = STATE.with(|s| {
-        let s = s.borrow();
+    if let Some(i) = with(|s| {
         let n = s.devices.layouts.len() as i32;
         (n > 1).then(|| (s.devices.active_index as i32 + delta).rem_euclid(n) as usize)
-    });
-    if let Some(i) = next {
+    }) {
         hyprland::switch_xkb_layout(i);
     }
 }
 
 fn set_touchpad(on: bool) {
-    let (touchpads, instance) = STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        s.touchpad_enabled = on;
+    let (touchpads, instance) = with(|s| {
+        s.touchpad_disabled = !on;
         (s.devices.touchpads.clone(), s.instance.clone())
     });
     if !instance.is_empty() {
         let path = paths::own_runtime_dir().join("touchpad-off");
-        if let Some(p) = path.parent() {
-            let _ = std::fs::create_dir_all(p);
-        }
+        let _ = path.parent().map(std::fs::create_dir_all);
         let _ = std::fs::write(path, if on { "" } else { instance.as_str() });
     }
     let value = if on { "true" } else { "false" };
@@ -190,45 +167,29 @@ fn set_touchpad(on: bool) {
 }
 
 fn handle_touchpad_ipc(args: &str) -> String {
-    let (available, enabled) = STATE.with(|s| {
-        let s = s.borrow();
-        (s.phase != Phase::Unavailable && !s.devices.touchpads.is_empty(), s.touchpad_enabled)
-    });
-    match args {
-        "" | "get" => if !available {
-            "error: no touchpad switch here"
-        } else if enabled {
-            "on"
-        } else {
-            "off"
-        }
-        .into(),
-        "on" | "off" | "toggle" if !available => "error: no touchpad switch here".into(),
-        "on" | "off" | "toggle" => {
+    let (available, enabled) = with(|s| (hyprland::running() && !s.devices.touchpads.is_empty(), !s.touchpad_disabled));
+    match (available, args) {
+        (false, "" | "get" | "on" | "off" | "toggle") => "error: no touchpad switch here".into(),
+        (true, "" | "get") => if enabled { "on" } else { "off" }.into(),
+        (true, "on" | "off" | "toggle") => {
             let target = if args == "toggle" { !enabled } else { args == "on" };
             set_touchpad(target);
             if target { "on" } else { "off" }.into()
         }
-        other => format!("error: touchpad takes on, off, or toggle, not {other}"),
+        (_, other) => format!("error: touchpad takes on, off, or toggle, not {other}"),
     }
 }
 
 fn handle_keyboard_ipc(args: &str) -> String {
     let mut parts = args.split_whitespace();
     match parts.next().unwrap_or("") {
-        "" | "panel" => {
-            if STATE.with(|s| s.borrow().devices.layouts.len() > 1) {
-                panels::toggle_on_focused("keyboard");
-                "ok".into()
-            } else {
-                "error: no keyboard panel here".into()
-            }
+        "" | "panel" if layouts() > 1 => {
+            panels::toggle_on_focused("keyboard");
+            "ok".into()
         }
-        "status" => STATE.with(|s| {
-            let s = s.borrow();
-            if s.phase == Phase::Unavailable {
-                return "unavailable".into();
-            }
+        "" | "panel" => "error: no keyboard panel here".into(),
+        "status" if !hyprland::running() => "unavailable".into(),
+        "status" => with(|s| {
             let list: Vec<String> =
                 s.devices.layouts.iter().enumerate().map(|(i, (c, n))| format!("{}{c} ({n})", if i == s.devices.active_index { "*" } else { "" })).collect();
             if list.is_empty() { "none".into() } else { list.join(", ") }
@@ -241,32 +202,27 @@ fn handle_keyboard_ipc(args: &str) -> String {
             step_layout(-1);
             "ok".into()
         }
-        "set" => match parts.next().and_then(|s| s.parse::<i32>().ok()) {
-            Some(i) => {
+        "set" => parts.next().and_then(|s| s.parse::<i32>().ok()).map_or_else(
+            || "error: keyboard set requires INDEX".into(),
+            |i| {
                 switch_layout(i);
                 "ok".into()
-            }
-            None => "error: keyboard set requires INDEX".into(),
-        },
+            },
+        ),
         other => format!("error: unknown keyboard command: {other}"),
     }
 }
 
-/// How many layouts the keyboard has; its panel needs more than one.
 pub fn layouts() -> usize {
-    STATE.with(|s| s.borrow().devices.layouts.len())
+    with(|s| s.devices.layouts.len())
 }
 
-/// Starts keyboard layouts, touchpad toggle, KeyboardPanel, and IPC verbs (outside `when_valid`
-/// so the touchpad hotkey works even with an invalid config.ini).
 pub fn start() {
     let model = LAYOUT_MODEL.with(Rc::clone);
     windows::publish("input.actions", move |w| {
-        let model = model.clone();
-        let g = w.global::<crate::Input>();
-        g.set_layouts(ModelRc::from(model));
-        g.on_switch_layout(switch_layout);
-        g.on_step_layout(step_layout);
+        crate::slint_set!(w.global::<crate::Input>(),
+            set_layouts => ModelRc::from(model.clone()), on_switch_layout => switch_layout, on_step_layout => step_layout,
+        );
     });
     panels::register("keyboard", |_| {});
     ipc::register("touchpad", "[get|on|off|toggle]", handle_touchpad_ipc);
@@ -277,20 +233,13 @@ pub fn start() {
     }
     let instance = hyprland::instance_signature();
     let off_path = paths::own_runtime_dir().join("touchpad-off");
-    let enabled = instance.is_empty() || std::fs::read_to_string(off_path).map_or(true, |t| t.trim() != instance);
-    STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        s.phase = Phase::Loading;
-        s.instance = instance;
-        s.touchpad_enabled = enabled;
-    });
-    hyprland::on_devices_changed(|| {
-        STATE.with(|s| s.borrow().refresh_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(50), refresh_devices));
-    });
+    let disabled = !instance.is_empty() && std::fs::read_to_string(off_path).is_ok_and(|t| t.trim() == instance);
+    with(|s| (s.instance, s.touchpad_disabled) = (instance, disabled));
+    hyprland::on_devices_changed(|| with(|s| s.refresh_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(50), refresh_devices)));
     std::thread::spawn(|| {
         let xkb = std::fs::read_to_string("/usr/share/X11/xkb/rules/evdev.lst").map(|t| parse_xkb_names(&t)).unwrap_or_default();
         let _ = slint::invoke_from_event_loop(move || {
-            STATE.with(|s| s.borrow_mut().xkb_names = xkb);
+            with(|s| s.xkb_names = xkb);
             refresh_devices();
         });
     });

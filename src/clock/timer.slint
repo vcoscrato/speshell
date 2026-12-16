@@ -1,10 +1,7 @@
 import { Theme } from "../components/theme.slint";
-import { BarButton } from "../components/components.slint";
-import { Label, LabelRole } from "../components/text.slint";
-import { Field } from "../components/inputs.slint";
-import { Button, ButtonKind } from "../components/buttons.slint";
-import { ProgressBar } from "../components/indicators.slint";
-import { PanelHeader } from "../components/rows.slint";
+import { BarButton, Label, LabelRole, ProgressBar } from "../components/base.slint";
+import { Field, Button, ButtonKind } from "../components/controls.slint";
+import { PanelHeader } from "../components/layout.slint";
 
 export struct TimerChipData { key: int, name: string, text: string, is-set: bool, paused: bool, ends: string }
 
@@ -33,11 +30,8 @@ export global Timers {
 export component TimerChip inherits BarButton {
     in property <TimerChipData> chip;
     in property <string> monitor;
-    panel-button: false;
-    icon: root.chip.is-set && root.chip.paused ? "media-pause" : "timer";
-    tone: Theme.accent;
-    detail: root.chip.is-set && root.chip.name != "" ? root.chip.name + "  " : "";
-    text: root.chip.text;
+    panel-button: false; icon: root.chip.is-set && root.chip.paused ? "media-pause" : "timer"; tone: Theme.accent;
+    detail: root.chip.is-set && root.chip.name != "" ? root.chip.name + "  " : ""; text: root.chip.text;
     label: !root.chip.is-set ? "Set this timer" : (root.chip.name != "" ? root.chip.name : "Timer") + " · " + (root.chip.paused ? "paused" : "ends at " + root.chip.ends);
     clicked => { Timers.open-panel(root.chip.key, root.monitor, self.absolute-position.x + self.width / 2); }
     right-clicked => { Timers.toggle(root.chip.key); }
@@ -48,20 +42,15 @@ export component TimerPanel inherits VerticalLayout {
     property <int> sync-epoch: Timers.open-epoch;
     property <string> draft-name;
     property <string> draft-length;
-
-    width: Theme.panel-width * 0.8;
-    spacing: Theme.spacing-small;
+    width: Theme.panel-width * 0.8; spacing: Theme.spacing-small;
     init => { root.draft-name = ""; root.draft-length = ""; }
     changed sync-epoch => { root.draft-name = ""; root.draft-length = ""; }
-
     PanelHeader { icon: "timer"; title: Timers.open-set ? "Timer" : "New timer"; }
-
     if !Timers.open-set: VerticalLayout {
         property <int> focus-epoch: Timers.open-epoch;
         spacing: Theme.spacing-small;
         init => { name-field.text = ""; len-field.text = ""; name-field.focus(); }
         changed focus-epoch => { name-field.text = ""; len-field.text = ""; name-field.focus(); }
-
         name-field := Field {
             placeholder: "Name it, like Pasta";
             edited(t) => { root.draft-name = t; }
@@ -74,34 +63,29 @@ export component TimerPanel inherits VerticalLayout {
         HorizontalLayout {
             spacing: Theme.spacing-tiny;
             for preset in [{ mins: 5, label: "5 min" }, { mins: 10, label: "10 min" }, { mins: 25, label: "25 min" }, { mins: 45, label: "45 min" }]: Button {
-                horizontal-stretch: 1;
-                text: preset.label;
+                horizontal-stretch: 1; text: preset.label;
                 clicked => { Timers.begin-preset(Timers.open-key, root.draft-name, preset.mins * 60); }
             }
         }
         HorizontalLayout {
             spacing: Theme.spacing-tiny;
             len-field := Field {
-                horizontal-stretch: 1;
-                placeholder: "Or a length, like 1h30";
+                horizontal-stretch: 1; placeholder: "Or a length, like 1h30";
                 edited(t) => { root.draft-length = t; Timers.check-length(t); }
                 accepted(t) => { root.draft-length = t; Timers.begin-typed(Timers.open-key, root.draft-name, t); }
                 cancelled => { Timers.dismiss(); }
             }
             Button {
-                text: "Start"; icon: "media-play"; kind: ButtonKind.primary;
-                enabled: Timers.typed-seconds > 0;
+                text: "Start"; icon: "media-play"; kind: ButtonKind.primary; enabled: Timers.typed-seconds > 0;
                 clicked => { Timers.begin-typed(Timers.open-key, root.draft-name, root.draft-length); }
             }
         }
     }
-
     if Timers.open-set: VerticalLayout {
         property <int> run-epoch: Timers.open-epoch;
         spacing: Theme.spacing-small;
         init => { rename-field.text = Timers.open-name; }
         changed run-epoch => { rename-field.text = Timers.open-name; }
-
         focus-sink := FocusScope { width: 0px; height: 0px; focus-on-click: false; }
         rename-field := Field {
             placeholder: "Add a name";
@@ -134,8 +118,7 @@ export component TimerPanel inherits VerticalLayout {
         HorizontalLayout {
             spacing: Theme.spacing-tiny;
             Button {
-                horizontal-stretch: 1;
-                text: Timers.open-paused ? "Resume" : "Pause";
+                horizontal-stretch: 1; text: Timers.open-paused ? "Resume" : "Pause";
                 icon: Timers.open-paused ? "media-play" : "media-pause";
                 kind: Timers.open-paused ? ButtonKind.primary : ButtonKind.secondary;
                 clicked => { Timers.toggle(Timers.open-key); }

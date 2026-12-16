@@ -1,61 +1,25 @@
 #version 440
-#extension GL_GOOGLE_include_directive : enable
-// The launcher, piped and eaten. While it is open a piping bag pipes a shell border of
-// frosting clockwise round it from its top-left, just outside its edge: shells ribbed
-// by the star nozzle, each swelling from a point to a round head, shaded round. The
-// bag rides the border's head, leaning back and out so it never covers the panel, and
-// lifts away when done; then glacé cherries are set on it one by one, each falling
-// onto the shells from above, its shadow closing in, and landing with a hop. Eaten,
-// bites with scalloped tooth marks take the panel and its border away, their edges
-// showing the sponge inside and a line of cream.
+// The launcher, piped and eaten.
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
     float qt_Opacity;
-    vec2 origin;        // px, this item's top-left on screen
-    vec2 resolution;    // px, this item's size
-    vec4 rect;          // px, the panel
-    float radius;       // its corners' radius
-    float capture;      // 1 draws the captured panel
-    float pipe;         // 0..1 the bag's way round the border
-    float arrive;       // 0..1 the bag coming in
-    float lift;         // 0..1 the bag lifting away when done
-    vec4 cherry0;       // each cherry: where it sits (px, from the panel's center),
-    vec4 cherry1;       // the angle facing out there, its way down 0..1 (0: none)
-    vec4 cherry2;
-    vec4 cherry3;
-    vec4 cherry4;
-    vec4 cherry5;
-    vec4 cherry6;
-    vec4 cherry7;
-    vec4 bite0;         // each bite: center (px), radius (px), seed
-    vec4 bite1;
-    vec4 bite2;
-    vec4 bite3;
-    vec4 cFrost;
-    vec4 cFrostLight;
-    vec4 cFrostShade;
-    vec4 cFilm;
-    vec4 cMetal;
-    vec4 cMetalShade;
-    vec4 cSponge;
-    vec4 cCream;
-    vec4 cBerry;
-    vec4 cBerryDeep;
-    vec4 cBerryLight;
-    vec4 cStem;
+    vec2 origin, resolution;
+    vec4 rect;
+    float radius, capture, pipe, arrive, lift;
+    vec4 cherry0, cherry1, cherry2, cherry3, cherry4, cherry5, cherry6, cherry7, bite0, bite1, bite2, bite3;
+    vec4 cFrost, cFrostLight, cFrostShade, cFilm, cMetal, cMetalShade, cSponge, cCream, cBerry, cBerryDeep;
+    vec4 cBerryLight, cStem;
 } u;
 layout(binding = 1) uniform sampler2D source;
 #include "../../fx/shaders/common.glsl"
 #include "Bag.glsl"
 
-const float OFF = 4.0;          // px the border's middle sits outside the panel
-const float SHELL = 6.5;        // px, a shell's half width at its head
-const float CHERRY = 8.5;       // px, a cherry's radius
+const float OFF = 4.0;
+const float SHELL = 6.5;
+const float CHERRY = 8.5;
 
-// Signed distance to a bite: a round mouthful whose edge is scalloped by teeth, the
-// rounds of each tooth's mark biting outward, cusps between them.
 float biteDist(vec2 p, vec4 b) {
     if (b.z < 0.5)
         return 1e3;
@@ -72,47 +36,34 @@ vec2 rrNormal(vec2 q, vec2 h, float r) {
                           sdRoundRect(q + e.yx, h, r) - sdRoundRect(q - e.yx, h, r)) + 1e-5);
 }
 
-// A glacé cherry over o: ch as the cherry uniforms, light the light's direction on
-// screen. It falls from above, larger and its shadow apart from it, lands at 0.7
-// and hops; glossy round, a dimple where its stem leaves, leaning out from the panel.
 vec4 cherry(vec4 o, vec2 q, vec4 ch, vec2 light) {
     float k = ch.w;
     if (k <= 0.0 || length(q - ch.xy) > 40.0)
         return o;
     float fall = min(1.0, k / 0.7);
     float land = max(0.0, (k - 0.7) / 0.3);
-    // Its height over the border: falling, then a small hop after landing.
     float z = 1.0 - fall * fall + 0.2 * sin(PI * land) * (1.0 - land);
-    // Each cherry its own size, its stem bending its own way.
     float own = hash(vec2(ch.z * 3.7, 4.2));
     float R = CHERRY * mix(0.86, 1.12, own) * (1.0 + 0.8 * z);
     float fade = smoothstep(0.0, 0.25, k);
     vec2 n = vec2(cos(ch.z), sin(ch.z));
     vec2 t = vec2(-n.y, n.x) * (own > 0.5 ? 1.0 : -1.0);
-
-    // Its shadow on the frosting, apart from it and soft while it is high.
     vec2 sc = ch.xy - light * (1.5 + 16.0 * z);
     float soft = 1.0 + 5.0 * z;
-    o = over(o, u.cFrostShade.rgb * 0.4, 0.5 * (1.0 - 0.6 * z) * fade * smoothstep(soft, -soft, length(q - sc) - R));
-
-    // The body, shaded as a sphere lit from the light's side and a little above.
+    o = over(o, u.cFrostShade.rgb * 0.4, 0.5 * (1.0 - 0.6 * z) * fade * (1.0 - smoothstep(-soft, soft, length(q - sc) - R)));
     vec2 pd = (q - ch.xy) / R;
     float l = length(pd);
     vec3 N = vec3(pd, sqrt(max(0.0, 1.0 - l * l)));
     float diff = max(0.0, dot(N, normalize(vec3(light, 1.1))));
     vec3 col = mix(u.cBerryDeep.rgb, u.cBerry.rgb, smoothstep(0.05, 0.8, diff));
     col = mix(col, u.cBerryLight.rgb, 0.55 * smoothstep(0.85, 1.0, diff));
-    // The frosting's pink thrown back into its shaded rim.
     col = mix(col, u.cFrost.rgb, 0.35 * smoothstep(0.6, 1.0, l) * smoothstep(0.0, 0.6, dot(pd, -light) / max(l, 1e-3)));
     vec2 dimple = n * 0.25;
     col = mix(col, u.cBerryDeep.rgb, 0.55 * (1.0 - smoothstep(0.0, 0.32, length(pd - dimple))));
-    // A window of light on the lit side, long across the light.
     vec2 hp = pd - light * 0.42;
     float spec = 1.0 - length(vec2(dot(hp, light) / 0.11, dot(hp, vec2(-light.y, light.x)) / 0.2));
     col = mix(col, u.cFilm.rgb, clamp(spec * R * 0.25, 0.0, 1.0));
     o = over(o, col, fade * cover(R - length(q - ch.xy)));
-
-    // The stem, from the dimple, leaning out and bending to one side.
     float s = R / CHERRY;
     vec2 a = ch.xy + n * R * 0.25;
     vec2 m = a + n * R * 1.3;
@@ -138,12 +89,9 @@ void main() {
     float dr = sdRoundRect(q, h, u.radius);
     vec2 nrm = rrNormal(q, h, u.radius);
     vec2 light = normalize(vec2(-0.5, -0.85));
-
-    // What the bites have left.
     float bd = min(min(biteDist(p, u.bite0), biteDist(p, u.bite1)), min(biteDist(p, u.bite2), biteDist(p, u.bite3)));
     float alive = cover(bd);
     vec4 o = vec4(0.0);
-
     // ── The panel while it is eaten, its bitten edges showing sponge ──
     if (u.capture > 0.5 && dr < 1.0) {
         vec2 uv = (p - u.rect.xy) / u.rect.zw;
@@ -159,7 +107,6 @@ void main() {
         }
         o = body * alive;
     }
-
     // ── The shell border, piped round to the bag ──
     float perim = rrPerimeter(h, u.radius);
     float v = dr - OFF;
@@ -168,13 +115,11 @@ void main() {
         float n = floor(perim / 16.0 + 0.5);
         float P = perim / n;
         float f = fract(s / P);
-        // Each shell a little fuller or leaner and leaning its own way, as a hand pipes.
         float idx = mod(floor(s / P), n);
         float w = SHELL * mix(0.88, 1.1, hash(vec2(idx, 3.1)))
                 * (0.3 + 0.7 * sin(PI * pow(f, mix(0.52, 0.74, hash(vec2(idx, 5.7))))));
         float head = u.pipe * perim;
         float d = abs(v) - w;
-        // Not yet piped past the bag; a round end where it is.
         if (u.pipe < 1.0)
             d = max(d, s - head);
         float lit = dot(nrm, light);
@@ -188,7 +133,6 @@ void main() {
         b = over(b, bc, cover(-d));
         o = b * alive + o * (1.0 - b.a * alive);
     }
-
     // ── The cherries on the border ──
     if (dr > -20.0 && dr < 50.0) {
         vec4 ch = vec4(0.0);
@@ -202,7 +146,6 @@ void main() {
         ch = cherry(ch, q, u.cherry7, light);
         o = ch * alive + o * (1.0 - ch.a * alive);
     }
-
     // ── The piping bag at the head of the border, leaning back and out ──
     float bagOn = u.arrive * (1.0 - u.lift);
     if (bagOn > 0.0) {
@@ -221,6 +164,5 @@ void main() {
             o = b + o * (1.0 - b.a);
         }
     }
-
     fragColor = o * u.qt_Opacity;
 }

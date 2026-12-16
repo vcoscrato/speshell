@@ -2,8 +2,9 @@
 //! the package manager so the same AUR helper works inside and outside the shell.
 use alpm::{Alpm, PackageReason};
 use anyhow::{Context, Result, ensure};
+use indexmap::IndexMap;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     env, fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -25,9 +26,38 @@ impl Machine {
         self.db.localdb().pkgs().into_iter().filter(|p| p.reason() == PackageReason::Explicit).map(|p| p.name().to_owned()).collect()
     }
 
+    /// For each candidate, list the packages that will still require it after removal.
+    /// Start with the whole batch so a dependency cycle can retire together.
+    pub fn remaining_users<'a>(&self, candidates: impl IntoIterator<Item = &'a str>) -> Result<IndexMap<&'a str, Vec<String>>> {
+        let mut users = IndexMap::new();
+        for name in candidates {
+            users.insert(name, self.db.localdb().pkg(name)?.required_by().into_iter().collect::<Vec<_>>());
+        }
+        let mut remove: HashSet<_> = users.keys().copied().collect();
+        loop {
+            let before = remove.len();
+            for (&name, required_by) in &users {
+                if required_by.iter().any(|p| !remove.contains(p.as_str())) {
+                    remove.remove(name);
+                }
+            }
+            if before == remove.len() {
+                break;
+            }
+        }
+        for required_by in users.values_mut() {
+            required_by.retain(|p| !remove.contains(p.as_str()));
+        }
+        Ok(users)
+    }
+
     pub fn provider(&self, name: &str) -> Option<String> {
         let db = self.db.localdb();
         db.pkg(name).ok().or_else(|| db.pkgs().find_satisfier(name)).map(|p| p.name().to_owned())
+    }
+
+    pub fn is_group(&self, name: &str) -> bool {
+        self.db.localdb().group(name).is_ok() || self.db.syncdbs().iter().any(|db| db.group(name).is_ok())
     }
 
     pub fn owner(&self, target: &Path) -> Option<String> {

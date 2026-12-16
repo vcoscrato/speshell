@@ -1,10 +1,7 @@
 #version 440
-#extension GL_GOOGLE_include_directive : enable
-// A chip of the old wallpaper flung up from the cracks as the front passes, tumbling,
-// lit on its top and in shade below, with a dark rim.
 layout(location = 0) in vec2 p;
-layout(location = 1) in vec4 a0;   // its middle (px), its size, and its turn
-layout(location = 2) in vec4 a1;   // its color, and how far it has faded in and out
+layout(location = 1) in vec4 a0;
+layout(location = 2) in vec4 a1;
 layout(location = 3) in vec4 a2;
 layout(location = 0) out vec4 fragColor;
 #include "Shards.glsl"

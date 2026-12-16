@@ -1,33 +1,19 @@
-// What LauncherTransition.ground.vert and its fragment shader share: the uniforms,
-// and where each dust puff and rock chip is.
+// What LauncherTransition.
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
     float qt_Opacity;
-    vec4 rect;         // this item's rect on screen (px)
-    vec2 origin;       // px, crack center on the ground line
-    float crackLen;    // px, half length
-    float crackOpen;   // 0..1
-    float burst;       // s since the debris burst (< 0 before)
-    float dust;        // 0..1 dust puff progress
-    float spread;      // px, half width the dust spans
-    float rows;        // the mesh's rows of vertices
-    vec4 cDust;
-    vec4 cDustShade;
-    vec4 cRock;
-    vec4 cDark;
+    vec4 rect;
+    vec2 origin;
+    float crackLen, crackOpen, burst, dust, spread, rows;
+    vec4 cDust, cDustShade, cRock, cDark;
 } u;
 #include "../../fx/shaders/common.glsl"
 
 const int PUFFS = 9;
 const int CHIPS = 14;
 
-// How far the dust puffs have swelled.
-float grown() {
-    return 1.0 - pow(1.0 - u.dust, 2.5);
-}
+float grown() { return 1.0 - pow(1.0 - u.dust, 2.5); }
 
-// Dust puff i along the ground, swelling, rising a little, and spreading out: its
-// center and radius (px).
 vec3 puff(float fi) {
     float grow = grown();
     float x = u.origin.x + (fi / 8.0 - 0.5) * 2.0 * u.spread + (hash(vec2(fi, 4.0)) - 0.5) * 60.0;
@@ -35,8 +21,6 @@ vec3 puff(float fi) {
     return vec3(x + (x - u.origin.x) * 0.35 * grow, u.origin.y - r * 0.4 - 46.0 * grow * hash(vec2(fi, 6.0)), r);
 }
 
-// Rock chip i, flung up from the crack and tumbling under gravity: its center, turn,
-// and size (px).
 vec4 chip(float fi) {
     vec2 h = hash2(vec2(fi, 9.0));
     vec2 start = vec2(u.origin.x + (h.x - 0.5) * 1.6 * u.crackLen, u.origin.y);

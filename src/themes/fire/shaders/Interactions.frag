@@ -1,30 +1,13 @@
 #version 440
-#extension GL_GOOGLE_include_directive : enable
-// One particle of Fire's control effects, by `kind`: 0 a tongue of flame, swaying and
-// shrinking as it burns out; 1 a spark streaking along its path (the item turns with
-// it); 2 a puff of smoke; 3 a burning streak on a slider's track, cooling from white
-// heat to a dying red; 4 an ember floating up, flickering as it cools; 5 a flash of
-// ignition. `alpha` lets what is lit show through it.
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
-    float qt_Opacity;
-    float age;          // 0..1 over its life
-    float seed;
-    float kind;
-    float size;         // px across
-    float alpha;        // 0..1 how solid it is
-    vec4 cCore;
-    vec4 cMid;
-    vec4 cOuter;
-    vec4 cEdge;
-    vec4 cSmoke;
-    vec4 cGlint;
+    float qt_Opacity, age, seed, kind, size, alpha;
+    vec4 cCore, cMid, cOuter, cEdge, cSmoke, cGlint;
 } u;
 #include "../../fx/shaders/common.glsl"
 
-// Cel bands of a flame by how deep inside it a point is (0 at the edge, 1 at the heart).
 vec4 flameBands(float inside, float edgeDist) {
     vec4 c = over(vec4(0.0), u.cEdge.rgb, cover(edgeDist));
     c = over(c, u.cOuter.rgb, cover(edgeDist - 1.0));
@@ -35,14 +18,12 @@ vec4 flameBands(float inside, float edgeDist) {
 vec4 tongue(vec2 p, float R) {
     float k = pow(1.0 - u.age, 0.6);
     R *= 0.35 + 0.65 * k;
-    // Each tongue its own: wider or slimmer, leaning, swaying at its own pace.
     float h1 = hash(vec2(u.seed, 1.0)), h2 = hash(vec2(u.seed, 2.0)), h3 = hash(vec2(u.seed, 3.0));
     float base = R * 0.55, tip = -R * (0.7 + 0.3 * h1);
-    float t = clamp((base - p.y) / (base - tip), 0.0, 1.0);    // 0 base .. 1 tip
+    float t = clamp((base - p.y) / (base - tip), 0.0, 1.0);
     float sway = (sin(t * (2.5 + 2.0 * h2) + u.seed * 40.0 + u.age * (10.0 + 8.0 * h3)) * 0.28
                   + (h3 - 0.5) * 0.7 * t) * R * t;
     float rb = R * (0.3 + 0.2 * h2);
-    // A round base narrowing to a point.
     float hw = rb * sqrt(clamp(1.0 - t, 0.0, 1.0)) * smoothstep(-0.05, 0.25, t + 0.2);
     float bulb = length(p - vec2(0.0, base - rb)) - rb;
     float body = max(abs(p.x - sway) - hw, tip - p.y);
@@ -73,7 +54,6 @@ vec4 smoke(vec2 p, float R) {
 
 vec4 scorch(vec2 p, float R) {
     float heat = 1.0 - u.age;
-    // A flat ember, ragged along its length, thinning as it cools.
     float hh = (1.2 + 1.6 * heat) * (0.75 + 0.5 * vnoise(vec2(p.x / 3.0 + u.seed * 50.0, u.age * 4.0)));
     float d = length(vec2(max(abs(p.x) - R * 0.85, 0.0), p.y)) - hh;
     vec3 col = heat > 0.8 ? u.cCore.rgb : heat > 0.55 ? u.cMid.rgb : heat > 0.3 ? u.cOuter.rgb : u.cEdge.rgb;
@@ -88,7 +68,6 @@ vec3 heatColor(float heat) {
 
 vec4 ember(vec2 p, float R) {
     float heat = 1.0 - u.age;
-    // Drifting side to side as it rises.
     p.x -= sin(u.age * (9.0 + 6.0 * u.seed) + u.seed * 30.0) * R * 0.45;
     float flick = 0.7 + 0.3 * sin(u.age * 45.0 + u.seed * 60.0);
     float r = R * 0.28 * (0.6 + 0.4 * heat) * flick;
@@ -100,8 +79,6 @@ vec4 ember(vec2 p, float R) {
 vec4 flash(vec2 p, float R) {
     float k = sin(3.1415927 * pow(u.age, 0.45));
     vec2 dir = p / max(length(p), 1e-3);
-    // A ragged blob of flame, licking upward, not a ring; round it by direction, not
-    // angle, so it has no notch where the angle wraps.
     float lick = 0.55 + 0.45 * vnoise(dir * 2.2 + vec2(u.seed * 40.0, u.age * 5.0)) + 0.35 * max(0.0, -p.y / max(length(p), 1.0));
     float d = length(p) - R * k * lick;
     float inside = clamp(-d / max(R * k * 0.6, 1.0), 0.0, 1.0);

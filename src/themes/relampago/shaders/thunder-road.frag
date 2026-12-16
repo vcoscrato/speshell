@@ -1,12 +1,5 @@
 #version 440
-#extension GL_GOOGLE_include_directive : enable
 // Thunder road: a two-lane desert highway runs straight to the horizon at dusk.
-// Red mesas and buttes stand along it, lit orange on the sunset side, while a
-// thunderstorm towers over the left and a fat cartoon bolt strikes the plain in a
-// flash. Long banks of drifted sand roll across the desert, lit along their crests.
-// Telephone poles march along the road, a neon arrow glows at a roadside stop,
-// saguaros stand in the scrub, and something very fast races off toward the
-// horizon down the right lane, its tail lights streaking back from it.
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {
@@ -19,7 +12,6 @@ layout(std140, binding = 0) uniform buf {
 
 const float HORIZON = 0.37;
 
-// Five-stop dusk ramp, horizon to zenith.
 vec3 sky(float t) {
     vec3 a = rgb(255, 190, 96), b = rgb(242, 116, 62), c = rgb(186, 58, 82), d = rgb(92, 38, 98), e = rgb(30, 22, 60);
     if (t < 0.18) return mix(a, b, t / 0.18);
@@ -28,14 +20,10 @@ vec3 sky(float t) {
     return mix(d, e, (t - 0.68) / 0.32);
 }
 
-// Where a bolt that falls from y0 to y1 around a line from x0 to x1 is at height y:
-// kicked out in bold zigzags, with smaller kinks along each run.
 float boltX(float y, float x0, float x1, float y0, float y1, float amp, float seed) {
     return mix(x0, x1, (y0 - y) / (y0 - y1)) + amp * (zig(y / 0.045, seed) + 0.22 * zig(y / 0.015, seed + 3.0));
 }
 
-// The distance from p to that bolt, straight runs between its corners, which all fall
-// on rows 0.015 apart, and how far along it p is (0..1 from the top).
 vec2 boltDist(vec2 p, float x0, float x1, float y0, float y1, float amp, float seed) {
     float d = 1e3;
     float k0 = floor(p.y / 0.015);
@@ -48,9 +36,6 @@ vec2 boltDist(vec2 p, float x0, float x1, float y0, float y1, float amp, float s
     return vec2(d, (y0 - p.y) / (y0 - y1));
 }
 
-// A mesa or butte: flat-topped with steep walls above a talus skirt, lopsided, and
-// sometimes carrying a narrower second tier. Returns its height at x (< 0 outside)
-// and where x sits across it (-1 left wall .. 1 right wall) in .y.
 struct Mesa { float cx; float wl; float wr; float ht; float tier; float tilt; };
 
 Mesa mesaAt(float c, float cell, float tall, float seed) {
@@ -61,7 +46,6 @@ Mesa mesaAt(float c, float cell, float tall, float seed) {
     m.cx = (c + 0.2 + 0.6 * h0) * cell;
     m.wl = w * mix(0.7, 1.3, h3);
     m.wr = w * mix(0.7, 1.3, h4);
-    // Narrow ones stand tall as buttes and spires; broad ones sit low.
     m.ht = tall * mix(0.45, 1.0, h2) * mix(1.25, 0.6, smoothstep(0.1, 0.4, w / cell));
     m.tier = hash(vec2(c, seed + 5.0)) < 0.35 ? mix(0.25, 0.5, h0) : 0.0;
     m.tilt = (hash(vec2(c, seed + 6.0)) - 0.5) * 0.25;
@@ -76,11 +60,9 @@ vec2 mesaTop(Mesa m, float x) {
     float r = abs(d) / w;
     if (m.ht < 0.0 || r > 1.6)
         return vec2(-1.0, 0.0);
-    // Cliff wall to r = 1, then a talus slope out to 1.6.
     float wall = 1.0 - smoothstep(0.92, 1.0, r);
     float talus = 0.42 * pow(max(0.0, 1.0 - (r - 0.9) / 0.7), 1.6) * step(0.9, r);
     float h = m.ht * max(wall * (1.0 + m.tilt * d / w), talus);
-    // A narrower upper tier, and crags along the rim.
     if (m.tier > 0.0)
         h += m.ht * m.tier * (1.0 - smoothstep(0.42, 0.48, abs(d + 0.2 * w * m.tilt) / w)) * wall;
     h += (vnoise(vec2(d * 90.0, m.cx * 13.0)) - 0.5) * 0.012 * step(r, 1.0)
@@ -88,8 +70,6 @@ vec2 mesaTop(Mesa m, float x) {
     return vec2(h, clamp(d / w, -1.0, 1.0));
 }
 
-// Signed distance to a saguaro at base b (q units) of height h: a trunk and up to
-// two arms that bend up at a rounded elbow.
 float saguaro(vec2 q, vec2 b, float h, float seed) {
     vec2 p = q - b;
     float w = h * 0.075;
@@ -105,7 +85,6 @@ float saguaro(vec2 q, vec2 b, float h, float seed) {
         float elbow = abs(ax) * 0.45;
         float arm = min(sdSeg(p, vec2(0.0, ay), vec2(ax - side * elbow, ay)),
                         sdSeg(p, vec2(ax, ay + elbow), vec2(ax, top)));
-        // The elbow: a quarter circle joining the two.
         vec2 e = p - vec2(ax - side * elbow, ay + elbow);
         if (e.y < 0.0 && e.x * side > 0.0)
             arm = min(arm, abs(length(e) - elbow));
@@ -116,32 +95,13 @@ float saguaro(vec2 q, vec2 b, float h, float seed) {
 
 // ── The storm's tower of billows (see stormDist) ──
 const int PUFFS = 34;
-const int MID = 11;         // where the middle and the front puffs start among them
+const int MID = 11;
 const int FRONT = 22;
-float PX;                   // one pixel, in q
 
-// Coverage of a signed distance in q, without derivatives, so it is safe anywhere.
-float fill(float d) {
-    return smoothstep(PX, -PX, d);
-}
+float stormTop(float x) { return 0.95 - 0.27 * smoothstep(0.4, 0.8, x); }
 
-// Smooth maximum of two distances, rounding the corner where they meet by k.
-float smax(float a, float b, float k) {
-    float h = clamp(0.5 - 0.5 * (b - a) / k, 0.0, 1.0);
-    return mix(b, a, h) + k * h * (1.0 - h);
-}
+float stormBelly(float x) { return 0.6 + 0.012 * vnoise(vec2(x * 9.0, 1.0)) - 0.007 * lobes(x, 11.0, 3.0); }
 
-// The tower's height at x: tallest over the left, falling away to the right.
-float stormTop(float x) {
-    return 0.95 - 0.27 * smoothstep(0.4, 0.8, x);
-}
-
-// Its flat underside at x, lumpy with small billows hanging from it.
-float stormBelly(float x) {
-    return 0.6 + 0.012 * vnoise(vec2(x * 9.0, 1.0)) - 0.007 * lobes(x, 11.0, 3.0);
-}
-
-// Billow i: its center and radius in z, the higher first, so the lower stand in front.
 vec3 stormPuff(int i) {
     float fi = float(i);
     float t = 1.0 - fi / float(PUFFS - 1);
@@ -151,10 +111,6 @@ vec3 stormPuff(int i) {
     return vec3(x, y, r);
 }
 
-// The distance to the edge of the tower's billows from `from` on, its underside cut
-// off with a rounded corner. From 0 it is the whole tower: a core under its top that
-// fills the gaps between the billows, and small billows along its top that make its
-// outline lumpy.
 float stormDist(vec2 q, int from) {
     float d = 1e5;
     if (from == 0) {
@@ -181,7 +137,6 @@ void main() {
     vec2 sun = vec2(aspect * 0.78, HORIZON + 0.035);
     float ds = length((q - sun) * vec2(1.0, 1.15));
     float vpx = aspect * 0.5;
-
     // ── Sky: flat dusk bands bowing up around the sun, stars overhead ──
     float t = clamp((q.y - HORIZON) / (1.0 - HORIZON), 0.0, 1.0);
     t = pow(t, 0.85) - 0.12 * exp(-ds * 2.6) + (fbm(vec2(q.x * 1.1, q.y * 3.0)) - 0.5) * 0.05;
@@ -194,7 +149,6 @@ void main() {
         float star = cover(mix(0.0006, 0.0014, tw) - length(q - sp)) * step(0.93, h.x) * smoothstep(0.78, 0.95, q.y);
         col = mix(col, rgb(255, 238, 214), star * 0.85);
     }
-    // The sun, half sunk, in rings of glow and with streaks of cloud across it.
     col = mix(col, mix(col, rgb(255, 214, 120), 0.35), cover(0.16 - ds));
     col = mix(col, mix(col, rgb(255, 228, 150), 0.5), cover(0.095 - ds));
     float disk = cover(0.06 - ds);
@@ -203,17 +157,11 @@ void main() {
     float slit = band(fbm(vec2(q.x * 3.0, q.y * 46.0)), 0.6) * smoothstep(HORIZON + 0.01, HORIZON + 0.03, q.y)
                * (1.0 - smoothstep(HORIZON + 0.13, HORIZON + 0.16, q.y));
     col = mix(col, mix(rgb(176, 64, 80), rgb(255, 150, 90), exp(-abs(q.x - sun.x) * 3.0)), slit * 0.85);
-
     // ── The thunderstorm: a cumulonimbus of billows heaped over the left, flat
-    //    underneath, its anvil spreading across the sky. It is shaded from the
-    //    sunset (right, low), rimmed where the light catches it, and lit from
     //    within where the bolt leaves it ──
-    float bx0 = 0.5;                               // where the bolt leaves the cloud
+    float bx0 = 0.5;
     float base = 0.6 + 0.012 * vnoise(vec2(q.x * 9.0, 1.0));
     float storm = 0.0;
-
-    // The anvil: a flat sheet spread along the top, its scalloped underside lit by
-    // the sunset, thinning to a point on the right.
     float aTop = 0.992 + 0.008 * vnoise5(vec2(q.x * 4.0, 7.0)) - 0.035 * smoothstep(0.7, 1.45, q.x);
     float aBot = 0.885 + 0.075 * smoothstep(0.35, 1.45, q.x) - 0.016 * billows(q.x, 9.0, 21.0);
     float anvil = cover(q.y - aBot) * cover(aTop - q.y);
@@ -227,23 +175,14 @@ void main() {
         col = mix(col, ac, anvil);
         storm = anvil;
     }
-
-    // The tower of billows, lit as one body in flat tones, not billow by billow: by
-    // the sunset low on the right, light along its edge toward the sun and a rim of
-    // it right at the edge, shade along the edge away, the middle and front billows
-    // lit along their own edges and shading what lies behind them. Higher up it sits in the
-    // deepening dusk, lower down it catches the sunset, and round where the bolt
-    // leaves it glows from within.
     float dAll = stormDist(q, 0);
     if (dAll < PX * 2.0) {
         vec2 toSun = normalize(vec2(1.0, -0.22));
-        float warm = smoothstep(0.9, 0.62, q.y);
+        float warm = 1.0 - smoothstep(0.62, 0.9, q.y);
         vec3 dark = mix(rgb(34, 26, 56), rgb(56, 36, 72), warm);
         vec3 midc = mix(rgb(64, 46, 90), rgb(104, 56, 94), warm);
         vec3 litc = mix(rgb(112, 70, 116), rgb(180, 84, 96), warm);
         vec3 rimc = mix(rgb(180, 102, 128), rgb(250, 152, 104), warm);
-        // Glowing from within round the bolt: the billows nearest it light up whole,
-        // their tones shifted toward lilac in two steps, the shading kept.
         vec2 on = vec2(-1.0);
         for (int i = 0; i < PUFFS; i++) {
             vec3 o = stormPuff(i);
@@ -255,11 +194,8 @@ void main() {
         dark = mix(mix(dark, rgb(66, 50, 104), g1), rgb(84, 66, 128), g2);
         midc = mix(mix(midc, rgb(96, 76, 140), g1), rgb(120, 98, 168), g2);
         litc = mix(mix(litc, rgb(144, 116, 182), g1), rgb(178, 150, 214), g2);
-
         int from = stormDist(q, FRONT) < 0.0 ? FRONT : stormDist(q, MID) < 0.0 ? MID : 0;
         float lb = from == 0 ? 0.022 : 0.014;
-        // Lit near its edge toward the sun, unless the way there crosses deep
-        // through a billow, which would light slivers inside notches of the edge.
         float dl = min(stormDist(q + toSun * lb, from), stormDist(q + toSun * lb * 0.6, from) + lb * 0.4);
         float dsh = stormDist(q - toSun * 0.04, 0);
         vec3 sc = midc;
@@ -273,12 +209,9 @@ void main() {
         col = mix(col, sc, tower);
         storm = max(storm, tower);
     }
-    // The underside, glowing with the sunset beneath.
     float belly = stormBelly(q.x);
     col = mix(col, rgb(214, 96, 92), fill(q.y - belly - 0.006) * fill(belly - q.y) * fill(dAll));
-
     // ── Mesas and buttes, far to near, losing their dusk haze as they come closer.
-    //    The faces toward the sun are lit orange; strata band their walls. They part
     //    around the sun and the road. ──
     for (int layer = 0; layer < 3; layer++) {
         float fl = float(layer);
@@ -297,7 +230,6 @@ void main() {
             float c = g + float(k);
             Mesa m = mesaAt(c, cell, tall, seed);
             float sx = m.cx - fl * 5.3;
-            // Lower near the sun and the road's vanishing point.
             m.ht *= mix(0.25, 1.0, smoothstep(0.05, 0.22, abs(sx - sun.x)));
             m.ht *= mix(0.0, 1.0, smoothstep(0.06, 0.2, abs(sx - vpx)));
             vec2 mt = mesaTop(m, lx);
@@ -308,29 +240,21 @@ void main() {
             float l = mt.y * side + (vnoise(vec2(lx * 120.0, q.y * 20.0)) - 0.5) * 0.35;
             vec3 tc = mix(shade, mid, band(l, -0.35));
             tc = mix(tc, lit, band(l, 0.45));
-            // Strata: horizontal bands across the walls, broken here and there.
             float strata = fract(yb / (0.012 + 0.004 * fl) + 0.3 * vnoise(vec2(lx * 30.0, c)));
             tc = mix(tc, tc * 0.82, band(strata, 0.7) * step(0.0, f - 0.006) * (layer > 0 ? 0.8 : 0.4));
-            // The sunlit rim along the top of the facing wall.
             tc = mix(tc, rim, cover(0.003 - f) * step(0.3, mt.y * side));
             col = mix(col, tc, cover(f));
         }
-        // Dusk haze settles between the ranges.
         col = mix(col, rgb(226, 120, 96), below(baseY + 0.01 + 0.012 * billows(q.x + fl * 2.0, 5.0, 60.0 + fl), q.y) * (0.35 - 0.1 * fl));
     }
-
     // ── The bolt: a fat cartoon bolt from the cloud base down to the plain in front
-    //    of the mesas, forking, banded from a white-hot core through yellow to an
     //    orange edge, in two flat rings of glow ──
     float boltTop = base;
     float bx1 = aspect * 0.235;
     vec2 bolt = boltDist(q, bx0, bx1, boltTop, HORIZON - 0.012, 0.075, 1.0);
-    // Its stroke's half width less the distance to it (> 0 inside), cut off square at
-    // its ends, and that half width.
     float run = boltTop - HORIZON + 0.012;
     float bwid = mix(0.0085, 0.005, clamp(bolt.y, 0.0, 1.0));
     float bw = min(bwid - bolt.x, min(bolt.y + 0.1, 1.0 - bolt.y) * run);
-    // Forks: shorter, thinner, kinked, off the main channel's corners.
     for (int i = 0; i < 3; i++) {
         float fi = float(i);
         float yb = boltTop - (0.12 + 0.26 * fi + 0.06 * hash(vec2(fi, 21.0))) * (boltTop - HORIZON);
@@ -347,24 +271,19 @@ void main() {
             bwid = w;
         }
     }
-    // It leaves from inside the cloud, which hides its top.
-    float bd = -bw;                                 // distance from its edge, < 0 inside
+    float bd = -bw;
     float clear = 1.0 - fill(dAll);
     col = mix(col, mix(col, rgb(255, 170, 80), 0.3), cover(bwid * 3.2 - bd) * clear);
     col = mix(col, mix(col, rgb(255, 206, 110), 0.45), cover(bwid * 1.4 - bd) * clear);
     col = mix(col, rgb(255, 128, 40), cover(-bd) * clear);
     col = mix(col, rgb(255, 214, 60), cover(-bd - bwid * 0.3) * clear);
     col = mix(col, rgb(255, 252, 232), cover(-bd - bwid * 0.62) * clear);
-    // Where it strikes, a flash on the plain.
     float strike = exp(-length((q - vec2(bx1, HORIZON)) * vec2(1.0, 4.0)) * 18.0);
-
     // ── The desert plain, banded by distance, with scrub and the strike's flash ──
     if (q.y < HORIZON) {
-        float z = 1.0 / max(HORIZON - q.y, 1e-4);         // depth
+        float z = 1.0 / max(HORIZON - q.y, 1e-4);
         float dist = clamp((HORIZON - q.y) / HORIZON, 0.0, 1.0);
         vec3 ground = mix(rgb(222, 128, 86), rgb(206, 112, 78), steps(pow(dist / 0.15, 0.6), 3.0));
-        // Long banks of drifted sand, far to near, each a step darker, lit along its
-        // crest by the sunset, brightest toward the sun, and shading down its face.
         for (int k = 0; k < 3; k++) {
             float fk = float(k);
             float d0 = k == 0 ? 0.15 : k == 1 ? 0.38 : 0.68;
@@ -375,8 +294,7 @@ void main() {
             float crest = CREST(q.x);
             float inBank = fill(q.y - crest);
             if (inBank > 0.0) {
-                // Lit broadly where the crest falls away toward the sun, thinly elsewhere.
-                float sunward = smoothstep(0.0, -0.25, (CREST(q.x + 0.01) - crest) / 0.01 * sign(sun.x - q.x));
+                float sunward = 1.0 - smoothstep(-0.25, 0.0, (CREST(q.x + 0.01) - crest) / 0.01 * sign(sun.x - q.x));
                 float face = (crest - q.y) / (HORIZON * mix(0.1, 0.26, fk * 0.5));
                 vec3 bc = k == 0 ? rgb(200, 106, 74) : k == 1 ? rgb(178, 88, 62) : rgb(148, 68, 50);
                 bc = mix(bc, bc * 0.88, band(face, 0.55));
@@ -387,10 +305,8 @@ void main() {
             }
             #undef CREST
         }
-        // Long dunes of shadow, flattened by distance.
         float dune = vnoise(vec2(q.x * z * 0.12, z * 0.25));
         ground = mix(ground, ground * 0.92, band(dune, 0.6));
-        // Scrub: dark tufts, smaller with distance.
         vec2 sc = vec2(q.x * z * 0.9, z * 1.2);
         vec2 cell = floor(sc);
         vec2 h = hash2(cell + 9.0);
@@ -399,14 +315,12 @@ void main() {
         ground = mix(ground, rgb(110, 56, 48), tuft * 0.6);
         ground = mix(ground, rgb(255, 214, 140), strike * 0.8);
         col = mix(col, ground, cover(HORIZON - q.y));
-
         // ── The road: straight to the horizon, edge lines and a dashed center line ──
         float halfW = 0.52 * (HORIZON - q.y) + 0.0006;
-        float rx = (q.x - vpx) / halfW;                    // -1..1 across the road
+        float rx = (q.x - vpx) / halfW;
         float road = cover((1.0 - abs(rx)) * halfW);
         vec3 asphalt = mix(rgb(70, 52, 70), rgb(44, 36, 50), steps(dist, 4.0));
-        // A sheen of sky on the far stretch.
-        asphalt = mix(asphalt, rgb(170, 88, 92), smoothstep(0.35, 0.0, dist) * 0.5);
+        asphalt = mix(asphalt, rgb(170, 88, 92), (1.0 - smoothstep(0.0, 0.35, dist)) * 0.5);
         asphalt = mix(asphalt, asphalt * 0.82, band(vnoise(vec2(rx * 6.0, z * 0.6)), 0.66) * 0.7);
         float lineW = 0.022;
         float edge = band(abs(rx), 0.9) * (1.0 - band(abs(rx), 0.9 + lineW * 1.6));
@@ -414,10 +328,7 @@ void main() {
         float dash = step(0.45, fract(z * 0.55));
         float center = (1.0 - band(abs(rx), lineW)) * dash;
         asphalt = mix(asphalt, rgb(255, 200, 44), center);
-        // Tail lights streaking back from the car racing off in the right lane, one
-        // red, its twin, and a yellow trail between them, bright behind it and fading
-        // toward us.
-        const float CAR = 0.11;                            // the car's distance, as dist
+        const float CAR = 0.11;
         float along = smoothstep(CAR, CAR + 0.05, dist) * (1.0 - smoothstep(0.55, 0.95, dist));
         for (int i = 0; i < 3; i++) {
             float lane = i == 0 ? 0.36 : i == 1 ? 0.64 : 0.5;
@@ -426,15 +337,11 @@ void main() {
             asphalt = mix(asphalt, i == 2 ? rgb(255, 196, 60) : rgb(255, 64, 54), trail * (i == 2 ? 0.55 : 0.85));
             asphalt = mix(asphalt, mix(asphalt, rgb(255, 120, 80), 0.4), (1.0 - band(abs(rx - lane), w * 3.0)) * along * 0.35);
         }
-        // Gravel shoulders.
         float shoulder = cover((1.18 - abs(rx)) * halfW) * (1.0 - road);
         col = mix(col, mix(rgb(160, 92, 70), rgb(118, 64, 52), steps(dist, 3.0)), shoulder);
         col = mix(col, asphalt, road);
-
-        // The car: a low wedge from behind, a darker cabin on it, two tail lights
-        // glowing at its corners, and a puff of dust off its wheels.
         float cy = HORIZON - CAR * HORIZON;
-        float cw = 0.52 * CAR * HORIZON;                   // the road's half width there
+        float cw = 0.52 * CAR * HORIZON;
         vec2 cq = vec2(q.x - (vpx + 0.5 * cw), q.y - cy);
         float body = max(abs(cq.x) - cw * 0.36 + max(cq.y, 0.0) * 0.6, abs(cq.y - cw * 0.08) - cw * 0.085);
         float cabin = max(abs(cq.x) - cw * 0.2 + (cq.y - cw * 0.17) * 0.9, abs(cq.y - cw * 0.22) - cw * 0.06);
@@ -447,12 +354,11 @@ void main() {
             col = mix(col, rgb(255, 210, 170), cover(cw * 0.045 - length(lq * vec2(0.6, 1.0))));
         }
     }
-
     // ── Telephone poles marching along the left side, two wires sagging between
     //    the ends of their crossarms ──
     for (int i = 0; i < 10; i++) {
-        float zi = 1.8 + float(i) * 1.5;                   // depth of pole i
-        float dy = 1.0 / zi;                               // its foot below the horizon
+        float zi = 1.8 + float(i) * 1.5;
+        float dy = 1.0 / zi;
         float x = vpx - 0.52 * dy * 2.1;
         float h = 0.75 * dy;
         float w = max(0.0008, 0.008 * dy);
@@ -460,7 +366,6 @@ void main() {
         float pole = cover(w - abs(q.x - x)) * cover(q.y - (HORIZON - dy)) * cover(top - q.y);
         float arm = cover(w * 0.7 - abs(q.y - (top - 0.06 * h))) * cover(h * 0.16 - abs(q.x - x));
         col = mix(col, rgb(42, 22, 36), max(pole, arm));
-        // The wires to the next pole out, sagging toward the middle.
         float zn = zi + 1.5, dn = 1.0 / zn;
         float xn = vpx - 0.52 * dn * 2.1;
         float tn = HORIZON - dn + 0.75 * dn;
@@ -474,7 +379,6 @@ void main() {
             }
         }
     }
-
     // ── A roadside stop on the right: a low diner with a lit band of windows, and
     //    a neon arrow on a tall post pointing at it, a bolt on its board ──
     {
@@ -483,15 +387,12 @@ void main() {
         float bw = 0.11, bh = 0.03;
         vec2 d = q - b;
         float diner = cover(d.x) * cover(bw - d.x) * cover(d.y) * cover(bh - d.y);
-        // A rounded, chrome-trimmed roof line.
         float roof = cover(0.004 - abs(d.y - bh)) * cover(d.x + 0.004) * cover(bw + 0.004 - d.x);
         col = mix(col, rgb(76, 34, 52), diner);
         float win = step(0.3, fract(d.x / 0.014)) * cover(d.y - 0.009) * cover(0.021 - d.y) * diner;
         col = mix(col, rgb(255, 210, 128), win);
         col = mix(col, rgb(255, 120, 96), roof);
-        // A glow of the windows on the ground in front.
         col = mix(col, rgb(236, 140, 92), cover(-d.y) * smoothstep(-0.012, 0.0, d.y) * cover(d.x) * cover(bw - d.x) * 0.35);
-        // The post, and the arrow board on it with a chevron head pointing left.
         vec2 sp = vec2(b.x + bw + 0.035, b.y);
         float post = cover(0.0022 - abs(q.x - sp.x)) * cover(q.y - sp.y) * cover(sp.y + 0.14 - q.y);
         col = mix(col, rgb(48, 26, 40), post);
@@ -502,23 +403,18 @@ void main() {
         col = mix(col, rgb(255, 96, 80), 0.4 * exp(-max(arrowD, 0.0) / 0.008) * cover(arrowD));
         col = mix(col, rgb(116, 22, 36), cover(-arrowD));
         col = mix(col, rgb(255, 96, 80), cover(0.0018 - abs(arrowD + 0.0035)));
-        // Bulbs chasing along the board.
         float bulbs = cover(0.0022 - length(vec2(fract(a.x / 0.011) * 0.011 - 0.0055, abs(a.y) - 0.0145))) * step(0.004, a.x) * step(a.x, 0.086);
         col = mix(col, rgb(255, 232, 150), bulbs);
-        // The bolt, in neon yellow.
         vec2 bp = a - vec2(0.046, 0.0);
-        // A Z of two slanted strokes, the lower one stepped right at the kink.
         float upper = max(abs(bp.x - 0.002 - (bp.y - 0.006) * 0.6) - 0.0032, abs(bp.y - 0.005) - 0.007);
         float lower = max(abs(bp.x + 0.002 - (bp.y + 0.006) * 0.6) - 0.0032, abs(bp.y + 0.005) - 0.007);
         float boltSign = cover(-min(upper, lower));
         col = mix(col, rgb(255, 222, 80), boltSign);
     }
-
     // ── Saguaros: a few out in the scrub, two big ones near ──
     for (int i = 0; i < 7; i++) {
         float fi = float(i);
         float dy = i == 0 ? 0.3 : i == 1 ? 0.28 : 0.02 + 0.05 * hash(vec2(fi, 3.0));
-        // The small ones stand off to the left, clear of the roadside stop.
         float side = i == 1 ? 1.0 : -1.0;
         float off = i == 0 ? 5.0 : i == 1 ? 3.2 : 4.5 + 6.0 * hash(vec2(fi, 5.0));
         vec2 b = vec2(vpx + side * 0.52 * dy * off, HORIZON - dy);
@@ -526,11 +422,9 @@ void main() {
         float d = saguaro(q, b, h, fi + 1.0);
         vec3 cc = i < 2 ? rgb(46, 24, 34) : rgb(84, 40, 52);
         col = mix(col, cc, cover(-d));
-        // A sunlit edge on the side toward the sun.
         float lit = saguaro(q + vec2(0.012 * h, 0.0), b, h, fi + 1.0);
         col = mix(col, i < 2 ? rgb(170, 70, 56) : rgb(196, 92, 70), cover(-d) * cover(lit) * 0.9);
     }
-
     // ── Dust in the warm air, lit by the sun low over the plain ──
     for (int i = 0; i < 46; i++) {
         vec2 h = hash2(vec2(float(i), 4.7));

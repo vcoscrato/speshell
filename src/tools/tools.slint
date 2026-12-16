@@ -1,22 +1,11 @@
 import { Theme } from "../components/theme.slint";
-import { Label, LabelRole } from "../components/text.slint";
-import { Button, ButtonKind, HeaderButton } from "../components/buttons.slint";
-import { ProgressBar } from "../components/indicators.slint";
-import { PanelHeader, ActionTile } from "../components/rows.slint";
-import { ScrollView } from "../components/surfaces.slint";
+import { Label, LabelRole, ProgressBar, ScrollView } from "../components/base.slint";
+import { Button, ButtonKind, HeaderButton } from "../components/controls.slint";
+import { PanelHeader, ActionTile } from "../components/layout.slint";
 
 export struct ToolRow {
-    id: string,
-    label: string,
-    detail: string,
-    icon: string,
-    tone: string,
-    active: bool,
-    busy: bool,
-    secondary-icon: string,
-    secondary-label: string,
-    mode: string,
-    secondary-mode: string,
+    id: string, label: string, detail: string, icon: string, tone: string, active: bool, busy: bool, secondary-icon: string,
+    secondary-label: string, mode: string, secondary-mode: string,
 }
 
 export global Tools {
@@ -27,40 +16,14 @@ export global Tools {
 
 // The Tools panel: a new timer plus each installed capture/input tool and dictation.
 export component ToolsPanel inherits VerticalLayout {
-    width: Theme.panel-width;
-    spacing: Theme.spacing-tiny;
-
-    PanelHeader {
-        icon: "tools";
-        title: "Tools";
-    }
-
-    ActionTile {
-        flat: true;
-        icon: "timer";
-        label: "Timer";
-        detail: "Count down in the bar";
-        activated => {
-            Tools.new-timer();
-        }
-    }
-
+    width: Theme.panel-width; spacing: Theme.spacing-tiny;
+    PanelHeader { icon: "tools"; title: "Tools"; }
+    ActionTile { icon: "timer"; label: "Timer"; detail: "Count down in the bar"; activated => { Tools.new-timer(); } }
     for row in Tools.items: ActionTile {
-        flat: true;
-        icon: row.icon;
-        label: row.label;
-        detail: row.detail;
-        tone: row.tone == "error" ? Theme.error : Theme.accent;
-        active: row.active;
-        busy: row.busy;
-        secondary-icon: row.secondary-icon;
-        secondary-label: row.secondary-label;
-        activated => {
-            Tools.run(row.id, row.mode);
-        }
-        secondary-activated => {
-            Tools.run(row.id, row.secondary-mode);
-        }
+        icon: row.icon; label: row.label; detail: row.detail; tone: row.tone == "error" ? Theme.error : Theme.accent;
+        active: row.active; busy: row.busy; secondary-icon: row.secondary-icon; secondary-label: row.secondary-label;
+        activated => { Tools.run(row.id, row.mode); }
+        secondary-activated => { Tools.run(row.id, row.secondary-mode); }
     }
 }
 
@@ -75,7 +38,6 @@ export global Dictation {
     in property <bool> editing;
     in property <int> edit-epoch;
     in property <bool> can-copy: true;
-
     callback stop();
     callback cancel();
     callback copy();
@@ -90,29 +52,20 @@ export global Dictation {
     callback drag-end();
 }
 
-// Floating dictation card: live settled/pending transcript with mic level while listening,
-// editable text with Copy/Type once ready, draggable across the screen, and an exclusive
-// key-catcher while waiting for held hotkey modifiers to come up before typing.
 export component DictationWindow inherits Window {
     in property <bool> shown;
-
     property <bool> live: Dictation.phase == "listening" || Dictation.phase == "finishing";
     property <bool> editable: Dictation.phase == "ready";
     property <float> shown-level: Dictation.level;
     animate shown-level { duration: Theme.anim-fast; }
-
     property <int> sync-epoch: Dictation.edit-epoch;
-    changed sync-epoch => {
-        editor.text = Dictation.text;
-    }
-
+    changed sync-epoch => { editor.text = Dictation.text; }
     property <length> live-content-h: live-col.preferred-height;
     changed live-content-h => {
         if root.live {
             live-scroll.content-y = min(0px, live-scroll.visible-height - self.live-content-h);
         }
     }
-
     property <string> status: Dictation.preparing == "downloading"
         ? "Downloading model · " + round(Dictation.download-progress * 100) + "%"
         : Dictation.preparing == "loading" ? "Loading model"
@@ -120,35 +73,24 @@ export component DictationWindow inherits Window {
         : Dictation.phase == "finishing" ? "Transcribing"
         : Dictation.phase == "releasing" ? "Let go of the keys to type"
         : "Ready to type";
-
     public function focus-editor() {
         editor.text = Dictation.text;
         editor.set-selection-offsets(2147483647, 2147483647);
         editor.focus();
     }
-
     public function focus-key-catcher() {
         key-catcher.focus();
     }
-
-    background: transparent;
-    default-font-family: Theme.font-family;
-    preferred-width: 400px;
-    preferred-height: body.preferred-height;
-
+    background: transparent; default-font-family: Theme.font-family; preferred-width: 400px; preferred-height: body.preferred-height;
     key-catcher := FocusScope {
-        width: 0;
-        height: 0;
-        focus-on-click: false;
+        width: 0; height: 0; focus-on-click: false;
         key-pressed(event) => {
             if Dictation.phase != "releasing" {
                 return reject;
             }
             if event.text == Key.Escape {
                 Dictation.keep-text();
-            } else {
-                Dictation.keys-down();
-            }
+            } else { Dictation.keys-down(); }
             accept
         }
         key-released(event) => {
@@ -161,26 +103,15 @@ export component DictationWindow inherits Window {
             let meta = event.modifiers.meta && event.text != Key.Meta;
             if !ctrl && !shift && !alt && !meta {
                 Dictation.keys-up();
-            } else {
-                Dictation.keys-down();
-            }
+            } else { Dictation.keys-down(); }
             accept
         }
     }
-
     card := Rectangle {
-        opacity: root.shown ? 1 : 0;
-        transform-scale: root.shown ? 1 : 0.96;
+        opacity: root.shown ? 1 : 0; transform-scale: root.shown ? 1 : 0.96;
         animate opacity { duration: root.shown ? Theme.anim : Theme.anim-exit; easing: root.shown ? ease-out : ease-in; }
         animate transform-scale { duration: root.shown ? Theme.anim : Theme.anim-exit; easing: root.shown ? ease-out-back : ease-in; }
-
-        border-radius: Theme.surface-radius;
-        background: Theme.bg;
-        border-width: Theme.outline-width;
-        border-color: Theme.frame;
-
-        // Dragging anywhere outside buttons and active text editing moves the card;
-        // clicking outside the editor while editing ends editing.
+        border-radius: Theme.surface-radius; background: Theme.bg; border-width: Theme.outline-width; border-color: Theme.frame;
         dragger := TouchArea {
             mouse-cursor: Dictation.editing ? default : self.pressed ? grabbing : grab;
             pointer-event(event) => {
@@ -195,9 +126,7 @@ export component DictationWindow inherits Window {
                 }
                 if event.kind == PointerEventKind.down {
                     Dictation.drag-start();
-                } else if event.kind == PointerEventKind.up {
-                    Dictation.drag-end();
-                }
+                } else if event.kind == PointerEventKind.up { Dictation.drag-end(); }
             }
             moved => {
                 if !Dictation.editing && self.pressed {
@@ -205,100 +134,50 @@ export component DictationWindow inherits Window {
                 }
             }
         }
-
         body := VerticalLayout {
-            padding: Theme.spacing-medium;
-            spacing: Theme.spacing-small;
-
+            padding: Theme.spacing-medium; spacing: Theme.spacing-small;
             PanelHeader {
-                icon: "dictation";
-                title: "Dictation";
-
-                Label {
-                    cross-axis-self-alignment: center;
-                    horizontal-stretch: 0;
-                    role: LabelRole.caption;
-                    text: root.status;
-                }
-
-                HeaderButton {
-                    icon: "close";
-                    label: "Discard";
-                    clicked => {
-                        Dictation.cancel();
-                    }
-                }
+                icon: "dictation"; title: "Dictation";
+                Label { cross-axis-self-alignment: center; horizontal-stretch: 0; role: LabelRole.caption; text: root.status; }
+                HeaderButton { icon: "close"; label: "Discard"; clicked => { Dictation.cancel(); } }
             }
-
-            if Dictation.preparing == "downloading": ProgressBar {
-                value: Dictation.download-progress;
-            }
-
+            if Dictation.preparing == "downloading": ProgressBar { value: Dictation.download-progress; }
             text-box := Rectangle {
                 property <length> line-h: Theme.font-small * 1.45;
                 property <length> max-text-h: self.line-h * 6;
                 property <length> content-h: root.live
                     ? max(self.line-h, live-col.preferred-height)
                     : max(self.line-h, editor.preferred-height);
-
                 min-height: self.line-h + Theme.spacing-small * 2;
-                preferred-height: min(self.content-h, self.max-text-h) + Theme.spacing-small * 2;
-                border-radius: Theme.border-radius;
+                preferred-height: min(self.content-h, self.max-text-h) + Theme.spacing-small * 2; border-radius: Theme.border-radius;
                 background: Dictation.editing || (root.editable && box-hover.has-hover) ? Theme.control-fill : transparent;
                 border-width: Theme.border-width;
                 border-color: Dictation.editing ? Theme.accent : root.editable ? Theme.control-border : transparent;
                 animate background, border-color { duration: Theme.anim-fast; }
                 clip: true;
-
                 live-scroll := ScrollView {
-                    visible: root.live;
-                    x: Theme.spacing-small;
-                    y: Theme.spacing-small;
-                    width: parent.width - Theme.spacing-small * 2;
-                    height: parent.height - Theme.spacing-small * 2;
-                    spacing: Theme.spacing-micro;
-
+                    visible: root.live; x: Theme.spacing-small; y: Theme.spacing-small; width: parent.width - Theme.spacing-small * 2;
+                    height: parent.height - Theme.spacing-small * 2; spacing: Theme.spacing-micro;
                     live-col := VerticalLayout {
                         spacing: Theme.spacing-micro;
-                        if Dictation.settled != "": Label {
-                            text: Dictation.settled;
-                            color: Theme.text;
-                            wrap: word-wrap;
-                        }
-                        if Dictation.pending != "": Label {
-                            text: Dictation.pending;
-                            color: Theme.subtext;
-                            wrap: word-wrap;
-                        }
+                        if Dictation.settled != "": Label { text: Dictation.settled; color: Theme.text; wrap: word-wrap; }
+                        if Dictation.pending != "": Label { text: Dictation.pending; color: Theme.subtext; wrap: word-wrap; }
                         if Dictation.settled == "" && Dictation.pending == "": Label {
                             text: Dictation.phase == "finishing"
                                 ? "Recording stopped. Your text will appear here."
                                 : Dictation.preparing != "" ? "Recording now. You can start speaking."
                                 : "Speak to see your words here.";
-                            color: Theme.overlay;
-                            wrap: word-wrap;
+                            color: Theme.overlay; wrap: word-wrap;
                         }
                     }
                 }
-
                 edit-scroll := ScrollView {
-                    visible: !root.live;
-                    x: Theme.spacing-small;
-                    y: Theme.spacing-small;
-                    width: parent.width - Theme.spacing-small * 2;
+                    visible: !root.live; x: Theme.spacing-small; y: Theme.spacing-small; width: parent.width - Theme.spacing-small * 2;
                     height: parent.height - Theme.spacing-small * 2;
-
                     editor := TextInput {
-                        width: 100%;
-                        min-height: text-box.line-h;
-                        single-line: false;
-                        wrap: word-wrap;
-                        enabled: Dictation.editing && root.editable;
-                        read-only: !root.editable;
-                        font-family: Theme.font-family;
-                        font-size: Theme.font-small;
-                        color: Theme.text;
-                        selection-background-color: Theme.accent;
+                        width: 100%; min-height: text-box.line-h; single-line: false; wrap: word-wrap;
+                        enabled: Dictation.editing && root.editable; read-only: !root.editable; font-family: Theme.font-family;
+                        font-size: Theme.font-small; color: Theme.text; selection-background-color: Theme.accent;
                         selection-foreground-color: Theme.text-on-accent;
                         edited => {
                             if self.has-focus {
@@ -323,64 +202,30 @@ export component DictationWindow inherits Window {
                         }
                     }
                 }
-
-                // Covers the text box while ready and not yet editing, so a click enters edit mode.
                 box-hover := TouchArea {
-                    visible: root.editable && !Dictation.editing;
-                    enabled: root.editable && !Dictation.editing;
+                    visible: root.editable && !Dictation.editing; enabled: root.editable && !Dictation.editing;
                     mouse-cursor: MouseCursor.text;
-                    clicked => {
-                        Dictation.set-editing(true);
-                    }
+                    clicked => { Dictation.set-editing(true); }
                 }
-
-                // Microphone level along the foot of the text box while listening.
                 if Dictation.phase == "listening": ProgressBar {
-                    x: Theme.spacing-small;
-                    y: parent.height - self.height;
-                    width: parent.width - Theme.spacing-small * 2;
-                    height: Theme.spacing-micro;
-                    min-height: Theme.spacing-micro;
-                    max-height: Theme.spacing-micro;
-                    track: false;
-                    value: root.shown-level;
-                    fill: Theme.accent.with-alpha(Theme.tint-outline);
+                    x: Theme.spacing-small; y: parent.height - self.height; width: parent.width - Theme.spacing-small * 2;
+                    height: Theme.spacing-micro; min-height: Theme.spacing-micro; max-height: Theme.spacing-micro; track: false;
+                    value: root.shown-level; fill: Theme.accent.with-alpha(Theme.tint-outline);
                 }
             }
-
             HorizontalLayout {
-                alignment: end;
-                spacing: Theme.spacing-small;
-
+                alignment: end; spacing: Theme.spacing-small;
                 if Dictation.phase == "listening": Button {
-                    kind: ButtonKind.primary;
-                    compact: true;
-                    icon: "record-stop";
-                    text: "Stop";
-                    clicked => {
-                        Dictation.stop();
-                    }
+                    kind: ButtonKind.primary; compact: true; icon: "record-stop"; text: "Stop";
+                    clicked => { Dictation.stop(); }
                 }
-
                 if Dictation.phase != "listening" && Dictation.can-copy: Button {
-                    compact: true;
-                    icon: "copy";
-                    text: "Copy";
-                    enabled: Dictation.phase == "ready";
-                    clicked => {
-                        Dictation.copy();
-                    }
+                    compact: true; icon: "copy"; text: "Copy"; enabled: Dictation.phase == "ready";
+                    clicked => { Dictation.copy(); }
                 }
-
                 if Dictation.phase != "listening": Button {
-                    kind: ButtonKind.primary;
-                    compact: true;
-                    icon: "keyboard";
-                    text: "Type";
-                    enabled: Dictation.phase == "ready";
-                    clicked => {
-                        Dictation.type-out(false);
-                    }
+                    kind: ButtonKind.primary; compact: true; icon: "keyboard"; text: "Type"; enabled: Dictation.phase == "ready";
+                    clicked => { Dictation.type-out(false); }
                 }
             }
         }

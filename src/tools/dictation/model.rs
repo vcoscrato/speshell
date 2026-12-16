@@ -38,6 +38,18 @@ fn model_name<'a>(configured: &'a str, languages: &str, whisper_only: bool) -> &
     }
 }
 
+fn resolve_whisper_path(name: &str, data_dir: &Path, home: &Path) -> PathBuf {
+    if name == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = name.strip_prefix("~/") {
+        home.join(rest)
+    } else if !name.contains('/') {
+        data_dir.join("whisper").join(name)
+    } else {
+        PathBuf::from(name)
+    }
+}
+
 impl Model {
     pub(super) fn selected() -> Self {
         let cfg = &settings::get().tools;
@@ -45,8 +57,7 @@ impl Model {
         match model_name(&cfg.dictation_model, &cfg.dictation_languages, whisper_only) {
             "parakeet" => Self::Parakeet { dir: paths::data_dir().join("parakeet/tdt-v3-int8"), vocabulary: cfg.dictation_vocabulary.clone() },
             "whisper" => Self::Whisper(paths::data_dir().join("whisper").join(WHISPER)),
-            "~" => Self::Whisper(paths::home()),
-            name => Self::Whisper(name.strip_prefix("~/").map_or_else(|| PathBuf::from(name), |rest| paths::home().join(rest))),
+            name => Self::Whisper(resolve_whisper_path(name, &paths::data_dir(), &paths::home())),
         }
     }
 
@@ -154,6 +165,10 @@ mod tests {
         assert_eq!(model_name("whisper", "", false), "whisper");
         assert_eq!(model_name("~/custom.bin", "", false), "~/custom.bin");
         assert_eq!(model_name("parakeet", "", true), "parakeet");
+        let (data, home) = (Path::new("/data"), Path::new("/home/u"));
+        assert_eq!(resolve_whisper_path("ggml-small.bin", data, home), PathBuf::from("/data/whisper/ggml-small.bin"));
+        assert_eq!(resolve_whisper_path("~/custom.bin", data, home), PathBuf::from("/home/u/custom.bin"));
+        assert_eq!(resolve_whisper_path("/opt/m.bin", data, home), PathBuf::from("/opt/m.bin"));
     }
 
     #[test]

@@ -1,12 +1,7 @@
 import { Theme } from "../components/theme.slint";
-import { Icon } from "../components/components.slint";
-import { Label } from "../components/text.slint";
-import { Field } from "../components/inputs.slint";
-import { ButtonKind, HeaderButton, IconButton } from "../components/buttons.slint";
-import { FocusRing } from "../components/indicators.slint";
-import { PanelHeader } from "../components/rows.slint";
-import { Notice } from "../components/status.slint";
-import { ScrollView } from "../components/surfaces.slint";
+import { Icon, Label, FocusRing, ScrollView } from "../components/base.slint";
+import { Field, ButtonKind, HeaderButton, IconButton } from "../components/controls.slint";
+import { PanelHeader, Notice } from "../components/layout.slint";
 
 export struct NoteBlock { kind: string, level: int, prefix: string, text: string, url: string, bold: bool }
 
@@ -37,10 +32,7 @@ export component NotesPanel inherits VerticalLayout {
     property <bool> creating-note: false;
     property <int> open-sync: Notes.open-epoch;
     property <int> edit-sync: Notes.edit-epoch;
-
-    width: Theme.panel-width;
-    spacing: Theme.spacing-small;
-
+    width: Theme.panel-width; spacing: Theme.spacing-small;
     function exit-edit() {
         if !root.preview-mode { root.preview-mode = true; Notes.flush(); }
     }
@@ -53,56 +45,41 @@ export component NotesPanel inherits VerticalLayout {
             editor.focus();
         }
     }
-
     init => { root.preview-mode = true; root.creating-note = false; editor.text = Notes.text; }
     changed open-sync => { root.preview-mode = true; root.creating-note = false; editor.text = Notes.text; }
     changed edit-sync => { if editor.text != Notes.text { editor.text = Notes.text; } }
-
     PanelHeader {
         icon: "notes"; title: "Notes";
         HeaderButton { icon: "copy"; label: "Copy notes"; enabled: Notes.loaded && Notes.text != ""; clicked => { Notes.copy-current(); } }
     }
-
     if Notes.error != "": Label { text: Notes.error; color: Theme.error; wrap: word-wrap; }
-
     Flickable {
-        height: Theme.control-height-small;
-        content-width: tabs-row.preferred-width;
-        content-height: Theme.control-height-small;
+        height: Theme.control-height-small; content-width: tabs-row.preferred-width; content-height: Theme.control-height-small;
         mouse-drag-pan-enabled: false;
-
         tabs-row := HorizontalLayout {
-            spacing: Theme.spacing-tiny;
-            height: Theme.control-height-small;
-
+            spacing: Theme.spacing-tiny; height: Theme.control-height-small;
             for tab-name in Notes.tabs: tab-box := Rectangle {
                 property <bool> current: tab-name == Notes.current;
                 property <bool> del-hovered;
                 property <bool> hovered: tab-touch.has-hover || self.del-hovered;
-                height: Theme.control-height-small;
-                preferred-width: tab-inner.preferred-width;
-                border-radius: Theme.border-radius;
+                height: Theme.control-height-small; preferred-width: tab-inner.preferred-width; border-radius: Theme.border-radius;
                 background: self.current ? Theme.accent.with-alpha(Theme.tint-strong)
                     : tab-touch.pressed ? Theme.pressed-fill : self.hovered ? Theme.card-hover : Theme.control-fill;
                 border-width: Theme.border-width;
                 border-color: self.current ? Theme.selected-border : Theme.selected-border.with-alpha(0);
                 animate background, border-color { duration: Theme.anim-fast; }
-
                 tab-touch := TouchArea {
                     enabled: Notes.management-enabled; mouse-cursor: pointer;
                     clicked => { root.exit-edit(); Notes.select(tab-name); }
                 }
                 tab-inner := HorizontalLayout {
-                    padding-left: Theme.spacing-small;
-                    padding-right: Notes.can-delete ? Theme.spacing-micro : Theme.spacing-small;
+                    padding-left: Theme.spacing-small; padding-right: Notes.can-delete ? Theme.spacing-micro : Theme.spacing-small;
                     spacing: Theme.spacing-micro;
                     Label { text: tab-name; color: tab-box.current || tab-box.hovered ? Theme.text : Theme.subtext; }
                     if Notes.can-delete: IconButton {
-                        cross-axis-self-alignment: center;
-                        size: Theme.control-height-small - Theme.spacing-tiny * 2;
+                        cross-axis-self-alignment: center; size: Theme.control-height-small - Theme.spacing-tiny * 2;
                         icon: "trash"; icon-size: Theme.icon-tiny; label: "Delete " + tab-name;
-                        tint: self.hovered ? Theme.error : Theme.subtext;
-                        hover-fill: Theme.error.with-alpha(Theme.tint-strong);
+                        tint: self.hovered ? Theme.error : Theme.subtext; hover-fill: Theme.error.with-alpha(Theme.tint-strong);
                         opacity: tab-box.hovered || self.focused ? 1 : 0;
                         animate opacity { duration: Theme.anim-fast; }
                         changed hovered => { tab-box.del-hovered = self.hovered; }
@@ -110,11 +87,9 @@ export component NotesPanel inherits VerticalLayout {
                     }
                 }
             }
-
             if !root.creating-note: IconButton {
                 size: Theme.control-height-small; icon: "plus"; icon-size: Theme.icon-small;
-                label: "Create note"; enabled: Notes.management-enabled;
-                tint: self.hovered ? Theme.text : Theme.subtext;
+                label: "Create note"; enabled: Notes.management-enabled; tint: self.hovered ? Theme.text : Theme.subtext;
                 clicked => { root.exit-edit(); root.creating-note = true; }
             }
             if root.creating-note: Field {
@@ -125,46 +100,33 @@ export component NotesPanel inherits VerticalLayout {
             }
         }
     }
-
     if Notes.pending-delete != "": Rectangle {
         property <float> undo-left: 1;
         height: undo-notice.preferred-height;
         states [ counting when Notes.pending-delete != "": { undo-left: 0; in { animate undo-left { duration: 5000ms; } } } ]
         undo-notice := Notice {
-            width: 100%; icon: "trash"; detail: Notes.pending-delete + " deleted";
-            progress: parent.undo-left;
+            width: 100%; icon: "trash"; detail: Notes.pending-delete + " deleted"; progress: parent.undo-left;
             actions: [{ id: "undo", text: "Undo", icon: "back", kind: ButtonKind.secondary }];
             action(_) => { Notes.undo-delete(); }
         }
     }
-
     Rectangle {
         property <length> min-h: 160px;
         property <length> max-h: 420px;
         min-height: self.min-h;
         preferred-height: clamp(root.preview-mode ? preview-scroll.preferred-height + Theme.spacing-small * 2
             : editor.preferred-height + Theme.spacing-small * 2, self.min-h, self.max-h);
-        max-height: self.max-h;
-        border-radius: Theme.border-radius;
-        background: Theme.control-fill;
-        border-width: Theme.border-width;
+        max-height: self.max-h; border-radius: Theme.border-radius; background: Theme.control-fill; border-width: Theme.border-width;
         border-color: !root.preview-mode && editor.has-focus ? Theme.accent : Theme.control-border;
         animate border-color { duration: Theme.anim-fast; }
-
         preview-focus := FocusScope {
-            visible: root.preview-mode; enabled: root.preview-mode;
-            width: 100%; height: 100%; focus-on-click: false;
+            visible: root.preview-mode; enabled: root.preview-mode; width: 100%; height: 100%; focus-on-click: false;
             key-pressed(e) => { if e.text == Key.Return || e.text == Key.Space { root.enter-edit(); return accept; } reject }
-
             preview-scroll := ScrollView {
-                x: Theme.spacing-small; y: Theme.spacing-small;
-                width: parent.width - Theme.spacing-small * 2;
-                height: parent.height - Theme.spacing-small * 2;
-                spacing: 0px;
-
+                x: Theme.spacing-small; y: Theme.spacing-small; width: parent.width - Theme.spacing-small * 2;
+                height: parent.height - Theme.spacing-small * 2; spacing: 0px;
                 Rectangle {
-                    min-height: 140px;
-                    preferred-height: max(140px, preview-col.preferred-height);
+                    min-height: 140px; preferred-height: max(140px, preview-col.preferred-height);
                     TouchArea { mouse-cursor: MouseCursor.text; clicked => { root.enter-edit(); } }
                     preview-col := VerticalLayout {
                         spacing: Theme.spacing-tiny; alignment: start;
@@ -217,16 +179,11 @@ export component NotesPanel inherits VerticalLayout {
             }
             FocusRing { shown: preview-focus.has-focus; }
         }
-
         ScrollView {
-            visible: !root.preview-mode;
-            x: Theme.spacing-small; y: Theme.spacing-small;
-            width: parent.width - Theme.spacing-small * 2;
+            visible: !root.preview-mode; x: Theme.spacing-small; y: Theme.spacing-small; width: parent.width - Theme.spacing-small * 2;
             height: parent.height - Theme.spacing-small * 2;
-
             Rectangle {
-                min-height: 140px;
-                preferred-height: max(140px, editor.preferred-height);
+                min-height: 140px; preferred-height: max(140px, editor.preferred-height);
                 editor := TextInput {
                     width: 100%; height: 100%; single-line: false; wrap: word-wrap;
                     enabled: !root.preview-mode && Notes.loaded && Notes.management-enabled;

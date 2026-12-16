@@ -1,7 +1,4 @@
-//! The `speshell` command: Speshell's grammar, with its output and exit codes, answered over
-//! the shell's IPC socket, which starts the shell when none runs and starts it over when it
-//! froze. Run with no command it is the shell; `--greeter` makes it
-//! the login screen, and `msg` speaks the IPC verbs as they are.
+//! The `speshell` CLI: grammar, IPC socket client, and shell launch/relaunch.
 
 use std::{
     io::ErrorKind,
@@ -17,7 +14,6 @@ use std::{
 
 use crate::core::{ipc, paths};
 
-/// What the command is called by: `speshell` once installed under that name.
 static NAME: OnceLock<String> = OnceLock::new();
 
 fn name() -> &'static str {
@@ -41,7 +37,6 @@ const USAGE: &str = "usage: speshell [--no-duplicate] [--daemonize]
        speshell wallpaper [get | set PATH | open | toggle]
        speshell system [COMMAND...]   (speshell system help)";
 
-/// What `main` goes on to do.
 pub enum Mode {
     Shell { no_duplicate: bool },
     Greeter,
@@ -50,32 +45,17 @@ pub enum Mode {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
-    Shell {
-        no_duplicate: bool,
-        daemonize: bool,
-    },
+    Shell { no_duplicate: bool, daemonize: bool },
     Greeter,
     Help,
-    /// The usage of a command (all of it for ""), after a word on what was wrong.
-    Usage {
-        command: String,
-        why: Option<String>,
-    },
+    Usage { command: String, why: Option<String> },
     Msg(Vec<String>),
     System(Vec<String>),
     Relaunch,
-    /// `activity refresh`: asked of a running shell only.
     Refresh,
-    /// An IPC line for the part `target`; its reply printed when `print`.
-    Call {
-        target: String,
-        line: String,
-        print: bool,
-    },
+    Call { target: String, line: String, print: bool },
 }
 
-/// Reads the command line and does what it asks, but for running the shell or the login
-/// screen, which it leaves to `main`.
 pub fn dispatch(args: &[String]) -> Mode {
     let program = args.first().and_then(|a| Path::new(a).file_name()).map(|n| n.to_string_lossy().into_owned());
     let _ = NAME.set(program.filter(|n| n.starts_with("speshell")).unwrap_or_else(|| "speshell".into()));
@@ -126,7 +106,6 @@ pub fn dispatch(args: &[String]) -> Mode {
     })
 }
 
-/// The usage of `command`, or all of it.
 fn usage(command: &str) -> String {
     let text = USAGE.replace("speshell", name());
     if command.is_empty() {
@@ -141,7 +120,6 @@ fn usage(command: &str) -> String {
         .join("\n")
 }
 
-/// A word for `activity`'s parser, which takes double quotes and backslashes; IPC is a line.
 fn quote(word: &str) -> String {
     let mut out = String::from('"');
     for c in word.chars() {
@@ -158,7 +136,6 @@ fn quote(word: &str) -> String {
     out
 }
 
-/// `path` made absolute without following links, as `realpath -s`.
 fn absolute(path: &str, cwd: &Path) -> String {
     let mut out = PathBuf::from("/");
     for part in cwd.join(path).components() {
@@ -173,96 +150,71 @@ fn absolute(path: &str, cwd: &Path) -> String {
     out.display().to_string()
 }
 
-/// The command line after the program's name.
 fn parse(args: &[String], cwd: &Path) -> Action {
-    let Some(command) = args.first().map(String::as_str) else { return Action::Shell { no_duplicate: false, daemonize: false } };
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let Some((&command, rest)) = words.split_first() else {
+        return Action::Shell { no_duplicate: false, daemonize: false };
+    };
     let usage = || Action::Usage { command: command.to_string(), why: None };
     let call = |line: String, print: bool| Action::Call { target: command.to_string(), line, print };
-    match command {
-        "help" | "-h" | "--help" => return Action::Help,
-        "msg" => return Action::Msg(args[1..].to_vec()),
-        "--greeter" if args.len() == 1 => return Action::Greeter,
-        "--greeter" => return Action::Usage { command: String::new(), why: Some("--greeter takes nothing more".into()) },
-        c if c.starts_with('-') => {
+    match (command, rest) {
+        ("help" | "-h" | "--help", _) => Action::Help,
+        ("msg", rest) => Action::Msg(rest.iter().map(|s| (*s).to_string()).collect()),
+        ("--greeter", []) => Action::Greeter,
+        ("--greeter", _) => Action::Usage { command: String::new(), why: Some("--greeter takes nothing more".into()) },
+        (c, _) if c.starts_with('-') => {
             let (mut no_duplicate, mut daemonize) = (false, false);
-            for flag in args {
-                match flag.as_str() {
+            for &flag in &words {
+                match flag {
                     "--no-duplicate" => no_duplicate = true,
                     "-d" | "--daemonize" => daemonize = true,
                     other => return Action::Usage { command: String::new(), why: Some(format!("unknown option: {other}")) },
                 }
             }
-            return Action::Shell { no_duplicate, daemonize };
+            Action::Shell { no_duplicate, daemonize }
         }
-        _ => {}
-    }
-    // The command's action, "" when none (or empty), and how many words follow it.
-    let action = args.get(1).map_or("", String::as_str);
-    let rest = args.get(2..).unwrap_or_default();
-    let takes = |least: usize, most: usize| (least..=most).contains(&rest.len());
-    let or = |default: &'static str| if action.is_empty() { default } else { action };
-    match command {
-        "relaunch" if action.is_empty() => Action::Relaunch,
-        "lock" if action.is_empty() => call("lock".into(), false),
-        "launcher" if takes(0, 0) => match or("open") {
-            a @ ("open" | "close" | "toggle") => call(format!("launcher {a}"), false),
-            _ => usage(),
-        },
-        "panel" => match or("list") {
-            "list" if takes(0, 0) => call("panel list".into(), true),
-            "close" if takes(0, 0) => call("panel close".into(), false),
-            a @ ("open" | "toggle") if takes(1, 1) => call(format!("panel {a} {}", rest[0]), false),
-            _ => usage(),
-        },
-        "timer" => match or("get") {
-            "get" if takes(0, 0) => call("timer get".into(), true),
-            a @ ("start" | "add") if !rest.is_empty() => call(format!("timer {a} {}", rest.join(" ")), false),
-            a @ ("pause" | "resume" | "toggle" | "stop") => call(format!("timer {a} {}", rest.join(" ")).trim_end().to_string(), false),
-            _ => usage(),
-        },
-        "activity" => match or("list") {
-            "list" if takes(0, 0) => call("activity list".into(), true),
-            "set" if takes(3, 6) => {
-                let word = |i: usize, default: &str| rest.get(i).filter(|w| !w.is_empty()).map_or(default.to_string(), String::clone);
-                let words = [rest[0].clone(), rest[1].clone(), rest[2].clone(), word(3, ""), word(4, "info"), word(5, "neutral")];
-                call(format!("activity set {}", words.map(|w| quote(&w)).join(" ")), false)
-            }
-            "clear" if takes(1, 1) => call(format!("activity clear {}", quote(&rest[0])), false),
-            "refresh" if takes(0, 0) => Action::Refresh,
-            _ => usage(),
-        },
-        "tool" => match or("list") {
-            "list" if takes(0, 0) => call("tool list".into(), true),
-            "list" => usage(),
-            tool if takes(0, 1) => call(format!("tool {tool} {}", rest.first().map_or("", String::as_str)).trim_end().to_string(), false),
-            _ => usage(),
-        },
-        "brightness" => match or("get") {
-            "get" if takes(0, 0) => call("brightness get".into(), true),
-            a @ ("up" | "down" | "keyboard") if takes(0, 0) => call(format!("brightness {a}"), false),
-            "set" if takes(1, 1) && !rest[0].is_empty() && rest[0].bytes().all(|b| b.is_ascii_digit()) => call(format!("brightness set {}", rest[0]), false),
-            _ => usage(),
-        },
-        "awake" | "touchpad" | "airplane" | "nightlight" if takes(0, 0) => match or("get") {
-            "get" => call(format!("{command} get"), true),
-            a @ ("on" | "off" | "toggle") => call(format!("{command} {a}"), false),
-            _ => usage(),
-        },
-        "theme" => match or("get") {
-            a @ ("get" | "list") if takes(0, 0) => call(format!("theme {a}"), true),
-            a @ ("rescan" | "open" | "close" | "toggle") if takes(0, 0) => call(format!("theme {a}"), false),
-            "set" if takes(1, 1) => call(format!("theme set {}", rest[0]), false),
-            "shuffle" if takes(0, 1) => call(format!("theme shuffle {}", rest.first().map_or("", String::as_str)).trim_end().to_string(), false),
-            _ => usage(),
-        },
-        "wallpaper" => match or("get") {
-            "get" if takes(0, 0) => call("wallpaper get".into(), true),
-            "set" if takes(1, 1) => call(format!("wallpaper set {}", absolute(&rest[0], cwd)), false),
-            a @ ("open" | "toggle") if takes(0, 0) => call(format!("wallpaper {a}"), false),
-            _ => usage(),
-        },
-        "system" => Action::System(args[1..].iter().enumerate().filter(|(i, w)| *i > 0 || !w.is_empty()).map(|(_, w)| w.clone()).collect()),
-        "relaunch" | "lock" | "launcher" | "awake" | "touchpad" | "airplane" | "nightlight" => usage(),
+        ("relaunch", []) => Action::Relaunch,
+        ("lock", []) => call("lock".into(), false),
+        ("launcher", []) => call("launcher open".into(), false),
+        ("launcher", [a @ ("open" | "close" | "toggle")]) => call(format!("launcher {a}"), false),
+        ("panel", [] | ["list"]) => call("panel list".into(), true),
+        ("panel", ["close"]) => call("panel close".into(), false),
+        ("panel", [a @ ("open" | "toggle"), target]) => call(format!("panel {a} {target}"), false),
+        ("timer", [] | ["get"]) => call("timer get".into(), true),
+        ("timer", [a @ ("start" | "add"), tail @ ..]) if !tail.is_empty() => call(format!("timer {a} {}", tail.join(" ")), false),
+        ("timer", [a @ ("pause" | "resume" | "toggle" | "stop"), tail @ ..]) => {
+            call(if tail.is_empty() { format!("timer {a}") } else { format!("timer {a} {}", tail.join(" ")) }, false)
+        }
+        ("activity", [] | ["list"]) => call("activity list".into(), true),
+        ("activity", ["refresh"]) => Action::Refresh,
+        ("activity", ["clear", id]) => call(format!("activity clear {}", quote(id)), false),
+        ("activity", ["set", id, state, label, opt @ ..]) if opt.len() <= 3 => {
+            let word = |i: usize, default: &'static str| opt.get(i).copied().filter(|w| !w.is_empty()).unwrap_or(default);
+            let parts = [*id, *state, *label, word(0, ""), word(1, "info"), word(2, "neutral")];
+            call(format!("activity set {}", parts.map(quote).join(" ")), false)
+        }
+        ("tool", [] | ["list"]) => call("tool list".into(), true),
+        ("tool", [tool]) | ("tool", [tool, _]) if *tool == "list" || tool.is_empty() => usage(),
+        ("tool", [tool]) => call(format!("tool {tool}"), false),
+        ("tool", [tool, mode]) => call(format!("tool {tool} {mode}"), false),
+        ("brightness", [] | ["get"]) => call("brightness get".into(), true),
+        ("brightness", [a @ ("up" | "down" | "keyboard")]) => call(format!("brightness {a}"), false),
+        ("brightness", ["set", pct]) if !pct.is_empty() && pct.bytes().all(|b| b.is_ascii_digit()) => call(format!("brightness set {pct}"), false),
+        ("awake" | "touchpad" | "airplane" | "nightlight", [] | ["get"]) => call(format!("{command} get"), true),
+        ("awake" | "touchpad" | "airplane" | "nightlight", [a @ ("on" | "off" | "toggle")]) => call(format!("{command} {a}"), false),
+        ("theme", [] | ["get"]) => call("theme get".into(), true),
+        ("theme", ["list"]) => call("theme list".into(), true),
+        ("theme", [a @ ("rescan" | "open" | "close" | "toggle" | "shuffle")]) => call(format!("theme {a}"), false),
+        ("theme", [a @ ("set" | "shuffle"), id]) => call(format!("theme {a} {id}"), false),
+        ("wallpaper", [] | ["get"]) => call("wallpaper get".into(), true),
+        ("wallpaper", ["set", path]) => call(format!("wallpaper set {}", absolute(path, cwd)), false),
+        ("wallpaper", [a @ ("open" | "toggle")]) => call(format!("wallpaper {a}"), false),
+        ("system", rest) => Action::System(rest.iter().enumerate().filter(|(i, w)| *i > 0 || !w.is_empty()).map(|(_, w)| (*w).to_string()).collect()),
+        (
+            "relaunch" | "lock" | "launcher" | "panel" | "timer" | "activity" | "tool" | "brightness" | "awake" | "touchpad" | "airplane" | "nightlight"
+            | "theme" | "wallpaper",
+            _,
+        ) => usage(),
         _ => Action::Usage { command: String::new(), why: Some(format!("unknown command: {command}")) },
     }
 }
@@ -272,15 +224,11 @@ fn parse(args: &[String], cwd: &Path) -> Action {
 enum Reply {
     Answer(String),
     Failed(std::io::Error),
-    /// The shell runs, without that command: its part isn't up, as before config.ini is valid.
     Missing,
-    /// Nothing listens on the socket.
     Down,
-    /// It took the connection and never answered; the process that listens, when known.
     Frozen(Option<u32>),
 }
 
-/// Asks the shell, giving it three seconds.
 fn ask(line: &str) -> Reply {
     let Ok(stream) = UnixStream::connect(ipc::socket_path()) else { return Reply::Down };
     let pid = listener(&stream);
@@ -295,11 +243,9 @@ fn ask(line: &str) -> Reply {
     }
 }
 
-/// The process listening on the socket: the kernel answers for it even while it is frozen.
 fn listener(stream: &UnixStream) -> Option<u32> {
     let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: SO_PEERCRED fills a ucred of the length given.
     let rc = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &mut len) };
     (rc == 0 && cred.pid > 0).then_some(cred.pid as u32)
 }
@@ -308,7 +254,6 @@ fn has_display() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty())
 }
 
-/// Says so when the running shell has stopped on an invalid config.ini.
 fn config_invalid() -> bool {
     if !matches!(ask("config status"), Reply::Answer(s) if s == "invalid") {
         return false;
@@ -317,62 +262,46 @@ fn config_invalid() -> bool {
     true
 }
 
-/// Asks the shell, starting it when none runs or it froze, and waiting for the command when
-/// its part isn't up yet; says why when there is no answer.
 fn ipc_call(target: &str, line: &str) -> Option<String> {
+    let fail = |msg: String| {
+        eprintln!("{}: {msg}", name());
+        None
+    };
     let first = ask(line);
     match first {
         Reply::Answer(reply) => return Some(reply),
-        Reply::Failed(e) => {
-            eprintln!("{}: {target}: {e}", name());
-            return None;
-        }
+        Reply::Failed(e) => return fail(format!("{target}: {e}")),
         Reply::Frozen(pid) => {
-            // A busy shell may answer a moment later: ask it something harmless once more
-            // before starting it over, rather than send the call twice.
             if matches!(ask("config status"), Reply::Answer(_)) {
-                eprintln!("{}: Speshell took too long to answer {target}", name());
-                return None;
+                return fail(format!("Speshell took too long to answer {target}"));
             }
-            // From a console there is no display to start one on.
             if !has_display() {
-                eprintln!("{}: Speshell stopped responding", name());
-                return None;
+                return fail("Speshell stopped responding".into());
             }
             let _ = start(Some(pid));
         }
         _ if config_invalid() => return None,
-        // It runs, and its parts come once config.ini has loaded: wait for them.
         Reply::Missing => {}
-        Reply::Down if !has_display() => {
-            eprintln!("{}: Speshell is not running, and there is no display to start it on", name());
-            return None;
-        }
-        Reply::Down => {
-            let _ = start(None);
-        }
+        Reply::Down if !has_display() => return fail("Speshell is not running, and there is no display to start it on".into()),
+        Reply::Down => drop(start(None)),
     }
     for _ in 0..60 {
         match ask(line) {
             Reply::Answer(reply) => return Some(reply),
-            Reply::Down | Reply::Missing => {}
-            // It may already have run. Never repeat a toggle or start on a lost reply.
+            Reply::Down | Reply::Missing => std::thread::sleep(Duration::from_millis(50)),
             Reply::Frozen(_) | Reply::Failed(_) => break,
         }
-        std::thread::sleep(Duration::from_millis(50));
     }
     if config_invalid() {
         return None;
     }
     if matches!(first, Reply::Missing) && matches!(ask("config status"), Reply::Answer(s) if s == "valid") {
-        eprintln!("{}: the running Speshell has no {target} target; restart it if it predates an update", name());
+        fail(format!("the running Speshell has no {target} target; restart it if it predates an update"))
     } else {
-        eprintln!("{}: failed to contact IPC target {target}", name());
+        fail(format!("failed to contact IPC target {target}"))
     }
-    None
 }
 
-/// Prints the reply when asked to; a reply of "error: WHY" fails with WHY.
 fn call(target: &str, line: &str, print: bool) -> i32 {
     let Some(reply) = ipc_call(target, line) else { return 1 };
     if let Some(why) = reply.strip_prefix("error: ") {
@@ -385,31 +314,22 @@ fn call(target: &str, line: &str, print: bool) -> i32 {
     0
 }
 
-/// Has the running shell relaunch itself, as from the Power panel; starts one over when it
-/// froze, or one when none runs.
 fn relaunch() -> i32 {
+    let err = |msg: String| {
+        eprintln!("{}: {msg}", name());
+        1
+    };
     let frozen = match ask("relaunch") {
         Reply::Answer(_) => return 0,
-        Reply::Failed(e) => {
-            eprintln!("{}: relaunch: {e}", name());
-            return 1;
-        }
-        Reply::Missing => {
-            eprintln!("{}: the running Speshell has no relaunch; restart it if it predates an update", name());
-            return 1;
-        }
-        _ if !has_display() => {
-            eprintln!("{}: Speshell is not running or stopped responding, and there is no display to start it on", name());
-            return 1;
-        }
+        Reply::Failed(e) => return err(format!("relaunch: {e}")),
+        Reply::Missing => return err("the running Speshell has no relaunch; restart it if it predates an update".into()),
+        _ if !has_display() => return err("Speshell is not running or stopped responding, and there is no display to start it on".into()),
         Reply::Frozen(pid) => Some(pid),
         Reply::Down => None,
     };
     i32::from(!start(frozen))
 }
 
-/// Whether speshell.service runs this shell: the installed one, on its own socket, with the
-/// unit running, starting or failed rather than never started.
 fn runs_as_unit() -> bool {
     let installed = std::env::current_exe().is_ok_and(|e| e.starts_with("/usr/"));
     if !installed || std::env::var_os("SPESHELL_SOCKET").is_some() {
@@ -419,9 +339,6 @@ fn runs_as_unit() -> bool {
     state.is_ok_and(|o| o.status.success() && !matches!(String::from_utf8_lossy(&o.stdout).trim(), "" | "inactive"))
 }
 
-/// Starts the shell, or starts it over when it froze (`frozen`, with the process that
-/// stopped answering): through the unit when that runs it, which stops a frozen one itself,
-/// else as a process of its own.
 fn start(frozen: Option<Option<u32>>) -> bool {
     if runs_as_unit() {
         let _ = Command::new("systemctl").args(["--user", "reset-failed", "speshell.service"]).stderr(Stdio::null()).status();
@@ -434,41 +351,30 @@ fn start(frozen: Option<Option<u32>>) -> bool {
     spawn_shell(true)
 }
 
-/// A moment for a frozen shell to exit, then SIGKILL.
 fn stop(pid: libc::pid_t) {
-    // SAFETY: plain signals to a process id.
-    unsafe {
-        if libc::kill(pid, libc::SIGTERM) != 0 {
-            return;
-        }
-        for _ in 0..40 {
-            if libc::kill(pid, 0) != 0 {
-                return;
+    let wait = |ticks: usize| {
+        for _ in 0..ticks {
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return true;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        libc::kill(pid, libc::SIGKILL);
-        // Its lock goes with it: a moment, so the shell started next can take it.
-        for _ in 0..20 {
-            if libc::kill(pid, 0) != 0 {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        false
+    };
+    if unsafe { libc::kill(pid, libc::SIGTERM) } == 0 && !wait(40) {
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        wait(20);
     }
 }
 
-/// Starts the shell in a session of its own, its output in a log beside its socket; with
-/// `no_duplicate`, none when one runs already, whose log stays as it is.
 fn spawn_shell(no_duplicate: bool) -> bool {
-    if no_duplicate && instance_lock().is_some_and(|lock| !lock_free(&lock)) {
+    if no_duplicate && instance_lock().is_some_and(|lock| lock.try_lock().is_err()) {
         return true;
     }
     let Ok(exe) = std::env::current_exe() else { return false };
     let log = std::fs::File::create(ipc::beside_socket("log")).map_or_else(|_| Stdio::null(), Stdio::from);
     let mut shell = Command::new(exe);
     shell.args(no_duplicate.then_some("--no-duplicate")).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
-    // SAFETY: setsid is async-signal-safe; the shell outlives the command that started it.
     unsafe {
         shell.pre_exec(|| {
             libc::setsid();
@@ -478,12 +384,9 @@ fn spawn_shell(no_duplicate: bool) -> bool {
     shell.spawn().is_ok()
 }
 
-/// Takes the shell's lock for as long as it runs. False when another shell holds it and
-/// this one is not to run beside it.
 pub fn take_instance(no_duplicate: bool) -> bool {
     let Some(lock) = instance_lock() else { return true };
-    if lock_free(&lock) {
-        // Held until the process ends.
+    if lock.try_lock().is_ok() {
         std::mem::forget(lock);
         return true;
     }
@@ -494,22 +397,14 @@ fn instance_lock() -> Option<std::fs::File> {
     std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(ipc::beside_socket("lock")).ok()
 }
 
-/// Takes `lock` when no other shell holds it, for as long as the file stays open.
-fn lock_free(lock: &std::fs::File) -> bool {
-    // SAFETY: flock on a descriptor of our own.
-    unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The grammar: each command line, and the IPC line it sends, whether its
-    /// reply prints, or the usage it fails with.
     #[test]
     fn reads_speshells_grammar() {
         let cwd = Path::new("/home/tester/pictures");
-        let parse = |line: &str| parse(&line.split(' ').filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>(), cwd);
+        let parse_line = |line: &str| parse(&line.split(' ').filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>(), cwd);
         let sends = |target: &str, line: &str, print: bool| Action::Call { target: target.into(), line: line.into(), print };
         let invalid = |command: &str| Action::Usage { command: command.into(), why: None };
         for (line, expected) in [
@@ -548,10 +443,17 @@ mod tests {
             ("system apply", Action::System(vec!["apply".into()])),
             ("frobnicate", Action::Usage { command: String::new(), why: Some("unknown command: frobnicate".into()) }),
         ] {
-            assert_eq!(parse(line), expected, "{line}");
+            assert_eq!(parse_line(line), expected, "{line}");
         }
+        // Explicit empty args and extra args must be rejected.
+        assert_eq!(parse(&["relaunch".into(), "".into(), "foo".into()], cwd), invalid("relaunch"));
+        assert_eq!(parse(&["lock".into(), "".into(), "foo".into()], cwd), invalid("lock"));
+        assert_eq!(parse(&["panel".into(), "".into()], cwd), invalid("panel"));
         assert_eq!(usage("awake"), "usage: speshell awake|touchpad|airplane|nightlight [get | on | off | toggle]");
         assert_eq!(usage("lock"), "usage: speshell lock");
+        for label in ["", "a b", "it's fine", "#42", r#"say "hi"\"#] {
+            assert_eq!(shlex::split(&quote(label)).unwrap(), [label]);
+        }
         assert_eq!(quote("say \"hi\"\\"), r#""say \"hi\"\\""#);
     }
 }

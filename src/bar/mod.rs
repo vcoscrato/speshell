@@ -77,23 +77,19 @@ fn asked(bar: &BarWindow) -> u32 {
     if want >= bar.get_screen_width() { 0 } else { want.round() as u32 }
 }
 
-/// Tells a bar its place and its screen's width, and lays its surface to fit.
 fn arrange(bar: &BarWindow, p: &Place) {
     let screen = platform::screen_size(Some(&bar.get_monitor()));
-    bar.set_bar_height(p.height as f32);
-    bar.set_screen_width(screen.0 as f32);
-    bar.set_width_share(p.width as f32 / 100.0);
-    bar.set_at_top(p.top);
-    bar.set_docked(p.margin == 0);
-    bar.set_full_outline(p.full_outline);
+    crate::slint_set!(bar,
+        set_bar_height => p.height as f32, set_screen_width => screen.0 as f32,
+        set_width_share => p.width as f32 / 100.0, set_at_top => p.top,
+        set_docked => p.margin == 0, set_full_outline => p.full_outline,
+    );
     fit(bar, p);
 }
 
 fn fit(bar: &BarWindow, p: &Place) {
     let width = asked(bar);
-    if let Some(adapter) = platform::adapter_of(bar.window()) {
-        adapter.update_spec(|s| lay(s, p, width));
-    }
+    platform::update_spec(bar.window(), |s| lay(s, p, width));
 }
 
 /// A bar's rectangle on its screen: left, top, width and height.
@@ -139,6 +135,7 @@ fn follow_outputs() {
         bars.borrow_mut().retain(|(monitor, bar)| {
             let keep = names.contains(monitor);
             if !keep {
+                tooltip::hide_for(bar.window());
                 let _ = bar.hide();
                 windows::remove(bar.window());
                 platform::release(bar.window());

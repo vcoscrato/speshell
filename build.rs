@@ -25,7 +25,7 @@ fn shaders() {
         let theme = dir.file_name().to_string_lossy().into_owned();
         for f in std::fs::read_dir(&shaders).unwrap().flatten() {
             let name = f.file_name().to_string_lossy().into_owned();
-            if is_shader(&name) {
+            if is_shader(&name) && (name != "rect.frag" || cfg!(feature = "diagnostics")) {
                 let key = if theme == "fx" { name } else { format!("{theme}/{name}") };
                 entries.push((key, inline(&f.path())));
             }

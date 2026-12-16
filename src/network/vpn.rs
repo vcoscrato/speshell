@@ -13,7 +13,7 @@ use std::{
 };
 
 use futures_lite::{AsyncReadExt, AsyncWriteExt};
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{SharedString, VecModel};
 
 use super::nm;
 use crate::VpnItem;
@@ -89,6 +89,10 @@ thread_local! {
     static DELAY: slint::Timer = slint::Timer::default();
 }
 
+pub fn models() -> (Rc<VecModel<VpnItem>>, Rc<VecModel<SharedString>>) {
+    (ROWS.with(Rc::clone), CHOICES.with(Rc::clone))
+}
+
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
@@ -110,10 +114,8 @@ pub fn connect(uuid: &str, fresh: bool) {
     }
     with(|s| {
         s.generation += 1;
-        s.op = Some((uuid.into(), Kind::Connect));
-        s.error = None;
-        s.prompt = None;
-        s.session = Some(Session { uuid: uuid.into(), fresh, ..Default::default() });
+        (s.op, s.error, s.prompt, s.session) =
+            (Some((uuid.into(), Kind::Connect)), None, None, Some(Session { uuid: uuid.into(), fresh, ..Default::default() }));
     });
     publish();
     let generation = with(|s| s.generation);
@@ -142,19 +144,16 @@ pub fn connect(uuid: &str, fresh: bool) {
         }
         let ready = with(|s| {
             let x = s.session.as_mut().unwrap();
-            x.openconnect = true;
-            x.gateway = data.get("gateway").cloned().unwrap_or_default();
-            x.protocol = data.get("protocol").cloned().unwrap_or_else(|| "anyconnect".into());
+            (x.openconnect, x.gateway, x.protocol) =
+                (true, data.get("gateway").cloned().unwrap_or_default(), data.get("protocol").cloned().unwrap_or_else(|| "anyconnect".into()));
             x.form = data
                 .iter()
                 .filter_map(|(k, v)| {
                     k.strip_prefix("form:")?.split_once(':').filter(|(a, b)| !a.is_empty() && !b.is_empty()).map(|(a, b)| format!("{a}:{b}={v}"))
                 })
                 .collect();
-            x.saved_user = user;
-            x.user = if x.saved_user.is_empty() { bus::text(&settings, "user-name").unwrap_or_default() } else { x.saved_user.clone() };
-            x.authgroup = group;
-            x.password = password;
+            x.user = if user.is_empty() { bus::text(&settings, "user-name").unwrap_or_default() } else { user.clone() };
+            (x.saved_user, x.authgroup, x.password) = (user, group, password);
             !x.user.is_empty() && !x.password.is_empty()
         });
         if ready { start_openconnect() } else { ask_login("") }
@@ -286,8 +285,7 @@ async fn converse(mut cmd: Command, password: Option<String>, generation: u32) -
     }
     with(|s| {
         if let Some(x) = s.session.as_mut() {
-            x.stdin = Some(stdin);
-            x.group = Some(child.id() as i32);
+            (x.stdin, x.group) = (Some(stdin), Some(child.id() as i32));
         }
     });
     let read = async {
@@ -302,14 +300,14 @@ async fn converse(mut cmd: Command, password: Option<String>, generation: u32) -
         return Ok(output.status.code().unwrap_or(-1));
     }
     let data = credentials(&String::from_utf8_lossy(&output.stdout)).ok_or_else(|| std::io::Error::other("Incomplete OpenConnect response"))?;
+    DELAY.with(slint::Timer::stop);
     let uuid = with(|s| s.session.as_ref().unwrap().uuid.clone());
     let mut cmd = Command::new("nmcli");
     cmd.args(["connection", "up", "uuid", &uuid, "passwd-file", "/dev/stdin"]).process_group(0);
     let mut nm = core::with_pdeathsig(cmd).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn()?;
     with(|s| {
         let x = s.session.as_mut().unwrap();
-        x.stdin = None;
-        x.group = Some(nm.id() as i32);
+        (x.stdin, x.group) = (None, Some(nm.id() as i32));
         x.transcript.clear();
     });
     nm.stdin.take().unwrap().write_all(data.as_bytes()).await?;
@@ -377,7 +375,7 @@ fn prompted() {
         if let Some((label, choices)) = choice(tail) {
             return Some(Ask::Prompt(Prompt { choices, ..prompt("choice", label) }));
         }
-        if !message.is_empty() && lines.iter().position(|l| *l == message).is_none_or(|i| i + 1 < lines.len()) {
+        if !message.is_empty() && lines[..lines.len().saturating_sub(1)].iter().any(|l| l.trim() == message) {
             return Some(Ask::Login);
         }
         let lower = tail.to_lowercase();
@@ -489,17 +487,14 @@ fn exited(code: i32) {
 /// Writes the credentials this login used to the Secret Service.
 fn save(x: &Session) {
     let fields: Vec<(String, String)> = if x.openconnect {
-        let mut f = Vec::new();
-        if !x.password.is_empty() {
-            f.push(("password".into(), x.password.clone()));
-        }
-        if x.user != x.saved_user {
-            f.push(("user".into(), x.user.clone()));
-        }
-        if !x.authgroup.is_empty() {
-            f.push(("authgroup".into(), x.authgroup.clone()));
-        }
-        f
+        [
+            (!x.password.is_empty()).then(|| ("password".into(), x.password.clone())),
+            (x.user != x.saved_user).then(|| ("user".into(), x.user.clone())),
+            (!x.authgroup.is_empty()).then(|| ("authgroup".into(), x.authgroup.clone())),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     } else {
         x.answers.clone()
     };
@@ -531,11 +526,7 @@ fn fail(text: String, can_retry: bool) {
 }
 
 fn finish() {
-    with(|s| {
-        s.op = None;
-        s.prompt = None;
-        s.session = None;
-    });
+    with(|s| (s.op, s.prompt, s.session) = (None, None, None));
     DELAY.with(slint::Timer::stop);
     publish();
 }
@@ -548,10 +539,7 @@ pub fn cancel() {
 
 pub fn disconnect(uuid: &str) {
     let Some(active) = nm::active_path(uuid).filter(|_| with(|s| s.op.is_none())) else { return };
-    with(|s| {
-        s.op = Some((uuid.into(), Kind::Disconnect));
-        s.error = None;
-    });
+    with(|s| (s.op, s.error) = (Some((uuid.into(), Kind::Disconnect)), None));
     publish();
     let uuid = uuid.to_string();
     let _ = slint::spawn_local(async move {
@@ -602,21 +590,15 @@ pub fn publish() {
             .collect();
         (rows, s.prompt.clone().unwrap_or_default())
     });
-    let (rows_model, choices) = (ROWS.with(Rc::clone), CHOICES.with(Rc::clone));
-    crate::components::sync_rows(&rows_model, rows);
+    ROWS.with(|m| crate::components::sync_rows(m, rows));
     let options: Vec<SharedString> = prompt.choices.iter().map(|c| c.as_str().into()).collect();
-    crate::components::sync_rows(&choices, options);
+    CHOICES.with(|m| crate::components::sync_rows(m, options));
     windows::publish("network.vpn", move |w| {
-        let g = w.global::<crate::Network>();
-        g.set_vpns(ModelRc::from(rows_model.clone()));
-        g.set_vpn_prompt_uuid(prompt.uuid.as_str().into());
-        g.set_vpn_prompt_kind(prompt.kind.into());
-        g.set_vpn_prompt_message(prompt.message.as_str().into());
-        g.set_vpn_prompt_label(prompt.label.as_str().into());
-        g.set_vpn_prompt_user(prompt.user.as_str().into());
-        g.set_vpn_prompt_need_user(prompt.need_user);
-        g.set_vpn_prompt_masked(prompt.masked);
-        g.set_vpn_prompt_choices(ModelRc::from(choices.clone()));
+        crate::slint_set!(w.global::<crate::Network>(),
+            set_vpn_prompt_uuid => prompt.uuid.as_str().into(), set_vpn_prompt_kind => prompt.kind.into(),
+            set_vpn_prompt_message => prompt.message.as_str().into(), set_vpn_prompt_label => prompt.label.as_str().into(),
+            set_vpn_prompt_user => prompt.user.as_str().into(), set_vpn_prompt_need_user => prompt.need_user, set_vpn_prompt_masked => prompt.masked,
+        );
     });
 }
 

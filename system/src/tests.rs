@@ -158,7 +158,8 @@ fn adopt_and_restore() {
     let f = Fixture::new();
     f.write("base.conf", "file ~/.bashrc");
     let src = f.write("files/base/bashrc", "theirs");
-    let dest = f.write("../.bashrc", "mine");
+    let dest = f.host.home.join(".bashrc");
+    f.write("../.bashrc", "mine");
     f.host.home_file("~/.bashrc", true).unwrap();
     assert_eq!(fs::read_link(&dest).unwrap(), src);
     assert_eq!(fs::read_to_string(&src).unwrap(), "mine");
@@ -234,7 +235,7 @@ fn old_copy_records_preserve_unknown_originals() {
     for (name, original) in [("legacy", None), ("ours", Some(false)), ("kept", Some(true))] {
         let file = root.join(name);
         fs::write(&file, "user contents").unwrap();
-        files.insert(file, Record::Copy { module: "old".into(), sha: "abc".into(), size: None, mtime: None, original });
+        files.insert(file, Record::Copy { module: "old".into(), sha: "abc".into(), size: None, mtime: None, mode: None, original });
     }
     let state = State { files, ..Default::default() };
     state.save(&f.host).unwrap();
@@ -262,4 +263,84 @@ fn corrupt_state_and_overlapping_applies_stop() {
     fs::write(f.host.data.join("state.json"), r#"{"packages":["git"],"services":["user app.service"],"files":{},"ran":["make"]}"#).unwrap();
     assert_eq!(State::read(&f.host).unwrap().ran, ["make"]);
     assert!(Path::new(&f.host.data).is_dir());
+}
+
+#[test]
+fn rejects_bare_keywords_conf_dirs_case_collisions_and_cycle_enable() {
+    let f = Fixture::new();
+    for kw in ["use", "service", "user-service", "group", "run", "on"] {
+        f.write("base.conf", &format!("{kw}\n"));
+        assert!(Config::load(&f.host).is_err(), "bare keyword {kw} should fail");
+    }
+    f.write("base.conf", "");
+    // Conf directory is rejected.
+    fs::create_dir_all(f.host.config.join("bogus.conf")).unwrap();
+    assert!(Config::read(&f.host).is_err());
+    fs::remove_dir(f.host.config.join("bogus.conf")).unwrap();
+    // Case-colliding host modules are rejected.
+    f.write("desk.conf", "");
+    assert!(Config::read(&f.host).is_err());
+    fs::remove_file(f.host.config.join("desk.conf")).unwrap();
+    // Enabling an inactive module that contains an internal cycle is rejected.
+    f.write("cyc_a.conf", "use cyc_b\n");
+    f.write("cyc_b.conf", "use cyc_a\n");
+    assert!(f.host.switch("cyc_a", true).is_err());
+}
+
+#[test]
+fn removing_requirer_and_dependency_together_removes_both() {
+    let f = Fixture::new();
+    f.install("lib", 0, "");
+    f.install("app", 0, "%DEPENDS%\nlib\n\n");
+    let plan = f.plan(State::default(), &["lib", "app"]).unwrap();
+    assert_eq!(plan.changes(), [Change::Remove("app".into()), Change::Remove("lib".into())]);
+}
+
+#[test]
+fn retiring_dependencies_of_a_kept_package_propagates_through_the_chain() {
+    let f = Fixture::new();
+    f.install("keep", 0, "%DEPENDS%\nz\n\n");
+    f.install("z", 0, "%DEPENDS%\nb\n\n");
+    f.install("b", 0, "%DEPENDS%\na\n\n");
+    f.install("a", 0, "");
+    f.install("discard", 0, "%DEPENDS%\na\n\n");
+    let plan = f.plan(State::default(), &["a", "b", "z", "discard"]).unwrap();
+    assert_eq!(
+        plan.changes(),
+        [
+            Change::Demote("a".into(), vec!["b".into()]),
+            Change::Demote("b".into(), vec!["z".into()]),
+            Change::Demote("z".into(), vec!["keep".into()]),
+            Change::Remove("discard".into()),
+        ]
+    );
+}
+
+#[test]
+fn retiring_a_dependency_cycle_keeps_it_only_when_still_needed() {
+    let f = Fixture::new();
+    f.install("a", 0, "%DEPENDS%\nb\n\n");
+    f.install("b", 0, "%DEPENDS%\na\n\n");
+    let plan = f.plan(State::default(), &["a", "b"]).unwrap();
+    assert_eq!(plan.changes(), [Change::Remove("a".into()), Change::Remove("b".into())]);
+    f.install("keep", 0, "%DEPENDS%\nb\n\n");
+    let plan = f.plan(State::default(), &["a", "b"]).unwrap();
+    assert!(plan.changes().iter().all(|c| matches!(c, Change::Demote(..))));
+}
+
+#[test]
+fn adopt_normalizes_dots_and_triggers_distinguish_root_vs_user() {
+    let f = Fixture::new();
+    f.write("base.conf", "file ~/.bashrc\non /etc/a: reload\non ~/.bashrc: reload\n");
+    let src = f.write("files/base/bashrc", "theirs");
+    let dest = f.host.home.join(".bashrc");
+    f.write("../.bashrc", "mine");
+    f.host.home_file("~/sub/../.bashrc/", true).unwrap();
+    assert_eq!(fs::read_link(&dest).unwrap(), src);
+    let desired = crate::plan::Desired {
+        hooks: vec![(glob::Pattern::new("/etc/a").unwrap(), "reload".into()), (glob::Pattern::new("~/.bashrc").unwrap(), "reload".into())],
+        ..Default::default()
+    };
+    let triggers = desired.triggers(&f.host, &[PathBuf::from("/etc/a"), dest]);
+    assert_eq!(triggers.len(), 2);
 }

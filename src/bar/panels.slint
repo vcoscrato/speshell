@@ -18,38 +18,26 @@ import { DisplayPanel } from "../display/display.slint";
 export global Panels {
     in property <string> open;
     in property <string> screen;
-    // A bar's button asks for its panel on the bar's screen, hung from `x`; again, it closes.
     callback toggle(string, string, length);
     callback close();
 }
 
-// The dropdown from the bar, holding one panel at a time: opening another swaps it at once.
-// It comes in with a short fade and drop of its content inside a window already at its size,
-// so nothing jumps as the entrance ends; from a bottom bar its content rises instead.
 export component PanelWindow inherits Window {
-    // The panel shown, by the name it is registered by.
     in property <string> panel;
-    // It hangs over a bar along the bottom of the screen.
     in property <bool> from-bottom;
     in-out property <bool> entered;
     out property <length> want-width: self.preferred-width;
     callback dismiss();
-    // Its width changed, as a panel came in or grew: it is centred on its button again.
     callback resized();
     changed want-width => { root.resized(); }
     public function focus-panel() { focus.focus(); }
-    background: transparent;
-    default-font-family: Theme.font-family;
+    background: transparent; default-font-family: Theme.font-family;
     preferred-width: content.preferred-width + Theme.spacing-medium * 2;
     preferred-height: content.preferred-height + Theme.spacing-medium * 2;
-
     surface := Rectangle {
         opacity: root.entered ? 1 : 0;
         animate opacity { duration: Theme.anim-fast; }
-        background: Theme.bg;
-        border-radius: Theme.surface-radius;
-        border-width: Theme.outline-width;
-        border-color: Theme.frame;
+        background: Theme.bg; border-radius: Theme.surface-radius; border-width: Theme.outline-width; border-color: Theme.frame;
     }
     focus := FocusScope {
         key-pressed(event) => {
@@ -60,10 +48,7 @@ export component PanelWindow inherits Window {
             x: Theme.spacing-medium;
             y: Theme.spacing-medium + (root.entered ? 0 : root.from-bottom ? Theme.spacing-small : -Theme.spacing-small);
             animate y { duration: Theme.anim; easing: ease-out; }
-            width: self.preferred-width;
-            height: self.preferred-height;
-            opacity: surface.opacity;
-            // Each panel, by name.
+            width: self.preferred-width; height: self.preferred-height; opacity: surface.opacity;
             if root.panel == "clock": ClockPanel { }
             if root.panel == "timer": TimerPanel { }
             if root.panel == "clipboard": ClipboardPanel { }

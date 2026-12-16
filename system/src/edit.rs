@@ -1,6 +1,6 @@
 use crate::{
     Config, Host,
-    config::{package, split_comment},
+    config::{package, split_comment, visit},
     files,
     machine::Machine,
 };
@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use indexmap::IndexSet;
 use std::{
     fs,
-    path::Path,
+    path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -28,8 +28,22 @@ fn edit(path: &Path, f: impl FnOnce(&mut Vec<String>)) -> Result<()> {
     files::replace(path, lines.into_iter().map(|s| s + "\n").collect::<String>().as_bytes())
 }
 
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 impl Host {
-    fn module_path(&self, id: &str) -> std::path::PathBuf {
+    fn module_path(&self, id: &str) -> PathBuf {
         self.config.join(format!("{id}.conf"))
     }
 
@@ -80,14 +94,7 @@ impl Host {
             return Ok(());
         }
         if on {
-            let mut stack = vec![id];
-            let mut seen = std::collections::HashSet::new();
-            while let Some(next) = stack.pop() {
-                ensure!(next != machine, "{id} would bring in {machine} again");
-                if seen.insert(next) {
-                    stack.extend(cfg.modules[next].uses.iter().map(|(s, _)| s.as_str()));
-                }
-            }
+            visit(id, &cfg.modules, &mut vec![machine], &mut Vec::new())?;
         } else {
             for m in cfg.active.iter().filter(|s| *s != machine) {
                 ensure!(!cfg.modules[m].uses.iter().any(|(n, _)| n == id), "{id} comes with {m}");
@@ -124,10 +131,11 @@ impl Host {
 
     pub fn home_file(&self, path: &str, adopt: bool) -> Result<()> {
         let cfg = Config::load(self)?;
-        let target = match path.strip_prefix("~/") {
+        let raw = match path.strip_prefix("~/") {
             Some(p) => self.home.join(p),
             None => std::path::absolute(path)?,
         };
+        let target = normalize(&raw);
         let source = &cfg
             .active
             .iter()

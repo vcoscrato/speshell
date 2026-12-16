@@ -1,28 +1,15 @@
 #version 440
-#extension GL_GOOGLE_include_directive : enable
-// Works out the relâmpago wallpaper transition's bolt once, into a float table its
-// shader reads (WallpaperTransition.frag):
-//   row 0: where the bolt crosses each row of the screen (x, px), at row i's middle
-//   row 1: two texels for each of FORKS forks, the four corners of its three runs
-//          from where it leaves the bolt to its tip ((x, y) of the first two, then of
-//          the last two), then two texels for each of EMBERS embers: (where it starts
-//          on the bolt, its side and spread, its size, its tint), and (x of the bolt there)
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
     float qt_Opacity;
     vec2 resolution;
-    float seed;
-    float columns;      // the table's width
+    float seed, columns;
 } u;
 #include "../../fx/shaders/common.glsl"
 #include "Tear.glsl"
 
-// The bolt's path, a new one each time: zigzags between corners at uneven heights,
-// kicked out mostly left and right by turns but now and then twice the same way,
-// leaning a little as it falls, with smaller kinks along each run and small torn
-// teeth along it.
 float tearX(float y) {
     float H = u.resolution.y, W = u.resolution.x;
     float P = H / 6.0;
@@ -46,8 +33,6 @@ void main() {
     if (qt_TexCoord0.y < 0.5) {
         fragColor = vec4(tearX(i + 0.5), 0.0, 0.0, 1.0);
     } else if (i < float(2 * FORKS)) {
-        // Forks off the bolt, one in each quarter of its height but the last, splaying
-        // out to alternate sides in three kinked runs that steepen as they go.
         float f = floor(i / 2.0);
         float s = u.seed * 61.0 + f;
         float y0 = H * (0.12 + 0.19 * f + 0.07 * hash(vec2(f, 5.0 + s)));
@@ -64,7 +49,6 @@ void main() {
         }
         fragColor = mod(i, 2.0) < 0.5 ? vec4(a, c[0]) : vec4(c[1], c[2]);
     } else if (i < float(2 * FORKS + 2 * EMBERS)) {
-        // Embers spilling into the gap.
         float e = floor((i - float(2 * FORKS)) / 2.0);
         float s = u.seed * 53.0;
         vec4 h = vec4(hash(vec2(e, 1.0 + s)), hash(vec2(e, 2.0 + s)), hash(vec2(e, 3.0 + s)), hash(vec2(e, 4.0 + s)));

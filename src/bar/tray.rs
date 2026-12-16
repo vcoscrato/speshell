@@ -1,7 +1,6 @@
 //! System tray: `org.kde.StatusNotifierWatcher` server + `StatusNotifierItem` host,
-//! per-item signal subscriptions (no polling, no full-list reloads), ARGB32 pixmap & icon
-//! theme resolution, dbusmenu dropdowns (`tray_menu.rs`), and hidden-app detection.
-
+//! per-item signal subscriptions, ARGB32 pixmap & icon theme resolution, dbusmenu dropdowns,
+//! and hidden-app detection.
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -12,7 +11,7 @@ use std::{
 };
 
 use futures_lite::StreamExt;
-use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use zbus::{
     Connection,
     fdo::RequestNameReply,
@@ -33,7 +32,6 @@ const SNI_KDE: &str = "org.kde.StatusNotifierItem";
 const SNI_FDO: &str = "org.freedesktop.StatusNotifierItem";
 const TIMEOUT: Duration = Duration::from_secs(2);
 const TARGET_ICON_PX: i32 = 36;
-/// The size a named tray icon is looked up at, and the largest its pixels are kept.
 const ICON_PX: u32 = 24;
 const ICON_MAX_PX: u32 = 64;
 
@@ -42,7 +40,6 @@ const ICON_MAX_PX: u32 = 64;
 #[derive(Default)]
 struct WatcherData {
     items: Vec<String>,
-    hosts: Vec<String>,
 }
 
 impl WatcherData {
@@ -70,26 +67,14 @@ impl Watcher {
         let sender = header.sender().map(|s| s.to_string()).unwrap_or_default();
         let Some((bus_name, path)) = parse_sni_service(&service, &sender) else { return };
         let key = format!("{bus_name}{path}");
-        let added = self.data.lock().unwrap().add_item(&key);
-        if added {
+        if self.data.lock().unwrap().add_item(&key) {
             let _ = Self::status_notifier_item_registered(&emitter, &key).await;
             let _ = slint::invoke_from_event_loop(move || register_item(key, bus_name, sender, path));
         }
     }
 
-    async fn register_status_notifier_host(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>, service: String) {
-        let added = {
-            let mut d = self.data.lock().unwrap();
-            if d.hosts.contains(&service) {
-                false
-            } else {
-                d.hosts.push(service);
-                true
-            }
-        };
-        if added {
-            let _ = Self::status_notifier_host_registered(&emitter).await;
-        }
+    async fn register_status_notifier_host(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>, _service: String) {
+        let _ = Self::status_notifier_host_registered(&emitter).await;
     }
 
     #[zbus(property)]
@@ -129,6 +114,7 @@ fn parse_sni_service(service: &str, sender: &str) -> Option<(String, String)> {
 
 // ── Host state ────────────────────────────────────────────────────────────────
 
+#[derive(Default)]
 struct Item {
     key: String,
     owner: String,
@@ -147,7 +133,6 @@ struct Item {
     pixmap_icon: Option<Image>,
     named_attention_icon: Option<Image>,
     pixmap_attention_icon: Option<Image>,
-    /// Its signals, followed until it goes.
     _watch: Option<Task>,
 }
 
@@ -164,21 +149,13 @@ impl Item {
         let icon = if self.status == "NeedsAttention" { self.named_attention_icon.clone().or_else(|| self.pixmap_attention_icon.clone()) } else { None }
             .or_else(|| self.named_icon.clone())
             .or_else(|| self.pixmap_icon.clone());
-        TrayItemData {
-            key: self.key.as_str().into(),
-            label: self.label().into(),
-            has_icon: icon.is_some(),
-            icon: icon.unwrap_or_default(),
-            has_menu: self.has_menu(),
-            only_menu: self.item_is_menu,
-        }
+        TrayItemData { key: self.key.as_str().into(), label: self.label().into(), icon: icon.unwrap_or_default() }
     }
 }
 
 #[derive(Default)]
 struct Host {
     items: Vec<Item>,
-    /// Present only while we own the watcher name.
     watcher_data: Option<Arc<Mutex<WatcherData>>>,
 }
 
@@ -186,21 +163,17 @@ thread_local! {
     static HOST: RefCell<Host> = RefCell::default();
     static MODEL: Rc<VecModel<TrayItemData>> = Rc::new(VecModel::default());
 }
+fn with<T>(f: impl FnOnce(&mut Host) -> T) -> T {
+    HOST.with(|h| f(&mut h.borrow_mut()))
+}
 
-fn update_row(key: &str) {
-    if let Some((idx, row)) = HOST.with(|h| {
-        let h = h.borrow();
-        let i = h.items.iter().position(|x| x.key == key)?;
-        Some((i, h.items[i].to_row()))
-    }) {
-        MODEL.with(|m| m.set_row_data(idx, row));
-    }
+fn sync_model() {
+    let rows: Vec<_> = with(|h| h.items.iter().filter(|i| i.status != "Passive").map(Item::to_row).collect());
+    MODEL.with(|m| crate::components::sync_rows(m, rows));
 }
 
 // ── Icons ─────────────────────────────────────────────────────────────────────
 
-/// Decodes SNI `IconPixmap` (`a(iiay)` in big-endian ARGB32) picking the size closest to
-/// `TARGET_ICON_PX` (smallest >= target, else largest).
 fn decode_argb_pixmap(value: &OwnedValue) -> Option<(u32, u32, Vec<u8>)> {
     let entries: Vec<(i32, i32, Vec<u8>)> = value.try_clone().ok()?.try_into().ok()?;
     let valid: Vec<_> = entries
@@ -234,21 +207,16 @@ fn load_named_icon(key: String, name: String, theme_path: String, attention: boo
         };
         let _ = slint::invoke_from_event_loop(move || {
             let Some(img) = loaded.into_image() else { return };
-            let updated = HOST.with(|h| {
-                let mut h = h.borrow_mut();
+            let updated = with(|h| {
                 let it = h.items.iter_mut().find(|i| i.key == key)?;
                 if *(if attention { &it.attention_icon_name } else { &it.icon_name }) != name {
                     return None;
                 }
-                if attention {
-                    it.named_attention_icon = Some(img);
-                } else {
-                    it.named_icon = Some(img);
-                }
+                *(if attention { &mut it.named_attention_icon } else { &mut it.named_icon }) = Some(img);
                 Some(())
             });
             if updated.is_some() {
-                update_row(&key);
+                sync_model();
             }
         });
     });
@@ -256,7 +224,8 @@ fn load_named_icon(key: String, name: String, theme_path: String, attention: boo
 
 // ── Per-item lifecycle & signal watcher ───────────────────────────────────────
 
-fn apply_props(it: &mut Item, props: &HashMap<String, OwnedValue>) {
+/// Applies changed properties; returns `(reload_main, reload_attention)`.
+fn apply_props(it: &mut Item, props: &HashMap<String, OwnedValue>) -> (bool, bool) {
     if let Some(v) = bus::get(props, "Id") {
         it.id = v;
     }
@@ -272,19 +241,20 @@ fn apply_props(it: &mut Item, props: &HashMap<String, OwnedValue>) {
     if let Some(v) = bus::get(props, "Status") {
         it.status = v;
     }
-    if let Some(v) = bus::get(props, "IconThemePath") {
-        it.icon_theme_path = v;
-    }
-    if let Some(v) = bus::get(props, "IconName") {
-        it.icon_name = v;
-        it.named_icon = None;
-    }
+    let tp_changed = bus::get::<String>(props, "IconThemePath").is_some_and(|v| std::mem::replace(&mut it.icon_theme_path, v) != it.icon_theme_path);
+    let set_icon = |k, name: &mut String, img: &mut Option<Image>| {
+        bus::get::<String>(props, k).is_some_and(|v| {
+            let diff = v != *name;
+            if diff {
+                (*name, *img) = (v, None);
+            }
+            diff
+        })
+    };
+    let main_changed = set_icon("IconName", &mut it.icon_name, &mut it.named_icon) || tp_changed;
+    let attn_changed = set_icon("AttentionIconName", &mut it.attention_icon_name, &mut it.named_attention_icon) || tp_changed;
     if let Some(v) = props.get("IconPixmap") {
         it.pixmap_icon = pixmap_image(Some(v));
-    }
-    if let Some(v) = bus::get(props, "AttentionIconName") {
-        it.attention_icon_name = v;
-        it.named_attention_icon = None;
     }
     if let Some(v) = props.get("AttentionIconPixmap") {
         it.pixmap_attention_icon = pixmap_image(Some(v));
@@ -295,43 +265,41 @@ fn apply_props(it: &mut Item, props: &HashMap<String, OwnedValue>) {
     if let Some(v) = bus::get(props, "ItemIsMenu") {
         it.item_is_menu = v;
     }
+    (main_changed, attn_changed)
 }
 
 fn drop_watcher_key(key: &str) {
-    if let Some(data) = HOST.with(|h| h.borrow().watcher_data.clone()) {
+    if let Some(data) = with(|h| h.watcher_data.clone()) {
         data.lock().unwrap().items.retain(|k| k != key);
     }
 }
 
 fn unregister_item(key: &str) {
-    let Some((idx, emit)) = HOST.with(|h| {
-        let mut h = h.borrow_mut();
-        let idx = h.items.iter().position(|i| i.key == key)?;
-        // Its watch ends as it drops.
-        drop(h.items.remove(idx));
-        Some((idx, h.watcher_data.is_some()))
+    let norm = parse_sni_service(key, "").map(|(b, p)| format!("{b}{p}"));
+    let Some((removed_key, emit)) = with(|h| {
+        let idx = h.items.iter().position(|i| i.key == key || norm.as_deref() == Some(i.key.as_str()))?;
+        Some((h.items.remove(idx).key, h.watcher_data.is_some()))
     }) else {
         return;
     };
-    MODEL.with(|m| m.remove(idx));
-    if tray_menu::current_item_key() == key {
+    sync_model();
+    if tray_menu::current_item_key() == removed_key {
         panels::close();
     }
     if emit {
-        drop_watcher_key(key);
-        let key = key.to_string();
+        drop_watcher_key(&removed_key);
         let _ = slint::spawn_local(async move {
             if let Ok(conn) = bus::session().await
                 && let Ok(e) = SignalEmitter::new(&conn, WATCHER_PATH)
             {
-                let _ = Watcher::status_notifier_item_unregistered(&e, &key).await;
+                let _ = Watcher::status_notifier_item_unregistered(&e, &removed_key).await;
             }
         });
     }
 }
 
 fn register_item(key: String, bus_name: String, known_owner: String, path: String) {
-    if HOST.with(|h| h.borrow().items.iter().any(|i| i.key == key)) {
+    if with(|h| h.items.iter().any(|i| i.key == key)) {
         return;
     }
     let _ = slint::spawn_local(async move {
@@ -353,63 +321,40 @@ fn register_item(key: String, bus_name: String, known_owner: String, path: Strin
                 _ => return drop_watcher_key(&key),
             },
         };
-        let mut item = Item {
-            key: key.clone(),
-            owner: owner.clone(),
-            path: path.clone(),
-            iface,
-            id: String::new(),
-            title: String::new(),
-            tooltip_title: String::new(),
-            status: "Active".into(),
-            icon_name: String::new(),
-            icon_theme_path: String::new(),
-            attention_icon_name: String::new(),
-            menu_path: String::new(),
-            item_is_menu: false,
-            named_icon: None,
-            pixmap_icon: None,
-            named_attention_icon: None,
-            pixmap_attention_icon: None,
-            _watch: None,
-        };
+        let mut item = Item { key: key.clone(), owner: owner.clone(), path: path.clone(), iface, status: "Active".into(), ..Default::default() };
         apply_props(&mut item, &props);
         let (icon_name, attn_name, tp) = (item.icon_name.clone(), item.attention_icon_name.clone(), item.icon_theme_path.clone());
-        let row = item.to_row();
-        if !HOST.with(|h| {
-            let mut h = h.borrow_mut();
+        let added = with(|h| {
             if h.items.iter().any(|i| i.key == key) {
                 return false;
             }
-            // An item from a previous watcher can finish loading after we take over.
             if let Some(data) = &h.watcher_data {
                 data.lock().unwrap().add_item(&key);
             }
             h.items.push(item);
             true
-        }) {
+        });
+        if !added {
             return;
         }
-        MODEL.with(|m| m.push(row));
+        sync_model();
         load_named_icon(key.clone(), icon_name, tp.clone(), false);
         load_named_icon(key.clone(), attn_name, tp, true);
         let watch = watch_item(conn, key.clone(), bus_name, owner, path, iface);
-        HOST.with(|h| {
-            if let Some(item) = h.borrow_mut().items.iter_mut().find(|i| i.key == key) {
+        with(|h| {
+            if let Some(item) = h.items.iter_mut().find(|i| i.key == key) {
                 item._watch = Some(watch);
             }
         });
     });
 }
 
-/// Follows an item's signals, and its owner going, until the handle it returns drops.
 fn watch_item(conn: Connection, key: String, bus_name: String, owner: String, path: String, iface: &'static str) -> Task {
     crate::core::spawn(async move {
         let (sender, at) = (owner.clone(), path.clone());
         let Ok(sni) = bus::signals(&conn, move |r| r.sender(sender)?.path(at)?.interface(iface)).await else { return };
         let (sender, at) = (owner.clone(), path.clone());
         let Ok(props) = bus::signals(&conn, move |r| bus::changes(r.sender(sender)?.path(at)?)).await else { return };
-        // Its unique name going, or the name it registered with.
         let vanished = |name: String| bus::signals(&conn, move |r| bus::owners(r)?.arg(0, name)?.arg(2, ""));
         let Ok(gone1) = vanished(owner.clone()).await else { return };
         let gone2 = if bus_name != owner { vanished(bus_name.clone()).await.ok() } else { None };
@@ -429,8 +374,8 @@ fn watch_item(conn: Connection, key: String, bus_name: String, owner: String, pa
                 unregister_item(&key);
                 break;
             }
-            let hdr = msg.header();
-            let member = hdr.member().map(|m| m.as_str()).unwrap_or("");
+            let header = msg.header();
+            let member = header.member().map(|m| m.as_str()).unwrap_or("");
             if member == "PropertiesChanged" {
                 if let Some((ci, changed)) = bus::changed(&msg)
                     && ci == iface
@@ -453,8 +398,8 @@ fn watch_item(conn: Connection, key: String, bus_name: String, owner: String, pa
                     }
                 }
                 "NewIcon" | "NewAttentionIcon" => {
-                    let attn = member == "NewAttentionIcon";
-                    let names: &[&str] = if attn { &["AttentionIconName", "AttentionIconPixmap"] } else { &["IconThemePath", "IconName", "IconPixmap"] };
+                    let names: &[&str] =
+                        if member == "NewAttentionIcon" { &["AttentionIconName", "AttentionIconPixmap"] } else { &["IconThemePath", "IconName", "IconPixmap"] };
                     for &n in names {
                         if let Some(Ok(v)) = within(TIMEOUT, bus::property::<OwnedValue>(&conn, &owner, &path, iface, n)).await {
                             delta.insert(n.into(), v);
@@ -471,18 +416,16 @@ fn watch_item(conn: Connection, key: String, bus_name: String, owner: String, pa
 }
 
 fn apply_delta(key: &str, changed: &HashMap<String, OwnedValue>) {
-    let work = HOST.with(|h| {
-        let mut h = h.borrow_mut();
+    let work = with(|h| {
         let it = h.items.iter_mut().find(|i| i.key == key)?;
-        let prev_tp = it.icon_theme_path.clone();
-        apply_props(it, changed);
-        let tp_changed = it.icon_theme_path != prev_tp;
-        let main = (changed.contains_key("IconName") || tp_changed).then(|| (it.icon_name.clone(), it.icon_theme_path.clone()));
-        let attn = (changed.contains_key("AttentionIconName") || tp_changed).then(|| (it.attention_icon_name.clone(), it.icon_theme_path.clone()));
-        Some((main, attn))
+        let (main_changed, attn_changed) = apply_props(it, changed);
+        Some((
+            main_changed.then(|| (it.icon_name.clone(), it.icon_theme_path.clone())),
+            attn_changed.then(|| (it.attention_icon_name.clone(), it.icon_theme_path.clone())),
+        ))
     });
     if let Some((main, attn)) = work {
-        update_row(key);
+        sync_model();
         if let Some((n, tp)) = main {
             load_named_icon(key.to_string(), n, tp, false);
         }
@@ -494,25 +437,11 @@ fn apply_delta(key: &str, changed: &HashMap<String, OwnedValue>) {
 
 // ── Actions ───────────────────────────────────────────────────────────────────
 
-fn item_endpoint(key: &str) -> Option<(String, String, &'static str)> {
-    HOST.with(|h| h.borrow().items.iter().find(|i| i.key == key).map(|i| (i.owner.clone(), i.path.clone(), i.iface)))
-}
-
-enum ItemCall {
-    Secondary,
-    Context,
-    Scroll(i32, String),
-}
-
-fn call_item(key: &str, call: ItemCall) {
-    let Some((owner, path, iface)) = item_endpoint(key) else { return };
+fn tell_item<B: serde::Serialize + zbus::zvariant::DynamicType + 'static>(key: &str, method: &'static str, body: B) {
+    let Some((owner, path, iface)) = with(|h| h.items.iter().find(|i| i.key == key).map(|i| (i.owner.clone(), i.path.clone(), i.iface))) else { return };
     let _ = slint::spawn_local(async move {
         if let Ok(conn) = bus::session().await {
-            let _ = match call {
-                ItemCall::Secondary => bus::tell(&conn, &owner, &path, iface, "SecondaryActivate", &(0i32, 0i32)).await,
-                ItemCall::Context => bus::tell(&conn, &owner, &path, iface, "ContextMenu", &(0i32, 0i32)).await,
-                ItemCall::Scroll(d, o) => bus::tell(&conn, &owner, &path, iface, "Scroll", &(d, o.as_str())).await,
-            };
+            let _ = bus::tell(&conn, &owner, &path, iface, method, &body).await;
         }
     });
 }
@@ -521,24 +450,20 @@ fn open_item_menu(key: &str, screen: &str, x: f32) {
     if panels::showing() == "tray-menu" && tray_menu::current_item_key() == key {
         return panels::close();
     }
-    let info = HOST.with(|h| {
-        h.borrow()
-            .items
-            .iter()
-            .find(|i| i.key == key)
-            .map(|i| (i.owner.clone(), i.menu_path.clone(), i.icon_theme_path.clone(), i.label().to_string(), i.has_menu()))
+    let info = with(|h| {
+        h.items.iter().find(|i| i.key == key).map(|i| (i.owner.clone(), i.menu_path.clone(), i.icon_theme_path.clone(), i.label().to_string(), i.has_menu()))
     });
     let Some((owner, menu_path, tp, title, has_menu)) = info else { return };
     if has_menu {
         tray_menu::open_for(key.to_string(), owner, menu_path, tp, title);
         panels::open_at("tray-menu", screen, x);
     } else {
-        call_item(key, ItemCall::Context);
+        tell_item(key, "ContextMenu", (0i32, 0i32));
     }
 }
 
 fn activate_item(key: &str, screen: &str, x: f32) {
-    let info = HOST.with(|h| h.borrow().items.iter().find(|i| i.key == key).map(|i| (i.owner.clone(), i.path.clone(), i.iface, i.item_is_menu, i.has_menu())));
+    let info = with(|h| h.items.iter().find(|i| i.key == key).map(|i| (i.owner.clone(), i.path.clone(), i.iface, i.item_is_menu, i.has_menu())));
     let Some((owner, path, iface, only_menu, has_menu)) = info else { return };
     if only_menu && has_menu {
         return open_item_menu(key, screen, x);
@@ -547,15 +472,16 @@ fn activate_item(key: &str, screen: &str, x: f32) {
     let (key, screen) = (key.to_string(), screen.to_string());
     let _ = slint::spawn_local(async move {
         if let Ok(conn) = bus::session().await
-            && bus::call::<()>(&conn, &owner, &path, iface, "Activate", &(0i32, 0i32)).await.is_err()
+            && !matches!(within(TIMEOUT, bus::call::<()>(&conn, &owner, &path, iface, "Activate", &(0i32, 0i32))).await, Some(Ok(())))
             && has_menu
+            && panels::showing().is_empty()
         {
             open_item_menu(&key, &screen, x);
         }
     });
 }
 
-// ── Hidden apps (running in the tray with no open Hyprland window) ────────────
+// ── Hidden apps ───────────────────────────────────────────────────────────────
 
 pub fn strip_status_icon_suffix(id: &str) -> &str {
     id.rsplit_once("_status_icon_").filter(|(_, d)| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())).map_or(id, |(p, _)| p)
@@ -571,10 +497,9 @@ fn app_open_in(app: &App, clients: &serde_json::Value) -> bool {
 }
 
 fn tray_candidates() -> Vec<(String, String)> {
-    HOST.with(|h| h.borrow().items.iter().map(|i| (strip_status_icon_suffix(&i.id).to_string(), i.title.clone())).collect())
+    with(|h| h.items.iter().map(|i| (strip_status_icon_suffix(&i.id).to_string(), i.title.clone())).collect())
 }
 
-/// Whether `app` is running in the tray with no open Hyprland window.
 pub async fn is_hidden_app(app: &App) -> bool {
     if !hyprland::running() {
         return false;
@@ -589,8 +514,6 @@ pub async fn is_hidden_app(app: &App) -> bool {
     in_tray && !app_open_in(app, &hyprland::json("clients").await)
 }
 
-/// Indices into the launcher's existing desktop entries, using the same
-/// compositor snapshot as its window results.
 pub fn hidden_apps(apps: &[App], clients: &serde_json::Value) -> Vec<usize> {
     let mut found = Vec::new();
     for (id, title) in tray_candidates() {
@@ -625,17 +548,14 @@ async fn run_service() -> zbus::Result<()> {
     let conn = bus::session().await?;
     let host_name = format!("org.kde.StatusNotifierHost-{}", std::process::id());
     conn.request_name(host_name.as_str()).await?;
-    let data = Arc::new(Mutex::new(WatcherData { items: Vec::new(), hosts: vec![host_name.clone()] }));
+    let data = Arc::new(Mutex::new(WatcherData::default()));
     conn.object_server().at(WATCHER_PATH, Watcher { data: data.clone() }).await?;
 
-    // Subscribe before queuing so an immediate handover cannot be missed.
-    let (mut owner, changes) = bus::Owner::follow(&conn, WATCHER_NAME).await?;
+    let (mut owner, mut changes) = bus::Owner::follow(&conn, WATCHER_NAME).await?;
     if bus::queue_name(&conn, WATCHER_NAME).await? == RequestNameReply::InQueue {
-        let items = bus::signals(&conn, |r| r.sender(WATCHER_NAME)?.path(WATCHER_PATH)?.interface(WATCHER_IFACE)).await?;
-        let mut events = changes.or(items);
+        let mut items = bus::signals(&conn, |r| r.sender(WATCHER_NAME)?.path(WATCHER_PATH)?.interface(WATCHER_IFACE)).await?;
         join_watcher(&conn, &host_name).await;
-        while let Some(event) = events.next().await {
-            let msg = event?;
+        while let Some(msg) = bus::next_owned(&mut changes, std::slice::from_mut(&mut items)).await {
             if !owner.heard(&msg) {
                 continue;
             }
@@ -656,13 +576,11 @@ async fn run_service() -> zbus::Result<()> {
         }
     }
 
-    // Keep the items we already follow when the previous watcher exits.
-    HOST.with(|h| {
-        let mut h = h.borrow_mut();
+    with(|h| {
         let mut watcher = data.lock().unwrap();
-        for item in &h.items {
+        h.items.iter().for_each(|item| {
             watcher.add_item(&item.key);
-        }
+        });
         h.watcher_data = Some(data.clone());
     });
     Watcher::status_notifier_host_registered(&SignalEmitter::new(&conn, WATCHER_PATH)?).await
@@ -670,62 +588,56 @@ async fn run_service() -> zbus::Result<()> {
 
 fn handle_ipc(args: &str) -> String {
     let mut p = args.split_whitespace();
-    match p.next().unwrap_or("list") {
-        "list" => HOST.with(|h| {
-            h.borrow()
-                .items
+    let centered = || {
+        let screen = hyprland::focused_monitor();
+        let x = crate::bar::rect(&screen).2 / 2.0;
+        (screen, x)
+    };
+    match (p.next().unwrap_or("list"), p.next()) {
+        ("list", _) => with(|h| {
+            h.items
                 .iter()
                 .map(|i| format!("{}\t{}\t{}\t{}\t{}", i.key, i.id, i.label(), i.status, if i.has_menu() { &i.menu_path } else { "-" }))
                 .collect::<Vec<_>>()
                 .join("\n")
         }),
-        "activate" => p.next().map_or_else(
-            || "error: tray activate KEY".into(),
-            |k| {
-                let screen = hyprland::focused_monitor();
-                activate_item(k, &screen, crate::platform::screen_size(Some(&screen)).0 as f32 / 2.0);
-                "ok".into()
-            },
-        ),
-        "secondary" => p.next().map_or_else(
-            || "error: tray secondary KEY".into(),
-            |k| {
-                call_item(k, ItemCall::Secondary);
-                "ok".into()
-            },
-        ),
-        "scroll" => match (p.next(), p.next().and_then(|d| d.parse::<i32>().ok())) {
-            (Some(k), Some(d)) => {
-                call_item(k, ItemCall::Scroll(d, p.next().unwrap_or("vertical").to_string()));
-                "ok".into()
-            }
-            _ => "error: tray scroll KEY DELTA [vertical|horizontal]".into(),
-        },
-        "menu" => p.next().map_or_else(
-            || "error: tray menu KEY".into(),
-            |k| {
-                let screen = hyprland::focused_monitor();
-                open_item_menu(k, &screen, crate::platform::screen_size(Some(&screen)).0 as f32 / 2.0);
-                "ok".into()
-            },
-        ),
-        other => format!("error: unknown tray command: {other}"),
+        ("activate", Some(k)) => {
+            let (s, x) = centered();
+            activate_item(k, &s, x);
+            "ok".into()
+        }
+        ("menu", Some(k)) => {
+            let (s, x) = centered();
+            open_item_menu(k, &s, x);
+            "ok".into()
+        }
+        ("secondary", Some(k)) => {
+            tell_item(k, "SecondaryActivate", (0i32, 0i32));
+            "ok".into()
+        }
+        ("scroll", Some(k)) if let Some(d) = p.next().and_then(|d| d.parse::<i32>().ok()) => {
+            tell_item(k, "Scroll", (d, p.next().unwrap_or("vertical").to_string()));
+            "ok".into()
+        }
+        ("activate", None) => "error: tray activate KEY".into(),
+        ("secondary", None) => "error: tray secondary KEY".into(),
+        ("menu", None) => "error: tray menu KEY".into(),
+        ("scroll", _) => "error: tray scroll KEY DELTA [vertical|horizontal]".into(),
+        (other, _) => format!("error: unknown tray command: {other}"),
     }
 }
 
 pub fn start() {
     let (items, menu) = (MODEL.with(Rc::clone), tray_menu::model());
     windows::publish("tray.actions", move |w| {
-        let (items, menu) = (items.clone(), menu.clone());
-        let g = w.global::<crate::Tray>();
-        g.set_items(ModelRc::from(items));
-        g.set_menu_entries(ModelRc::from(menu));
-        g.on_activate(|k, s, x| activate_item(&k, &s, x));
-        g.on_secondary_activate(|k| call_item(&k, ItemCall::Secondary));
-        g.on_open_menu(|k, s, x| open_item_menu(&k, &s, x));
-        g.on_scroll(|k, d, o| call_item(&k, ItemCall::Scroll(d, o.to_string())));
-        g.on_menu_click(tray_menu::click);
-        g.on_menu_back(tray_menu::back);
+        crate::slint_set!(w.global::<crate::Tray>(),
+            set_items => ModelRc::from(items.clone()), set_menu_entries => ModelRc::from(menu.clone()),
+            on_activate => |k, s, x| activate_item(&k, &s, x),
+            on_secondary_activate => |k| tell_item(&k, "SecondaryActivate", (0i32, 0i32)),
+            on_open_menu => |k, s, x| open_item_menu(&k, &s, x),
+            on_scroll => |k, d, o| tell_item(&k, "Scroll", (d, o.to_string())),
+            on_menu_click => tray_menu::click, on_menu_back => tray_menu::back,
+        );
     });
     panels::register("tray-menu", |shown| {
         if !shown {

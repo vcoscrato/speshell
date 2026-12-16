@@ -217,6 +217,23 @@ under `~/.cache/speshell-dev/smoke/`. Run `just smoke /path/to/output bash -i`
 for an interactive desktop and start `speshell &` inside it. `just run` previews
 on your own display with private config and D-Bus.
 
+Run `just --set features diagnostics smoke` to exercise the animated effects
+in the isolated session. The captures go under `smoke/fx/`. For interactive
+checks, start `just --set features diagnostics run`, then point a second
+terminal at the development shell's private socket.
+
+```sh
+export SPESHELL_SOCKET="${XDG_CACHE_HOME:-$HOME/.cache}/speshell-dev/run/ipc.sock"
+speshell msg frames
+speshell msg fx-check clock cosmos out=/tmp/speshell-clock
+```
+
+`frames` reads and resets per-window draw times. With `fx-check SCENE THEME out=DIR`,
+`clock`, `controls` and `picks` use scripted inputs. `launcher` takes
+`wall=FILE panel=FILE`, and `wallpaper` takes two equal-sized images with
+`outgoing=FILE incoming=FILE`. Both accept `times=0.5,1,2.5` in seconds.
+`fx-shaders` and `fx-check paint` are available in every build.
+
 For a built-in theme, register its module in `src/themes/mod.rs` and effects
 in `src/themes/fx/theme.rs`. The lowercase painting shaders in
 `src/themes/NAME/shaders/` generate the static wallpapers. Run `just paint NAME`

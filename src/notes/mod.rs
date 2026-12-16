@@ -1,5 +1,5 @@
 //! Markdown notes as `.txt` files under `<dataDir>/notes`: tabs, in-place Markdown/TeX
-//! preview & editor, 700 ms atomic autosave, 5 s trash-backed delete Undo, external edit
+//! preview & editor, 700 ms atomic autosave, 5 s in-memory delete Undo, external edit
 //! tracking via inotify, and flush on exit.
 
 mod markdown;
@@ -25,6 +25,12 @@ enum Phase {
     Unreadable,
 }
 
+struct PendingDelete {
+    name: String,
+    content: String,
+    idx: usize,
+}
+
 #[derive(Default)]
 struct State {
     phase: Phase,
@@ -33,7 +39,7 @@ struct State {
     text: String,
     saved_text: String,
     error: String,
-    pending_delete: Option<(String, usize)>,
+    pending_delete: Option<PendingDelete>,
     edit_epoch: i32,
     open_epoch: i32,
     save_timer: slint::Timer,
@@ -55,19 +61,15 @@ thread_local! {
     static BLOCKS: Rc<VecModel<NoteBlock>> = Rc::new(VecModel::default());
 }
 
+fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
+    STATE.with(|s| f(&mut s.borrow_mut()))
+}
 fn notes_dir() -> PathBuf {
     paths::data_dir().join("notes")
-}
-fn trash_dir() -> PathBuf {
-    notes_dir().join(".trash")
 }
 fn note_path(name: &str) -> PathBuf {
     notes_dir().join(format!("{name}.txt"))
 }
-fn trash_path(name: &str) -> PathBuf {
-    trash_dir().join(format!("{name}.txt"))
-}
-
 fn truncate_chars(s: &str, max: usize) -> &str {
     s.char_indices().nth(max).map_or(s, |(i, _)| &s[..i])
 }
@@ -100,8 +102,7 @@ fn list_disk() -> Vec<String> {
                 return None;
             }
             let name = e.file_name().to_string_lossy().into_owned();
-            let stem = name.strip_suffix(".txt")?;
-            (!stem.is_empty()).then(|| stem.to_string())
+            name.strip_suffix(".txt").filter(|s| !s.is_empty()).map(str::to_string)
         })
         .collect();
     names.sort_by_key(|a| a.to_lowercase());
@@ -110,18 +111,9 @@ fn list_disk() -> Vec<String> {
 }
 
 fn prepare_dir() -> std::io::Result<Vec<String>> {
-    let (dir, trash) = (notes_dir(), trash_dir());
+    let dir = notes_dir();
     fs::create_dir_all(&dir)?;
-    fs::create_dir_all(&trash)?;
     let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-    let _ = fs::set_permissions(&trash, fs::Permissions::from_mode(0o700));
-    if let Ok(entries) = fs::read_dir(&trash) {
-        for e in entries.flatten() {
-            if e.file_name().to_string_lossy().ends_with(".txt") && e.path().is_file() {
-                let _ = fs::remove_file(e.path());
-            }
-        }
-    }
     let mut list = list_disk();
     if list.is_empty() {
         files::write_new(&note_path("Scratchpad"), "")?;
@@ -131,8 +123,7 @@ fn prepare_dir() -> std::io::Result<Vec<String>> {
 }
 
 fn publish(update_blocks: bool) {
-    let (loaded, mgmt, can_del, cur, text, err, pending, edit_ep, open_ep, tabs, blocks) = STATE.with(|s| {
-        let st = s.borrow();
+    let (loaded, mgmt, can_del, cur, text, err, pending, edit_ep, open_ep, tabs, blocks) = with(|st| {
         (
             st.phase == Phase::Ready,
             st.management_enabled(),
@@ -140,7 +131,7 @@ fn publish(update_blocks: bool) {
             SharedString::from(st.current.as_str()),
             SharedString::from(st.text.as_str()),
             SharedString::from(st.error.as_str()),
-            SharedString::from(st.pending_delete.as_ref().map_or("", |(n, _)| n.as_str())),
+            SharedString::from(st.pending_delete.as_ref().map_or("", |d| d.name.as_str())),
             st.edit_epoch,
             st.open_epoch,
             st.tabs.iter().map(|t| SharedString::from(t.as_str())).collect::<Vec<_>>(),
@@ -152,16 +143,11 @@ fn publish(update_blocks: bool) {
         BLOCKS.with(|m| m.set_vec(b));
     }
     windows::publish("notes.state", move |w| {
-        let g = w.global::<crate::Notes>();
-        g.set_loaded(loaded);
-        g.set_management_enabled(mgmt);
-        g.set_can_delete(can_del);
-        g.set_current(cur.clone());
-        g.set_text(text.clone());
-        g.set_error(err.clone());
-        g.set_pending_delete(pending.clone());
-        g.set_edit_epoch(edit_ep);
-        g.set_open_epoch(open_ep);
+        crate::slint_set!(w.global::<crate::Notes>(),
+            set_loaded => loaded, set_management_enabled => mgmt, set_can_delete => can_del,
+            set_current => cur.clone(), set_text => text.clone(), set_error => err.clone(),
+            set_pending_delete => pending.clone(), set_edit_epoch => edit_ep, set_open_epoch => open_ep,
+        );
     });
 }
 
@@ -170,23 +156,18 @@ fn load_note(name: &str, remember: bool) {
         let _ = files::write_atomic(&notes_dir().join(".active"), name);
     }
     let read = fs::read_to_string(note_path(name));
-    STATE.with(|s| {
-        let mut st = s.borrow_mut();
+    with(|st| {
         st.save_timer.stop();
-        st.current = name.into();
-        st.edit_epoch = st.edit_epoch.wrapping_add(1);
+        (st.current, st.edit_epoch) = (name.into(), st.edit_epoch.wrapping_add(1));
         match read {
             Ok(content) => {
-                st.text = content.clone();
-                st.saved_text = content;
-                st.phase = Phase::Ready;
+                (st.text, st.saved_text, st.phase) = (content.clone(), content, Phase::Ready);
                 st.error.clear();
             }
             Err(_) => {
                 st.text.clear();
                 st.saved_text.clear();
-                st.phase = Phase::Unreadable;
-                st.error = format!("Could not read {name}. Your other notes were not changed.");
+                (st.phase, st.error) = (Phase::Unreadable, format!("Could not read {name}. Your other notes were not changed."));
             }
         }
     });
@@ -194,19 +175,19 @@ fn load_note(name: &str, remember: bool) {
 }
 
 fn ensure_loaded() {
-    if STATE.with(|s| s.borrow().phase != Phase::Idle) {
+    if with(|st| st.phase != Phase::Idle) {
         return;
     }
     match prepare_dir() {
         Ok(list) => {
             let rem = fs::read_to_string(notes_dir().join(".active")).unwrap_or_default().trim().to_string();
             let pref = if list.iter().any(|n| n == &rem) { rem.clone() } else { list[0].clone() };
-            STATE.with(|s| s.borrow_mut().tabs = list);
+            with(|st| st.tabs = list);
             load_note(&pref, pref != rem);
             watch::matching(&notes_dir(), |n| n.as_encoded_bytes().ends_with(b".txt"), on_fs_change);
         }
         Err(e) => {
-            STATE.with(|s| s.borrow_mut().error = format!("Could not prepare the notes directory. {e}"));
+            with(|st| st.error = format!("Could not prepare the notes directory. {e}"));
             publish(false);
         }
     }
@@ -220,8 +201,7 @@ fn on_fs_change() {
         Switch(String),
         Reload(String),
     }
-    let act = STATE.with(|s| {
-        let mut st = s.borrow_mut();
+    let act = with(|st| {
         if st.phase == Phase::Idle {
             return Act::None;
         }
@@ -240,9 +220,12 @@ fn on_fs_change() {
             }
             return Act::Switch(st.tabs[0].clone());
         }
-        if st.phase == Phase::Ready
+        if matches!(st.phase, Phase::Ready | Phase::Unreadable)
             && let Ok(disk) = fs::read_to_string(note_path(&st.current))
         {
+            if st.phase == Phase::Unreadable {
+                return Act::Reload(disk);
+            }
             if disk == st.saved_text {
                 return if tabs_diff { Act::Publish } else { Act::None };
             }
@@ -263,13 +246,10 @@ fn on_fs_change() {
         Act::Publish => publish(false),
         Act::Switch(name) => load_note(&name, true),
         Act::Reload(disk) => {
-            STATE.with(|s| {
-                let mut st = s.borrow_mut();
+            with(|st| {
                 st.save_timer.stop();
-                st.text = disk.clone();
-                st.saved_text = disk;
                 st.error.clear();
-                st.edit_epoch = st.edit_epoch.wrapping_add(1);
+                (st.phase, st.text, st.saved_text, st.edit_epoch) = (Phase::Ready, disk.clone(), disk, st.edit_epoch.wrapping_add(1));
             });
             publish(true);
         }
@@ -277,15 +257,10 @@ fn on_fs_change() {
 }
 
 fn save() -> bool {
-    let todo = STATE.with(|s| {
-        let st = s.borrow();
-        (st.phase == Phase::Ready && st.dirty()).then(|| (st.current.clone(), st.text.clone()))
-    });
-    let Some((name, text)) = todo else { return true };
+    let Some((name, text)) = with(|st| (st.phase == Phase::Ready && st.dirty()).then(|| (st.current.clone(), st.text.clone()))) else { return true };
     match files::write_atomic(&note_path(&name), &text) {
         Ok(()) => {
-            STATE.with(|s| {
-                let mut st = s.borrow_mut();
+            with(|st| {
                 if st.current == name {
                     st.saved_text = text;
                     st.error.clear();
@@ -295,7 +270,7 @@ fn save() -> bool {
             true
         }
         Err(_) => {
-            STATE.with(|s| s.borrow_mut().error = format!("Could not save {name}. Your text remains open."));
+            with(|st| st.error = format!("Could not save {name}. Your text remains open."));
             publish(false);
             false
         }
@@ -303,15 +278,14 @@ fn save() -> bool {
 }
 
 pub fn flush() -> bool {
-    STATE.with(|s| s.borrow().save_timer.stop());
+    with(|st| st.save_timer.stop());
     let ok = save();
     publish(true);
     ok
 }
 
 fn set_text(next: String, update_blocks: bool) {
-    let changed = STATE.with(|s| {
-        let mut st = s.borrow_mut();
+    let changed = with(|st| {
         if st.phase != Phase::Ready || st.text == next {
             return false;
         }
@@ -332,10 +306,8 @@ fn set_text(next: String, update_blocks: bool) {
 
 fn select_note(name: &str) -> bool {
     ensure_loaded();
-    let ok = STATE.with(|s| {
-        let st = s.borrow();
-        st.management_enabled() && !name.is_empty() && (name != st.current || st.phase == Phase::Unreadable) && st.tabs.iter().any(|t| t == name)
-    });
+    let ok =
+        with(|st| st.management_enabled() && !name.is_empty() && (name != st.current || st.phase == Phase::Unreadable) && st.tabs.iter().any(|t| t == name));
     if !ok || !flush() {
         return false;
     }
@@ -345,20 +317,16 @@ fn select_note(name: &str) -> bool {
 
 fn create_note(raw: &str) -> Option<String> {
     ensure_loaded();
-    if !STATE.with(|s| s.borrow().management_enabled()) || !flush() {
+    if !with(|st| st.management_enabled()) || !flush() {
         return None;
     }
-    let name = STATE.with(|s| {
-        let st = s.borrow();
-        unique_note_name(raw, &st.tabs, st.pending_delete.as_ref().map(|(n, _)| n.as_str()))
-    });
+    let name = with(|st| unique_note_name(raw, &st.tabs, st.pending_delete.as_ref().map(|d| d.name.as_str())));
     if let Err(e) = files::write_new(&note_path(&name), "") {
-        STATE.with(|s| s.borrow_mut().error = format!("Could not create {name}. {e}"));
+        with(|st| st.error = format!("Could not create {name}. {e}"));
         publish(false);
         return None;
     }
-    STATE.with(|s| {
-        let mut st = s.borrow_mut();
+    with(|st| {
         if !st.tabs.iter().any(|t| t == &name) {
             st.tabs.push(name.clone());
         }
@@ -368,39 +336,34 @@ fn create_note(raw: &str) -> Option<String> {
 }
 
 fn purge_pending() {
-    if let Some((name, _)) = STATE.with(|s| {
-        let mut st = s.borrow_mut();
+    if with(|st| {
         st.undo_timer.stop();
-        st.pending_delete.take()
+        st.pending_delete.take().is_some()
     }) {
-        let _ = fs::remove_file(trash_path(&name));
         publish(false);
     }
 }
 
 fn delete_note(name: &str) -> bool {
     ensure_loaded();
-    let info = STATE.with(|s| {
-        let st = s.borrow();
-        (st.management_enabled() && st.tabs.len() > 1).then(|| st.tabs.iter().position(|t| t == name).map(|i| (i, st.current == name))).flatten()
-    });
-    let Some((idx, is_cur)) = info else { return false };
+    let Some((idx, is_cur)) =
+        with(|st| (st.management_enabled() && st.tabs.len() > 1).then(|| st.tabs.iter().position(|t| t == name).map(|i| (i, st.current == name))).flatten())
+    else {
+        return false;
+    };
     if is_cur && !flush() {
         return false;
     }
-    if let Some((old, _)) = STATE.with(|s| s.borrow_mut().pending_delete.take()) {
-        let _ = fs::remove_file(trash_path(&old));
-    }
-    let _ = fs::create_dir_all(trash_dir());
-    if let Err(e) = fs::rename(note_path(name), trash_path(name)) {
-        STATE.with(|s| s.borrow_mut().error = format!("Could not delete {name}. {e}"));
+    let path = note_path(name);
+    let content = fs::read_to_string(&path).unwrap_or_else(|_| with(|st| if is_cur { st.text.clone() } else { String::new() }));
+    if let Err(e) = fs::remove_file(&path) {
+        with(|st| st.error = format!("Could not delete {name}. {e}"));
         publish(false);
         return false;
     }
-    let next = STATE.with(|s| {
-        let mut st = s.borrow_mut();
+    let next = with(|st| {
         st.tabs.retain(|t| t != name);
-        st.pending_delete = Some((name.into(), idx));
+        st.pending_delete = Some(PendingDelete { name: name.into(), content, idx });
         st.error.clear();
         st.undo_timer.start(slint::TimerMode::SingleShot, UNDO_DELAY, purge_pending);
         is_cur.then(|| st.tabs[idx.min(st.tabs.len() - 1)].clone())
@@ -414,30 +377,21 @@ fn delete_note(name: &str) -> bool {
 }
 
 fn undo_delete() -> bool {
-    let Some((name, idx)) = STATE.with(|s| {
-        let mut st = s.borrow_mut();
+    let Some(del) = with(|st| {
         st.undo_timer.stop();
         st.pending_delete.take()
     }) else {
         return false;
     };
-    // A new note with the same name may have appeared during the undo period.
-    // Linking within the notes directory fails cleanly if the destination exists.
-    if let Err(e) = fs::hard_link(trash_path(&name), note_path(&name)) {
-        STATE.with(|s| {
-            let mut st = s.borrow_mut();
-            st.pending_delete = Some((name.clone(), idx));
-            st.error = format!("Could not restore {name}. {e}");
-        });
+    if let Err(e) = files::write_new(&note_path(&del.name), &del.content) {
+        with(|st| (st.error, st.pending_delete) = (format!("Could not restore {}. {e}", del.name), Some(del)));
         publish(false);
         return false;
     }
-    let _ = fs::remove_file(trash_path(&name));
-    STATE.with(|s| {
-        let mut st = s.borrow_mut();
-        st.tabs.retain(|t| t != &name);
-        let at = idx.min(st.tabs.len());
-        st.tabs.insert(at, name);
+    with(|st| {
+        st.tabs.retain(|t| t != &del.name);
+        let at = del.idx.min(st.tabs.len());
+        st.tabs.insert(at, del.name);
         st.error.clear();
     });
     publish(false);
@@ -453,16 +407,13 @@ fn handle_ipc(args: &str) -> String {
         }
         "list" => {
             ensure_loaded();
-            STATE.with(|s| {
-                let st = s.borrow();
-                st.tabs.iter().map(|t| if t == &st.current { format!("*{t}") } else { t.clone() }).collect::<Vec<_>>().join("\n")
-            })
+            with(|st| st.tabs.iter().map(|t| if t == &st.current { format!("*{t}") } else { t.clone() }).collect::<Vec<_>>().join("\n"))
         }
         "get" => {
             ensure_loaded();
             if rest.is_empty() {
-                STATE.with(|s| s.borrow().text.clone())
-            } else if !STATE.with(|s| s.borrow().tabs.iter().any(|name| name == rest)) {
+                with(|st| st.text.clone())
+            } else if !with(|st| st.tabs.iter().any(|name| name == rest)) {
                 format!("error: no such note: {rest}")
             } else {
                 fs::read_to_string(note_path(rest)).unwrap_or_else(|_| format!("error: no such note: {rest}"))
@@ -470,9 +421,10 @@ fn handle_ipc(args: &str) -> String {
         }
         "set" => {
             ensure_loaded();
-            if !STATE.with(|s| s.borrow().phase == Phase::Ready) {
+            if with(|st| st.phase != Phase::Ready) {
                 return "error: note is not editable".into();
             }
+            with(|st| st.edit_epoch = st.edit_epoch.wrapping_add(1));
             set_text(rest.into(), true);
             if flush() { "ok" } else { "error: save failed" }.into()
         }
@@ -487,51 +439,27 @@ fn handle_ipc(args: &str) -> String {
 pub fn start() {
     let (tabs, blocks) = (TABS.with(Rc::clone), BLOCKS.with(Rc::clone));
     windows::publish("notes", move |w| {
-        let (tabs, blocks) = (tabs.clone(), blocks.clone());
-        let g = w.global::<crate::Notes>();
-        g.set_tabs(ModelRc::from(tabs));
-        g.set_blocks(ModelRc::from(blocks));
-        g.on_select(|n| {
-            select_note(&n);
-        });
-        g.on_create(|n| {
-            create_note(&n);
-        });
-        g.on_delete(|n| {
-            delete_note(&n);
-        });
-        g.on_undo_delete(|| {
-            undo_delete();
-        });
-        g.on_set_text(|t| set_text(t.into(), false));
-        g.on_flush(|| {
-            flush();
-        });
-        g.on_copy_current(|| {
-            crate::clipboard::copy_text(&STATE.with(|s| s.borrow().text.clone()));
-        });
-        g.on_open_link(|u| {
-            if !u.is_empty() {
-                launch::run("xdg-open", &["xdg-open".into(), u.into()], None);
-            }
-        });
+        crate::slint_set!(w.global::<crate::Notes>(),
+            set_tabs => ModelRc::from(tabs.clone()), set_blocks => ModelRc::from(blocks.clone()),
+            on_select => |n| { select_note(&n); }, on_create => |n| { create_note(&n); },
+            on_delete => |n| { delete_note(&n); }, on_undo_delete => || { undo_delete(); },
+            on_set_text => |t| set_text(t.into(), false), on_flush => || { flush(); },
+            on_copy_current => || { crate::clipboard::copy_text(&with(|st| st.text.clone())); },
+            on_open_link => |u| if !u.is_empty() { launch::run("xdg-open", &["xdg-open".into(), u.into()], None); },
+        );
     });
     publish(false);
     panels::register("notes", |shown| {
         if shown {
             ensure_loaded();
-            STATE.with(|s| {
-                let mut st = s.borrow_mut();
-                st.open_epoch = st.open_epoch.wrapping_add(1);
-                st.edit_epoch = st.edit_epoch.wrapping_add(1);
-            });
+            with(|st| (st.open_epoch, st.edit_epoch) = (st.open_epoch.wrapping_add(1), st.edit_epoch.wrapping_add(1)));
             publish(true);
         } else {
             flush();
         }
     });
     platform::on_exit(|| {
-        flush();
+        let _ = flush();
     });
     ipc::register("notes", "[panel|list|get [NAME]|set TEXT|select NAME|create NAME|delete NAME|undo]", handle_ipc);
 }

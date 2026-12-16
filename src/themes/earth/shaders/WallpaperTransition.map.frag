@@ -1,27 +1,15 @@
 #version 440
-#extension GL_GOOGLE_include_directive : enable
-// Works out, once, what the earth wallpaper transition needs to know about each
-// screen point that does not change as it plays: where the point lies among the cells,
-// and the crack it is beside. `which` picks the map:
-//   0: the shard it is in
-//   1: its distance to the nearest border with another shard (px, at most 255), which
-//      way that border runs (in cells units), and when its crack opens
-// The transition reads both where a pixel stands and, for a falling shard, at the
-// point of the old wallpaper it shows.
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
     float qt_Opacity;
-    vec2 resolution;
-    vec2 center;       // px, the point of impact
-    float reach;       // px, from the impact to the furthest corner
-    float which;
+    vec2 resolution, center;
+    float reach, which;
 } u;
 layout(binding = 1) uniform sampler2D cells;
 #include "Shatter.glsl"
 
-// Texel k of a cell's entry in the cells table (WallpaperTransition.cells.frag).
 vec4 cellData(vec2 c, float k) {
     vec2 w = wrapId(c);
     float col = clamp(w.x - X0, 0.0, KX - 1.0) * CELL + k;
@@ -48,10 +36,8 @@ void main() {
         fragColor = vec4(ownG, 0.0, 0.0);
         return;
     }
-
-    // The nearest border to another shard, in px, and how it runs.
     vec2 d0 = p - u.center;
-    float r = length(d0);
+    float r = max(length(d0), 1e-4);
     float pxV = r * TAU / N;
     float pxU = pxV / KU;
     float edge = 1e9;
@@ -65,13 +51,11 @@ void main() {
                 continue;
             vec2 sc = c + nb.xy;
             vec2 n = normalize(sc - sa);
-            // Distance to the bisector, scaled from cell units to px.
             float e = dot((sa + sc) * 0.5 - x, n) / length(vec2(n.x / pxU, n.y / pxV));
             if (e < edge) { edge = e; nrm = n; other = c; }
         }
-    // Rays crack as the front passes; the branches across them a moment later.
     float across = step(abs(nrm.y), abs(nrm.x));
     vec2 pair = wrapId(a) + wrapId(other);
-    float crackT = crackAt(r, atan(d0.y, d0.x)) + across * (0.05 + 0.2 * hash(pair + 0.4));
+    float crackT = crackAt(r, length(d0) > 1e-4 ? atan(d0.y, d0.x) : 0.0) + across * (0.05 + 0.2 * hash(pair + 0.4));
     fragColor = vec4(min(edge, 255.0), nrm, crackT);
 }

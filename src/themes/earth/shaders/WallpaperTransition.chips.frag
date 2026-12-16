@@ -1,20 +1,12 @@
 #version 440
-#extension GL_GOOGLE_include_directive : enable
-// Works out the chips of the old wallpaper that the crack front flings up, once, into
-// a float table that the earth wallpaper transition's shader looks up: CHIP texels for
-// each square of its CHIP_G px grid (from CHIP_X0 on both axes), holding
-//   0: where it starts (px), when it is flung, and its size (0: no chip there)
-//   1: its velocity (px/s) and how fast it turns
-//   2: its color, the old wallpaper where it starts
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
     float qt_Opacity;
-    vec2 resolution;
-    vec2 center;       // px, the point of impact
-    float reach;       // px, from the impact to the furthest corner
-    vec2 grid;         // the table's size, in grid squares
+    vec2 resolution, center;
+    float reach;
+    vec2 grid;
 } u;
 layout(binding = 1) uniform sampler2D source;
 #include "Shatter.glsl"

@@ -7,6 +7,15 @@ use std::{cell::RefCell, rc::Rc};
 
 use slint::ComponentHandle;
 
+/// Calls multiple setter/handler methods on a Slint global or component handle.
+#[macro_export]
+macro_rules! slint_set {
+    ($g:expr, $($m:ident => $v:expr),+ $(,)?) => {{
+        let __g = &$g;
+        $(__g.$m($v);)+
+    }};
+}
+
 // Slint implements Global separately for each exported window type. Keep the
 // exhaustive dispatch here so every caller can use the same typed accessors.
 macro_rules! windows {
@@ -41,9 +50,8 @@ windows! {
     ConfigError(ConfigErrorWindow),
     Toasts(ToastWindow),
     Osd(OsdWindow),
-    Lock(LockWindow),
+    Gate(GateWindow),
     Polkit(PolkitWindow),
-    Greeter(GreeterWindow),
     Dictation(DictationWindow),
     Gallery(ThemeGalleryWindow),
     Tooltip(TooltipWindow),

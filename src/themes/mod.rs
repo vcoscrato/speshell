@@ -24,22 +24,19 @@ use std::{
     time::Duration,
 };
 
-use crate::core::{launch, paths, settings, watch, windows};
+use crate::core::{Listeners, launch, paths, settings, watch, windows};
 use crate::platform::gl;
 use library::{Library, Saved};
 use wallpaper::Source;
 
-/// The theme the shell wears.
 pub struct Active {
     pub id: String,
     pub palette: palette::Palette,
     pub fx_palette: fx::palette::Palette,
-    /// Its effects, when they can draw (desktop GL).
     pub effects: Option<fx::Theme>,
     pub wallpaper: Option<PathBuf>,
 }
 
-/// A palette export to run once the one running is done.
 #[derive(Default)]
 struct Export {
     running: bool,
@@ -48,17 +45,12 @@ struct Export {
 
 thread_local! {
     static ACTIVE: RefCell<Option<Rc<Active>>> = const { RefCell::new(None) };
-    /// The theme `msg theme` asked for, until the selection changes.
     static ASKED: RefCell<Option<String>> = const { RefCell::new(None) };
-    /// The selection, as theme.json last had it.
     static SAVED: RefCell<Saved> = RefCell::new(Saved::default());
-    static LISTENERS: RefCell<Vec<Rc<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
-    static WORN: RefCell<Vec<Rc<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
-    static REPORTS: RefCell<Vec<Box<dyn Fn() -> String>>> = const { RefCell::new(Vec::new()) };
-    /// Whether the wallpaper is drawn, as [Appearance] drawWallpaper last said.
+    static LISTENERS: Listeners = Listeners::new();
+    static WORN: Listeners = Listeners::new();
     static DRAWN: Cell<bool> = const { Cell::new(false) };
     static PREWARM: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
-    /// The theme and problems last told of.
     static REPORTED: RefCell<String> = const { RefCell::new(String::new()) };
     static EXPORT: RefCell<Export> = RefCell::default();
 }
@@ -67,59 +59,41 @@ pub fn active() -> Rc<Active> {
     ACTIVE.with(|a| a.borrow().clone()).expect("themes::start")
 }
 
-/// The selection theme.json keeps.
 pub fn saved() -> Saved {
     SAVED.with(|s| s.borrow().clone())
 }
 
-/// Runs `f` when the shell wears another theme: it drops the effects it made with the old
-/// one, and makes the new one's as it next needs them.
+pub fn is_asking() -> bool {
+    ASKED.with(|a| a.borrow().is_some())
+}
+
 pub fn on_change(f: impl Fn() + 'static) {
-    LISTENERS.with(|l| l.borrow_mut().push(Rc::new(f)));
+    LISTENERS.with(|l| l.push(f));
 }
 
-/// Runs `f` each time the shell wears a new selection: another theme, or only its wallpaper.
 pub fn on_worn(f: impl Fn() + 'static) {
-    WORN.with(|l| l.borrow_mut().push(Rc::new(f)));
+    WORN.with(|l| l.push(f));
 }
 
-/// Adds an effect's numbers to what `msg fx` reports.
-pub fn add_report(report: impl Fn() -> String + 'static) {
-    REPORTS.with(|r| r.borrow_mut().push(Box::new(report)));
-}
-
-pub fn reports() -> String {
-    REPORTS.with(|r| r.borrow().iter().map(|f| f()).collect::<Vec<_>>().join("\n"))
-}
-
-/// Whether effects can draw: they need desktop GL.
 pub fn effects_can_draw() -> bool {
     gl::enabled() && gl::desktop()
 }
 
-/// Whether the shell draws the wallpaper ([Appearance] drawWallpaper).
 pub fn draws_wallpaper() -> bool {
     settings::get().appearance.draw_wallpaper
 }
 
 const NO_WALLPAPER: &str = "error: Speshell doesn't draw the wallpaper: [Appearance] drawWallpaper is false";
 
-/// The theme to wear: the one `msg theme` asked for, else the one SPESHELL_FX names, else
-/// the selection; with the wallpaper it comes with. True when it is the selection.
 fn selection(library: &Library) -> (String, Option<PathBuf>, bool) {
     let saved = saved();
     let asked = ASKED.with(|a| a.borrow().clone()).or_else(|| std::env::var("SPESHELL_FX").ok().and_then(|n| fx::Theme::named(&n)).map(|t| t.id().to_string()));
     match asked.filter(|id| library.has(id)) {
-        Some(id) => {
-            let wallpaper = library.wallpaper_for(&id, &saved);
-            (id, wallpaper, false)
-        }
+        Some(id) => (id.clone(), library.wallpaper_for(&id, &saved), false),
         None => (saved.theme.clone(), library.own(&saved.theme, &saved.wallpaper), true),
     }
 }
 
-/// The selection made good against the themes there are: Cosmos for a theme gone, the
-/// theme's own wallpaper for one not its own; at launch, [Appearance] shuffleAtLaunch's pick.
 fn reconcile(library: &Library, mut s: Saved, launch: bool) -> Saved {
     if !library.has(&s.theme) {
         s.theme = library::DEFAULT.into();
@@ -148,7 +122,6 @@ fn reconcile(library: &Library, mut s: Saved, launch: bool) -> Saved {
     s
 }
 
-/// Keeps a selection, writing theme.json when it (or the theme's snapshot) changed.
 fn keep(library: &Library, s: Saved) {
     SAVED.set(s.clone());
     match library::save(&s, library.theme(&s.theme)) {
@@ -159,18 +132,17 @@ fn keep(library: &Library, s: Saved) {
     }
 }
 
-/// What a wallpaper change is: how it plays, and on which screen it shows already.
-#[derive(Clone, Copy, Default)]
-pub struct Shown<'a> {
-    /// Changes the still at once, with no transition.
-    pub instant: bool,
-    /// The screen showing it already, as the theme gallery does.
-    pub placed: Option<&'a str>,
+fn notify_switched() {
+    LISTENERS.with(|l| l.notify());
+    if effects_can_draw() {
+        gl::make_current();
+        let freed = fx::gpu().forget_unused();
+        eprintln!("speshell: wearing {}; {freed} effect programs freed", active().id);
+    }
+    windows::redraw_all();
 }
 
-/// Wears the selected theme, if it isn't worn already (or `again`, as after a rescan), and
-/// plays the wallpaper's change.
-fn wear(shown: Shown, again: bool) {
+fn wear(instant: bool, again: bool) {
     let library = Library::scan();
     let (id, wallpaper, selected) = selection(&library);
     let worn = ACTIVE.with(|a| a.borrow().as_ref().map(|a| (a.id.clone(), a.wallpaper.clone())));
@@ -185,59 +157,44 @@ fn wear(shown: Shown, again: bool) {
     let switched = worn.as_ref().is_some_and(|w| w.0 != id) || again;
     let first = worn.is_none();
     ACTIVE.set(Some(Rc::new(Active { id, palette, fx_palette, effects, wallpaper })));
-    show_wallpaper(Shown { instant: shown.instant || first, ..shown });
+    show_wallpaper(instant || first, again);
     if selected {
         export_palette();
         report(theme);
     }
     if switched {
-        // The parts drop the old theme's effects; then its programs go from the GPU.
-        for f in LISTENERS.with(|l| l.borrow().clone()) {
-            f();
-        }
-        if effects_can_draw() {
-            gl::make_current();
-            let freed = fx::gpu().forget_unused();
-            eprintln!("speshell: wearing {}; {freed} effect programs freed", active().id);
-        }
-        windows::redraw_all();
+        notify_switched();
     }
-    for f in WORN.with(|l| l.borrow().clone()) {
-        f();
-    }
+    WORN.with(|l| l.notify());
     prewarm();
 }
 
-/// Every window wears a palette (the theme's, or the one the gallery previews).
 pub fn wear_palette(p: &palette::Palette) {
     let shown = p.clone();
     windows::publish("theme", move |w| palette::apply(&w.global::<crate::Theme>(), &shown));
 }
 
-/// Takes a new selection and wears it.
-fn select(library: &Library, s: Saved, shown: Shown) {
+fn select(library: &Library, s: Saved, instant: bool) {
     ASKED.set(None);
     keep(library, s);
-    wear(shown, false);
+    wear(instant, false);
 }
 
-/// Wears theme `id` with the wallpaper last set for it, and keeps it.
-pub fn set_theme(id: &str, shown: Shown) -> Result<(), String> {
+pub fn set_theme(id: &str, instant: bool) -> Result<(), String> {
     let library = Library::scan();
     if !library.has(id) {
         return Err(format!("no theme {id} (see speshell theme list)"));
     }
     let mut s = saved();
-    if s.theme != id || ASKED.with(|a| a.borrow().is_some()) {
+    if s.theme != id || is_asking() {
         s.wallpaper = library.wallpaper_for(id, &s).map(|p| p.display().to_string()).unwrap_or_default();
         s.theme = id.to_string();
-        select(&library, s, shown);
+        select(&library, s, instant);
     }
     Ok(())
 }
 
-/// Sets a wallpaper, which brings its theme along, and keeps it.
-pub fn set_wallpaper(path: &Path, shown: Shown) -> Result<(), String> {
+pub fn set_wallpaper(path: &Path, instant: bool) -> Result<(), String> {
     if !draws_wallpaper() {
         return Err(NO_WALLPAPER["error: ".len()..].to_string());
     }
@@ -248,51 +205,41 @@ pub fn set_wallpaper(path: &Path, shown: Shown) -> Result<(), String> {
     let own = library.own(&id, &path.to_string_lossy()).ok_or_else(|| format!("{} is not a picture of theme {id} (jpg, png, or webp)", path.display()))?;
     let mut s = saved();
     let own = own.display().to_string();
-    if s.theme != id || s.wallpaper != own || ASKED.with(|a| a.borrow().is_some()) {
+    if s.theme != id || s.wallpaper != own || is_asking() {
         s.theme = id.clone();
         s.wallpaper = own.clone();
         s.remember(&id, &own);
-        select(&library, s, shown);
+        select(&library, s, instant);
     }
     Ok(())
 }
 
-/// Another wallpaper of theme `id` (the one worn for ""), at random.
 pub fn shuffle(id: &str) -> Result<(), String> {
     let library = Library::scan();
     let s = saved();
     let id = if id.is_empty() { s.theme.as_str() } else { id };
     let current = (id == s.theme).then(|| library.own(id, &s.wallpaper)).flatten();
     let next = library.random_wallpaper(id, current.as_deref()).ok_or("no other wallpaper to shuffle to")?;
-    set_wallpaper(&next, Shown::default())
+    set_wallpaper(&next, false)
 }
 
-/// Wears a theme given whole, with no theme.json or settings behind it: the login screen's
-/// copy of a user's theme.
+/// Wears a theme given whole (used by the greeter).
 pub fn put_on(active: Active) {
     wear_palette(&active.palette);
     let switched = ACTIVE.with(|a| a.borrow().is_some());
     ACTIVE.set(Some(Rc::new(active)));
     if switched {
-        for f in LISTENERS.with(|l| l.borrow().clone()) {
-            f();
-        }
-        if effects_can_draw() {
-            gl::make_current();
-            fx::gpu().forget_unused();
-        }
-        windows::redraw_all();
+        notify_switched();
     }
 }
 
-/// Wears a theme by name until the selection changes, writing nothing; what it wears after.
 pub fn ask(name: &str) -> String {
     let library = Library::scan();
     if !library.has(name) {
         return format!("no such theme; themes: {}", library.ids().join(", "));
     }
     ASKED.set(Some(name.to_string()));
-    wear(Shown::default(), false);
+    wear(false, false);
     describe()
 }
 
@@ -307,7 +254,6 @@ pub fn describe() -> String {
     format!("{} ({effects}; {wallpaper}{}{playing})", a.id, if DRAWN.get() { "" } else { ", not drawn" })
 }
 
-/// `msg theme …`, as `speshell theme` asks Speshell.
 fn theme_verb(args: &str) -> String {
     let (verb, rest) = args.split_once(' ').map_or((args, ""), |(v, r)| (v, r.trim()));
     let reply = |r: Result<(), String>| r.err().map_or(String::new(), |e| format!("error: {e}"));
@@ -315,7 +261,7 @@ fn theme_verb(args: &str) -> String {
         "" => describe(),
         "get" => saved().theme,
         "list" => Library::scan().themes.iter().map(|t| format!("{}\t{}", t.id, t.name)).collect::<Vec<_>>().join("\n"),
-        "set" => reply(set_theme(rest, Shown::default())),
+        "set" => reply(set_theme(rest, false)),
         "shuffle" => reply(shuffle(rest)),
         "rescan" => {
             rescan();
@@ -331,13 +277,12 @@ fn theme_verb(args: &str) -> String {
     }
 }
 
-/// `msg wallpaper …`, as `speshell wallpaper` asks Speshell.
 fn wallpaper_verb(args: &str) -> String {
     let (verb, rest) = args.split_once(' ').map_or((args, ""), |(v, r)| (v, r.trim()));
     match verb {
         "" | "get" => saved().wallpaper,
         "set" if !draws_wallpaper() => NO_WALLPAPER.into(),
-        "set" => set_wallpaper(Path::new(rest), Shown::default()).err().map_or(String::new(), |e| format!("error: {e}")),
+        "set" => set_wallpaper(Path::new(rest), false).err().map_or(String::new(), |e| format!("error: {e}")),
         "open" | "toggle" if !draws_wallpaper() => NO_WALLPAPER.into(),
         "open" => gallery::open(gallery::Step::Wallpapers),
         "toggle" => gallery::toggle(gallery::Step::Wallpapers),
@@ -345,48 +290,41 @@ fn wallpaper_verb(args: &str) -> String {
     }
 }
 
-/// Reads the themes again: a theme.ini edited, a theme or wallpaper added or gone.
 pub fn rescan() {
     let library = Library::scan();
     keep(&library, reconcile(&library, saved(), false));
-    // Worn anew, so an edited theme.ini shows.
-    wear(Shown { instant: true, placed: None }, true);
+    wear(true, true);
 }
 
 pub fn start() {
     crate::core::ipc::register("theme", "[get | list | set ID | shuffle [ID] | rescan | open | close | toggle | NAME]", theme_verb);
     crate::core::ipc::register("wallpaper", "[get | set PATH | open | toggle]", wallpaper_verb);
-    crate::core::ipc::register("fx", "", |_| reports());
-    let gl_only = |answer: fn(&str) -> String| move |args: &str| if gl::enabled() { answer(args) } else { "effects need the GL renderer".to_string() };
+    let gl_only = |answer: fn(&str) -> String| move |args: &str| if effects_can_draw() { answer(args) } else { "effects need the GL renderer".to_string() };
     crate::core::ipc::register("fx-shaders", "", gl_only(|_| fx::check::all_shaders()));
     crate::core::ipc::register("gl", "", gl_only(|_| fx::check::renderer()));
     crate::core::ipc::register("fx-check", "SCENE THEME key=value...", gl_only(fx::check::run));
     let library = Library::scan();
     keep(&library, reconcile(&library, library::read_saved(Saved::default()), true));
-    wear(Shown::default(), false);
+    wear(false, false);
     show_text_scale(&settings::get());
     settings::on_change(|s| {
         show_text_scale(s);
         if DRAWN.get() != s.appearance.draw_wallpaper {
-            show_wallpaper(Shown { instant: true, placed: None });
+            show_wallpaper(true, false);
         }
     });
-    // A selection written by something else (another Speshell's gallery) is worn here too.
     let state = library::state_path();
     if let (Some(dir), Some(name)) = (state.parent(), state.file_name()) {
         watch::file(dir, name.to_os_string(), || {
             let read = library::read_saved(saved());
             if read != saved() {
-                // Kept as read, with what reconciling it adds (the snapshot, the wallpaper
-                // remembered).
                 let library = Library::scan();
                 ASKED.set(None);
                 keep(&library, reconcile(&library, read, false));
-                wear(Shown::default(), false);
+                wear(false, false);
             }
         });
     }
-    crate::platform::on_exit(|| REPORTS.with(|r| r.borrow_mut().clear()));
     controls::start();
 }
 
@@ -395,21 +333,17 @@ fn show_text_scale(s: &settings::Settings) {
     windows::publish("theme.scale", move |w| w.global::<crate::Theme>().set_text_scale(scale));
 }
 
-/// What the desktop shows for the theme worn: its wallpaper, or the default one.
 pub fn wallpaper_source(active: &Active) -> Source {
     active.wallpaper.clone().map_or_else(|| Source::default_for(&active.palette), Source::File)
 }
 
-/// The theme's wallpaper on every screen, when [Appearance] drawWallpaper asks for it.
-fn show_wallpaper(shown: Shown) {
+fn show_wallpaper(instant: bool, force: bool) {
     let draw = draws_wallpaper();
     DRAWN.set(draw);
     let active = active();
-    wallpaper::show(draw.then(|| wallpaper_source(&active)), active.effects, &active.fx_palette, shown.instant, shown.placed);
+    wallpaper::show(draw.then(|| wallpaper_source(&active)), active.effects, &active.fx_palette, instant, force);
 }
 
-/// Export changes to palette.json, the desktop color scheme and optional matugen templates.
-/// If the palette changes during export, write the latest version next.
 fn export_palette() {
     let (text, dark) = palette::app_palette(&active().palette);
     let busy = EXPORT.with(|e| {
@@ -436,7 +370,6 @@ fn export_palette() {
 
 async fn write_palette(text: &str, dark: bool) -> Result<(), String> {
     let path = paths::data_dir().join("palette.json");
-    // Startup with the same theme leaves the apps alone.
     if std::fs::read_to_string(&path).is_ok_and(|t| t.trim_end_matches('\n') == text) {
         return Ok(());
     }
@@ -460,8 +393,7 @@ async fn write_palette(text: &str, dark: bool) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         if !out.status.success() {
             let _ = std::fs::remove_file(&next);
-            let errors = String::from_utf8_lossy(&out.stderr);
-            let errors = strip_escapes(errors.trim());
+            let errors = strip_escapes(String::from_utf8_lossy(&out.stderr).trim());
             return Err(if errors.is_empty() { format!("matugen exited with {}", out.status.code().unwrap_or(-1)) } else { errors });
         }
     }
@@ -470,7 +402,6 @@ async fn write_palette(text: &str, dark: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Text without its terminal color codes.
 fn strip_escapes(text: &str) -> String {
     let mut out = String::new();
     let mut chars = text.chars().peekable();
@@ -485,7 +416,6 @@ fn strip_escapes(text: &str) -> String {
     out
 }
 
-/// Tells once of the problems in the worn theme's theme.ini.
 fn report(theme: &library::Theme) {
     if theme.errors.is_empty() {
         return;
@@ -497,37 +427,26 @@ fn report(theme: &library::Theme) {
     }
     REPORTED.set(key);
     let message = format!("Problems in theme '{}'", theme.name);
-    // After startup, once notifications run.
     slint::Timer::single_shot(Duration::ZERO, move || {
         crate::notifications::notice("theme", &message, &errors, false, false);
     });
 }
 
-/// Builds the theme's effect programs at idle after it is worn, so the first launcher open,
-/// knob or pick doesn't wait on the driver compiling them (a third of a second after a driver
-/// update, longer on llvmpipe).
 fn prewarm() {
     let active = active();
     let Some(theme) = active.effects.filter(|_| fx::host::frame_rate().is_some()) else { return };
-    let (fx_palette, id) = (active.fx_palette, active.id.clone());
+    let id = active.id.clone();
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::SingleShot, Duration::from_secs(2), move || {
-        // Still the theme worn.
-        if self::active().id != id {
+        if self::active().id != id || fx::host::frame_rate().is_none() || !effects_can_draw() {
             return;
         }
         gl::make_current();
-        drop(theme.launcher_transition(&fx_palette, fx::Rect::new(0.0, 0.0, 540.0, 400.0), 16.0, fx::clock::EffectClock::default()));
-        let hand = fx::knob::Hand { size: 16.0, travel: 0.0, checked: true, hovered: false, pressed: false, pointer: (0.0, 0.0), switch_area: None };
-        drop(theme.knob(&fx_palette, &hand));
-        drop(theme.interactions(&fx_palette, fx::clock::EffectClock::default()));
-        fx::gpu().prewarm();
+        fx::gpu().prewarm_theme(theme.id());
     });
     PREWARM.set(Some(timer));
 }
 
-/// Lets go of what previews built (the gallery's): the programs of themes the shell doesn't
-/// wear, its own built again ahead of need, and the heap they leave.
 pub fn tidy() {
     if effects_can_draw() {
         gl::make_current();

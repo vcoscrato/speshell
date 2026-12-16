@@ -27,22 +27,20 @@ const NEEDS_MACHINE_AUTH: u64 = 3;
 const STARTING: u64 = 5;
 const RUNNING: u64 = 6;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 enum Phase {
-    /// No socket: tailscaled isn't installed or isn't running.
+    #[default]
     Absent,
-    /// The socket is there but tailscaled doesn't answer.
     Down,
-    /// Watching the bus; tailscaled's state, 0 until it tells.
     Up(u64),
 }
 
-/// A switch in flight: up or down, and whether it has asked for a login.
 struct Switch {
     up: bool,
     login_asked: bool,
 }
 
+#[derive(Default)]
 struct State {
     phase: Phase,
     switch: Option<Switch>,
@@ -52,9 +50,7 @@ struct State {
 }
 
 thread_local! {
-    static STATE: RefCell<State> = const {
-        RefCell::new(State { phase: Phase::Absent, switch: None, auth_url: String::new(), error: String::new(), watch: None })
-    };
+    static STATE: RefCell<State> = RefCell::default();
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -191,10 +187,13 @@ fn fail(status: u16, text: String) {
     publish();
 }
 
-/// Brings this device's tailnet up or down.
 pub fn set_up(up: bool) {
-    if with(|s| s.switch.is_some() || !matches!(s.phase, Phase::Up(_))) {
+    let phase = with(|s| if s.switch.is_some() { Phase::Absent } else { s.phase });
+    if phase == Phase::Absent {
         return;
+    }
+    if phase == Phase::Down {
+        watch();
     }
     with(|s| {
         s.switch = Some(Switch { up, login_asked: false });
@@ -260,13 +259,10 @@ fn publish() {
         (s.phase != Phase::Absent, state == RUNNING, s.switch.is_some() || state == STARTING, detail, s.auth_url.clone(), s.error.clone())
     });
     windows::publish("network.tailscale", move |w| {
-        let g = w.global::<crate::Network>();
-        g.set_tailscale_visible(visible);
-        g.set_tailscale_connected(connected);
-        g.set_tailscale_busy(busy);
-        g.set_tailscale_detail(detail.into());
-        g.set_tailscale_auth_url(url.as_str().into());
-        g.set_tailscale_error(error.as_str().into());
+        crate::slint_set!(w.global::<crate::Network>(),
+            set_tailscale_visible => visible, set_tailscale_connected => connected, set_tailscale_busy => busy,
+            set_tailscale_detail => detail.into(), set_tailscale_auth_url => url.as_str().into(), set_tailscale_error => error.as_str().into(),
+        );
     });
 }
 

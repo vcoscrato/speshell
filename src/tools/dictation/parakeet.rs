@@ -120,6 +120,10 @@ impl Client {
         Ok((child, Self { requests, _io: std::rc::Rc::new(task) }))
     }
 
+    pub(super) fn is_closed(&self) -> bool {
+        self.requests.is_closed()
+    }
+
     pub(super) async fn transcribe(&self, pcm: Vec<u8>) -> Result<Vec<Word>, String> {
         let (reply, result) = async_channel::bounded(1);
         let _ = self.requests.send(Request { pcm, reply }).await;

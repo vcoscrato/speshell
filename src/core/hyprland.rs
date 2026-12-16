@@ -1,7 +1,4 @@
-//! Hyprland over its sockets, on the shell's loop: requests on .socket.sock (what hyprctl
-//! does, without a process per call), and the events on .socket2.sock that keep each
-//! screen's workspaces, the focused screen and the keyboard layout up to date in the
-//! Hyprland global.
+//! Hyprland sockets on the shell's loop: IPC requests and workspace/monitor/device events.
 
 use std::{
     cell::{Cell, RefCell},
@@ -17,20 +14,15 @@ use serde_json::Value;
 use slint::{ModelRc, VecModel};
 
 use crate::Workspace;
-use crate::core::{paths, windows};
+use crate::core::{Coalesce, Listeners, paths, windows};
 
 fn socket(name: &str) -> Option<PathBuf> {
     let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
     Some(socket_path(paths::runtime_dir().join("hypr").join(sig).join(name)))
 }
 
-// A private runtime directory can symlink hypr/ to the compositor's directory.
-// UnixStream checks the length of the supplied path before following symlinks.
 fn socket_path(path: PathBuf) -> PathBuf {
-    if SocketAddr::from_pathname(&path).is_ok() {
-        return path;
-    }
-    path.canonicalize().unwrap_or(path)
+    if SocketAddr::from_pathname(&path).is_ok() { path } else { path.canonicalize().unwrap_or(path) }
 }
 
 pub fn instance_signature() -> String {
@@ -53,29 +45,18 @@ pub async fn json(what: &str) -> Value {
     request(&format!("j/{what}")).await.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
 }
 
-/// Runs a Lua dispatcher, as the user's config is Lua.
-pub fn dispatch(lua: String) {
-    let _ = slint::spawn_local(async move {
-        let _ = request(&format!("/dispatch {lua}")).await;
-    });
+async fn dispatch_one(lua: &str, legacy: &str) -> bool {
+    request(&format!("/dispatch {lua}")).await.is_some_and(|r| r.trim() == "ok")
+        || request(&format!("/dispatch {legacy}")).await.is_some_and(|r| r.trim() == "ok")
 }
 
-async fn dispatch_one(lua: &str, legacy: &str) {
-    let ok = request(&format!("/dispatch {lua}")).await.is_some_and(|r| r.trim() == "ok");
-    if !ok {
-        let _ = request(&format!("/dispatch {legacy}")).await;
-    }
-}
-
-/// Runs a dispatcher in Lua syntax, falling back to legacy `dispatcher args` if Hyprland
-/// rejects the Lua call.
+/// Runs a dispatcher in Lua syntax, falling back to legacy `dispatcher args`.
 pub fn dispatch_with_fallback(lua: String, legacy: String) {
     let _ = slint::spawn_local(async move {
         dispatch_one(&lua, &legacy).await;
     });
 }
 
-/// Switches every keyboard to the layout at `index`.
 pub fn switch_xkb_layout(index: usize) {
     if !running() {
         return;
@@ -85,7 +66,6 @@ pub fn switch_xkb_layout(index: usize) {
     });
 }
 
-/// Whether Hyprland reads a Lua config, as its status says; asked until it answers.
 async fn lua_config() -> bool {
     if let Some(lua) = LUA.get() {
         return lua;
@@ -98,8 +78,6 @@ async fn lua_config() -> bool {
     lua
 }
 
-/// Changes a runtime Hyprland setting, written for each config syntax: `lua` evaluated
-/// under a Lua config, else `keyword` set to `value`. The error is Hyprland's answer.
 pub async fn configure(lua: &str, keyword: &str, value: &str) -> Result<(), String> {
     let asked = if lua_config().await { format!("/eval {lua}") } else { format!("/keyword {keyword} {value}") };
     let answer = request(&asked).await.ok_or_else(|| "Hyprland did not answer.".to_string())?;
@@ -109,7 +87,6 @@ pub async fn configure(lua: &str, keyword: &str, value: &str) -> Result<(), Stri
     }
 }
 
-/// Escapes a string as a Lua string literal.
 pub fn lua_quote(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
@@ -127,47 +104,36 @@ pub fn lua_quote(value: &str) -> String {
 }
 
 thread_local! {
-    /// Each screen's workspaces, the list its bar shows.
     static MODELS: RefCell<HashMap<String, Rc<VecModel<Workspace>>>> = RefCell::new(HashMap::new());
     static FOCUSED: RefCell<String> = const { RefCell::new(String::new()) };
-    /// A change came since the last read began; and a read runs.
-    static DUE: Cell<bool> = const { Cell::new(false) };
-    static READING: Cell<bool> = const { Cell::new(false) };
-    static MONITOR_LISTENERS: RefCell<Vec<Rc<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
-    static FOCUS_LISTENERS: RefCell<Vec<Rc<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
-    static DEVICE_LISTENERS: RefCell<Vec<Rc<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
+    static WORKSPACES_SYNC: Coalesce = Coalesce::default();
+    static MONITOR_LISTENERS: Listeners = const { Listeners::new() };
+    static FOCUS_LISTENERS: Listeners = const { Listeners::new() };
+    static DEVICE_LISTENERS: Listeners = const { Listeners::new() };
     static LUA: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
-/// Runs `f` whenever Hyprland reports a monitor added or removed.
 pub fn on_monitors_changed(f: impl Fn() + 'static) {
-    MONITOR_LISTENERS.with(|l| l.borrow_mut().push(Rc::new(f)));
+    MONITOR_LISTENERS.with(|l| l.add(Rc::new(f)));
 }
 
-/// Runs `f` whenever Hyprland focuses another monitor, as the pointer moves onto it.
 pub fn on_focus_changed(f: impl Fn() + 'static) {
-    FOCUS_LISTENERS.with(|l| l.borrow_mut().push(Rc::new(f)));
+    FOCUS_LISTENERS.with(|l| l.add(Rc::new(f)));
 }
 
-/// Runs `f` whenever Hyprland's active layout or config reloads.
 pub fn on_devices_changed(f: impl Fn() + 'static) {
-    DEVICE_LISTENERS.with(|l| l.borrow_mut().push(Rc::new(f)));
+    DEVICE_LISTENERS.with(|l| l.add(Rc::new(f)));
 }
 
-/// The screen Hyprland has focused; without Hyprland, or before it says, the first output.
 pub fn focused_monitor() -> String {
     let focused = FOCUSED.with(|f| f.borrow().clone());
-    if !focused.is_empty() {
-        return focused;
-    }
-    crate::platform::outputs().into_iter().next().map(|o| o.0).unwrap_or_default()
+    if !focused.is_empty() { focused } else { crate::platform::outputs().into_iter().next().map_or_default(|o| o.0) }
 }
 
 fn model(monitor: &str) -> Rc<VecModel<Workspace>> {
     MODELS.with(|m| m.borrow_mut().entry(monitor.to_string()).or_default().clone())
 }
 
-/// Each monitor's workspaces with windows, and its active one, by id.
 fn workspaces(monitors: &Value, workspaces: &Value) -> HashMap<String, Vec<Workspace>> {
     let mut out = HashMap::new();
     for m in monitors.as_array().into_iter().flatten() {
@@ -196,29 +162,20 @@ fn workspaces(monitors: &Value, workspaces: &Value) -> HashMap<String, Vec<Works
     out
 }
 
-/// Reads the workspaces again after a change, changing only the lists that differ; changes
-/// that come while it reads make one more read, not one each.
 fn workspaces_changed() {
-    DUE.set(true);
-    if READING.replace(true) {
-        return;
-    }
-    let _ = slint::spawn_local(async {
-        while DUE.replace(false) {
-            let (monitors, all) = futures_lite::future::zip(json("monitors"), json("workspaces")).await;
-            if let Some(name) = monitors.as_array().and_then(|ms| ms.iter().find(|m| m["focused"] == true)).and_then(|m| m["name"].as_str()) {
-                FOCUSED.set(name.to_string());
-            }
-            for (monitor, list) in workspaces(&monitors, &all) {
-                let model = model(&monitor);
-                crate::components::sync_rows(&model, list);
-            }
-        }
-        READING.set(false);
-    });
+    WORKSPACES_SYNC.with(|c| c.run(read_workspaces));
 }
 
-/// An event line: its name, then ">>" and its data.
+async fn read_workspaces() {
+    let (monitors, all) = futures_lite::future::zip(json("monitors"), json("workspaces")).await;
+    if let Some(name) = monitors.as_array().and_then(|ms| ms.iter().find(|m| m["focused"] == true)).and_then(|m| m["name"].as_str()) {
+        FOCUSED.set(name.to_string());
+    }
+    for (monitor, list) in workspaces(&monitors, &all) {
+        crate::components::sync_rows(&model(&monitor), list);
+    }
+}
+
 fn on_event(line: &[u8]) {
     let line = String::from_utf8_lossy(line);
     let (name, data) = line.trim_end().split_once(">>").unwrap_or((&line, ""));
@@ -226,27 +183,16 @@ fn on_event(line: &[u8]) {
         "focusedmon" | "focusedmonv2" => {
             FOCUSED.set(data.split(',').next().unwrap_or_default().to_string());
             workspaces_changed();
-            for f in FOCUS_LISTENERS.with(|l| l.borrow().clone()) {
-                f();
-            }
+            FOCUS_LISTENERS.with(Listeners::notify);
         }
         "workspace" | "workspacev2" | "createworkspace" | "createworkspacev2" | "destroyworkspace" | "destroyworkspacev2" | "openwindow" | "closewindow"
         | "movewindow" | "movewindowv2" | "moveworkspace" | "moveworkspacev2" | "renameworkspace" | "windowtitle" | "windowtitlev2" => workspaces_changed(),
-        "activelayout" | "configreloaded" => {
-            for f in DEVICE_LISTENERS.with(|l| l.borrow().clone()) {
-                f();
-            }
-        }
-        "monitoradded" | "monitoraddedv2" | "monitorremoved" | "monitorremovedv2" => {
-            for f in MONITOR_LISTENERS.with(|l| l.borrow().clone()) {
-                f();
-            }
-        }
+        "activelayout" | "configreloaded" => DEVICE_LISTENERS.with(Listeners::notify),
+        "monitoradded" | "monitoraddedv2" | "monitorremoved" | "monitorremovedv2" => MONITOR_LISTENERS.with(Listeners::notify),
         _ => {}
     }
 }
 
-/// A mapped Hyprland window for the launcher.
 #[derive(Clone, Debug)]
 pub struct OpenWindow {
     pub address: String,
@@ -257,7 +203,6 @@ pub struct OpenWindow {
     pub shown: bool,
 }
 
-/// Parses `monitors` and `clients` JSON into mapped windows, last focused first.
 pub fn parse_open_windows(monitors: &Value, clients: &Value) -> Vec<OpenWindow> {
     let shown_specials: Vec<&str> =
         monitors.as_array().into_iter().flatten().filter_map(|m| m["specialWorkspace"]["name"].as_str()).filter(|s| !s.is_empty()).collect();
@@ -279,9 +224,8 @@ pub fn parse_open_windows(monitors: &Value, clients: &Value) -> Vec<OpenWindow> 
             let special = ws_name.starts_with("special:");
             let shown = special && shown_specials.contains(&ws_name.as_str());
             let app_class = c["class"].as_str().filter(|s| !s.is_empty()).or_else(|| c["initialClass"].as_str()).unwrap_or("").to_string();
-            let history = c["focusHistoryID"].as_i64().unwrap_or(i64::MAX);
             (
-                history,
+                c["focusHistoryID"].as_i64().unwrap_or(i64::MAX),
                 OpenWindow {
                     address: c["address"].as_str().unwrap_or("").to_string(),
                     app_class,
@@ -297,7 +241,6 @@ pub fn parse_open_windows(monitors: &Value, clients: &Value) -> Vec<OpenWindow> 
     list.into_iter().map(|(_, w)| w).collect()
 }
 
-/// Focuses `window`, revealing its special workspace first if hidden.
 pub fn focus_window(window: &OpenWindow) {
     let addr = format!("address:{}", window.address);
     let special = (window.special && !window.shown).then(|| window.workspace_name.strip_prefix("special:").unwrap_or("").to_string());
@@ -309,8 +252,6 @@ pub fn focus_window(window: &OpenWindow) {
     });
 }
 
-/// Focuses the app's last used window, found by its class (any of `classes`, whatever their
-/// case). Returns false when the app has none.
 pub async fn focus_class(classes: &[String]) -> bool {
     let clients = json("clients").await;
     let window = clients
@@ -320,15 +261,16 @@ pub async fn focus_class(classes: &[String]) -> bool {
         .filter(|c| c["class"].as_str().is_some_and(|class| classes.iter().any(|w| w.eq_ignore_ascii_case(class))))
         .min_by_key(|c| c["focusHistoryID"].as_i64().unwrap_or(i64::MAX));
     let Some(address) = window.and_then(|c| c["address"].as_str()) else { return false };
-    request(&format!("/dispatch hl.dsp.focus({{ window = \"address:{address}\" }})")).await.is_some()
+    let addr = format!("address:{address}");
+    dispatch_one(&format!("hl.dsp.focus({{ window = {} }})", lua_quote(&addr)), &format!("focuswindow {addr}")).await
 }
 
-/// Fills the Hyprland global and follows Hyprland's events.
 pub fn start() {
     windows::publish("hyprland", |w| {
-        let g = w.global::<crate::Hyprland>();
-        g.on_workspaces(|monitor| ModelRc::from(model(&monitor)));
-        g.on_focus_workspace(|id| dispatch(format!("hl.dsp.focus({{ workspace = {id} }})")));
+        crate::slint_set!(w.global::<crate::Hyprland>(),
+            on_workspaces => |m| ModelRc::from(model(&m)),
+            on_focus_workspace => |id| dispatch_with_fallback(format!("hl.dsp.focus({{ workspace = {id} }})"), format!("workspace {id}")),
+        );
     });
     if !running() {
         return;
@@ -341,7 +283,6 @@ pub fn start() {
             Err(e) => return eprintln!("speshell: Hyprland events: {e}"),
         };
         let mut events = BufReader::new(stream);
-        // Lines as bytes: a window title in one needn't be UTF-8.
         let mut line = Vec::new();
         while events.read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
             on_event(&line);

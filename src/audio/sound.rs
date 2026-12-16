@@ -1,7 +1,5 @@
-//! The default speaker and microphone: their volume and mute, and the devices to switch
-//! between. It talks to PipeWire through its PulseAudio service (pipewire-pulse), speaking the
-//! protocol itself over the socket on the shell's loop, with the pulseaudio crate's messages:
-//! no thread and no C library. The server's change events drive it; nothing polls.
+//! Default speaker and microphone volume/mute and device switching over pipewire-pulse's
+//! native Unix socket, driven by PulseAudio subscribe events.
 
 use std::{
     cell::{Cell, RefCell},
@@ -11,7 +9,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     task::{Poll, Waker},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use async_io::Async;
@@ -23,7 +21,6 @@ use crate::AudioDevice;
 use crate::core::{ipc, settings, watch, windows};
 use crate::notifications::osd;
 
-/// The speaker or the microphone.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Output,
@@ -38,9 +35,12 @@ impl Kind {
     fn of(output: bool) -> Self {
         if output { Kind::Output } else { Kind::Input }
     }
+
+    fn key(self) -> &'static str {
+        if self == Kind::Output { "output" } else { "input" }
+    }
 }
 
-/// A sink or a source, as the server last described it.
 #[derive(Clone, PartialEq)]
 struct Device {
     index: u32,
@@ -58,13 +58,11 @@ impl Device {
         Device { index, name: name.to_string_lossy().into_owned(), description, volume, muted }
     }
 
-    /// Its loudest channel, in percent, held to 0-100 as the panels show it.
     fn percent(&self) -> i32 {
         let loudest = self.volume.channels().iter().map(|v| v.as_u32()).max().unwrap_or(0) as u64;
         ((loudest * 100 + NORM / 2) / NORM).min(100) as i32
     }
 
-    /// Its channels at `percent`, keeping their balance.
     fn at_percent(&self, percent: i32) -> pa::ChannelVolume {
         let target = percent.clamp(0, 100) as u64 * NORM / 100;
         let loudest = self.volume.channels().iter().map(|v| v.as_u32()).max().unwrap_or(0) as u64;
@@ -79,29 +77,20 @@ impl Device {
         volume
     }
 
-    /// Its own name and its description, the names config.ini may know it by.
     fn candidates(&self) -> impl Iterator<Item = &str> {
         let description = (self.description != self.name).then_some(self.description.as_str());
         std::iter::once(self.name.as_str()).chain(description).filter(|n| !n.is_empty())
     }
 
     fn raw_label(&self) -> &str {
-        if !self.description.is_empty() {
-            &self.description
-        } else if !self.name.is_empty() {
-            &self.name
-        } else {
-            "Unknown"
-        }
+        [&self.description, &self.name].into_iter().find(|s| !s.is_empty()).map_or("Unknown", String::as_str)
     }
 
-    /// Its name from [Audio.DeviceNames] or [Audio.InputDeviceNames], else the server's.
     fn label(&self, names: &[(String, String)]) -> String {
         self.candidates().find_map(|c| names.iter().find(|(k, _)| k == c).map(|(_, v)| v.clone())).unwrap_or_else(|| self.raw_label().to_string())
     }
 }
 
-/// A reply's payload after its sequence number, or the server's error.
 type Reply = Result<Vec<u8>, String>;
 
 #[derive(Default)]
@@ -110,8 +99,6 @@ struct Slot {
     waker: RefCell<Option<Waker>>,
 }
 
-/// The connection: requests go out in order through one writer, and the reader hands each
-/// reply to the request waiting on its sequence number.
 struct Conn {
     stream: Async<UnixStream>,
     version: Cell<u16>,
@@ -146,7 +133,6 @@ impl Conn {
         slot
     }
 
-    /// Sends `command` and waits for its reply's payload.
     async fn call(self: &Rc<Self>, command: Command) -> Reply {
         let slot = self.send(&command);
         futures_lite::future::poll_fn(|cx| match slot.reply.borrow_mut().take() {
@@ -159,7 +145,6 @@ impl Conn {
         .await
     }
 
-    /// Sends `command` and reads its reply as a `T`.
     async fn request<T: TagStructRead>(self: &Rc<Self>, command: Command) -> Result<T, String> {
         let payload = self.call(command).await?;
         let version = self.version.get();
@@ -174,14 +159,9 @@ impl Conn {
         }
     }
 
-    /// Reads packets until the connection ends: replies go to their requests, change events
-    /// to the service.
     async fn read(self: Rc<Self>) {
         let mut head = [0u8; pa::DESCRIPTOR_SIZE];
-        loop {
-            if (&self.stream).read_exact(&mut head).await.is_err() {
-                break;
-            }
+        while (&self.stream).read_exact(&mut head).await.is_ok() {
             let Ok(descriptor) = pa::read_descriptor(&mut head.as_slice()) else { break };
             if descriptor.length as usize > pa::MAX_MEMBLOCKQ_LENGTH {
                 break;
@@ -190,19 +170,14 @@ impl Conn {
             if (&self.stream).read_exact(&mut body).await.is_err() {
                 break;
             }
-            // Audio data comes on a channel; this client opens no streams.
             if descriptor.channel != u32::MAX {
                 continue;
             }
             let mut rest = body.as_slice();
-            let version = self.version.get();
-            let mut ts = pa::TagStructReader::new(&mut rest, version);
+            let mut ts = pa::TagStructReader::new(&mut rest, self.version.get());
             let (Ok(tag), Ok(seq)) = (ts.read_enum::<CommandTag>(), ts.read_u32()) else { continue };
             match tag {
-                CommandTag::Error => {
-                    let code = ts.read_u32().unwrap_or(0);
-                    self.answer(seq, Err(format!("server error {code}")));
-                }
+                CommandTag::Error => self.answer(seq, Err(format!("server error {}", ts.read_u32().unwrap_or(0)))),
                 CommandTag::SubscribeEvent => {
                     if let Ok(event) = ts.read::<pa::SubscriptionEvent>() {
                         heard(event.event_facility);
@@ -212,17 +187,12 @@ impl Conn {
                 _ => {}
             }
         }
-        // What still waits fails with the connection.
         let waiting: Vec<u32> = self.pending.borrow().keys().copied().collect();
-        for seq in waiting {
-            self.answer(seq, Err("the sound server went away".into()));
-        }
-        lost();
+        waiting.into_iter().for_each(|seq| self.answer(seq, Err("the sound server went away".into())));
+        lost(&self);
     }
 }
 
-/// pipewire-pulse's socket, where libpulse looks for it: PULSE_SERVER's unix: path, else native
-/// in PULSE_RUNTIME_PATH, else in XDG_RUNTIME_DIR/pulse.
 fn socket() -> Option<PathBuf> {
     if let Some(path) = std::env::var("PULSE_SERVER").ok().and_then(|s| s.strip_prefix("unix:").map(PathBuf::from)) {
         return Some(path);
@@ -244,7 +214,6 @@ async fn connect() -> Result<Rc<Conn>, String> {
         writing: Cell::new(false),
     });
     let _ = slint::spawn_local(conn.clone().read());
-    // PipeWire takes any cookie; PulseAudio itself wants the user's.
     let cookie = pulseaudio::cookie_path_from_env().and_then(|p| std::fs::read(p).ok()).unwrap_or_else(|| vec![0; 256]);
     let auth: pa::AuthReply =
         conn.request(Command::Auth(pa::AuthParams { version: pa::MAX_VERSION, supports_shm: false, supports_memfd: false, cookie })).await?;
@@ -257,54 +226,33 @@ async fn connect() -> Result<Rc<Conn>, String> {
     Ok(conn)
 }
 
-/// The service's lifecycle.
+#[derive(Default)]
 enum Phase {
     Connecting,
     Ready(Rc<Conn>),
-    /// No server answers; it tries again (retry) and when the socket is made anew.
+    #[default]
     Gone,
-}
-
-/// What a level last read, to tell a change made outside Speshell's panels.
-#[derive(Default)]
-struct Seen {
-    device: String,
-    value: Option<(i32, bool)>,
-    /// Until when a change keeps quiet: one Speshell's panels made, or a device switch.
-    quiet_until: Option<Instant>,
 }
 
 const SERVER: u8 = 1;
 const SINKS: u8 = 2;
 const SOURCES: u8 = 4;
 
+#[derive(Default)]
 struct Sound {
     phase: Phase,
-    /// The sinks and the sources (monitors left out), and the default of each, by name.
     devices: [Vec<Device>; 2],
     defaults: [String; 2],
-    seen: [Seen; 2],
-    /// What the next read fetches, and whether a read runs.
+    seen_device: [String; 2],
     due: u8,
     reading: bool,
     lists: [Rc<VecModel<AudioDevice>>; 2],
-    /// The next try to connect, and how many in a row have failed.
     retry: Option<slint::Timer>,
     failures: u32,
 }
 
 thread_local! {
-    static SOUND: RefCell<Sound> = RefCell::new(Sound {
-        phase: Phase::Gone,
-        devices: Default::default(),
-        defaults: Default::default(),
-        seen: Default::default(),
-        due: 0,
-        reading: false,
-        lists: [Rc::new(VecModel::default()), Rc::new(VecModel::default())],
-        retry: None,
-        failures: 0,
-    });
+    static SOUND: RefCell<Sound> = RefCell::default();
 }
 
 fn with<T>(f: impl FnOnce(&mut Sound) -> T) -> T {
@@ -329,8 +277,6 @@ impl Sound {
         self.devices[kind.index()].iter_mut().find(|d| d.name == *default)
     }
 
-    /// The devices offered, in [Audio.QuickSwitch] order (all of them, by name, when it's
-    /// empty); the one in use shows even when the list leaves it out, last.
     fn offered(&self, kind: Kind, audio: &settings::Audio) -> Vec<&Device> {
         let quick = if kind == Kind::Output { &audio.quick_switch } else { &audio.input_quick_switch };
         let default = &self.defaults[kind.index()];
@@ -349,41 +295,22 @@ impl Sound {
         list.into_iter().map(|(_, d)| d).collect()
     }
 
-    fn hush(&mut self, kind: Kind) {
-        self.seen[kind.index()].quiet_until = Some(Instant::now() + Duration::from_millis(1200));
-    }
-
-    /// Notes what `kind` reads now; true when it changed from outside Speshell's panels: not
-    /// its first reading, not a device switch, not while it keeps quiet. Only the microphone's
-    /// mute is watched: apps set its level themselves.
+    /// Notes what `kind` reads now via `osd::changed`; silences device switches and initial reads.
     fn observe(&mut self, kind: Kind) -> bool {
-        let (device, value) = match self.current(kind) {
-            Some(d) => (d.name.clone(), Some((if kind == Kind::Output { d.percent() } else { 0 }, d.muted))),
+        let (device, encoded) = match self.current(kind) {
+            Some(d) => (d.name.clone(), Some(if kind == Kind::Output { d.percent() as f64 } else { 0.0 } + if d.muted { 1000.0 } else { 0.0 })),
             None => (String::new(), None),
         };
-        let seen = &mut self.seen[kind.index()];
-        let switched = seen.device != device;
-        let changed = !switched && seen.value.is_some() && value.is_some() && seen.value != value;
-        seen.device = device;
-        seen.value = value;
+        let key = kind.key();
+        let switched = std::mem::replace(&mut self.seen_device[kind.index()], device) != self.seen_device[kind.index()];
         if switched {
-            self.hush(kind);
+            osd::quiet(key);
+            osd::changed(key, None);
         }
-        changed && !self.seen[kind.index()].quiet_until.is_some_and(|until| Instant::now() < until)
+        osd::changed(key, encoded)
     }
 }
 
-/// A level changed from outside Speshell's panels: a key through "msg volume", another app,
-/// pactl. The OSD shows it.
-fn changed_outside(kind: Kind) {
-    osd::show_level(osd_key(kind));
-}
-
-fn osd_key(kind: Kind) -> &'static str {
-    if kind == Kind::Output { "output" } else { "input" }
-}
-
-/// The level as the OSD shows it, the way the bar's buttons pick their icons.
 fn osd_level(kind: Kind) -> Option<osd::Level> {
     let (percent, muted) = level(kind)?;
     let (header, base) = if kind == Kind::Output { ("Speaker", "audio-output") } else { ("Microphone", "audio-input") };
@@ -397,8 +324,6 @@ fn osd_level(kind: Kind) -> Option<osd::Level> {
     Some(osd::Level { header: header.into(), header_icon: base.into(), icon, value: percent as f32, maximum: 100.0, text })
 }
 
-/// Publishes the levels and the device lists to every window, and tells of changes made
-/// outside.
 fn publish() {
     let audio = settings::get().audio.clone();
     let (available, levels, outside) = with(|s| {
@@ -410,13 +335,11 @@ fn publish() {
                 .into_iter()
                 .map(|d| {
                     let label = d.label(names);
-                    // A renamed device under its hardware name.
                     let detail = if label != d.raw_label() { d.raw_label().into() } else { SharedString::new() };
                     AudioDevice { name: d.name.as_str().into(), label: label.into(), detail, current: d.name == *default }
                 })
                 .collect();
-            let list = &s.lists[kind.index()];
-            crate::components::sync_rows(list, rows);
+            crate::components::sync_rows(&s.lists[kind.index()], rows);
         }
         let level = |k: Kind| {
             let names = if k == Kind::Output { &audio.device_names } else { &audio.input_device_names };
@@ -429,25 +352,19 @@ fn publish() {
     let step = audio.scroll_step as i32;
     let [output, input] = levels;
     windows::publish("audio", move |w| {
-        let g = w.global::<crate::Audio>();
-        g.set_available(available);
-        g.set_step(step);
-        g.set_output_present(output.is_some());
-        g.set_output_volume(output.as_ref().map_or(0.0, |o| o.0));
-        g.set_output_muted(output.as_ref().is_some_and(|o| o.1));
-        g.set_output_label(output.as_ref().map(|o| o.2.clone()).unwrap_or_default());
-        g.set_input_present(input.is_some());
-        g.set_input_volume(input.as_ref().map_or(0.0, |i| i.0));
-        g.set_input_muted(input.as_ref().is_some_and(|i| i.1));
-        g.set_input_label(input.as_ref().map(|i| i.2.clone()).unwrap_or_default());
+        crate::slint_set!(w.global::<crate::Audio>(),
+            set_available => available, set_step => step,
+            set_output_present => output.is_some(), set_output_volume => output.as_ref().map_or(0.0, |o| o.0),
+            set_output_muted => output.as_ref().is_some_and(|o| o.1), set_output_label => output.as_ref().map(|o| o.2.clone()).unwrap_or_default(),
+            set_input_present => input.is_some(), set_input_volume => input.as_ref().map_or(0.0, |i| i.0),
+            set_input_muted => input.as_ref().is_some_and(|i| i.1), set_input_label => input.as_ref().map(|i| i.2.clone()).unwrap_or_default(),
+        );
     });
     for kind in outside {
-        changed_outside(kind);
+        osd::show_level(kind.key());
     }
 }
 
-/// Reads again what changed; changes that come while it reads make one more read, not one
-/// each.
 fn fetch(what: u8) {
     let start = with(|s| {
         s.due |= what;
@@ -497,7 +414,6 @@ fn fetch(what: u8) {
     });
 }
 
-/// A change event from the server.
 fn heard(facility: SubscriptionEventFacility) {
     match facility {
         SubscriptionEventFacility::Sink => fetch(SINKS),
@@ -507,32 +423,19 @@ fn heard(facility: SubscriptionEventFacility) {
     }
 }
 
-/// Connects, unless connected or connecting, and reads everything.
 fn reconnect() {
-    let go = with(|s| {
-        let go = matches!(s.phase, Phase::Gone);
-        if go {
-            s.phase = Phase::Connecting;
-        }
-        go
-    });
-    if !go {
+    if !with(|s| matches!(s.phase, Phase::Gone).then(|| s.phase = Phase::Connecting).is_some()) {
         return;
     }
     let _ = slint::spawn_local(async {
         match connect().await {
             Ok(conn) => {
-                with(|s| {
-                    s.phase = Phase::Ready(conn);
-                    s.failures = 0;
-                    s.retry = None;
-                });
+                with(|s| (s.phase, s.failures, s.retry) = (Phase::Ready(conn), 0, None));
                 fetch(SERVER | SINKS | SOURCES);
             }
             Err(e) => {
                 let failures = with(|s| {
-                    s.phase = Phase::Gone;
-                    s.failures += 1;
+                    (s.phase, s.failures) = (Phase::Gone, s.failures + 1);
                     s.failures
                 });
                 if failures == 1 {
@@ -545,96 +448,79 @@ fn reconnect() {
     });
 }
 
-/// A connection that worked ended: the levels go, and it connects again in a moment, which
-/// starts a socket-activated server. (One that ended while connecting is connect()'s to retry.)
-fn lost() {
-    let worked = with(|s| {
-        let worked = matches!(s.phase, Phase::Ready(_));
-        if worked {
-            s.phase = Phase::Gone;
-            s.devices = Default::default();
-            s.defaults = Default::default();
+fn lost(closed: &Rc<Conn>) {
+    if with(|s| {
+        let is_current = matches!(&s.phase, Phase::Ready(cur) if Rc::ptr_eq(cur, closed));
+        if is_current {
+            (s.phase, s.devices, s.defaults) = (Phase::Gone, Default::default(), Default::default());
         }
-        worked
-    });
-    if worked {
+        is_current
+    }) {
         publish();
         retry(Duration::from_millis(500));
     }
 }
 
-/// Connects again after `wait`, or sooner when the socket appears. A server that isn't there is
-/// tried again later each time, up to half a minute apart.
 fn retry(wait: Duration) {
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::SingleShot, wait, reconnect);
     with(|s| s.retry = Some(timer));
 }
 
-/// `kind`'s level and mute, while it has a device.
 fn level(kind: Kind) -> Option<(i32, bool)> {
     with(|s| s.current(kind).map(|d| (d.percent(), d.muted)))
 }
 
-/// Sets `kind`'s volume to `percent`, unmuting it above 0. Asked from a panel (`quiet`), the
-/// OSD keeps quiet. The level after.
-fn set_volume(kind: Kind, percent: i32, quiet: bool) -> Option<(i32, bool)> {
+fn send_mute(conn: &Rc<Conn>, kind: Kind, index: u32, mute: bool) {
+    let p = pa::SetDeviceMuteParams { device_index: Some(index), device_name: None, mute };
+    conn.send(&if kind == Kind::Output { Command::SetSinkMute(p) } else { Command::SetSourceMute(p) });
+}
+
+fn change_device(kind: Kind, quiet: bool, volume: Option<i32>) -> Option<(i32, bool)> {
     let conn = conn()?;
-    let (index, volume, unmute) = with(|s| {
+    let (index, mute_cmd, vol_cmd) = with(|s| {
         if quiet {
-            s.hush(kind);
+            osd::quiet(kind.key());
         }
-        let device = s.current_mut(kind)?;
-        let percent = percent.clamp(0, 100);
-        let unmute = percent > 0 && device.muted;
-        device.volume = device.at_percent(percent);
-        device.muted &= !unmute;
-        Some((device.index, device.volume, unmute))
+        let d = s.current_mut(kind)?;
+        match volume {
+            Some(percent) => {
+                let p = percent.clamp(0, 100);
+                let unmute = p > 0 && d.muted;
+                d.volume = d.at_percent(p);
+                d.muted &= !unmute;
+                Some((d.index, unmute.then_some(false), Some(d.volume)))
+            }
+            None => {
+                d.muted = !d.muted;
+                Some((d.index, Some(d.muted), None))
+            }
+        }
     })?;
-    if unmute {
-        let mute = pa::SetDeviceMuteParams { device_index: Some(index), device_name: None, mute: false };
-        conn.send(&if kind == Kind::Output { Command::SetSinkMute(mute) } else { Command::SetSourceMute(mute) });
+    if let Some(mute) = mute_cmd {
+        send_mute(&conn, kind, index, mute);
     }
-    let params = pa::SetDeviceVolumeParams { device_index: Some(index), device_name: None, volume };
-    conn.send(&if kind == Kind::Output { Command::SetSinkVolume(params) } else { Command::SetSourceVolume(params) });
+    if let Some(volume) = vol_cmd {
+        let p = pa::SetDeviceVolumeParams { device_index: Some(index), device_name: None, volume };
+        conn.send(&if kind == Kind::Output { Command::SetSinkVolume(p) } else { Command::SetSourceVolume(p) });
+    }
     publish();
     level(kind)
 }
 
-/// Moves `kind`'s volume a [Audio] scrollStep up (1) or down (-1).
 fn step_volume(kind: Kind, direction: i32, quiet: bool) -> Option<(i32, bool)> {
     let step = settings::get().audio.scroll_step as i32;
-    set_volume(kind, level(kind)?.0 + direction.signum() * step, quiet)
+    change_device(kind, quiet, Some(level(kind)?.0 + direction.signum() * step))
 }
 
-fn toggle_mute(kind: Kind, quiet: bool) -> Option<(i32, bool)> {
-    let conn = conn()?;
-    let (index, mute) = with(|s| {
-        if quiet {
-            s.hush(kind);
-        }
-        let device = s.current_mut(kind)?;
-        device.muted = !device.muted;
-        Some((device.index, device.muted))
-    })?;
-    let params = pa::SetDeviceMuteParams { device_index: Some(index), device_name: None, mute };
-    conn.send(&if kind == Kind::Output { Command::SetSinkMute(params) } else { Command::SetSourceMute(params) });
-    publish();
-    level(kind)
-}
-
-/// Makes the device named `name` the default speaker or microphone.
 fn pick(kind: Kind, name: &str) {
     let (Some(conn), Ok(name_c)) = (conn(), CString::new(name)) else { return };
-    with(|s| {
-        s.defaults[kind.index()] = name.to_string();
-        s.hush(kind);
-    });
+    with(|s| s.defaults[kind.index()] = name.to_string());
+    osd::quiet(kind.key());
     conn.send(&if kind == Kind::Output { Command::SetDefaultSink(name_c) } else { Command::SetDefaultSource(name_c) });
     publish();
 }
 
-/// Switches to the next device offered after the one in use.
 fn cycle(kind: Kind) {
     let audio = settings::get().audio.clone();
     let next = with(|s| {
@@ -648,16 +534,15 @@ fn cycle(kind: Kind) {
     }
 }
 
-/// What "msg volume" and "msg mic" answer: the level after the command.
 fn command(kind: Kind, args: &str) -> String {
     let mut words = args.split_whitespace();
     let result = match (words.next(), words.next()) {
         (None, _) => level(kind),
         (Some("up"), None) => step_volume(kind, 1, false),
         (Some("down"), None) => step_volume(kind, -1, false),
-        (Some("mute"), None) => toggle_mute(kind, false),
+        (Some("mute"), None) => change_device(kind, false, None),
         (Some("set"), Some(n)) => match n.trim_end_matches('%').parse() {
-            Ok(n) => set_volume(kind, n, false),
+            Ok(n) => change_device(kind, false, Some(n)),
             Err(_) => return format!("not a percent: {n}"),
         },
         _ => return "usage: [up|down|mute|set PERCENT]".to_string(),
@@ -669,34 +554,25 @@ fn command(kind: Kind, args: &str) -> String {
     }
 }
 
-/// Follows the sound server into the Audio global, and answers its callbacks and the
-/// commands for the laptop's keys.
 pub fn start() {
     for kind in [Kind::Output, Kind::Input] {
         osd::register_level(
-            osd_key(kind),
+            kind.key(),
             move || osd_level(kind),
             move |percent| {
-                set_volume(kind, percent.round() as i32, true);
+                change_device(kind, true, Some(percent.round() as i32));
             },
         );
     }
-    windows::publish("audio.lists", |w| {
-        let lists = with(|s| s.lists.clone());
-        let g = w.global::<crate::Audio>();
-        g.set_outputs(ModelRc::from(lists[0].clone()));
-        g.set_inputs(ModelRc::from(lists[1].clone()));
-        g.on_set_volume(|output, percent| {
-            set_volume(Kind::of(output), percent.round() as i32, true);
-        });
-        g.on_toggle_mute(|output| {
-            toggle_mute(Kind::of(output), true);
-        });
-        g.on_step_volume(|output, direction| {
-            step_volume(Kind::of(output), direction, true);
-        });
-        g.on_pick(|output, name| pick(Kind::of(output), &name));
-        g.on_cycle(|output| cycle(Kind::of(output)));
+    let lists = with(|s| s.lists.clone());
+    windows::publish("audio.lists", move |w| {
+        crate::slint_set!(w.global::<crate::Audio>(),
+            set_outputs => ModelRc::from(lists[0].clone()), set_inputs => ModelRc::from(lists[1].clone()),
+            on_set_volume => |o, p| { change_device(Kind::of(o), true, Some(p.round() as i32)); },
+            on_toggle_mute => |o| { change_device(Kind::of(o), true, None); },
+            on_step_volume => |o, d| { step_volume(Kind::of(o), d, true); },
+            on_pick => |o, n| pick(Kind::of(o), &n), on_cycle => |o| cycle(Kind::of(o)),
+        );
     });
     for panel in ["audio", "microphone"] {
         crate::bar::panels::register(panel, |_| {});
@@ -704,7 +580,6 @@ pub fn start() {
     ipc::register("volume", "[up|down|mute|set PERCENT]", |args| command(Kind::Output, args));
     ipc::register("mic", "[up|down|mute|set PERCENT]", |args| command(Kind::Input, args));
     settings::on_change(|_| publish());
-    // A server that starts later, or again, makes its socket anew.
     if let Some(path) = socket()
         && let (Some(dir), Some(name)) = (path.parent(), path.file_name())
     {

@@ -1,0 +1,323 @@
+// Foundational UI primitives: text, icons, indicators, tooltips, bar chrome, and scroll container.
+import { Theme, Icons } from "theme.slint";
+import { Fx } from "fx.slint";
+
+export enum LabelRole { body, title, caption, section, heading, display }
+
+export component Label {
+    in property <string> text;
+    in property <LabelRole> role: body;
+    in property <color> color: root.role == LabelRole.caption || root.role == LabelRole.section ? Theme.subtext : Theme.text;
+    in property <length> font-size: root.role == LabelRole.title ? Theme.font-normal
+        : root.role == LabelRole.caption ? Theme.font-caption
+        : root.role == LabelRole.heading ? Theme.font-large
+        : root.role == LabelRole.display ? Theme.font-huge
+        : Theme.font-small;
+    in property <int> font-weight: root.role == LabelRole.title || root.role == LabelRole.display ? 500
+        : root.role == LabelRole.heading ? 600
+        : 400;
+    in property <TextHorizontalAlignment> horizontal-alignment: left;
+    in property <TextVerticalAlignment> vertical-alignment: center;
+    in property <TextWrap> wrap: no-wrap;
+    in property <int> max-lines;
+    min-width: text.min-width; preferred-width: text.preferred-width; min-height: text.min-height;
+    preferred-height: text.preferred-height;
+    text := Text {
+        width: 100%; height: 100%; text: root.role == LabelRole.section ? root.text.to-uppercase() : root.text; color: root.color;
+        font-family: Theme.font-family; font-size: root.font-size; font-weight: root.font-weight;
+        letter-spacing: root.role == LabelRole.section ? 0.8px : 0; horizontal-alignment: root.horizontal-alignment;
+        vertical-alignment: root.vertical-alignment; wrap: root.wrap; overflow: elide; max-lines: root.max-lines;
+        accessible-label: root.text;
+    }
+}
+
+export component Icon inherits Rectangle {
+    in property <string> name;
+    in property <bool> busy;
+    in property <length> size: Theme.icon-medium;
+    in property <color> tint: Theme.text;
+    width: root.size; height: root.size;
+    Image {
+        width: 100%; height: 100%; source: Icons.get(root.busy ? "loader" : root.name); colorize: root.tint; image-fit: contain;
+        transform-rotation: root.busy ? mod(animation-tick() / 1ms, 900) / 900 * 360deg : 0deg;
+    }
+}
+
+export component Separator inherits Rectangle {
+    width: 1px; background: Theme.separator;
+}
+
+export component Well inherits Rectangle {
+    border-radius: Theme.border-radius; background: Theme.control-fill; border-width: Theme.border-width;
+    border-color: Theme.control-border;
+}
+
+export component SpeshellMark inherits Rectangle {
+    in property <length> size: 29px;
+    property <length> unit: root.size / 29;
+    width: root.size; height: root.size;
+    Rectangle { x: 0; y: 2 * unit; width: 2 * unit; height: 25 * unit; background: Theme.text; }
+    Rectangle { x: 0; y: 2 * unit; width: 9 * unit; height: 2 * unit; background: Theme.text; }
+    Rectangle { x: 0; y: 25 * unit; width: 9 * unit; height: 2 * unit; background: Theme.text; }
+    Rectangle { x: 27 * unit; y: 2 * unit; width: 2 * unit; height: 25 * unit; background: Theme.accent; }
+    Rectangle { x: 20 * unit; y: 2 * unit; width: 9 * unit; height: 2 * unit; background: Theme.accent; }
+    Rectangle { x: 20 * unit; y: 25 * unit; width: 9 * unit; height: 2 * unit; background: Theme.accent; }
+    Path {
+        width: root.size; height: root.size; viewbox-width: 29; viewbox-height: 29; stroke: Theme.accent; stroke-width: 2 * unit;
+        stroke-line-cap: round; commands: "M 14.5 8 L 14.5 21 M 8.871 11.25 L 20.129 17.75 M 8.871 17.75 L 20.129 11.25";
+    }
+}
+
+export component FocusRing inherits Rectangle {
+    in property <bool> shown;
+    border-radius: Theme.border-radius; border-width: Theme.outline-width; border-color: Theme.accent; visible: root.shown;
+    Rectangle {
+        x: Theme.outline-width; y: Theme.outline-width; width: parent.width - Theme.outline-width * 2;
+        height: parent.height - Theme.outline-width * 2; border-radius: max(0px, root.border-radius - Theme.outline-width);
+        border-width: Theme.border-width; border-color: Theme.bg;
+    }
+}
+
+export component IconDisc inherits Rectangle {
+    in property <string> icon;
+    in property <color> tone: Theme.accent;
+    in property <bool> lit;
+    in property <bool> busy;
+    in property <length> size: Theme.control-height;
+    min-width: root.size; max-width: root.size; min-height: root.size; max-height: root.size; border-radius: root.size / 2;
+    background: root.lit ? root.tone.with-alpha(Theme.tint-strong) : Theme.overlay.with-alpha(Theme.tint-subtle);
+    animate background { duration: Theme.anim-fast; }
+    Icon {
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; name: root.icon; busy: root.busy;
+        size: root.size >= Theme.control-height * 1.5 ? Theme.icon-large : Theme.icon-medium;
+        tint: root.lit || root.busy ? root.tone : Theme.subtext-bright;
+        animate tint { duration: Theme.anim-fast; }
+    }
+}
+
+export component Pill inherits Rectangle {
+    in property <string> text;
+    in property <color> tone: Theme.accent;
+    in property <color> text-color: root.tone;
+    min-width: label.preferred-width + Theme.spacing-small * 2; max-width: self.min-width;
+    min-height: max(Theme.icon-medium, label.preferred-height + Theme.spacing-tiny); max-height: self.min-height;
+    border-radius: Theme.border-radius; background: root.tone.with-alpha(Theme.tint-subtle); border-width: Theme.border-width;
+    border-color: root.tone.with-alpha(Theme.tint-outline);
+    label := Label {
+        role: LabelRole.caption; text: root.text; font-weight: 700; color: root.text-color; horizontal-alignment: center;
+    }
+}
+
+export component ProgressBar inherits Rectangle {
+    in property <float> value;
+    in property <color> fill: Theme.accent;
+    in property <bool> track: true;
+    min-height: Theme.spacing-tiny; max-height: self.min-height; border-radius: self.height / 2;
+    background: root.track ? Theme.track-fill : transparent; accessible-role: progress-indicator; accessible-value-minimum: 0;
+    accessible-value-maximum: 1; accessible-value: round(clamp(root.value, 0, 1) * 100) + "%";
+    Rectangle { x: 0; width: parent.width * clamp(root.value, 0, 1); border-radius: parent.border-radius; background: root.fill; }
+}
+
+export component ClockDial inherits Rectangle {
+    in property <float> hour-turn;
+    in property <float> minute-turn;
+    in property <image> face;
+    in property <bool> has-face;
+    border-radius: self.width / 2; background: Theme.mantle; border-width: Theme.outline-width; border-color: Theme.surface2;
+    for i in 12: Rectangle {
+        property <angle> a: i * 30deg;
+        x: parent.width / 2 + sin(self.a) * (parent.width / 2 - 14px) - self.width / 2;
+        y: parent.height / 2 - cos(self.a) * (parent.height / 2 - 14px) - self.height / 2; width: mod(i, 3) == 0 ? 6px : 4px;
+        height: self.width; border-radius: self.width / 2; background: mod(i, 3) == 0 ? Theme.text : Theme.overlay;
+    }
+    Path {
+        width: parent.width; height: parent.height; viewbox-width: 200; viewbox-height: 200;
+        stroke: Theme.text; stroke-width: 4px; stroke-line-cap: round;
+        commands: "M 100 100 L " + (100 + sin(root.hour-turn * 360deg) * 48) + " " + (100 - cos(root.hour-turn * 360deg) * 48);
+    }
+    Path {
+        width: parent.width; height: parent.height; viewbox-width: 200; viewbox-height: 200;
+        stroke: Theme.accent; stroke-width: 3px; stroke-line-cap: round;
+        commands: "M 100 100 L " + (100 + sin(root.minute-turn * 360deg) * 72) + " " + (100 - cos(root.minute-turn * 360deg) * 72);
+    }
+    if root.has-face: Image { width: parent.width; height: parent.height; source: root.face; image-fit: fill; }
+}
+
+export component PopupFrame inherits Rectangle {
+    border-radius: Theme.border-radius; background: Theme.popup-fill; border-width: Theme.border-width;
+    border-color: Theme.popup-border;
+}
+
+export global Tips {
+    in property <bool> detached;
+    callback show(string, length, length, length, length, bool);
+    callback hide(length, length);
+}
+
+component TooltipFace inherits PopupFrame {
+    in property <string> text;
+    out property <length> want-width: min(tip.preferred-width + Theme.spacing-small * 2, Theme.panel-width * 3 / 4);
+    out property <length> want-height: tip.preferred-height + Theme.spacing-tiny * 2;
+    tip := Label {
+        x: Theme.spacing-small; y: Theme.spacing-tiny; width: root.want-width - Theme.spacing-small * 2; height: self.preferred-height;
+        text: root.text; wrap: word-wrap;
+    }
+}
+
+export component Tooltip {
+    in property <string> text;
+    in property <bool> shown;
+    in property <bool> below;
+    in property <duration> delay: 300ms;
+    property <bool> wanted: root.shown && root.text != "";
+    property <bool> told;
+    property <length> told-x;
+    property <length> told-y;
+    property <bool> open: popup.is-open || root.told;
+    function reveal() {
+        if Tips.detached {
+            root.told-x = root.absolute-position.x;
+            root.told-y = root.absolute-position.y;
+            root.told = true;
+            Tips.show(root.text, root.told-x, root.told-y, root.width, root.height, root.below);
+        } else { popup.show(); }
+    }
+    changed wanted => {
+        if !root.wanted {
+            popup.close();
+            if root.told {
+                root.told = false;
+                Tips.hide(root.told-x, root.told-y);
+            }
+        } else if root.delay == 0ms { root.reveal(); }
+    }
+    changed text => {
+        if root.told && root.wanted {
+            root.told-x = root.absolute-position.x;
+            root.told-y = root.absolute-position.y;
+            Tips.show(root.text, root.told-x, root.told-y, root.width, root.height, root.below);
+        }
+    }
+    Timer { interval: root.delay; running: root.wanted && !root.open && root.delay > 0ms; triggered => { root.reveal(); } }
+    popup := PopupWindow {
+        close-policy: no-auto-close; width: face.want-width; height: face.want-height; x: (root.width - self.width) / 2;
+        y: root.below ? root.height + Theme.spacing-small : -self.height - Theme.spacing-tiny;
+        face := TooltipFace { width: 100%; height: 100%; text: root.text; }
+    }
+}
+
+export component TooltipWindow inherits Window {
+    in property <string> text;
+    out property <length> want-width: face.want-width;
+    out property <length> want-height: face.want-height;
+    background: transparent; default-font-family: Theme.font-family; preferred-width: face.want-width;
+    preferred-height: face.want-height;
+    face := TooltipFace { width: 100%; height: 100%; text: root.text; }
+}
+
+export component BarButton inherits Rectangle {
+    in property <length> size: Theme.control-height;
+    in property <bool> open;
+    in property <string> icon;
+    in property <color> tone: transparent;
+    in property <string> text;
+    in property <string> detail;
+    in property <bool> compact;
+    in property <length> font-size: Theme.font-small;
+    in property <int> font-weight: 400;
+    in property <length> horizontal-padding: Theme.spacing-small;
+    in property <bool> panel-button: true;
+    in property <string> label;
+    out property <bool> hovered: touch.has-hover;
+    callback clicked();
+    callback right-clicked();
+    callback scrolled(int);
+    property <string> shown-text: (root.compact ? "" : root.detail) + root.text;
+    property <length> icon-size: root.shown-text == "" || root.panel-button ? Theme.icon-medium : Theme.icon-small;
+    min-width: root.size; horizontal-stretch: 0;
+    preferred-width: root.shown-text == "" ? root.size : max(root.size, content.preferred-width + root.horizontal-padding * 2);
+    height: root.size; border-radius: Theme.border-radius;
+    background: root.open ? Theme.selected-fill : (touch.has-hover ? Theme.card-hover : transparent);
+    border-width: root.open ? Theme.border-width : 0; border-color: Theme.selected-border;
+    content := HorizontalLayout {
+        alignment: center; spacing: Theme.spacing-small;
+        if root.icon != "": Icon {
+            y: (parent.height - self.height) / 2; name: root.icon; size: root.icon-size;
+            tint: root.tone.alpha > 0 ? root.tone : root.open ? Theme.accent : touch.has-hover ? Theme.text : Theme.subtext-bright;
+        }
+        if root.shown-text != "": Text {
+            vertical-alignment: center; text: root.shown-text; font-size: root.font-size; font-weight: root.font-weight;
+            color: root.open ? Theme.accent : Theme.text;
+        }
+    }
+    @children
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                root.right-clicked();
+            }
+        }
+        clicked => {
+            if !root.open {
+                Fx.pick(root.absolute-position.x, root.absolute-position.y, root.width, root.height, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+            root.clicked();
+        }
+        scroll-event(event) => {
+            if (event.delta-y > 0) { root.scrolled(1); return accept; }
+            if (event.delta-y < 0) { root.scrolled(-1); return accept; }
+            reject
+        }
+    }
+    Tooltip { width: 100%; height: 100%; text: root.label; shown: touch.has-hover && !root.open; delay: 0ms; }
+}
+
+export component ScrollView {
+    in property <length> spacing: Theme.spacing-small;
+    in-out property <length> content-y <=> flick.content-y;
+    out property <length> visible-height: flick.height;
+    property <length> overflow: max(0px, column.preferred-height - flick.height);
+    property <bool> gutter;
+    changed overflow => { root.gutter = self.overflow > 0; }
+    init => { root.gutter = self.overflow > 0; }
+    preferred-height: column.preferred-height; min-height: min(column.preferred-height, Theme.control-height * 3); vertical-stretch: 1;
+    flick := Flickable {
+        width: 100%; height: 100%; mouse-drag-pan-enabled: false;
+        column := VerticalLayout {
+            spacing: root.spacing; padding-right: root.gutter ? Theme.spacing-medium : 0;
+            @children
+        }
+    }
+    handle := Rectangle {
+        property <length> track: flick.height - Theme.spacing-micro * 2;
+        visible: root.overflow > 0; x: parent.width - self.width - Theme.spacing-micro;
+        y: Theme.spacing-micro + (self.track - self.height) * (root.overflow > 0 ? -flick.content-y / root.overflow : 0);
+        width: Theme.spacing-tiny; height: max(Theme.control-height, self.track * flick.height / max(1px, column.preferred-height));
+        border-radius: self.width / 2; background: drag.pressed ? Theme.subtext : Theme.overlay;
+        opacity: drag.pressed || drag.has-hover ? 0.85 : 0.5;
+        animate opacity { duration: Theme.anim; }
+        drag := TouchArea {
+            x: -Theme.spacing-tiny; width: parent.width + Theme.spacing-tiny * 2;
+            property <length> grab-y;
+            property <length> grab-content;
+            property <bool> dragging;
+            pointer-event(event) => {
+                if event.button != PointerEventButton.left {
+                    return;
+                }
+                if event.kind == PointerEventKind.down {
+                    self.dragging = true;
+                    self.grab-y = handle.y + self.mouse-y;
+                    self.grab-content = flick.content-y;
+                } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { self.dragging = false; }
+            }
+            moved => {
+                if self.dragging && handle.track > handle.height {
+                    let delta = (handle.y + self.mouse-y) - self.grab-y;
+                    flick.content-y = clamp(self.grab-content - delta * root.overflow / (handle.track - handle.height), -root.overflow, 0px);
+                }
+            }
+        }
+    }
+}

@@ -26,11 +26,9 @@ const SYMBOLS: &[(&str, &str)] = &[
 fn map_script(s: &str, keys: &str, vals: &str) -> Option<String> {
     s.chars().map(|c| keys.find(c).and_then(|i| vals.chars().nth(i))).collect()
 }
-
 fn to_sub(s: &str) -> Option<String> {
     map_script(s, "0123456789+-=aehijklmnoprstuvx", "₀₁₂₃₄₅₆₇₈₉₊₋₌ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ")
 }
-
 fn to_sup(s: &str) -> Option<String> {
     map_script(s, "0123456789+-=abcdefghijklmnoprstuvwxyz", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ")
 }
@@ -40,6 +38,24 @@ fn is_word(b: u8) -> bool {
 }
 fn is_script(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'=')
+}
+
+/// Finds the byte index of the matching `}` for an opening `{` just before `s`.
+fn matching_brace(s: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    for (i, b) in s.bytes().enumerate() {
+        match b {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn texify_plain(text: &str) -> String {
@@ -84,7 +100,7 @@ fn texify_plain(text: &str) -> String {
         // \sqrt{...} or \symbol
         if b[i] == b'\\' {
             if text[i..].starts_with("\\sqrt{")
-                && let Some(end) = text[i + 6..].find('}')
+                && let Some(end) = matching_brace(&text[i + 6..])
                 && end > 0
             {
                 out.push_str("√(");
@@ -103,19 +119,25 @@ fn texify_plain(text: &str) -> String {
                 continue;
             }
         }
-        // Bare X_1 or X^2 on word boundaries
-        if i + 2 < b.len()
-            && b[i].is_ascii_alphabetic()
-            && matches!(b[i + 1], b'_' | b'^')
-            && b[i + 2].is_ascii_alphanumeric()
-            && (i == 0 || !is_word(b[i - 1]))
-            && !b.get(i + 3).is_some_and(|&c| is_word(c))
-            && let Some(s) = if b[i + 1] == b'_' { to_sub(&text[i + 2..i + 3]) } else { to_sup(&text[i + 2..i + 3]) }
-        {
-            out.push(b[i] as char);
-            out.push_str(&s);
-            i += 3;
-            continue;
+        // Bare X_1 or X^2 on word boundaries, or X_{12} / X^{12}
+        if i + 2 < b.len() && b[i].is_ascii_alphabetic() && matches!(b[i + 1], b'_' | b'^') && (i == 0 || !is_word(b[i - 1])) {
+            let (arg, next) = if b[i + 2] == b'{' {
+                matching_brace(&text[i + 3..])
+                    .filter(|&e| e > 0 && text.as_bytes()[i + 3..i + 3 + e].iter().all(|&c| is_script(c)))
+                    .map_or(("", 0), |e| (&text[i + 3..i + 3 + e], i + 4 + e))
+            } else if b[i + 2].is_ascii_alphanumeric() && !b.get(i + 3).is_some_and(|&c| is_word(c)) {
+                (&text[i + 2..i + 3], i + 3)
+            } else {
+                ("", 0)
+            };
+            if next > 0
+                && let Some(s) = if b[i + 1] == b'_' { to_sub(arg) } else { to_sup(arg) }
+            {
+                out.push(b[i] as char);
+                out.push_str(&s);
+                i = next;
+                continue;
+            }
         }
         let ch = text[i..].chars().next().unwrap();
         out.push(ch);
@@ -124,56 +146,42 @@ fn texify_plain(text: &str) -> String {
     out
 }
 
+/// Scans a bare URL, allowing balanced parentheses like `https://en.wikipedia.org/wiki/Foo_(bar)`.
 fn url_len(text: &str) -> usize {
-    text.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '(' | ')' | '[' | ']')).unwrap_or(text.len())
+    let mut depth = 0usize;
+    for (i, ch) in text.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            c if c.is_whitespace() || matches!(c, '<' | '>' | ')' | '[' | ']') => return i,
+            _ => {}
+        }
+    }
+    text.len()
 }
 
-fn next_verbatim(line: &str, from: usize) -> Option<(usize, usize)> {
-    let b = line.as_bytes();
-    let mut i = from;
-    while i < b.len() {
-        if b[i] == b'`' {
-            let n = b[i..].iter().take_while(|&&c| c == b'`').count();
-            if let Some(rel) = line[i + n..].find(&line[i..i + n]) {
-                return Some((i, i + n + rel + n));
+/// Matches a Markdown link `[label](url)` starting at `text[0] == '['`, allowing balanced parens in URL.
+fn match_md_link(text: &str) -> Option<(&str, &str, usize)> {
+    let close_br = text[1..].find(['[', ']'])?;
+    if text.as_bytes().get(1 + close_br) != Some(&b']') || text.as_bytes().get(2 + close_br) != Some(&b'(') {
+        return None;
+    }
+    let url_start = 3 + close_br;
+    let mut depth = 1usize;
+    for (rel, b) in text[url_start..].bytes().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((&text[1..1 + close_br], text[url_start..url_start + rel].trim(), url_start + rel + 1));
+                }
             }
-            i += n;
-            continue;
+            b'\n' => return None,
+            _ => {}
         }
-        if b[i] == b'<'
-            && let Some(rel) = line[i + 1..].find('>')
-            && rel > 0
-            && !line[i + 1..i + 1 + rel].chars().any(char::is_whitespace)
-        {
-            return Some((i, i + 2 + rel));
-        }
-        if b[i] == b']'
-            && b.get(i + 1) == Some(&b'(')
-            && let Some(rel) = line[i + 2..].find(')')
-        {
-            return Some((i, i + 3 + rel));
-        }
-        let rest = &line[i..];
-        if (i == 0 || !is_word(b[i - 1])) && (rest.starts_with("https://") || rest.starts_with("http://") || rest.starts_with("www.")) {
-            let end = i + url_len(rest);
-            if end > i {
-                return Some((i, end));
-            }
-        }
-        i += rest.chars().next()?.len_utf8();
     }
     None
-}
-
-fn texify_line(line: &str) -> String {
-    let (mut out, mut last) = (String::with_capacity(line.len()), 0);
-    while let Some((start, end)) = next_verbatim(line, last) {
-        out.push_str(&texify_plain(&line[last..start]));
-        out.push_str(&line[start..end]);
-        last = end;
-    }
-    out.push_str(&texify_plain(&line[last..]));
-    out
 }
 
 fn push_link(links: &mut Vec<(String, String)>, label: &str, url: &str) {
@@ -182,72 +190,128 @@ fn push_link(links: &mut Vec<(String, String)>, label: &str, url: &str) {
     }
 }
 
-fn strip_inline(text: &str, links: &mut Vec<(String, String)>) -> String {
-    let (b, mut out, mut i) = (text.as_bytes(), String::with_capacity(text.len()), 0);
+/// Single-pass inline parser: converts TeX on plain spans while keeping code and URLs verbatim;
+/// when `strip` is true, also removes Markdown delimiters and collects links.
+fn parse_inline(text: &str, strip: bool, links: &mut Vec<(String, String)>) -> String {
+    let (b, mut out, mut plain_start, mut i) = (text.as_bytes(), String::with_capacity(text.len()), 0, 0);
+    let flush = |out: &mut String, from: &mut usize, to: usize| {
+        if *from < to {
+            out.push_str(&texify_plain(&text[*from..to]));
+            *from = to;
+        }
+    };
     while i < b.len() {
         let rest = &text[i..];
+        // Backtick code span: verbatim (never TeXified).
         if b[i] == b'`' {
             let n = b[i..].iter().take_while(|&&c| c == b'`').count();
             if let Some(rel) = text[i + n..].find(&text[i..i + n]) {
-                out.push_str(&text[i + n..i + n + rel]);
+                flush(&mut out, &mut plain_start, i);
+                out.push_str(if strip { &text[i + n..i + n + rel] } else { &text[i..i + 2 * n + rel] });
                 i += 2 * n + rel;
+                plain_start = i;
                 continue;
             }
-            out.push_str(&text[i..i + n]);
             i += n;
             continue;
         }
+        // Markdown link [label](url): label is parsed, URL stays verbatim.
         if b[i] == b'['
-            && let Some(mid) = text[i + 1..].find("](")
-            && let Some(end) = text[i + 3 + mid..].find(')')
+            && let Some((label, url, len)) = match_md_link(rest)
         {
-            let (label, url) = (&text[i + 1..i + 1 + mid], text[i + 3 + mid..i + 3 + mid + end].trim());
-            out.push_str(label);
-            push_link(links, label, url);
-            i += 4 + mid + end;
+            flush(&mut out, &mut plain_start, i);
+            if strip {
+                let clean_label = parse_inline(label, true, &mut Vec::new());
+                out.push_str(&clean_label);
+                push_link(links, &clean_label, url);
+            } else {
+                out.push('[');
+                out.push_str(&parse_inline(label, false, links));
+                out.push_str("](");
+                out.push_str(url);
+                out.push(')');
+            }
+            i += len;
+            plain_start = i;
             continue;
         }
+        // Autolink <https://...>
         if b[i] == b'<'
             && let Some(end) = text[i + 1..].find('>')
+            && end > 0
         {
             let inner = &text[i + 1..i + 1 + end];
-            if (inner.starts_with("http://") || inner.starts_with("https://")) && !inner.chars().any(char::is_whitespace) {
-                out.push_str(inner);
-                push_link(links, inner, inner);
-                i += end + 2;
+            if !inner.chars().any(char::is_whitespace) {
+                let is_http = inner.starts_with("http://") || inner.starts_with("https://");
+                if !strip || is_http {
+                    flush(&mut out, &mut plain_start, i);
+                    out.push_str(if strip { inner } else { &text[i..i + end + 2] });
+                    if strip && is_http {
+                        push_link(links, inner, inner);
+                    }
+                    i += end + 2;
+                    plain_start = i;
+                    continue;
+                }
+            }
+        }
+        // Bare URL
+        if (i == 0 || !is_word(b[i - 1])) && (rest.starts_with("https://") || rest.starts_with("http://") || (!strip && rest.starts_with("www."))) {
+            let end = i + url_len(rest);
+            if end > i {
+                flush(&mut out, &mut plain_start, i);
+                out.push_str(&text[i..end]);
+                if strip {
+                    let url = text[i..end].trim_end_matches(['.', ',', ';', ':']);
+                    push_link(links, url, url);
+                }
+                i = end;
+                plain_start = i;
                 continue;
             }
         }
-        if (i == 0 || !is_word(b[i - 1])) && (rest.starts_with("https://") || rest.starts_with("http://")) {
-            let end = i + url_len(rest);
-            out.push_str(&text[i..end]);
-            let url = text[i..end].trim_end_matches(['.', ',', ';', ':']);
-            push_link(links, url, url);
-            i = end;
-            continue;
-        }
-        if (rest.starts_with("**") || rest.starts_with("__"))
+        // Strong emphasis (** or __)
+        if strip
+            && (rest.starts_with("**") || rest.starts_with("__"))
+            && b.get(i + 2).is_some_and(|c| !c.is_ascii_whitespace())
+            && (b[i] == b'*' || i == 0 || !is_word(b[i - 1]))
             && let Some(rel) = text[i + 2..].find(&text[i..i + 2])
             && rel > 0
+            && !b[i + 2 + rel - 1].is_ascii_whitespace()
+            && (b[i] == b'*' || !b.get(i + 4 + rel).is_some_and(|&c| is_word(c)))
+            && (b[i] == b'*' || text[i + 2..i + 2 + rel].contains(char::is_whitespace))
         {
-            out.push_str(&strip_inline(&text[i + 2..i + 2 + rel], links));
+            flush(&mut out, &mut plain_start, i);
+            out.push_str(&parse_inline(&text[i + 2..i + 2 + rel], true, links));
             i += 4 + rel;
+            plain_start = i;
             continue;
         }
-        if b[i] == b'*'
-            && b.get(i + 1).is_some_and(|c| !c.is_ascii_whitespace())
+        // Single * emphasis (skip multiplication like 2*3 + 4*5)
+        if strip
+            && b[i] == b'*'
+            && b.get(i + 1).is_some_and(|&c| !c.is_ascii_whitespace() && c != b'*')
+            && !(i > 0 && b[i - 1].is_ascii_digit() && b[i + 1].is_ascii_digit())
             && let Some(rel) = text[i + 1..].find('*')
             && rel > 0
+            && !b[i + rel].is_ascii_whitespace()
+            && !(b[i + rel].is_ascii_digit() && b.get(i + 2 + rel).is_some_and(u8::is_ascii_digit))
         {
-            out.push_str(&strip_inline(&text[i + 1..i + 1 + rel], links));
+            flush(&mut out, &mut plain_start, i);
+            out.push_str(&parse_inline(&text[i + 1..i + 1 + rel], true, links));
             i += 2 + rel;
+            plain_start = i;
             continue;
         }
-        let ch = rest.chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
+        i += rest.chars().next().unwrap().len_utf8();
     }
+    flush(&mut out, &mut plain_start, b.len());
     out
+}
+
+#[cfg(test)]
+fn texify_line(line: &str) -> String {
+    parse_inline(line, false, &mut Vec::new())
 }
 
 fn block(kind: &str, level: i32, prefix: &str, text: String, url: String, bold: bool) -> NoteBlock {
@@ -256,7 +320,7 @@ fn block(kind: &str, level: i32, prefix: &str, text: String, url: String, bold: 
 
 fn emit_inline(kind: &str, level: i32, prefix: &str, raw: &str, bold: bool, out: &mut Vec<NoteBlock>) {
     let mut links = Vec::new();
-    let clean = strip_inline(&texify_line(raw), &mut links);
+    let clean = parse_inline(raw, true, &mut links);
     if kind == "paragraph" && links.len() == 1 && clean.trim() == links[0].0.trim() {
         let (label, url) = links.remove(0);
         out.push(block("link", 0, "", label, url, false));
@@ -279,27 +343,35 @@ fn flush_para(para: &mut Vec<String>, out: &mut Vec<NoteBlock>) {
     emit_inline("paragraph", 0, "", t, bold, out);
 }
 
+fn fence_prefix(t: &str) -> Option<(u8, usize)> {
+    let ch = *t.as_bytes().first()?;
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let len = t.bytes().take_while(|&b| b == ch).count();
+    (len >= 3 && (ch == b'~' || !t[len..].contains('`'))).then_some((ch, len))
+}
+
 pub fn render_blocks(source: &str) -> Vec<NoteBlock> {
     if source.trim().is_empty() {
         return Vec::new();
     }
-    let (mut out, mut para, mut code, mut in_fence, mut fence_ch) = (Vec::new(), Vec::new(), Vec::new(), false, b'`');
+    let (mut out, mut para, mut code, mut fence) = (Vec::new(), Vec::new(), Vec::new(), None::<(u8, usize)>);
     for raw in source.lines() {
         let t = raw.trim();
-        if in_fence {
-            if t.len() >= 3 && t.as_bytes().iter().all(|&c| c == fence_ch) {
+        if let Some((ch, min_len)) = fence {
+            if t.len() >= min_len && t.bytes().all(|c| c == ch) {
                 out.push(block("code", 0, "", code.join("\n"), String::new(), false));
                 code.clear();
-                in_fence = false;
+                fence = None;
             } else {
                 code.push(raw.to_string());
             }
             continue;
         }
-        if t.starts_with("```") || t.starts_with("~~~") {
+        if let Some(open) = fence_prefix(t) {
             flush_para(&mut para, &mut out);
-            in_fence = true;
-            fence_ch = t.as_bytes()[0];
+            fence = Some(open);
             continue;
         }
         if t.is_empty() {
@@ -342,7 +414,7 @@ pub fn render_blocks(source: &str) -> Vec<NoteBlock> {
         }
         para.push(raw.to_string());
     }
-    if in_fence && !code.is_empty() {
+    if fence.is_some() && !code.is_empty() {
         out.push(block("code", 0, "", code.join("\n"), String::new(), false));
     }
     flush_para(&mut para, &mut out);
@@ -356,6 +428,7 @@ mod tests {
     #[test]
     fn texifies_math_and_preserves_code_and_urls() {
         assert_eq!(texify_line(r"$X_{12}$ + $Y^2$ = \alpha \times \sqrt{x}"), "X₁₂ + Y² = α × √(x)");
+        assert_eq!(texify_line(r"\sqrt{x_{1}} + \sqrt{a^2}"), "√(x₁) + √(a²)");
         assert_eq!(texify_line("a_1 + b^2 and `a_1 \\alpha`"), "a₁ + b² and `a_1 \\alpha`");
         assert_eq!(texify_line(r"see https://example.com/a_1/\alpha now"), r"see https://example.com/a_1/\alpha now");
         assert_eq!(texify_line(r"[link](https://example.com/a_1) and \pi"), "[link](https://example.com/a_1) and π");
@@ -370,6 +443,21 @@ mod tests {
         assert_eq!((blocks[3].kind.as_str(), blocks[3].text.as_str()), ("quote", "Quote ≈ 3"));
         assert_eq!((blocks[4].kind.as_str(), blocks[4].text.as_str()), ("code", "x_1 = \\alpha"));
         assert_eq!((blocks[5].kind.as_str(), blocks[5].url.as_str()), ("link", "https://example.com"));
+    }
+
+    #[test]
+    fn handles_edge_cases_in_inline_and_fences() {
+        let blocks = render_blocks(
+            "[foo] and [bar](https://en.wikipedia.org/wiki/Rust_(programming_language))\n\n\
+             2*3 + 4*5 and __init__ and *em*\n\n\
+             ```inline_code```\n\n\
+             ````\n```\ninner\n```\n````\n",
+        );
+        assert_eq!(blocks[0].text.as_str(), "[foo] and bar");
+        assert_eq!(blocks[1].url.as_str(), "https://en.wikipedia.org/wiki/Rust_(programming_language)");
+        assert_eq!(blocks[2].text.as_str(), "2*3 + 4*5 and __init__ and em");
+        assert_eq!((blocks[3].kind.as_str(), blocks[3].text.as_str()), ("paragraph", "inline_code"));
+        assert_eq!((blocks[4].kind.as_str(), blocks[4].text.as_str()), ("code", "```\ninner\n```"));
     }
 
     #[test]

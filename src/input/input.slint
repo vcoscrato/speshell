@@ -1,47 +1,26 @@
 import { Theme } from "../components/theme.slint";
-import { PanelHeader, DeviceRow } from "../components/rows.slint";
-import { EmptyState } from "../components/status.slint";
+import { PanelHeader, DeviceRow, EmptyState } from "../components/layout.slint";
 
-export struct KeyboardLayout {
-    code: string,
-    name: string,
-}
+export struct KeyboardLayout { code: string, name: string }
 
-// Hyprland's keyboard layouts and cycling, for the bar's layout button and KeyboardPanel.
 export global Input {
     in property <[KeyboardLayout]> layouts;
     in property <int> active-index: -1;
-    in property <string> active-code;
-    in property <string> active-name;
+    out property <string> active-code: active-index >= 0 && active-index < layouts.length ? layouts[active-index].code : "";
+    out property <string> active-name: active-index >= 0 && active-index < layouts.length ? layouts[active-index].name : "";
     callback switch-layout(int);
     callback step-layout(int);
 }
 
-// The keyboard layouts Hyprland switches between, and which one types.
 export component KeyboardPanel inherits VerticalLayout {
-    preferred-width: Theme.panel-width;
-    spacing: Theme.spacing-medium;
-
-    PanelHeader {
-        icon: "keyboard";
-        title: "Keyboard";
-    }
-
-    if Input.layouts.length == 0: EmptyState {
-        icon: "keyboard";
-        title: "No keyboard layouts";
-    }
-
+    preferred-width: Theme.panel-width; spacing: Theme.spacing-medium;
+    PanelHeader { icon: "keyboard"; title: "Keyboard"; }
+    if Input.layouts.length == 0: EmptyState { icon: "keyboard"; title: "No keyboard layouts"; }
     if Input.layouts.length > 0: VerticalLayout {
         spacing: Theme.spacing-tiny;
         for layout[index] in Input.layouts: DeviceRow {
-            title: layout.name;
-            detail: layout.code;
-            icon: "keyboard";
-            current: index == Input.active-index;
-            clicked => {
-                Input.switch-layout(index);
-            }
+            title: layout.name; detail: layout.code; icon: "keyboard"; current: index == Input.active-index;
+            clicked => { Input.switch-layout(index); }
         }
     }
 }

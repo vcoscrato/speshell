@@ -1,7 +1,7 @@
 //! Background layer surfaces. Each output keeps showing the previous wallpaper
 //! until the replacement has been decoded and committed at the right scale.
 
-use super::{Scaler, Shell, output_scale, physical, scale_surface, scaler};
+use super::{Scaler, Shell, event_loop, output_scale, physical, scale_surface, scaler};
 use smithay_client_toolkit::{
     shell::{
         WaylandSurface,
@@ -18,22 +18,13 @@ use wayland_client::{
     },
 };
 
-/// What a wallpaper shows: a picture that covers `w` × `h` physical px, as RGBA rows, made
-/// on a thread; None when it can't be made.
 pub type Paint = std::sync::Arc<dyn Fn(u32, u32) -> Option<Vec<u8>> + Send + Sync>;
-
-/// A picture painted for a still: its output, its size, the wallpaper it is of, and its pixels.
 pub(super) type Painted = (String, u32, u32, u64, Vec<u8>);
 
-/// A still picture on its own surface, the wallpaper: painted on a thread at the surface's
-/// size, handed to the compositor once, and freed when the compositor releases it, as it
-/// keeps what it shows. Another wallpaper is painted into the same surface, so the old one
-/// shows until the new one replaces it.
 pub(super) struct Still {
     pub(super) layer: LayerSurface,
     pub(super) output: wl_output::WlOutput,
     name: String,
-    /// Logical; the picture is painted at scale.
     size: (u32, u32),
     scale: f64,
     scaler: Option<Scaler>,
@@ -49,7 +40,6 @@ impl Drop for Still {
     }
 }
 
-/// User data of a still's buffer, to hear its release.
 pub struct StillBuffer;
 impl smithay_client_toolkit::dispatch2::Dispatch2<WlBuffer, Shell> for StillBuffer {
     fn event(&self, shell: &mut Shell, buffer: &WlBuffer, event: wl_buffer::Event, _: &Connection, _: &QueueHandle<Shell>) {
@@ -59,12 +49,10 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<WlBuffer, Shell> for StillBuff
     }
 }
 
-/// Paints a still's picture of wallpaper `generation` on a thread, at its size and scale.
 fn paint_on_thread(still: &mut Still, paint: &Paint, generation: u64, sender: &calloop::channel::Sender<Painted>) {
     let (name, paint, (w, h), sender) = (still.name.clone(), paint.clone(), physical(still.size, still.scale), sender.clone());
     std::thread::spawn(move || {
         if let Some(mut pixels) = paint(w, h).filter(|p| p.len() == (w * h * 4) as usize) {
-            // RGBA to the BGRX of Xrgb8888.
             for px in pixels.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
             }
@@ -75,11 +63,8 @@ fn paint_on_thread(still: &mut Still, paint: &Paint, generation: u64, sender: &c
 }
 
 impl Shell {
-    /// Shows a picture on the background layer of every output, or none. Another picture
-    /// is painted into the surfaces already there, the last one showing until it comes.
     pub fn set_wallpaper(&mut self, paint: Option<Paint>) {
         self.wallpaper_generation += 1;
-        let had = self.wallpaper.is_some();
         self.wallpaper = paint.clone();
         let Some(paint) = paint else {
             for still in &self.stills {
@@ -89,20 +74,30 @@ impl Shell {
             self.sync_idle_inhibitor();
             return;
         };
-        if had {
-            for still in self.stills.iter_mut().filter(|s| s.size.0 > 0) {
-                paint_on_thread(still, &paint, self.wallpaper_generation, &self.still_sender);
-            }
+        for still in self.stills.iter_mut().filter(|s| s.size.0 > 0) {
+            paint_on_thread(still, &paint, self.wallpaper_generation, &self.still_sender);
+        }
+        self.sync_stills();
+        self.sync_idle_inhibitor();
+    }
+
+    /// Creates missing wallpaper stills for any output that does not yet have one.
+    pub(super) fn sync_stills(&mut self) {
+        if self.wallpaper.is_none() {
             return;
         }
         for output in self.output_state.outputs().collect::<Vec<_>>() {
-            self.add_still(output);
+            if !self.stills.iter().any(|s| s.output == output) {
+                self.add_still(output);
+            }
         }
-        self.sync_idle_inhibitor();
     }
 
     pub(super) fn add_still(&mut self, output: wl_output::WlOutput) {
         let (Some(_), Some(name)) = (&self.wallpaper, self.output_state.info(&output).and_then(|i| i.name)) else { return };
+        if self.stills.iter().any(|s| s.output == output) {
+            return;
+        }
         let surface = self.compositor.create_surface(&self.qh);
         let scaler = scaler(self.viewporter.as_ref(), self.fractional.as_ref(), &surface, &self.qh);
         let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Background, Some(String::from("speshell-wallpaper")), Some(&output));
@@ -133,9 +128,7 @@ impl Shell {
         }
         still.pool = Some(pool);
         unsafe { libc::malloc_trim(0) };
-        if let Some(hook) = self.hooks.wallpaper_shown.as_mut() {
-            hook(name.to_string());
-        }
+        event_loop::emit_wallpaper_shown(name);
     }
 
     fn release_still(&mut self, buffer: &WlBuffer) {

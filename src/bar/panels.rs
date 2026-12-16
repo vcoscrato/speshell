@@ -53,19 +53,19 @@ fn publish() {
     let (open, screen) = OPEN.with(|o| o.borrow().clone());
     let (open, screen): (SharedString, SharedString) = (open.into(), screen.into());
     windows::publish("panels", move |w| {
-        let g = w.global::<crate::Panels>();
-        g.set_open(open.clone());
-        g.set_screen(screen.clone());
+        crate::slint_set!(w.global::<crate::Panels>(), set_open => open.clone(), set_screen => screen.clone());
     });
 }
 
 /// Opens panel `name` on `screen` hung from `x` along its bar, closing the launcher; closes
 /// it if it shows. A name no part registered opens nothing.
 pub fn toggle(name: &str, screen: &str, x: f32) {
-    if showing() == name {
+    let (open, open_screen) = OPEN.with(|o| o.borrow().clone());
+    let target = if screen.is_empty() { hyprland::focused_monitor() } else { screen.to_string() };
+    if open == name && (target.is_empty() || open_screen == target) {
         return close();
     }
-    open_at(name, screen, x);
+    open_at(name, &target, x);
 }
 
 /// Opens (or repositions, if already showing the same panel) `name` on `screen` hung from `x`
@@ -74,6 +74,7 @@ pub fn open_at(name: &str, screen: &str, x: f32) {
     let Some(window) = window() else { return };
     let Some(shown) = hook(name) else { return };
     crate::launcher::close();
+    super::tooltip::hide_for(window.window());
     let screen = if screen.is_empty() { hyprland::focused_monitor() } else { screen.to_string() };
     let (was, was_screen) = OPEN.with(|o| o.replace((name.to_string(), screen.clone())));
     if was != name
@@ -83,13 +84,11 @@ pub fn open_at(name: &str, screen: &str, x: f32) {
     }
     publish();
     window.set_panel(name.into());
-    window.invoke_focus_panel();
     shown(true);
+    window.invoke_focus_panel();
     let output = (!screen.is_empty()).then_some(screen.clone());
     CENTER.set(super::rect(&screen).0 + x);
-    if let Some(adapter) = platform::adapter_of(window.window()) {
-        adapter.update_spec(|s| s.output = output.clone());
-    }
+    platform::update_spec(window.window(), |s| s.output = output.clone());
     place(&window);
     // Swapped on the same screen, the new panel shows at once; else the dropdown comes in.
     if was.is_empty() || was_screen != screen {
@@ -127,12 +126,10 @@ fn place(window: &PanelWindow) {
     let left = left(window);
     let (top, reach) = (super::at_top(), super::reach() + MARGIN);
     window.set_from_bottom(!top);
-    if let Some(adapter) = platform::adapter_of(window.window()) {
-        adapter.update_spec(|s| {
-            s.anchor = Anchor::LEFT | if top { Anchor::TOP } else { Anchor::BOTTOM };
-            s.margin = if top { (reach, 0, 0, left) } else { (0, 0, reach, left) };
-        });
-    }
+    platform::update_spec(window.window(), |s| {
+        s.anchor = Anchor::LEFT | if top { Anchor::TOP } else { Anchor::BOTTOM };
+        s.margin = if top { (reach, 0, 0, left) } else { (0, 0, reach, left) };
+    });
 }
 
 /// The bar moved: the dropdown hangs from it again, and its tooltip goes.
@@ -172,7 +169,6 @@ fn open_on_focused(name: &str) {
     }
 }
 
-/// The panels `speshell panel` names, with their labels, as Speshell lists them.
 const LABELS: [(&str, &str); 16] = [
     ("audio", "Speaker"),
     ("battery", "Battery"),
@@ -227,7 +223,7 @@ fn command(args: &str) -> String {
             toggle_on_focused(name);
             String::new()
         }
-        name if hook(name).is_none() => format!("no such panel: {name}"),
+        name if !supported(name) => format!("error: no {name} panel here (see speshell panel list)"),
         name => {
             toggle_on_focused(name);
             if showing() == name { "open" } else { "closed" }.to_string()
@@ -243,6 +239,7 @@ pub fn close() {
     publish();
     if let Some(window) = window() {
         super::tooltip::hide_for(window.window());
+        window.set_panel(SharedString::new());
         let _ = window.hide();
     }
     if let Some(went) = hook(&was) {
@@ -276,9 +273,7 @@ pub fn start() {
     windows::add("panel", windows::Win::Panel(window.clone_strong()));
     WINDOW.set(Some(window));
     windows::publish("panels.actions", |w| {
-        let g = w.global::<crate::Panels>();
-        g.on_toggle(|name, screen, x| toggle(&name, &screen, x));
-        g.on_close(close);
+        crate::slint_set!(w.global::<crate::Panels>(), on_toggle => |n, s, x| toggle(&n, &s, x), on_close => close);
     });
     publish();
     platform::on_dim_clicked(close);

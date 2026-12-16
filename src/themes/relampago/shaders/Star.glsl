@@ -1,10 +1,5 @@
-// Relâmpago's comic starbursts, shared by its particles (Bits.frag), the strikes on the
-// launcher's border (LauncherTransition.track.frag), and the wallpaper's
-// (WallpaperTransition.frag): the spiky star each is drawn from, popping out past
-// full size with backOut.
+// Relâmpago's comic starbursts, shared by its particles (Bits.
 
-// Signed distance to a star of n spikes, valleys at radius ri, each spike reaching an
-// uneven radius from ro * 0.7 to ro.
 float starDist(vec2 p, float n, float ri, float ro, float seed) {
     float a = atan(p.y, p.x) / TAU * n;
     float k = floor(a);
@@ -19,7 +14,6 @@ float starDist(vec2 p, float n, float ri, float ro, float seed) {
         vec2 tip = vec2(cos(vt), sin(vt)) * rt;
         d = min(d, min(sdSeg(p, a0, tip), sdSeg(p, tip, a1)));
         if (j == 0) {
-            // Inside this spike's sector when on the inner side of both its edges.
             vec2 e0 = tip - a0, e1 = a1 - tip;
             float s0 = e0.x * (p.y - a0.y) - e0.y * (p.x - a0.x);
             float s1 = e1.x * (p.y - tip.y) - e1.y * (p.x - tip.x);

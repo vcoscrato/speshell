@@ -206,13 +206,12 @@ unsafe fn drop_replies(replies: *mut PamResponse, n: usize) {
     }
 }
 
-/// Checks `first` as `user`'s password through PAM's `service`, on a thread. `tell` hears
-/// what PAM says and asks, and how the check ended, on that thread.
-pub fn check(service: &str, user: &str, first: Secret, tell: impl Fn(Event) + Send + 'static) -> Check {
+/// Checks `user` through PAM's `service`, answering its first prompt with `first` if given.
+pub fn check(service: &str, user: &str, first: Option<Secret>, tell: impl Fn(Event) + Send + 'static) -> Check {
     let (answers, receiver) = mpsc::channel();
     let (service, user) = (CString::new(service).unwrap_or_default(), CString::new(user).unwrap_or_default());
     std::thread::spawn(move || {
-        let mut conversation = Conversation { first: Some(first), answers: receiver, tell: Box::new(tell) };
+        let mut conversation = Conversation { first, answers: receiver, tell: Box::new(tell) };
         let conv = PamConv { conv: Some(converse), appdata_ptr: &mut conversation as *mut Conversation as *mut c_void };
         let mut handle: *mut PamHandle = ptr::null_mut();
         // SAFETY: valid C strings and a conversation that outlive the handle, which is used on
@@ -275,28 +274,52 @@ pub fn user_by_uid(uid: u32) -> Option<(String, String)> {
     }
 }
 
-/// The uids of a group's members, as /etc/group lists them, for polkit's admin groups.
+pub fn clean_prompt(prompt: &str) -> String {
+    prompt.trim().trim_end_matches(':').trim().to_string()
+}
+
+pub fn append_line(buf: &mut String, text: &str) {
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    if !buf.is_empty() {
+        buf.push('\n');
+    }
+    buf.push_str(text);
+}
+
+/// The uids of a group's members (both supplementary `gr_mem` and primary `pw_gid` in /etc/passwd).
 pub fn group_members(gid: u32) -> Vec<u32> {
-    // SAFETY: getgrgid_r and getpwnam_r fill their structs with pointers into their buffers,
-    // read before either goes; gr_mem is a null-terminated array.
+    let mut uids = Vec::new();
     unsafe {
         let mut gr: libc::group = std::mem::zeroed();
         let mut found: *mut libc::group = ptr::null_mut();
         let mut buf = vec![0 as c_char; 64 * 1024];
-        if libc::getgrgid_r(gid, &mut gr, buf.as_mut_ptr(), buf.len(), &mut found) != 0 || found.is_null() || gr.gr_mem.is_null() {
-            return Vec::new();
-        }
-        let mut uids = Vec::new();
-        let mut member = gr.gr_mem;
-        while !(*member).is_null() {
-            let mut pw: libc::passwd = std::mem::zeroed();
-            let mut user: *mut libc::passwd = ptr::null_mut();
-            let mut pbuf = vec![0 as c_char; 16 * 1024];
-            if libc::getpwnam_r(*member, &mut pw, pbuf.as_mut_ptr(), pbuf.len(), &mut user) == 0 && !user.is_null() {
-                uids.push(pw.pw_uid);
+        if libc::getgrgid_r(gid, &mut gr, buf.as_mut_ptr(), buf.len(), &mut found) == 0 && !found.is_null() && !gr.gr_mem.is_null() {
+            let mut member = gr.gr_mem;
+            while !(*member).is_null() {
+                let mut pw: libc::passwd = std::mem::zeroed();
+                let mut user: *mut libc::passwd = ptr::null_mut();
+                let mut pbuf = vec![0 as c_char; 16 * 1024];
+                if libc::getpwnam_r(*member, &mut pw, pbuf.as_mut_ptr(), pbuf.len(), &mut user) == 0 && !user.is_null() && !uids.contains(&pw.pw_uid) {
+                    uids.push(pw.pw_uid);
+                }
+                member = member.add(1);
             }
-            member = member.add(1);
         }
-        uids
     }
+    if let Ok(passwd) = std::fs::read_to_string("/etc/passwd") {
+        for line in passwd.lines() {
+            let mut fields = line.split(':');
+            if let (Some(_), Some(_), Some(uid), Some(pgid)) = (fields.next(), fields.next(), fields.next(), fields.next())
+                && pgid.parse::<u32>() == Ok(gid)
+                && let Ok(uid) = uid.parse::<u32>()
+                && !uids.contains(&uid)
+            {
+                uids.push(uid);
+            }
+        }
+    }
+    uids
 }

@@ -1,17 +1,11 @@
 #version 440
-#extension GL_GOOGLE_include_directive : enable
-// The light pieces round the open launcher, each on a box or strip of its own that
-// Boulders.vert fits to it: behind the boulders, broad faint bands of dust circling
-// far out, ragged and soft at the edges, and small dark chips circling slowly well
-// behind them, tumbling and lit from the top left; in front, dust motes rising past,
-// small turning squares.
+// The light pieces round the open launcher, each on a box or strip of its own that Boulders.
 layout(location = 0) in vec2 p;
-layout(location = 1) in vec4 a0;   // what it is (0 a band, 1 a far stone, 2 a mote), then its own
+layout(location = 1) in vec4 a0;
 layout(location = 2) in vec4 a1;
 layout(location = 0) out vec4 fragColor;
 #include "Boulders.glsl"
 
-// Band `fj` at p.
 vec4 dustBand(float fj) {
     float rr, P, head;
     vec2 hh = bandRect(fj, rr, P, head);
@@ -21,9 +15,6 @@ vec4 dustBand(float fj) {
     float behind = mod(head - s, P);
     float len = P * 0.42 * held();
     float tt = behind / max(len, 1.0);
-    // Both fit the lap, so the ribbon meets itself where s wraps: whole waves, and
-    // the noise cross-fading into its own start over the last stretch (the only
-    // place that needs the second lookup).
     float laps = max(1.0, floor(P / 1070.0 + 0.5));
     float wave = 22.0 * sin(6.2831853 * laps * s / P - u.time * 0.4 + fj * 2.4);
     float wrap = smoothstep(P - 160.0, P, s);
@@ -32,12 +23,10 @@ vec4 dustBand(float fj) {
     if (wrap > 0.0)
         rag = mix(rag, fbm(rq - vec2(P / 40.0, 0.0)), wrap);
     rag = (rag - 0.5) * 22.0;
-    float w = (16.0 + 8.0 * fj) * pow(sin(3.14159265 * clamp(tt, 0.0, 1.0)), 0.7);
+    float w = (16.0 + 8.0 * fj) * pow(max(sin(3.14159265 * clamp(tt, 0.0, 1.0)), 0.0), 0.7);
     float f = w + rag - abs(d - wave);
     if (f <= 0.0 || tt > 1.0)
         return vec4(0.0);
-    // Thinning out over its last few px, and thicker and thinner along it, as dust
-    // is; the same cross-fade keeps that seamless where s wraps.
     vec2 dq = vec2(s / 90.0 - u.time * 0.15, d / 30.0 + fj * 3.0);
     float thick = fbm(dq);
     if (wrap > 0.0)
@@ -45,14 +34,12 @@ vec4 dustBand(float fj) {
     return vec4(u.cLight.rgb, 1.0) * smoothstep(0.0, 6.0, f) * smoothstep(0.2, 0.7, thick) * (0.15 - 0.04 * fj);
 }
 
-// A far stone: a five-sided chip, lit from the top left.
 vec4 farChip() {
     vec4 c = chip(p - a1.xy, a0.z, a0.w, floor(a0.y + 0.5) + 40.0, normalize(vec2(-0.45, -1.0)),
                   mix(u.cMid.rgb, u.cDark.rgb, 0.35), mix(u.cDark.rgb, u.cEdge.rgb, 0.3));
     return vec4(c.rgb, 1.0) * c.a * a1.z;
 }
 
-// A mote: a small turning square.
 vec4 mote() {
     vec2 o = rot(a0.z) * (p - a1.xy);
     return vec4(u.cLight.rgb, 1.0) * cover(a0.y - max(abs(o.x), abs(o.y))) * a0.w;

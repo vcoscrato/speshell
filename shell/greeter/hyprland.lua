@@ -4,15 +4,16 @@
 -- The keyboard follows localectl's X11 layout, so passwords type as in the session.
 -- /etc/speshell/greeter.lua, when present, runs last: monitors, input, or any other
 -- Hyprland setting for the login screen.
-local app = os.getenv("SPESHELL_DIR") or "/usr/share/speshell"
 
 local keyboard = {}
 local file = io.open("/etc/X11/xorg.conf.d/00-keyboard.conf")
 if file then
     for line in file:lines() do
-        local key, value = line:match('Option%s+"Xkb(%a+)"%s+"([^"]*)"')
-        if key then
-            keyboard[key] = value
+        if not line:match("^%s*#") then
+            local key, value = line:match('Option%s+"Xkb(%a+)"%s+"([^"]*)"')
+            if key then
+                keyboard[key] = value
+            end
         end
     end
     file:close()
@@ -45,5 +46,5 @@ if overrides then
 end
 
 hl.on("hyprland.start", function()
-    hl.exec_cmd("SPESHELL_DIR='" .. app .. "' speshell --greeter; hyprctl dispatch 'hl.dsp.exit()'")
+    hl.exec_cmd("speshell --greeter; hyprctl dispatch 'hl.dsp.exit()'")
 end)

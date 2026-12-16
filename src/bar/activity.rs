@@ -12,7 +12,7 @@ use serde_json::json;
 use slint::{ModelRc, SharedString, VecModel};
 
 use crate::ActivityChipData;
-use crate::core::{ipc, windows};
+use crate::core::{Listeners, ipc, windows};
 
 const STATES: &[&str] = &["active", "busy"];
 const TONES: &[&str] = &["neutral", "accent", "success", "warning", "error"];
@@ -42,8 +42,7 @@ impl ActivityEntry {
     }
 
     fn to_chip(&self, now: SystemTime) -> ActivityChipData {
-        let s = now.duration_since(self.started_at).map_or(0, |d| d.as_secs());
-        let elapsed = if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) };
+        let elapsed = crate::clock::timers::format_clock(now.duration_since(self.started_at).map_or(0, |d| d.as_secs()));
         ActivityChipData {
             id: self.id.as_str().into(),
             label: self.label.as_str().into(),
@@ -70,13 +69,16 @@ struct Store {
     tools: Vec<ActivityEntry>,
     published: Vec<ActivityEntry>,
     action_handlers: Vec<ActionHandler>,
-    refresh_handlers: Vec<Rc<dyn Fn()>>,
     ticker: slint::Timer,
 }
 
 thread_local! {
     static STORE: RefCell<Store> = RefCell::default();
+    static REFRESH: Listeners = Listeners::new();
     static MODEL: Rc<VecModel<ActivityChipData>> = Rc::new(VecModel::default());
+}
+fn with<T>(f: impl FnOnce(&mut Store) -> T) -> T {
+    STORE.with(|s| f(&mut s.borrow_mut()))
 }
 
 fn valid_id(id: &str) -> bool {
@@ -94,26 +96,20 @@ fn merged(store: &Store) -> Vec<ActivityEntry> {
 
 fn sync_model() {
     let now = SystemTime::now();
-    let (rows, has_any) = STORE.with(|s| {
-        let all = merged(&s.borrow());
-        (all.iter().map(|a| a.to_chip(now)).collect::<Vec<_>>(), !all.is_empty())
+    let rows = with(|store| {
+        let all = merged(store);
+        if all.is_empty() {
+            store.ticker.stop();
+        } else if !store.ticker.running() {
+            store.ticker.start(slint::TimerMode::Repeated, Duration::from_secs(1), sync_model);
+        }
+        all.iter().map(|a| a.to_chip(now)).collect::<Vec<_>>()
     });
     MODEL.with(|m| crate::components::sync_rows(m, rows));
-    STORE.with(|s| {
-        let store = s.borrow();
-        if has_any {
-            if !store.ticker.running() {
-                store.ticker.start(slint::TimerMode::Repeated, Duration::from_secs(1), sync_model);
-            }
-        } else {
-            store.ticker.stop();
-        }
-    });
 }
 
 pub fn set_tools(supplied: Vec<ActivityEntry>) {
-    let changed = STORE.with(|s| {
-        let mut store = s.borrow_mut();
+    let changed = with(|store| {
         if store.tools.len() == supplied.len() && store.tools.iter().zip(&supplied).all(|(a, b)| a.same_content(b)) {
             return false;
         }
@@ -137,11 +133,11 @@ pub fn set_tools(supplied: Vec<ActivityEntry>) {
 }
 
 pub fn on_action(f: impl Fn(&str, &str) + 'static) {
-    STORE.with(|s| s.borrow_mut().action_handlers.push(Rc::new(f)));
+    with(|s| s.action_handlers.push(Rc::new(f)));
 }
 
 pub fn on_refresh(f: impl Fn() + 'static) {
-    STORE.with(|s| s.borrow_mut().refresh_handlers.push(Rc::new(f)));
+    REFRESH.with(|r| r.push(f));
 }
 
 fn publish(id: &str, state: &str, label: &str, detail: &str, icon: &str, tone: &str) -> bool {
@@ -151,8 +147,7 @@ fn publish(id: &str, state: &str, label: &str, detail: &str, icon: &str, tone: &
         return false;
     }
     let (label, icon) = (label.trim(), icon.trim());
-    STORE.with(|s| {
-        let mut store = s.borrow_mut();
+    with(|store| {
         let started_at = store.published.iter().find(|a| a.id == id).map_or_else(SystemTime::now, |a| a.started_at);
         store.published.retain(|a| a.id != id);
         store.published.push(ActivityEntry {
@@ -173,10 +168,8 @@ fn publish(id: &str, state: &str, label: &str, detail: &str, icon: &str, tone: &
 fn act(activity_id: &str, index: i32) {
     let found = (index >= 0)
         .then(|| {
-            STORE.with(|s| {
-                let store = s.borrow();
-                let action_id = merged(&store).into_iter().find(|a| a.id == activity_id)?.actions.get(index as usize)?.id.clone();
-                Some((action_id, store.action_handlers.clone()))
+            with(|store| {
+                Some((merged(store).into_iter().find(|a| a.id == activity_id)?.actions.get(index as usize)?.id.clone(), store.action_handlers.clone()))
             })
         })
         .flatten();
@@ -185,45 +178,12 @@ fn act(activity_id: &str, index: i32) {
     }
 }
 
-fn split_args(input: &str) -> Vec<String> {
-    let (mut out, mut cur, mut quote, mut has) = (Vec::new(), String::new(), None, false);
-    let mut chars = input.chars();
-    while let Some(c) = chars.next() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (Some('"'), '\\') => {
-                if let Some(n) = chars.next() {
-                    cur.push(n);
-                }
-            }
-            (None, '"' | '\'') => {
-                quote = Some(c);
-                has = true;
-            }
-            (None, c) if c.is_whitespace() => {
-                if has || !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                    has = false;
-                }
-            }
-            (_, c) => {
-                cur.push(c);
-                has = true;
-            }
-        }
-    }
-    if has || !cur.is_empty() {
-        out.push(cur);
-    }
-    out
-}
-
 fn handle_ipc(args: &str) -> String {
-    let parts = split_args(args);
+    let Some(parts) = shlex::split(args) else { return "error: invalid activity quoting".into() };
     match parts.first().map(String::as_str).unwrap_or("list") {
         "list" => {
-            let list: Vec<serde_json::Value> = STORE.with(|s| {
-                merged(&s.borrow())
+            let list: Vec<serde_json::Value> = with(|s| {
+                merged(s)
                     .into_iter()
                     .map(|a| {
                         json!({
@@ -253,8 +213,7 @@ fn handle_ipc(args: &str) -> String {
         "clear" => match parts.get(1) {
             Some(id) => {
                 let key = id.trim().to_ascii_lowercase();
-                if STORE.with(|s| {
-                    let mut st = s.borrow_mut();
+                if with(|st| {
                     let n = st.published.len();
                     st.published.retain(|a| a.id != key);
                     st.published.len() != n
@@ -266,7 +225,7 @@ fn handle_ipc(args: &str) -> String {
             None => "error: activity clear ID".into(),
         },
         "refresh" => {
-            STORE.with(|s| s.borrow().refresh_handlers.clone()).iter().for_each(|h| h());
+            REFRESH.with(|r| r.notify());
             "ok".into()
         }
         other => format!("error: unknown activity command: {other}"),
@@ -276,10 +235,7 @@ fn handle_ipc(args: &str) -> String {
 pub fn start() {
     let model = MODEL.with(Rc::clone);
     windows::publish("activity", move |w| {
-        let model = model.clone();
-        let g = w.global::<crate::Activity>();
-        g.set_chips(ModelRc::from(model));
-        g.on_act(|id, idx| act(&id, idx));
+        crate::slint_set!(w.global::<crate::Activity>(), set_chips => ModelRc::from(model.clone()), on_act => |id, idx| act(&id, idx));
     });
     ipc::register("activity", "[list|set ID STATE LABEL [DETAIL] [ICON] [TONE]|clear ID|refresh]", handle_ipc);
 }

@@ -1,12 +1,13 @@
-//! Shared timing, clock faces and reference backdrops.
+//! Shared timing, clock faces, and transition runners.
 use crate::themes::fx::clock::EffectClock;
 use crate::themes::fx::gpu::{Gpu, Texture};
-use crate::themes::fx::item::ShaderItem;
-use crate::themes::fx::palette::{Color, Palette};
-use crate::themes::fx::target::{Effect, Frame};
+use crate::themes::fx::item::{Rect, ShaderItem};
+use crate::themes::fx::palette::Color;
+use crate::themes::fx::particles::Particles;
+use crate::themes::fx::target::{Effect, Frame, LauncherEffect};
 
-/// The hands' turns from twelve, the second hand ticking into each
-/// second over a fifth of a second, and the ambient `clock`, still while not running.
+/// The hands' turns from twelve, the second hand ticking into each second over 0.2 s,
+/// and the ambient `clock`, still while not running.
 #[derive(Clone, Debug)]
 pub struct ClockTime {
     pub hours: i32,
@@ -39,7 +40,6 @@ impl ClockTime {
         if running != self.running {
             self.running = running;
             self.ticked_at = -1.0;
-            // Restart the ambient animation from zero.
             self.effect_clock = running.then(|| EffectClock::new(self.frame_rate, 1.0));
         }
     }
@@ -62,7 +62,7 @@ impl ClockTime {
     }
 
     fn time(&self) -> f64 {
-        self.effect_clock.map(|c| c.clock).unwrap_or(0.0)
+        self.effect_clock.map_or(0.0, |c| c.clock)
     }
 
     pub fn clock(&self) -> f32 {
@@ -125,15 +125,12 @@ impl Animated {
         self.t < 1.0
     }
 
-    /// Its value with `easing` over the run, as `easing.type` sets it.
     pub fn eased(&self, easing: fn(f32) -> f32) -> f32 {
         self.from + (self.to - self.from) * easing(self.t)
     }
 }
 
-/// LauncherStage's capture of the panel (its ShaderEffectSource of `panel`): the host's
-/// picture of the panel, premultiplied RGBA8 rows, in a texture brought up to date when
-/// the transition draws.
+/// Captures the launcher panel bitmap and uploads it lazily on the GL thread.
 #[derive(Default)]
 pub struct PanelCapture {
     pixels: Vec<u8>,
@@ -155,7 +152,6 @@ impl PanelCapture {
         self.dirty = true;
     }
 
-    /// The panel's texture; None before the host's first picture.
     pub fn texture(&mut self, gpu: &Gpu) -> Option<&Texture> {
         if self.dirty {
             self.dirty = false;
@@ -168,9 +164,7 @@ impl PanelCapture {
     }
 }
 
-/// While active, `enter` runs 0..1 over `enter_time`
-/// once a reopen mid-exit has run `leave` back to 0; once not, `leave` runs 0..1 over
-/// `exit_time`, and `tail_time` after it ends, with nothing `lingering`, it is finished.
+/// Shared launcher enter/leave/tail timeline.
 #[derive(Clone, Copy, Debug)]
 pub struct LauncherStage {
     pub enter_time: f64,
@@ -201,8 +195,6 @@ impl LauncherStage {
         self.enter < 1.0 || self.leave > 0.0
     }
 
-    /// Steps; returns the effect's dt for its own `advanced(dt)`, or None when it did not
-    /// tick or just finished (nothing may run after closingFinished).
     pub fn advance(&mut self, real_dt: f64) -> Option<f64> {
         let dt = self.clock.advance(real_dt);
         if dt <= 0.0 || self.exit_done {
@@ -233,6 +225,72 @@ impl LauncherStage {
     }
 }
 
+/// Theme-specific body inside `Launcher<T>`, which implements `Effect` and `LauncherEffect`.
+pub trait LauncherBody {
+    fn set_frame_rate(&mut self, _fps: u32) {}
+    fn on_active(&mut self, _active: bool, _stage: &LauncherStage, _rect: Rect) {}
+    fn advance(&mut self, real_dt: f64, stage: &mut LauncherStage, _rect: Rect) {
+        stage.advance(real_dt);
+    }
+    fn render(&mut self, frame: &mut Frame, stage: &LauncherStage, panel: Option<&Texture>, rect: Rect, radius: f32);
+}
+
+pub struct Launcher<T> {
+    pub stage: LauncherStage,
+    panel: PanelCapture,
+    rect: Rect,
+    radius: f32,
+    pub body: T,
+}
+
+impl<T> Launcher<T> {
+    pub fn new(stage: LauncherStage, rect: Rect, radius: f32, body: T) -> Self {
+        Self { stage, panel: PanelCapture::default(), rect, radius, body }
+    }
+}
+
+impl<T: LauncherBody> Effect for Launcher<T> {
+    fn set_frame_rate(&mut self, fps: u32) {
+        self.stage.clock.frame_rate = fps;
+        self.body.set_frame_rate(fps);
+    }
+    fn advance(&mut self, real_dt: f64) {
+        self.body.advance(real_dt, &mut self.stage, self.rect);
+    }
+    fn render(&mut self, frame: &mut Frame) {
+        let panel = self.panel.texture(frame.gpu);
+        self.body.render(frame, &self.stage, panel, self.rect, self.radius);
+    }
+    fn animating(&self) -> bool {
+        !self.stage.exit_done
+    }
+    fn finished(&self) -> bool {
+        self.stage.exit_done
+    }
+}
+
+impl<T: LauncherBody> LauncherEffect for Launcher<T> {
+    fn set_panel_image(&mut self, pixels: &[u8], width: u32, height: u32) {
+        self.panel.set(pixels, width, height);
+    }
+    fn set_panel_rect(&mut self, rect: Rect) {
+        self.rect = rect;
+    }
+    fn set_active(&mut self, active: bool) {
+        let was = self.stage.active;
+        self.stage.set_active(active);
+        if active != was {
+            self.body.on_active(active, &self.stage, self.rect);
+        }
+    }
+    fn capturing(&self) -> bool {
+        self.stage.capturing()
+    }
+    fn closing_finished(&self) -> bool {
+        self.stage.exit_done
+    }
+}
+
 /// Run `clock` until `duration`, then mark `done`.
 #[derive(Clone, Copy, Debug)]
 pub struct WallpaperStage {
@@ -246,8 +304,6 @@ impl WallpaperStage {
         WallpaperStage { duration, done: false, clock }
     }
 
-    /// Steps; returns the effect's dt for `advanced(dt)`, or None when it did not tick
-    /// or just finished (nothing may run after finished()).
     pub fn advance(&mut self, real_dt: f64) -> Option<f64> {
         let dt = self.clock.advance(real_dt);
         if dt <= 0.0 || self.done {
@@ -261,25 +317,116 @@ impl WallpaperStage {
     }
 }
 
-/// A clock face drawn by one shader, the time as the uniforms a face's
-/// shader reads (`area`, each hand's turns, `ticking`, `sinceTick`, `time`), its colors
-/// and shader set by the theme's face.
+/// Theme-specific body inside `Wallpaper<T>`, which implements `Effect`.
+pub trait WallpaperBody {
+    fn set_frame_rate(&mut self, _fps: u32) {}
+    fn advance(&mut self, real_dt: f64, stage: &mut WallpaperStage) {
+        stage.advance(real_dt);
+    }
+    fn render(&mut self, frame: &mut Frame, stage: &WallpaperStage);
+}
+
+pub struct Wallpaper<T> {
+    pub stage: WallpaperStage,
+    pub body: T,
+}
+
+impl<T> Wallpaper<T> {
+    pub fn new(duration: f64, clock: EffectClock, body: T) -> Self {
+        Self { stage: WallpaperStage::new(duration, clock), body }
+    }
+}
+
+impl<T: WallpaperBody> Effect for Wallpaper<T> {
+    fn set_frame_rate(&mut self, fps: u32) {
+        self.stage.clock.frame_rate = fps;
+        self.body.set_frame_rate(fps);
+    }
+    fn advance(&mut self, real_dt: f64) {
+        self.body.advance(real_dt, &mut self.stage);
+    }
+    fn render(&mut self, frame: &mut Frame) {
+        self.body.render(frame, &self.stage);
+    }
+    fn animating(&self) -> bool {
+        !self.stage.done
+    }
+    fn finished(&self) -> bool {
+        self.stage.done
+    }
+}
+
+/// Wrapper for particle-only `InteractionEffect` implementations: implements `Effect` once.
+pub struct ParticlesOnly<S> {
+    pub bits: Particles,
+    pub state: S,
+}
+
+impl<S: Default> ParticlesOnly<S> {
+    pub fn new(bits: Particles) -> Self {
+        Self { bits, state: S::default() }
+    }
+}
+
+impl<S> Effect for ParticlesOnly<S> {
+    fn advance(&mut self, dt: f64) {
+        self.bits.advance(dt);
+    }
+    fn render(&mut self, frame: &mut Frame) {
+        self.bits.render(frame);
+    }
+    fn animating(&self) -> bool {
+        self.bits.live() > 0
+    }
+    fn set_frame_rate(&mut self, fps: u32) {
+        self.bits.set_frame_rate(fps);
+    }
+}
+
+/// Center of a switch's thumb for interaction effects.
+pub fn switch_thumb(area: Rect, on: bool) -> (f64, f64) {
+    let x = if on { area.x + area.w - area.h / 2.0 } else { area.x + area.h / 2.0 };
+    (x as f64, (area.y + area.h / 2.0) as f64)
+}
+
+/// Travel/time accumulator for periodic particle emission.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Owed(pub f64);
+
+impl Owed {
+    pub fn drain(&mut self, add: f64, cap: f64, step: f64) -> usize {
+        self.0 = (self.0 + add).min(cap);
+        let mut n = 0;
+        while self.0 >= step {
+            self.0 -= step;
+            n += 1;
+        }
+        n
+    }
+
+    pub fn trigger(&mut self, add: f64, every: f64) -> bool {
+        self.0 += add;
+        if self.0 >= every {
+            self.0 = 0.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// A clock face drawn by one shader.
 pub struct Face {
     pub time: ClockTime,
-    /// Where the face's square sits on the target (logical px).
     pub x: f32,
     pub y: f32,
     pub size: f32,
-    colors: Vec<(&'static str, Color)>,
-    /// The face's own uniforms from the time, as a face binds properties of its own to
-    /// Face's (Relâmpago's `secondIndex`).
-    pub uniforms: fn(&ClockTime, &mut ShaderItem),
     item: ShaderItem,
 }
 
 impl Face {
-    pub fn new(shader: &'static str, colors: Vec<(&'static str, Color)>, x: f32, y: f32, size: f32) -> Face {
-        Face { time: ClockTime::default(), x, y, size, colors, uniforms: |_, _| {}, item: ShaderItem::new(shader) }
+    pub fn new(shader: &'static str, colors: impl IntoIterator<Item = (&'static str, Color)>, x: f32, y: f32, size: f32) -> Face {
+        Face { time: ClockTime::default(), x, y, size, item: ShaderItem::new(shader).with_colors(colors) }
     }
 }
 
@@ -294,54 +441,16 @@ impl Effect for Face {
 
     fn render(&mut self, frame: &mut Frame) {
         let t = &self.time;
-        self.item
-            .set_rect(self.x, self.y, self.size, self.size)
-            .set("area", (self.size, self.size))
-            .set("hourTurn", t.hour_turn())
-            .set("minuteTurn", t.minute_turn())
-            .set("secondTurn", t.second_turn())
-            .set("ticking", if t.running() { 1.0 } else { 0.0 })
-            .set("sinceTick", t.since_tick())
-            .set("time", t.clock());
-        for (name, c) in &self.colors {
-            self.item.set(name, *c);
-        }
-        (self.uniforms)(&self.time, &mut self.item);
+        crate::fx_set!(
+            self.item.set_rect(self.x, self.y, self.size, self.size),
+            "area" => (self.size, self.size), "hourTurn" => t.hour_turn(), "minuteTurn" => t.minute_turn(),
+            "secondTurn" => t.second_turn(), "secondIndex" => t.seconds as f32, "ticking" => t.running(),
+            "sinceTick" => t.since_tick(), "time" => t.clock(),
+        );
         frame.draw(&mut [&mut self.item]);
     }
 
     fn animating(&self) -> bool {
         self.time.running()
-    }
-}
-
-/// Static background for the fx-check scenes. Each theme sets the shader and colors.
-pub struct BackdropStage {
-    pub width: f32,
-    pub height: f32,
-    base: Color,
-    colors: Vec<(&'static str, Color)>,
-    item: ShaderItem,
-}
-
-impl BackdropStage {
-    pub fn new(shader: &'static str, palette: &Palette, colors: Vec<(&'static str, Color)>, width: f32, height: f32) -> BackdropStage {
-        BackdropStage { width, height, base: palette.bg, colors, item: ShaderItem::new(shader) }
-    }
-}
-
-impl Effect for BackdropStage {
-    fn advance(&mut self, _dt: f64) {}
-
-    fn render(&mut self, frame: &mut Frame) {
-        self.item.set_rect(0.0, 0.0, self.width, self.height).set("size", (self.width, self.height)).set("cBase", self.base);
-        for (name, c) in &self.colors {
-            self.item.set(name, *c);
-        }
-        frame.draw(&mut [&mut self.item]);
-    }
-
-    fn animating(&self) -> bool {
-        false
     }
 }

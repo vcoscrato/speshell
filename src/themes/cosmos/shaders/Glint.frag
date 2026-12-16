@@ -1,15 +1,11 @@
 #version 440
-// A star glint: a round core with a soft halo and four tapering rays, two long
-// and two short.
+// A star glint: a round core with a soft halo and four tapering rays, two long and two short.
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
-    float qt_Opacity;
-    float k;            // 0..1 brightness and size
-    float spin;         // ray angle (radians)
-    vec4 cHot;
-    vec4 cGlow;
+    float qt_Opacity, k, spin;
+    vec4 cHot, cGlow;
 } u;
 
 float rays(vec2 q, float len) {
@@ -23,7 +19,6 @@ void main() {
     float c = cos(u.spin), s = sin(u.spin);
     vec2 r = vec2(c * q.x - s * q.y, s * q.x + c * q.y);
     vec2 r45 = vec2(r.x - r.y, r.x + r.y) * 0.7071068;
-
     float k = u.k;
     float core = 1.0 - smoothstep(0.05 * k, 0.09 * k + 0.01, d);
     float halo = exp(-d * d / max(0.06 * k * k, 1e-4)) * 0.6;

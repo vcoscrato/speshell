@@ -1,11 +1,10 @@
-//! Regular clipboard (`wl_data_device`) and primary selection
-//! (`zwp_primary_selection_device_manager_v1`) backing Slint's `DefaultClipboard` and
-//! `SelectionClipboard` hooks.
+//! Regular clipboard (`wl_data_device`), primary selection (`zwp_primary_selection`), and
+//! background clipboard monitoring/writing (`ext-data-control-v1` / `wlr-data-control-v1`).
 
 use std::{
     cell::RefCell,
     io::{ErrorKind, Read, Write},
-    os::fd::{AsFd, AsRawFd, OwnedFd, RawFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd},
     rc::Rc,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -54,68 +53,46 @@ use super::{Noop, Shell};
 
 pub const SELF_MIME: &str = "application/x-speshell-self";
 const TEXT: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
-/// Max wait with no bytes from another client's clipboard pipe before giving up.
 const PASTE_IDLE_TIMEOUT: Duration = Duration::from_millis(100);
-/// Max total wall time for a single synchronous paste from another client.
 const PASTE_TOTAL_TIMEOUT: Duration = Duration::from_millis(250);
-/// Upper bound on text pasted into the shell (protects against runaway sources).
 const PASTE_MAX_BYTES: usize = 4 * 1024 * 1024;
-/// How long to skip re-polling an offer that just timed out before trying again.
 const HUNG_COOLDOWN: Duration = Duration::from_secs(2);
-/// Max wait when serving our own clipboard to a slow or stalled peer.
 const SEND_TIMEOUT: Duration = Duration::from_secs(2);
-/// Async data-control receive timeouts (idle per chunk, total transfer).
 const WATCH_IDLE_TIMEOUT: Duration = Duration::from_millis(500);
 const WATCH_TOTAL_TIMEOUT: Duration = Duration::from_secs(2);
 
-enum ControlManager {
-    Ext(ExtDataControlManagerV1),
-    Wlr(ZwlrDataControlManagerV1),
-}
-
-enum ControlDevice {
-    Ext(ExtDataControlDeviceV1),
-    Wlr(ZwlrDataControlDeviceV1),
-}
-
-#[derive(PartialEq, Eq)]
-enum ControlSource {
-    Ext(ExtDataControlSourceV1),
-    Wlr(ZwlrDataControlSourceV1),
-}
-
-impl ControlSource {
-    fn destroy(&self) {
-        match self {
-            Self::Ext(s) => s.destroy(),
-            Self::Wlr(s) => s.destroy(),
+macro_rules! control_pair {
+    ($name:ident, $ext:ty, $wlr:ty) => {
+        enum $name {
+            Ext($ext),
+            Wlr($wlr),
         }
-    }
+        impl $name {
+            fn destroy(&self) {
+                match self {
+                    Self::Ext(x) if x.is_alive() => x.destroy(),
+                    Self::Wlr(x) if x.is_alive() => x.destroy(),
+                    _ => {}
+                }
+            }
+        }
+    };
 }
 
-enum ControlOffer {
-    Ext(ExtDataControlOfferV1),
-    Wlr(ZwlrDataControlOfferV1),
-}
+control_pair!(ControlManager, ExtDataControlManagerV1, ZwlrDataControlManagerV1);
+control_pair!(ControlDevice, ExtDataControlDeviceV1, ZwlrDataControlDeviceV1);
+control_pair!(ControlSource, ExtDataControlSourceV1, ZwlrDataControlSourceV1);
+control_pair!(ControlOffer, ExtDataControlOfferV1, ZwlrDataControlOfferV1);
 
 impl ControlOffer {
-    fn receive(&self, mime: String, fd: std::os::fd::BorrowedFd<'_>) {
+    fn receive(&self, mime: String, fd: BorrowedFd<'_>) {
         match self {
             Self::Ext(o) => o.receive(mime, fd),
             Self::Wlr(o) => o.receive(mime, fd),
         }
     }
-
-    fn destroy(&self) {
-        match self {
-            Self::Ext(o) => o.destroy(),
-            Self::Wlr(o) => o.destroy(),
-        }
-    }
 }
 
-/// An incoming clipboard selection announced over `ext-data-control-v1` or
-/// `wlr-data-control-v1`. Dropping it destroys the underlying Wayland offer.
 pub struct SelectionOffer {
     mimes: Vec<String>,
     offer: Option<ControlOffer>,
@@ -135,7 +112,6 @@ impl SelectionOffer {
         &self.mimes
     }
 
-    /// Reads `mime` asynchronously on the event loop (bounded by timeout and `max_bytes`).
     pub fn receive(mut self, mime: &str, max_bytes: usize, done: impl FnOnce(Option<Vec<u8>>) + 'static) {
         let Some(offer) = self.offer.take() else { return done(None) };
         let Ok((reader, writer)) = std::io::pipe() else {
@@ -172,16 +148,14 @@ impl<T> OfferSlot<T> {
     fn new(offer: T) -> Self {
         Self { offer, timed_out_at: None }
     }
-
     fn in_cooldown(&self) -> bool {
         self.timed_out_at.is_some_and(|t| t.elapsed() < HUNG_COOLDOWN)
     }
 }
 
-struct Clipboard {
-    conn: Connection,
-    qh: QueueHandle<Shell>,
-    /// The last input event's serial, required when taking a selection.
+#[derive(Default)]
+struct Slots {
+    seat: Option<WlSeat>,
     serial: u32,
     data_manager: Option<WlDataDeviceManager>,
     data_device: Option<WlDataDevice>,
@@ -193,54 +167,73 @@ struct Clipboard {
     primary_copied: Option<(ZwpPrimarySelectionSourceV1, String)>,
     control_manager: Option<ControlManager>,
     control_device: Option<ControlDevice>,
-    /// False until the initial sync after binding the data-control device completes, so
-    /// pre-existing clipboard contents at shell startup are never pulled.
     control_ready: bool,
-    /// Our own data-control selection, plus its UTF-8 text (if any) so in-shell pastes
-    /// answer immediately without round-tripping through our own loop.
     control_copied: Option<(ControlSource, Option<String>)>,
     control_watcher: Option<WatchCallback>,
 }
 
-impl Drop for Clipboard {
-    fn drop(&mut self) {
+struct Clipboard {
+    conn: Connection,
+    qh: QueueHandle<Shell>,
+    s: Slots,
+}
+
+impl std::ops::Deref for Clipboard {
+    type Target = Slots;
+    fn deref(&self) -> &Slots {
+        &self.s
+    }
+}
+impl std::ops::DerefMut for Clipboard {
+    fn deref_mut(&mut self) -> &mut Slots {
+        &mut self.s
+    }
+}
+
+impl Clipboard {
+    fn drop_devices(&mut self) {
         if let Some(slot) = self.data_offer.take() {
             slot.offer.destroy();
         }
-        if let Some((source, _)) = self.data_copied.take() {
-            source.destroy();
-        }
-        if let Some(device) = self.data_device.take()
-            && device.version() >= 2
+        if let Some((s, _)) = self.data_copied.take()
+            && s.is_alive()
         {
-            device.release();
+            s.destroy();
+        }
+        if let Some(d) = self.data_device.take()
+            && d.version() >= 2
+        {
+            d.release();
         }
         if let Some(slot) = self.primary_offer.take() {
             slot.offer.destroy();
         }
-        if let Some((source, _)) = self.primary_copied.take() {
-            source.destroy();
+        if let Some((s, _)) = self.primary_copied.take()
+            && s.is_alive()
+        {
+            s.destroy();
         }
-        if let Some(device) = self.primary_device.take() {
-            device.destroy();
+        if let Some(d) = self.primary_device.take() {
+            d.destroy();
         }
-        if let Some(manager) = self.primary_manager.take() {
-            manager.destroy();
+        if let Some((s, _)) = self.control_copied.take() {
+            s.destroy();
         }
-        if let Some((source, _)) = self.control_copied.take() {
-            source.destroy();
+        if let Some(d) = self.control_device.take() {
+            d.destroy();
         }
-        if let Some(device) = self.control_device.take() {
-            match device {
-                ControlDevice::Ext(d) => d.destroy(),
-                ControlDevice::Wlr(d) => d.destroy(),
-            }
+        self.control_ready = false;
+    }
+}
+
+impl Drop for Clipboard {
+    fn drop(&mut self) {
+        self.drop_devices();
+        if let Some(m) = self.primary_manager.take() {
+            m.destroy();
         }
-        if let Some(manager) = self.control_manager.take() {
-            match manager {
-                ControlManager::Ext(m) => m.destroy(),
-                ControlManager::Wlr(m) => m.destroy(),
-            }
+        if let Some(m) = self.control_manager.take() {
+            m.destroy();
         }
     }
 }
@@ -264,24 +257,7 @@ pub(super) fn init(conn: &Connection, globals: &GlobalList, qh: &QueueHandle<She
     if data_manager.is_none() && primary_manager.is_none() && control_manager.is_none() {
         return;
     }
-    CLIPBOARD.set(Some(Clipboard {
-        conn: conn.clone(),
-        qh: qh.clone(),
-        serial: 0,
-        data_manager,
-        data_device: None,
-        data_offer: None,
-        data_copied: None,
-        primary_manager,
-        primary_device: None,
-        primary_offer: None,
-        primary_copied: None,
-        control_manager,
-        control_device: None,
-        control_ready: false,
-        control_copied: None,
-        control_watcher: None,
-    }));
+    CLIPBOARD.set(Some(Clipboard { conn: conn.clone(), qh: qh.clone(), s: Slots { data_manager, primary_manager, control_manager, ..Slots::default() } }));
     if let Some(seat) = seat {
         bind_seat(seat, qh);
     }
@@ -293,17 +269,23 @@ pub(super) fn clear() {
 
 pub(super) fn bind_seat(seat: &WlSeat, qh: &QueueHandle<Shell>) {
     with(|c| {
-        if let Some(manager) = &c.data_manager {
-            c.data_device.get_or_insert_with(|| manager.get_data_device(seat, qh, Selection));
+        if c.seat.is_none() {
+            c.seat = Some(seat.clone());
+        } else if c.seat.as_ref() != Some(seat) {
+            return Some(());
         }
-        if let Some(manager) = &c.primary_manager {
-            c.primary_device.get_or_insert_with(|| manager.get_device(seat, qh, PrimarySelection));
+        let s = &mut c.s;
+        if let Some(manager) = &s.data_manager {
+            s.data_device.get_or_insert_with(|| manager.get_data_device(seat, qh, Selection));
         }
-        if c.control_device.is_none()
-            && let Some(manager) = &c.control_manager
+        if let Some(manager) = &s.primary_manager {
+            s.primary_device.get_or_insert_with(|| manager.get_device(seat, qh, PrimarySelection));
+        }
+        if s.control_device.is_none()
+            && let Some(manager) = &s.control_manager
         {
-            c.control_ready = false;
-            c.control_device = Some(match manager {
+            s.control_ready = false;
+            s.control_device = Some(match manager {
                 ControlManager::Ext(m) => ControlDevice::Ext(m.get_data_device(seat, qh, ExtControlDevice)),
                 ControlManager::Wlr(m) => ControlDevice::Wlr(m.get_data_device(seat, qh, WlrControlDevice)),
             });
@@ -314,13 +296,25 @@ pub(super) fn bind_seat(seat: &WlSeat, qh: &QueueHandle<Shell>) {
     });
 }
 
-/// Whether the compositor advertises `ext-data-control-v1` or `wlr-data-control-v1`.
+pub(super) fn on_seat_removed(removed: &WlSeat, replacement: Option<&WlSeat>, qh: &QueueHandle<Shell>) {
+    let rebind = with(|c| {
+        if c.seat.as_ref() != Some(removed) {
+            return None;
+        }
+        c.drop_devices();
+        c.seat = None;
+        Some(())
+    })
+    .is_some();
+    if rebind && let Some(seat) = replacement {
+        bind_seat(seat, qh);
+    }
+}
+
 pub fn data_control_supported() -> bool {
     with(|c| Some(c.control_manager.is_some())).unwrap_or(false)
 }
 
-/// Registers the listener called on every new clipboard selection (`Some(offer)`) or when
-/// the data-control device stops (`None`).
 pub fn watch_clipboard(f: impl Fn(Option<SelectionOffer>) + 'static) {
     with(|c| {
         c.control_watcher = Some(Rc::new(f));
@@ -328,56 +322,45 @@ pub fn watch_clipboard(f: impl Fn(Option<SelectionOffer>) + 'static) {
     });
 }
 
-/// Sets the regular clipboard selection without requiring an input serial via data-control,
-/// falling back to `wl_data_device` for UTF-8 text when data-control is unavailable.
 pub fn set_clipboard(mimes: &[&str], data: Vec<u8>) -> bool {
     let mut text_fallback = mimes.iter().any(|m| TEXT.contains(m)).then(|| String::from_utf8(data.clone()).ok()).flatten();
     with(|c| {
-        if let (Some(manager), Some(device)) = (&c.control_manager, &c.control_device) {
-            let shared: Arc<[u8]> = Arc::from(data);
-            let source = match (manager, device) {
-                (ControlManager::Ext(m), ControlDevice::Ext(d)) => {
-                    let s = m.create_data_source(&c.qh, ControlSourceData(shared));
-                    for mime in mimes {
-                        s.offer((*mime).into());
-                    }
-                    s.offer(SELF_MIME.into());
-                    d.set_selection(Some(&s));
-                    ControlSource::Ext(s)
+        let (Some(manager), Some(device)) = (&c.control_manager, &c.control_device) else { return None };
+        let shared: Arc<[u8]> = Arc::from(data);
+        macro_rules! bind_ctrl {
+            ($m:expr, $d:expr, $var:ident) => {{
+                let s = $m.create_data_source(&c.qh, SourceData(shared));
+                for mime in mimes.iter().copied().chain([SELF_MIME]) {
+                    s.offer(mime.into());
                 }
-                (ControlManager::Wlr(m), ControlDevice::Wlr(d)) => {
-                    let s = m.create_data_source(&c.qh, ControlSourceData(shared));
-                    for mime in mimes {
-                        s.offer((*mime).into());
-                    }
-                    s.offer(SELF_MIME.into());
-                    d.set_selection(Some(&s));
-                    ControlSource::Wlr(s)
-                }
-                _ => return Some(false),
-            };
-            if let Some((old, _)) = c.control_copied.replace((source, text_fallback.take())) {
-                old.destroy();
-            }
-            if let Some((old, _)) = c.data_copied.take() {
-                old.destroy();
-            }
-            let _ = c.conn.flush();
-            return Some(true);
+                $d.set_selection(Some(&s));
+                ControlSource::$var(s)
+            }};
         }
-        None
+        let source = match (manager, device) {
+            (ControlManager::Ext(m), ControlDevice::Ext(d)) => bind_ctrl!(m, d, Ext),
+            (ControlManager::Wlr(m), ControlDevice::Wlr(d)) => bind_ctrl!(m, d, Wlr),
+            _ => return Some(false),
+        };
+        if let Some((old, _)) = c.control_copied.replace((source, text_fallback.take())) {
+            old.destroy();
+        }
+        if let Some((old, _)) = c.data_copied.take()
+            && old.is_alive()
+        {
+            old.destroy();
+        }
+        let _ = c.conn.flush();
+        Some(true)
     })
     .unwrap_or_else(|| {
-        if let Some(text) = text_fallback {
+        text_fallback.is_some_and(|text| {
             copy(&text, SlintClipboard::DefaultClipboard);
             true
-        } else {
-            false
-        }
+        })
     })
 }
 
-/// Keeps the serial of an input event, for taking a selection.
 pub(super) fn input_serial(serial: u32) {
     with(|c| {
         c.serial = serial;
@@ -385,36 +368,34 @@ pub(super) fn input_serial(serial: u32) {
     });
 }
 
-/// The last input event's serial, once there was one.
 pub(super) fn last_serial() -> Option<u32> {
     with(|c| (c.serial != 0).then_some(c.serial))
 }
 
 pub(super) fn copy(text: &str, kind: SlintClipboard) {
     with(|c| {
+        let shared: Arc<[u8]> = Arc::from(text.as_bytes());
+        macro_rules! set_sel {
+            ($mgr:expr, $dev:expr, $create:ident, $mimes:expr, $slot:expr) => {{
+                let (Some(m), Some(d)) = ($mgr, $dev) else { return None };
+                let source = m.$create(&c.qh, SourceData(shared));
+                for mime in $mimes {
+                    source.offer(mime.into());
+                }
+                d.set_selection(Some(&source), c.serial);
+                let old = if c.serial != 0 { $slot.replace((source, text.to_string())) } else { $slot.take() };
+                if let Some((old, _)) = old
+                    && old.is_alive()
+                {
+                    old.destroy();
+                }
+            }};
+        }
         match kind {
             SlintClipboard::DefaultClipboard => {
-                let (Some(manager), Some(device)) = (&c.data_manager, &c.data_device) else { return None };
-                let source = manager.create_data_source(&c.qh, Source(text.to_string()));
-                for mime in TEXT {
-                    source.offer(mime.into());
-                }
-                device.set_selection(Some(&source), c.serial);
-                if let Some((old, _)) = c.data_copied.replace((source, text.to_string())) {
-                    old.destroy();
-                }
+                set_sel!(&c.data_manager, &c.data_device, create_data_source, TEXT.into_iter().chain([SELF_MIME]), c.data_copied)
             }
-            SlintClipboard::SelectionClipboard => {
-                let (Some(manager), Some(device)) = (&c.primary_manager, &c.primary_device) else { return None };
-                let source = manager.create_source(&c.qh, PrimarySource(text.to_string()));
-                for mime in TEXT {
-                    source.offer(mime.into());
-                }
-                device.set_selection(Some(&source), c.serial);
-                if let Some((old, _)) = c.primary_copied.replace((source, text.to_string())) {
-                    old.destroy();
-                }
-            }
+            SlintClipboard::SelectionClipboard => set_sel!(&c.primary_manager, &c.primary_device, create_source, TEXT, c.primary_copied),
             _ => return None,
         }
         let _ = c.conn.flush();
@@ -422,63 +403,45 @@ pub(super) fn copy(text: &str, kind: SlintClipboard) {
     });
 }
 
+fn read_offer<T: Proxy>(conn: &Connection, slot: &mut OfferSlot<T>, receive: impl FnOnce(&T, String, BorrowedFd<'_>)) -> Option<String> {
+    if slot.in_cooldown() {
+        return None;
+    }
+    let mimes = slot.offer.data::<Mimes>()?.0.lock().ok()?.clone();
+    let mime = TEXT.into_iter().find(|t| mimes.iter().any(|m| m == t))?;
+    let (reader, writer) = std::io::pipe().ok()?;
+    receive(&slot.offer, mime.into(), writer.as_fd());
+    drop(writer);
+    conn.flush().ok()?;
+    match read_pipe(reader, PASTE_IDLE_TIMEOUT, PASTE_TOTAL_TIMEOUT, PASTE_MAX_BYTES) {
+        ReadOutcome::Ok(text) => {
+            slot.timed_out_at = None;
+            Some(text)
+        }
+        ReadOutcome::TimedOut => {
+            slot.timed_out_at = Some(Instant::now());
+            None
+        }
+        ReadOutcome::Failed => None,
+    }
+}
+
 pub(super) fn paste(kind: SlintClipboard) -> Option<String> {
     with(|c| match kind {
         SlintClipboard::DefaultClipboard => {
-            // Asking ourselves through the compositor would wait on our own loop.
             if let Some((_, text)) = &c.data_copied {
                 return Some(text.clone());
             }
             if let Some((_, text)) = &c.control_copied {
                 return text.clone();
             }
-            let slot = c.data_offer.as_mut()?;
-            if slot.in_cooldown() {
-                return None;
-            }
-            let mimes = slot.offer.data::<Mimes>()?.0.lock().ok()?.clone();
-            let mime = TEXT.into_iter().find(|t| mimes.iter().any(|m| m == t))?;
-            let (reader, writer) = std::io::pipe().ok()?;
-            slot.offer.receive(mime.into(), writer.as_fd());
-            drop(writer);
-            c.conn.flush().ok()?;
-            match read_pipe(reader, PASTE_IDLE_TIMEOUT, PASTE_TOTAL_TIMEOUT, PASTE_MAX_BYTES) {
-                ReadOutcome::Ok(text) => {
-                    slot.timed_out_at = None;
-                    Some(text)
-                }
-                ReadOutcome::TimedOut => {
-                    slot.timed_out_at = Some(Instant::now());
-                    None
-                }
-                ReadOutcome::Failed => None,
-            }
+            read_offer(&c.conn, c.s.data_offer.as_mut()?, |o, m, fd| o.receive(m, fd))
         }
         SlintClipboard::SelectionClipboard => {
             if let Some((_, text)) = &c.primary_copied {
                 return Some(text.clone());
             }
-            let slot = c.primary_offer.as_mut()?;
-            if slot.in_cooldown() {
-                return None;
-            }
-            let mimes = slot.offer.data::<PrimaryMimes>()?.0.lock().ok()?.clone();
-            let mime = TEXT.into_iter().find(|t| mimes.iter().any(|m| m == t))?;
-            let (reader, writer) = std::io::pipe().ok()?;
-            slot.offer.receive(mime.into(), writer.as_fd());
-            drop(writer);
-            c.conn.flush().ok()?;
-            match read_pipe(reader, PASTE_IDLE_TIMEOUT, PASTE_TOTAL_TIMEOUT, PASTE_MAX_BYTES) {
-                ReadOutcome::Ok(text) => {
-                    slot.timed_out_at = None;
-                    Some(text)
-                }
-                ReadOutcome::TimedOut => {
-                    slot.timed_out_at = Some(Instant::now());
-                    None
-                }
-                ReadOutcome::Failed => None,
-            }
+            read_offer(&c.conn, c.s.primary_offer.as_mut()?, |o, m, fd| o.receive(m, fd))
         }
         _ => None,
     })
@@ -495,8 +458,6 @@ fn set_nonblocking(fd: RawFd) -> bool {
     flags >= 0 && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == 0
 }
 
-/// Non-blocking pipe read bounded by an idle timeout, a total wall-clock timeout, and a
-/// byte cap so a hung or trickling source cannot stall the UI thread.
 fn read_pipe(mut reader: std::io::PipeReader, idle_timeout: Duration, total_timeout: Duration, max_bytes: usize) -> ReadOutcome {
     let raw_fd = reader.as_raw_fd();
     if !set_nonblocking(raw_fd) {
@@ -508,9 +469,7 @@ fn read_pipe(mut reader: std::io::PipeReader, idle_timeout: Duration, total_time
     let mut out = Vec::new();
     let mut buf = [0u8; 8192];
     loop {
-        let now = Instant::now();
-        let deadline = total_deadline.min(idle_deadline);
-        let Some(left) = deadline.checked_duration_since(now) else {
+        let Some(left) = total_deadline.min(idle_deadline).checked_duration_since(Instant::now()) else {
             return ReadOutcome::TimedOut;
         };
         let timeout_ms = left.as_millis().clamp(1, i32::MAX as u128) as i32;
@@ -546,30 +505,24 @@ fn read_pipe(mut reader: std::io::PipeReader, idle_timeout: Duration, total_time
     }
 }
 
-/// Non-blocking bounded write on a background thread so a stalled receiver cannot leak
-/// a thread indefinitely.
-fn send_pipe(fd: OwnedFd, text: String) {
-    std::thread::spawn(move || {
-        let _ = write_pipe(fd, text.as_bytes(), SEND_TIMEOUT);
-    });
-}
-
-/// Async non-blocking pipe read on the event loop (zero threads) with idle, total, and
-/// byte-cap bounds.
 async fn read_pipe_async(fd: &Async<OwnedFd>, max_bytes: usize) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut buf = [0u8; 8192];
     crate::core::within(WATCH_TOTAL_TIMEOUT, async {
         loop {
-            let n = crate::core::within(
+            let res = crate::core::within(
                 WATCH_IDLE_TIMEOUT,
                 fd.read_with(|fd| {
                     let rc = unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
                     if rc < 0 { Err(std::io::Error::last_os_error()) } else { Ok(rc as usize) }
                 }),
             )
-            .await?
-            .ok()?;
+            .await?;
+            let n = match res {
+                Ok(n) => n,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            };
             if n == 0 {
                 return Some(out);
             }
@@ -583,8 +536,19 @@ async fn read_pipe_async(fd: &Async<OwnedFd>, max_bytes: usize) -> Option<Vec<u8
     .flatten()
 }
 
-/// Async non-blocking pipe write on the event loop (zero threads), bounded to `SEND_TIMEOUT`.
-fn send_pipe_async(fd: OwnedFd, data: Arc<[u8]>) {
+/// Sends clipboard bytes to `fd`: async on the loop for pipes/sockets, falling back to a
+/// background blocking write for regular files/memfds/char devices where Linux `epoll_ctl`
+/// returns `EPERM` (e.g. `wl-paste > out.txt`).
+fn send_owned_fd(fd: OwnedFd, data: Arc<[u8]>) {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    let is_non_epoll = unsafe { libc::fstat(fd.as_raw_fd(), &mut st) == 0 } && matches!(st.st_mode & libc::S_IFMT, libc::S_IFREG | libc::S_IFCHR);
+    if is_non_epoll {
+        std::thread::spawn(move || {
+            let mut file = std::fs::File::from(fd);
+            let _ = file.write_all(&data);
+        });
+        return;
+    }
     let Ok(async_fd) = Async::new(fd) else { return };
     let _ = slint::spawn_local(async move {
         let _ = crate::core::within(SEND_TIMEOUT, async {
@@ -598,8 +562,10 @@ fn send_pipe_async(fd: OwnedFd, data: Arc<[u8]>) {
                     })
                     .await
                 {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) => break,
                     Ok(n) => written += n,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => break,
                 }
             }
         })
@@ -607,46 +573,48 @@ fn send_pipe_async(fd: OwnedFd, data: Arc<[u8]>) {
     });
 }
 
-fn write_pipe(fd: OwnedFd, data: &[u8], timeout: Duration) -> bool {
-    let raw_fd = fd.as_raw_fd();
-    if !set_nonblocking(raw_fd) {
-        return false;
-    }
-    let mut file = std::fs::File::from(fd);
-    let deadline = Instant::now() + timeout;
-    let mut written = 0;
-    while written < data.len() {
-        match file.write(&data[written..]) {
-            Ok(0) => return false,
-            Ok(n) => written += n,
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                let Some(left) = deadline.checked_duration_since(Instant::now()) else { return false };
-                let timeout_ms = left.as_millis().clamp(1, i32::MAX as u128) as i32;
-                let mut pfd = libc::pollfd { fd: raw_fd, events: libc::POLLOUT, revents: 0 };
-                let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
-                if rc == 0 || (rc < 0 && std::io::Error::last_os_error().kind() != ErrorKind::Interrupted) {
-                    return false;
-                }
-                if rc > 0 && (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
-                    return false;
+// ── Wayland dispatch ──
+
+#[derive(Default)]
+struct Mimes(Mutex<Vec<String>>);
+struct SourceData(Arc<[u8]>);
+
+macro_rules! impl_offer_mimes {
+    ($($offer:ty => $offer_mod:ident),+ $(,)?) => {$(
+        impl Dispatch2<$offer, Shell> for Mimes {
+            fn event(&self, _: &mut Shell, _: &$offer, event: $offer_mod::Event, _: &Connection, _: &QueueHandle<Shell>) {
+                if let $offer_mod::Event::Offer { mime_type } = event && let Ok(mut mimes) = self.0.lock() {
+                    mimes.push(mime_type);
                 }
             }
-            Err(_) => return false,
         }
-    }
-    true
+    )+};
 }
 
-/// User data of `wl_data_device`: keeps the regular selection's offer.
-pub struct Selection;
+impl_offer_mimes!(
+    WlDataOffer => wl_data_offer,
+    ZwpPrimarySelectionOfferV1 => zwp_primary_selection_offer_v1,
+    ExtDataControlOfferV1 => ext_data_control_offer_v1,
+    ZwlrDataControlOfferV1 => zwlr_data_control_offer_v1,
+);
+
+struct Selection;
 impl Dispatch2<WlDataDevice, Shell> for Selection {
     fn event(&self, _: &mut Shell, _: &WlDataDevice, event: wl_data_device::Event, _: &Connection, _: &QueueHandle<Shell>) {
         match event {
             wl_data_device::Event::Selection { id } => {
-                with(|c| std::mem::replace(&mut c.data_offer, id.map(OfferSlot::new))).inspect(|s| s.offer.destroy());
+                let external = id.as_ref().and_then(|o| o.data::<Mimes>()).and_then(|m| m.0.lock().ok()).is_none_or(|m| !m.iter().any(|t| t == SELF_MIME));
+                with(|c| {
+                    if external
+                        && let Some((old, _)) = c.data_copied.take()
+                        && old.is_alive()
+                    {
+                        old.destroy();
+                    }
+                    std::mem::replace(&mut c.data_offer, id.map(OfferSlot::new))
+                })
+                .inspect(|s| s.offer.destroy());
             }
-            // Drags aren't taken.
             wl_data_device::Event::Enter { id: Some(offer), .. } => offer.destroy(),
             _ => {}
         }
@@ -656,36 +624,26 @@ impl Dispatch2<WlDataDevice, Shell> for Selection {
     }
 }
 
-/// User data of a `wl_data_offer`: the mime types it offers.
-#[derive(Default)]
-pub struct Mimes(Mutex<Vec<String>>);
-impl Dispatch2<WlDataOffer, Shell> for Mimes {
-    fn event(&self, _: &mut Shell, _: &WlDataOffer, event: wl_data_offer::Event, _: &Connection, _: &QueueHandle<Shell>) {
-        if let wl_data_offer::Event::Offer { mime_type } = event
-            && let Ok(mut mimes) = self.0.lock()
-        {
-            mimes.push(mime_type);
-        }
-    }
-}
-
-/// User data of a `wl_data_source`: the text copied by the shell.
-pub struct Source(String);
-impl Dispatch2<WlDataSource, Shell> for Source {
-    fn event(&self, _: &mut Shell, source: &WlDataSource, event: wl_data_source::Event, _: &Connection, _: &QueueHandle<Shell>) {
-        match event {
-            wl_data_source::Event::Send { fd, .. } => send_pipe(fd, self.0.clone()),
-            wl_data_source::Event::Cancelled => {
-                source.destroy();
-                with(|c| c.data_copied.take_if(|(s, _)| s == source));
+macro_rules! impl_source_dispatch {
+    ($($src:ty => ($src_mod:ident, $slot:ident)),+ $(,)?) => {$(
+        impl Dispatch2<$src, Shell> for SourceData {
+            fn event(&self, _: &mut Shell, source: &$src, event: $src_mod::Event, _: &Connection, _: &QueueHandle<Shell>) {
+                match event {
+                    $src_mod::Event::Send { fd, .. } => send_owned_fd(fd, self.0.clone()),
+                    $src_mod::Event::Cancelled => {
+                        if source.is_alive() { source.destroy(); }
+                        with(|c| c.$slot.take_if(|(s, _)| s == source));
+                    }
+                    _ => {}
+                }
             }
-            _ => {}
         }
-    }
+    )+};
 }
 
-/// User data of `zwp_primary_selection_device_v1`: keeps the primary selection's offer.
-pub struct PrimarySelection;
+impl_source_dispatch!(WlDataSource => (wl_data_source, data_copied), ZwpPrimarySelectionSourceV1 => (zwp_primary_selection_source_v1, primary_copied));
+
+struct PrimarySelection;
 impl Dispatch2<ZwpPrimarySelectionDeviceV1, Shell> for PrimarySelection {
     fn event(&self, _: &mut Shell, _: &ZwpPrimarySelectionDeviceV1, event: zwp_primary_selection_device_v1::Event, _: &Connection, _: &QueueHandle<Shell>) {
         if let zwp_primary_selection_device_v1::Event::Selection { id } = event {
@@ -693,46 +651,10 @@ impl Dispatch2<ZwpPrimarySelectionDeviceV1, Shell> for PrimarySelection {
         }
     }
     fn event_created_child(_: u16, qh: &QueueHandle<Shell>) -> Arc<dyn ObjectData> {
-        qh.make_data::<ZwpPrimarySelectionOfferV1, _>(PrimaryMimes::default())
+        qh.make_data::<ZwpPrimarySelectionOfferV1, _>(Mimes::default())
     }
 }
 
-/// User data of a `zwp_primary_selection_offer_v1`: the mime types it offers.
-#[derive(Default)]
-pub struct PrimaryMimes(Mutex<Vec<String>>);
-impl Dispatch2<ZwpPrimarySelectionOfferV1, Shell> for PrimaryMimes {
-    fn event(&self, _: &mut Shell, _: &ZwpPrimarySelectionOfferV1, event: zwp_primary_selection_offer_v1::Event, _: &Connection, _: &QueueHandle<Shell>) {
-        if let zwp_primary_selection_offer_v1::Event::Offer { mime_type } = event
-            && let Ok(mut mimes) = self.0.lock()
-        {
-            mimes.push(mime_type);
-        }
-    }
-}
-
-/// User data of a `zwp_primary_selection_source_v1`: the text selected in the shell.
-pub struct PrimarySource(String);
-impl Dispatch2<ZwpPrimarySelectionSourceV1, Shell> for PrimarySource {
-    fn event(
-        &self,
-        _: &mut Shell,
-        source: &ZwpPrimarySelectionSourceV1,
-        event: zwp_primary_selection_source_v1::Event,
-        _: &Connection,
-        _: &QueueHandle<Shell>,
-    ) {
-        match event {
-            zwp_primary_selection_source_v1::Event::Send { fd, .. } => send_pipe(fd, self.0.clone()),
-            zwp_primary_selection_source_v1::Event::Cancelled => {
-                source.destroy();
-                with(|c| c.primary_copied.take_if(|(s, _)| s == source));
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Marks the initial data-control selection sync done so only subsequent copies are watched.
 struct ControlSync;
 impl Dispatch2<WlCallback, Shell> for ControlSync {
     fn event(&self, _: &mut Shell, _: &WlCallback, event: wl_callback::Event, _: &Connection, _: &QueueHandle<Shell>) {
@@ -746,34 +668,19 @@ impl Dispatch2<WlCallback, Shell> for ControlSync {
 }
 
 fn deliver_control_selection(offer: Option<ControlOffer>, mimes: Vec<String>) {
-    let Some((ready, conn, watcher)) = with(|c| Some((c.control_ready, c.conn.clone(), c.control_watcher.clone()))) else {
-        if let Some(o) = offer {
-            o.destroy();
-        }
-        return;
-    };
-    if !ready {
-        if let Some(o) = offer {
-            o.destroy();
-        }
-        return;
-    }
     let Some(offer) = offer else { return };
-    let Some(watcher) = watcher else {
+    if let Some((true, conn, Some(watcher))) = with(|c| Some((c.control_ready, c.conn.clone(), c.control_watcher.clone()))) {
+        watcher(Some(SelectionOffer { mimes, offer: Some(offer), conn }));
+    } else {
         offer.destroy();
-        return;
-    };
-    watcher(Some(SelectionOffer { mimes, offer: Some(offer), conn }));
+    }
 }
 
 fn control_device_finished() {
     let watcher = with(|c| {
         c.control_ready = false;
         if let Some(d) = c.control_device.take() {
-            match d {
-                ControlDevice::Ext(d) => d.destroy(),
-                ControlDevice::Wlr(d) => d.destroy(),
-            }
+            d.destroy();
         }
         c.control_watcher.clone()
     });
@@ -782,18 +689,14 @@ fn control_device_finished() {
     }
 }
 
-#[derive(Default)]
-struct ControlMimes(Mutex<Vec<String>>);
-struct ControlSourceData(Arc<[u8]>);
-
 macro_rules! impl_control_dispatch {
-    ($tag:ident, $variant:ident, $dev:ty, $dev_mod:ident, $offer:ty, $offer_mod:ident, $src:ty, $src_mod:ident) => {
+    ($tag:ident, $variant:ident, $dev:ty, $dev_mod:ident, $offer:ty, $src:ty, $src_mod:ident) => {
         struct $tag;
         impl Dispatch2<$dev, Shell> for $tag {
             fn event(&self, _: &mut Shell, _: &$dev, event: $dev_mod::Event, _: &Connection, _: &QueueHandle<Shell>) {
                 match event {
                     $dev_mod::Event::Selection { id } => {
-                        let mimes = id.as_ref().and_then(|o| o.data::<ControlMimes>()).and_then(|m| m.0.lock().ok().map(|v| v.clone())).unwrap_or_default();
+                        let mimes = id.as_ref().and_then(|o| o.data::<Mimes>()).and_then(|m| m.0.lock().ok().map(|v| v.clone())).unwrap_or_default();
                         deliver_control_selection(id.map(ControlOffer::$variant), mimes);
                     }
                     $dev_mod::Event::PrimarySelection { id: Some(offer) } => offer.destroy(),
@@ -802,22 +705,17 @@ macro_rules! impl_control_dispatch {
                 }
             }
             fn event_created_child(_: u16, qh: &QueueHandle<Shell>) -> Arc<dyn ObjectData> {
-                qh.make_data::<$offer, _>(ControlMimes::default())
+                qh.make_data::<$offer, _>(Mimes::default())
             }
         }
-        impl Dispatch2<$offer, Shell> for ControlMimes {
-            fn event(&self, _: &mut Shell, _: &$offer, event: $offer_mod::Event, _: &Connection, _: &QueueHandle<Shell>) {
-                if let $offer_mod::Event::Offer { mime_type } = event && let Ok(mut mimes) = self.0.lock() {
-                    mimes.push(mime_type);
-                }
-            }
-        }
-        impl Dispatch2<$src, Shell> for ControlSourceData {
+        impl Dispatch2<$src, Shell> for SourceData {
             fn event(&self, _: &mut Shell, source: &$src, event: $src_mod::Event, _: &Connection, _: &QueueHandle<Shell>) {
                 match event {
-                    $src_mod::Event::Send { fd, .. } => send_pipe_async(fd, self.0.clone()),
+                    $src_mod::Event::Send { fd, .. } => send_owned_fd(fd, self.0.clone()),
                     $src_mod::Event::Cancelled => {
-                        source.destroy();
+                        if source.is_alive() {
+                            source.destroy();
+                        }
                         with(|c| c.control_copied.take_if(|(s, _)| matches!(s, ControlSource::$variant(x) if x == source)));
                     }
                     _ => {}
@@ -833,7 +731,6 @@ impl_control_dispatch!(
     ExtDataControlDeviceV1,
     ext_data_control_device_v1,
     ExtDataControlOfferV1,
-    ext_data_control_offer_v1,
     ExtDataControlSourceV1,
     ext_data_control_source_v1
 );
@@ -843,7 +740,6 @@ impl_control_dispatch!(
     ZwlrDataControlDeviceV1,
     zwlr_data_control_device_v1,
     ZwlrDataControlOfferV1,
-    zwlr_data_control_offer_v1,
     ZwlrDataControlSourceV1,
     zwlr_data_control_source_v1
 );

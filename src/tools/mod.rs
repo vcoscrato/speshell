@@ -8,16 +8,19 @@ pub mod dictation;
 use std::{
     cell::RefCell,
     fs,
+    os::unix::process::ExitStatusExt,
     path::Path,
     rc::Rc,
     time::{Duration, SystemTime},
 };
 
+use async_process::Child;
 use slint::{Color, ModelRc, VecModel};
 
 use crate::ToolRow;
 use crate::bar::activity::{self, ActivityAction, ActivityEntry};
 use crate::bar::panels;
+use crate::clock::timers::format_clock;
 use crate::core::{self, Task, hyprland, ipc, launch, paths, windows};
 use crate::{notifications, platform};
 
@@ -81,16 +84,12 @@ fn selection_color(c: Color, alpha: f32) -> String {
     format!("#{:02x}{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue(), (alpha * 255.0).round() as u8)
 }
 
-fn format_clock(s: u64) -> String {
-    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
-}
-
 fn preview(text: &str) -> String {
-    let compact: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if compact.chars().count() <= 120 { compact } else { format!("{}…", compact.chars().take(120).collect::<String>()) }
 }
 
-fn focused_output() -> String {
+pub(crate) fn focused_output() -> String {
     let s = hyprland::focused_monitor();
     if !s.is_empty() { s } else { platform::outputs().into_iter().next().map_or_default(|o| o.0) }
 }
@@ -153,11 +152,8 @@ fn publish_panel() {
                     icon: "record-stop".into(),
                     tone: "error".into(),
                     active: true,
-                    busy: false,
-                    secondary_icon: "".into(),
-                    secondary_label: "".into(),
                     mode: "stop".into(),
-                    secondary_mode: "".into(),
+                    ..Default::default()
                 };
             }
             if spec.id == "dictate"
@@ -173,8 +169,8 @@ fn publish_panel() {
                     busy: act.state == "busy",
                     secondary_icon: "close".into(),
                     secondary_label: "Discard".into(),
-                    mode: "".into(),
                     secondary_mode: "cancel".into(),
+                    ..Default::default()
                 };
             }
             ToolRow {
@@ -183,12 +179,10 @@ fn publish_panel() {
                 detail: spec.detail.into(),
                 icon: spec.icon.into(),
                 tone: "accent".into(),
-                active: false,
-                busy: false,
                 secondary_icon: if spec.screen_mode { "display" } else { "" }.into(),
                 secondary_label: if spec.screen_mode { "Whole screen" } else { "" }.into(),
-                mode: "".into(),
                 secondary_mode: if spec.screen_mode { "screen" } else { "" }.into(),
+                ..Default::default()
             }
         })
         .collect();
@@ -231,6 +225,45 @@ fn read_running_recorder_pid() -> Option<(libc::pid_t, SystemTime, Option<String
     Some((pid, started_at, file))
 }
 
+pub(super) fn track_recording(pid: libc::pid_t, started_at: SystemTime, file: Option<String>, child: Option<Child>) {
+    if with(|s| s.recording.as_ref().is_some_and(|r| r.pid == pid)) {
+        return;
+    }
+    let watch = Some(core::spawn(async move {
+        let ok = match child {
+            Some(mut c) => c.status().await.is_ok_and(|s| s.success() || s.signal() == Some(libc::SIGINT)),
+            None => {
+                core::exited(pid).await;
+                true
+            }
+        };
+        let dir = paths::own_runtime_dir();
+        if fs::read_to_string(dir.join("record.pid")).ok().and_then(|s| s.trim().parse::<libc::pid_t>().ok()) == Some(pid) {
+            let _ = fs::remove_file(dir.join("record.pid"));
+            let _ = fs::remove_file(dir.join("record.file"));
+        }
+        if with(|s| {
+            s.recording.as_ref().is_some_and(|r| r.pid == pid) && {
+                s.recording = None;
+                true
+            }
+        }) {
+            sync_all();
+            if let Some(path) = file {
+                if ok && fs::metadata(&path).is_ok_and(|m| m.len() > 0) {
+                    toast_open("Recording saved", basename(&path), &path);
+                } else {
+                    let log = fs::read_to_string(dir.join("record.log")).unwrap_or_default();
+                    let last = log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("Couldn't save the recording.");
+                    notifications::toast("Recording failed", &preview(last), &[], None);
+                }
+            }
+        }
+    }));
+    with(|s| s.recording = Some(ActiveRecording { pid, started_at, _watch: watch }));
+    sync_all();
+}
+
 fn detect_recording() {
     let Some((pid, started_at, file)) = read_running_recorder_pid() else {
         if with(|s| {
@@ -243,31 +276,7 @@ fn detect_recording() {
         }
         return;
     };
-    if with(|s| s.recording.as_ref().is_some_and(|r| r.pid == pid)) {
-        return;
-    }
-    let watch = Some(core::spawn(async move {
-        core::exited(pid).await;
-        if with(|s| {
-            s.recording.as_ref().is_some_and(|r| r.pid == pid) && {
-                s.recording = None;
-                true
-            }
-        }) {
-            sync_all();
-            if let Some(path) = file {
-                if fs::metadata(&path).is_ok_and(|m| m.len() > 0) {
-                    toast_open("Recording saved", basename(&path), &path);
-                } else {
-                    let log = fs::read_to_string(paths::own_runtime_dir().join("record.log")).unwrap_or_default();
-                    let last = log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("Couldn't save the recording.");
-                    notifications::toast("Recording failed", &preview(last), &[], None);
-                }
-            }
-        }
-    }));
-    with(|s| s.recording = Some(ActiveRecording { pid, started_at, _watch: watch }));
-    sync_all();
+    track_recording(pid, started_at, file, None);
 }
 
 fn stop_recording() -> bool {
@@ -317,13 +326,8 @@ pub fn run(id: &str, mode: &str, close_panels: bool) -> Result<(), String> {
     }
     let mode_owned = mode.to_string();
     let exec = move || match spec.id {
-        "dictate" => {
-            if mode_owned == "cancel" {
-                dictation::cancel();
-            } else {
-                dictation::toggle(!close_panels);
-            }
-        }
+        "dictate" if mode_owned == "cancel" => dictation::cancel(),
+        "dictate" => dictation::toggle(!close_panels),
         "record" if stop_recording() || mode_owned == "stop" => {}
         other => {
             let _ = slint::spawn_local(async move {
@@ -370,13 +374,10 @@ fn handle_ipc(args: &str) -> String {
 pub fn start() {
     let items = ITEMS.with(Rc::clone);
     windows::publish("tools", move |w| {
-        let items = items.clone();
-        let g = w.global::<crate::Tools>();
-        g.set_items(ModelRc::from(items));
-        g.on_new_timer(crate::clock::timers::create_and_open);
-        g.on_run(|id, mode| {
-            let _ = run(&id, &mode, true);
-        });
+        crate::slint_set!(w.global::<crate::Tools>(),
+            set_items => ModelRc::from(items.clone()), on_new_timer => crate::clock::timers::create_and_open,
+            on_run => |id, mode| { let _ = run(&id, &mode, true); },
+        );
     });
     dictation::on_change(sync_all);
     dictation::start();

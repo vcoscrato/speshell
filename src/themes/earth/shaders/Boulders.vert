@@ -1,24 +1,15 @@
 #version 440
-#extension GL_GOOGLE_include_directive : enable
-// Fits each box of a Boulders strip around one piece where it is now, and hands its
-// fragment shader what it needs to draw it; a piece that is gone collapses to a
-// point. Every piece takes four rows of the strip: a point at its box's top left, the
-// top edge, the bottom edge, and a point at its bottom right, so the quads between
-// pieces have no area. A dust band takes a run of rows along the arc it covers, its
-// strip reaching the most the ribbon strays from its line to either side, with a
-// point at each end. `p` is the screen point, as the fragment shaders take it.
 layout(location = 0) in vec4 qt_Vertex;
 layout(location = 1) in vec2 qt_MultiTexCoord0;
 layout(location = 0) out vec2 p;
 layout(location = 1) out vec4 a0;
 layout(location = 2) out vec4 a1;
-layout(location = 3) out vec3 m0;      // a boulder's turn, as the columns of a rotation
+layout(location = 3) out vec3 m0;
 layout(location = 4) out vec3 m1;
 layout(location = 5) out vec3 m2;
 #define VERTEX_SHADER
 #include "Boulders.glsl"
 
-// Rotation by Euler angles about x, then y, then z.
 mat3 rot3(vec3 e) {
     vec3 c = cos(e), s = sin(e);
     mat3 rx = mat3(1.0, 0.0, 0.0, 0.0, c.x, s.x, 0.0, -s.x, c.x);
@@ -37,10 +28,7 @@ void main() {
     m2 = vec3(0.0, 0.0, 1.0);
     const float BAND_ROWS = float(SEGMENTS + 3);
     float bandRows = u.kind < 0.5 ? float(BANDS) * BAND_ROWS : 0.0;
-
     if (row < bandRows) {
-        // A dust band: the arc from its tail to its head, out to 62 px either side of
-        // its line (the ribbon strays at most 57 px from it).
         float fj = floor(row / BAND_ROWS);
         float r = row - fj * BAND_ROWS;
         float rr, P, head;
@@ -56,15 +44,12 @@ void main() {
         gl_Position = u.qt_Matrix * vec4(p - u.rect.xy, 0.0, qt_Vertex.w);
         return;
     }
-
     float slot = floor((row - bandRows) / 4.0);
     float corner = row - bandRows - slot * 4.0;
-    // The piece's box on screen: (left, top, right, bottom); empty while it is gone.
     vec4 box = vec4(0.0);
     if (u.kind < 0.5) {
         vec3 r;
         vec3 s = farStone(slot, r);
-        // A chip reaches at most sqrt(2.5) times its size from its center.
         float e = s.z * 1.6 + 2.0;
         if (s.z > 0.0)
             box = vec4(s.xy - e, s.xy + e);
@@ -74,7 +59,6 @@ void main() {
         float size, seed, rise, drop;
         int i = int(slot);
         vec2 pos = boulder(i, size, seed, rise, drop);
-        // Its pebbles circle out to 2.1 times its size, and grit trickles 50 px below.
         float e = size * 2.1 + 8.0;
         box = vec4(pos - e, pos + vec2(e, max(e, size + 56.0)));
         a0 = vec4(pos, size, slot);

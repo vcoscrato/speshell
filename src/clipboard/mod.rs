@@ -1,11 +1,8 @@
-//! Clipboard history over Wayland `ext-data-control-v1` / `wlr-data-control-v1`: watches
-//! copies in-process with zero resident helper processes, persists the newest 40 entries
-//! under `$XDG_RUNTIME_DIR/speshell/clipboard`, decodes image thumbnails off the UI thread while the panel
-//! is open, and copies text, images, or binary entries back via data-control.
+//! Clipboard history over Wayland `ext-data-control-v1` / `wlr-data-control-v1`.
 
 use std::{cell::RefCell, collections::HashMap, fs, io::Cursor, os::unix::fs::PermissionsExt, path::PathBuf, rc::Rc};
 
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
 use crate::ClipboardItem;
@@ -21,53 +18,51 @@ const THUMB_H: u32 = 128;
 const TEXT_MIMES: &[&str] = &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 const IMAGE_MIMES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Phase {
+    #[default]
     Unavailable,
     Watching,
     Unwatched,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Entry {
     id: u64,
+    #[serde(default = "default_kind")]
     kind: String,
+    #[serde(default = "default_mime")]
     mime: String,
+    #[serde(default)]
     preview: String,
+    #[serde(default)]
     size: usize,
+    #[serde(default)]
     hash: u64,
 }
 
+fn default_kind() -> String {
+    "text".into()
+}
+fn default_mime() -> String {
+    TEXT_MIMES[0].into()
+}
+
+#[derive(Default)]
 struct State {
     phase: Phase,
     history: Vec<Entry>,
     next_id: u64,
+    selection_gen: u64,
     query: String,
     last_copied_id: u64,
     feedback: String,
     feedback_tone: String,
     panel_open: bool,
     open_epoch: i32,
-    thumbs: HashMap<u64, Image>,
+    /// `None` marks a failed/unsupported decode so it is never retried in a loop.
+    thumbs: HashMap<u64, Option<Image>>,
     decoding: bool,
-}
-
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            phase: Phase::Unavailable,
-            history: Vec::new(),
-            next_id: 1,
-            query: String::new(),
-            last_copied_id: 0,
-            feedback: String::new(),
-            feedback_tone: "neutral".into(),
-            panel_open: false,
-            open_epoch: 0,
-            thumbs: HashMap::new(),
-            decoding: false,
-        }
-    }
 }
 
 thread_local! {
@@ -75,7 +70,10 @@ thread_local! {
     static MODEL: Rc<VecModel<ClipboardItem>> = Rc::new(VecModel::default());
 }
 
-/// In the runtime directory: in memory, gone at logout, never on disk.
+fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
+    STATE.with(|s| f(&mut s.borrow_mut()))
+}
+
 fn dir() -> PathBuf {
     paths::own_runtime_dir().join("clipboard")
 }
@@ -146,26 +144,16 @@ pub(crate) fn classify(mime: &str, is_text: bool, data: &[u8]) -> (String, Strin
 }
 
 fn load_disk() -> (Vec<Entry>, u64) {
-    let Ok(Value::Array(arr)) = fs::read_to_string(index_path()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).ok_or(()) else {
-        return (Vec::new(), 1);
-    };
-    let (mut entries, mut max_id) = (Vec::new(), 0u64);
-    for v in arr {
-        let Some(id) = v["id"].as_u64() else { continue };
-        max_id = max_id.max(id);
-        if !data_path(id).is_file() {
-            continue;
-        }
-        entries.push(Entry {
-            id,
-            kind: v["kind"].as_str().unwrap_or("text").into(),
-            mime: v["mime"].as_str().unwrap_or(TEXT_MIMES[0]).into(),
-            preview: v["preview"].as_str().unwrap_or("").into(),
-            size: v["size"].as_u64().unwrap_or(0) as usize,
-            hash: v["hash"].as_u64().unwrap_or(0),
-        });
-        if entries.len() >= MAX_HISTORY {
-            break;
+    let raw: Vec<Entry> = fs::read_to_string(index_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut max_id = 0u64;
+    let mut entries = Vec::new();
+    for e in raw {
+        max_id = max_id.max(e.id);
+        if data_path(e.id).is_file() {
+            entries.push(e);
+            if entries.len() >= MAX_HISTORY {
+                break;
+            }
         }
     }
     if let Ok(read) = fs::read_dir(dir()) {
@@ -181,12 +169,9 @@ fn load_disk() -> (Vec<Entry>, u64) {
 }
 
 fn save_disk(entries: &[Entry]) {
-    if ensure_dir().is_err() {
-        return;
-    }
-    let arr: Vec<Value> =
-        entries.iter().map(|e| json!({ "id": e.id, "kind": e.kind, "mime": e.mime, "preview": e.preview, "size": e.size, "hash": e.hash })).collect();
-    if let Ok(bytes) = serde_json::to_vec(&arr) {
+    if ensure_dir().is_ok()
+        && let Ok(bytes) = serde_json::to_vec(entries)
+    {
         let _ = files::write_atomic(&index_path(), &bytes);
     }
 }
@@ -199,16 +184,12 @@ fn publish() {
             .history
             .iter()
             .filter(|e| needle.is_empty() || e.preview.to_lowercase().contains(&needle))
-            .map(|e| {
-                let thumb = st.thumbs.get(&e.id).cloned();
-                ClipboardItem {
-                    id: e.id.to_string().into(),
-                    kind: e.kind.as_str().into(),
-                    preview: e.preview.as_str().into(),
-                    has_thumb: thumb.is_some(),
-                    thumb: thumb.unwrap_or_default(),
-                    last_copied: e.id == st.last_copied_id,
-                }
+            .map(|e| ClipboardItem {
+                id: e.id.to_string().into(),
+                kind: e.kind.as_str().into(),
+                preview: e.preview.as_str().into(),
+                thumb: st.thumbs.get(&e.id).and_then(Option::clone).unwrap_or_default(),
+                last_copied: e.id == st.last_copied_id,
             })
             .collect();
         (
@@ -216,26 +197,22 @@ fn publish() {
             st.history.len() as i32,
             SharedString::from(st.query.as_str()),
             SharedString::from(st.feedback.as_str()),
-            SharedString::from(st.feedback_tone.as_str()),
+            SharedString::from(if st.feedback_tone.is_empty() { "neutral" } else { &st.feedback_tone }),
             st.open_epoch,
             rows,
         )
     });
     MODEL.with(|m| m.set_vec(rows));
     windows::publish("clipboard.state", move |w| {
-        let g = w.global::<crate::Clipboard>();
-        g.set_available(avail);
-        g.set_total_count(total);
-        g.set_query(query.clone());
-        g.set_feedback(fb.clone());
-        g.set_feedback_tone(tone.clone());
-        g.set_open_epoch(epoch);
+        crate::slint_set!(w.global::<crate::Clipboard>(),
+            set_available => avail, set_total_count => total, set_query => query.clone(),
+            set_feedback => fb.clone(), set_feedback_tone => tone.clone(), set_open_epoch => epoch,
+        );
     });
 }
 
 fn set_feedback(text: &str, tone: &str) {
-    STATE.with(|s| {
-        let mut st = s.borrow_mut();
+    with(|st| {
         st.feedback = text.into();
         st.feedback_tone = tone.into();
     });
@@ -243,8 +220,7 @@ fn set_feedback(text: &str, tone: &str) {
 }
 
 fn decode_missing_thumbnails() {
-    let todo: Vec<(u64, PathBuf)> = STATE.with(|s| {
-        let mut st = s.borrow_mut();
+    let todo: Vec<(u64, PathBuf)> = with(|st| {
         if !st.panel_open || st.decoding {
             return Vec::new();
         }
@@ -258,24 +234,29 @@ fn decode_missing_thumbnails() {
         return;
     }
     std::thread::spawn(move || {
-        let mut decoded = Vec::new();
-        for (id, path) in todo {
-            let Ok(bytes) = fs::read(&path) else { continue };
-            let Ok(reader) = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format() else { continue };
-            let Ok(img) = reader.decode() else { continue };
-            let thumb = img.thumbnail(THUMB_W, THUMB_H).to_rgba8();
-            decoded.push((id, SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(thumb.as_raw(), thumb.width(), thumb.height())));
-        }
+        let decoded: Vec<(u64, Option<SharedPixelBuffer<Rgba8Pixel>>)> = todo
+            .into_iter()
+            .map(|(id, path)| {
+                let buf = fs::read(&path)
+                    .ok()
+                    .and_then(|bytes| image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok())
+                    .and_then(|r| r.decode().ok())
+                    .map(|img| {
+                        let thumb = img.thumbnail(THUMB_W, THUMB_H).to_rgba8();
+                        SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(thumb.as_raw(), thumb.width(), thumb.height())
+                    });
+                (id, buf)
+            })
+            .collect();
         let _ = slint::invoke_from_event_loop(move || {
-            let more = STATE.with(|s| {
-                let mut st = s.borrow_mut();
+            let more = with(|st| {
                 st.decoding = false;
                 if !st.panel_open {
                     return false;
                 }
                 for (id, buf) in decoded {
                     if st.history.iter().any(|e| e.id == id) {
-                        st.thumbs.insert(id, Image::from_rgba8(buf));
+                        st.thumbs.insert(id, buf.map(Image::from_rgba8));
                     }
                 }
                 st.history.iter().any(|e| e.kind == "image" && !st.thumbs.contains_key(&e.id))
@@ -288,13 +269,17 @@ fn decode_missing_thumbnails() {
     });
 }
 
-fn store_bytes(mime: &str, is_text: bool, data: Vec<u8>) -> Option<u64> {
+fn store_bytes(mime: &str, is_text: bool, data: Vec<u8>, external: bool) -> Option<u64> {
     if data.is_empty() || ensure_dir().is_err() {
         return None;
     }
     let ((kind, preview), hash, size) = (classify(mime, is_text, &data), fnv1a(&data), data.len());
-    let (id, is_img) = STATE.with(|s| {
-        let mut st = s.borrow_mut();
+    let (id, is_img) = with(|st| {
+        let id = st.next_id.max(1);
+        st.next_id = id + 1;
+        if files::write_atomic(&data_path(id), &data).is_err() {
+            return (0, false);
+        }
         if let Some(pos) = st
             .history
             .iter()
@@ -304,10 +289,8 @@ fn store_bytes(mime: &str, is_text: bool, data: Vec<u8>) -> Option<u64> {
             let _ = fs::remove_file(data_path(old.id));
             st.thumbs.remove(&old.id);
         }
-        let id = st.next_id;
-        st.next_id += 1;
-        if files::write_atomic(&data_path(id), &data).is_err() {
-            return (0, false);
+        if external {
+            st.last_copied_id = 0;
         }
         let is_img = kind == "image";
         st.history.insert(0, Entry { id, kind, mime: mime.into(), preview, size, hash });
@@ -332,8 +315,7 @@ fn store_bytes(mime: &str, is_text: bool, data: Vec<u8>) -> Option<u64> {
 
 fn on_selection(offer: Option<platform::SelectionOffer>) {
     let Some(offer) = offer else {
-        STATE.with(|s| {
-            let mut st = s.borrow_mut();
+        with(|st| {
             st.phase = Phase::Unwatched;
             if st.panel_open {
                 st.feedback = "Live clipboard updates are unavailable.".into();
@@ -342,12 +324,18 @@ fn on_selection(offer: Option<platform::SelectionOffer>) {
         });
         return publish();
     };
+    let epoch = with(|st| {
+        st.selection_gen = st.selection_gen.wrapping_add(1);
+        st.selection_gen
+    });
     let Some((mime, is_text)) = choose_mime(offer.mimes()) else { return };
     let cap = if is_text { MAX_TEXT_BYTES } else { MAX_BINARY_BYTES };
     let mime_owned = mime.clone();
     offer.receive(&mime, cap, move |bytes| {
-        if let Some(data) = bytes {
-            store_bytes(&mime_owned, is_text, data);
+        if let Some(data) = bytes
+            && STATE.with(|s| s.borrow().selection_gen == epoch)
+        {
+            store_bytes(&mime_owned, is_text, data, true);
         }
     });
 }
@@ -365,9 +353,9 @@ pub fn copy_data(data: &[u8], image: bool) -> bool {
     if ok
         && data.len() <= if image { MAX_BINARY_BYTES } else { MAX_TEXT_BYTES }
         && STATE.with(|s| s.borrow().phase != Phase::Unavailable)
-        && let Some(id) = store_bytes(mimes[0], !image, data.to_vec())
+        && let Some(id) = store_bytes(mimes[0], !image, data.to_vec(), false)
     {
-        STATE.with(|s| s.borrow_mut().last_copied_id = id);
+        with(|st| st.last_copied_id = id);
         publish();
     }
     ok
@@ -386,8 +374,7 @@ fn copy_entry(id_str: &str) -> bool {
         platform::set_clipboard(&[entry.mime.as_str()], data)
     };
     if ok {
-        STATE.with(|s| {
-            let mut st = s.borrow_mut();
+        with(|st| {
             st.last_copied_id = id;
             st.feedback = "Copied to the clipboard.".into();
             st.feedback_tone = "success".into();
@@ -401,8 +388,7 @@ fn copy_entry(id_str: &str) -> bool {
 
 fn remove(id_str: &str) -> bool {
     let Ok(id) = id_str.parse::<u64>() else { return false };
-    let removed = STATE.with(|s| {
-        let mut st = s.borrow_mut();
+    let removed = with(|st| {
         let before = st.history.len();
         st.history.retain(|e| e.id != id);
         if st.history.len() == before {
@@ -423,8 +409,7 @@ fn remove(id_str: &str) -> bool {
 }
 
 fn clear_history() {
-    STATE.with(|s| {
-        let mut st = s.borrow_mut();
+    with(|st| {
         for e in st.history.drain(..) {
             let _ = fs::remove_file(data_path(e.id));
         }
@@ -459,8 +444,7 @@ fn handle_ipc(args: &str) -> String {
 
 pub fn start() {
     let supported = platform::data_control_supported();
-    STATE.with(|s| {
-        let mut st = s.borrow_mut();
+    with(|st| {
         st.phase = if supported { Phase::Watching } else { Phase::Unavailable };
         if supported {
             let (entries, next_id) = load_disk();
@@ -474,32 +458,19 @@ pub fn start() {
 
     let model = MODEL.with(Rc::clone);
     windows::publish("clipboard", move |w| {
-        let model = model.clone();
-        let g = w.global::<crate::Clipboard>();
-        g.set_items(ModelRc::from(model));
-        g.on_search(|q| {
-            STATE.with(|s| s.borrow_mut().query = q.into());
-            publish();
-        });
-        g.on_copy_entry(|id| {
-            copy_entry(&id);
-        });
-        g.on_copy_selected(|i| {
-            if let Some(row) = MODEL.with(|m| slint::Model::row_data(m.as_ref(), i as usize)) {
-                copy_entry(&row.id);
-                panels::close();
-            }
-        });
-        g.on_remove(|id| {
-            remove(&id);
-        });
-        g.on_clear(clear_history);
+        crate::slint_set!(w.global::<crate::Clipboard>(),
+            set_items => ModelRc::from(model.clone()),
+            on_search => |q| { with(|st| st.query = q.into()); publish(); },
+            on_copy_entry => |id| { copy_entry(&id); },
+            on_copy_selected => |i| if let Some(row) = MODEL.with(|m| slint::Model::row_data(m.as_ref(), i as usize)) { copy_entry(&row.id); panels::close(); },
+            on_remove => |id| { remove(&id); },
+            on_clear => clear_history,
+        );
     });
     publish();
 
     panels::register("clipboard", |shown| {
-        STATE.with(|s| {
-            let mut st = s.borrow_mut();
+        with(|st| {
             st.panel_open = shown;
             st.feedback.clear();
             st.feedback_tone = "neutral".into();
@@ -538,11 +509,19 @@ mod tests {
         assert_eq!(classify("text/plain;charset=utf-8", true, b"   \n\t "), ("text".into(), "Whitespace".into()));
         assert_eq!(classify("text/plain;charset=utf-8", true, b"https://example.com/a"), ("link".into(), "https://example.com/a".into()));
         assert_eq!(classify("application/octet-stream", false, &vec![0u8; 2048]), ("binary".into(), "Binary data · 2 KiB".into()));
+    }
 
-        let mut png = Vec::new();
-        image::RgbaImage::new(4, 2).write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
-        let (kind, preview) = classify("image/png", false, &png);
-        assert_eq!(kind, "image");
-        assert!(preview.starts_with("PNG image · 4×2 · "), "preview={preview}");
+    #[test]
+    fn every_preferred_image_format_has_a_thumbnail_decoder() {
+        for mime in IMAGE_MIMES {
+            let format = image::ImageFormat::from_mime_type(mime).unwrap();
+            let mut data = Cursor::new(Vec::new());
+            image::RgbImage::new(4, 2).write_to(&mut data, format).unwrap();
+            let bytes = data.get_ref();
+            let (kind, preview) = classify(mime, false, bytes);
+            assert_eq!(kind, "image");
+            assert!(preview.contains("4×2"), "{preview}");
+            assert_eq!(image::load_from_memory(bytes).unwrap().width(), 4);
+        }
     }
 }

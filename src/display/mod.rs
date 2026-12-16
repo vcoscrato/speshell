@@ -23,25 +23,22 @@ fn available() -> bool {
     hyprland::running() || backlight::available() || platform::gamma_supported()
 }
 
-/// The bar's button: the sun with a backlight to step with the wheel, else a display.
 pub fn publish_bar() {
     let (available, icon) = (available(), if backlight::available() { "brightness" } else { "display" });
     windows::publish("display.bar", move |w| {
-        let g = w.global::<crate::Display>();
-        g.set_available(available);
-        g.set_bar_icon(icon.into());
+        crate::slint_set!(w.global::<crate::Display>(), set_available => available, set_bar_icon => icon.into());
     });
 }
 
-/// The panel, the monitors and the panel's command, once config.ini reads valid.
 pub fn start() {
     monitors::start();
     windows::publish("display.actions", |w| {
-        let g = w.global::<crate::Display>();
-        g.on_set_brightness(|v| backlight::set(Kind::Screen, v.round() as i32));
-        g.on_step_brightness(backlight::step);
-        g.on_set_keyboard(|level| backlight::set(Kind::Keyboard, level));
-        g.on_toggle_night(night::toggle);
+        crate::slint_set!(w.global::<crate::Display>(),
+            on_set_brightness => |v| backlight::set(Kind::Screen, v.round() as i32),
+            on_step_brightness => backlight::step,
+            on_set_keyboard => |level| backlight::set(Kind::Keyboard, level),
+            on_toggle_night => night::toggle,
+        );
     });
     // Opening reads the displays and the backlights again, for changes no event tells of.
     panels::register("display", |shown| {

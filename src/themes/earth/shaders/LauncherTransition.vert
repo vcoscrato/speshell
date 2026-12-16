@@ -1,25 +1,16 @@
 #version 440
-#extension GL_GOOGLE_include_directive : enable
-// Fits the slab's mesh: its first four rows to the whole item, where the slab draws,
-// and each four after them round a crumb where it is now, collapsed to a point while
-// it is not falling: a point at the box's top left, its top edge, its bottom edge,
-// and a point at its bottom right, so the quads between boxes have no area. It also
-// works out the cracks the landing sends up, once for the slab rather than for each
-// of its pixels.
 layout(location = 0) in vec4 qt_Vertex;
 layout(location = 1) in vec2 qt_MultiTexCoord0;
-layout(location = 0) out vec4 v;     // the screen point (px), what this is (0 the slab, 1 a crumb), and a crumb's fade
-layout(location = 1) out vec4 piece; // a crumb's center on screen (px), turn, and size
-layout(location = 2) out vec4 ray0;  // each crack: its direction, length, and where its branch leaves it, signed by its side
+layout(location = 0) out vec4 v;
+layout(location = 1) out vec4 piece;
+layout(location = 2) out vec4 ray0;
 layout(location = 3) out vec4 ray1;
 layout(location = 4) out vec4 ray2;
 layout(location = 5) out vec4 ray3;
-layout(location = 6) out vec4 bends; // how far each crack has bent off its line where its branch leaves it
+layout(location = 6) out vec4 bends;
 #define VERTEX_SHADER
 #include "LauncherTransition.glsl"
 
-// Crack i of a few fanning upward from where the slab landed, unevenly: its
-// direction and length, and where its branch leaves it, signed by the side it goes.
 vec4 ray(float fi, out float bend) {
     float len = u.panel.w * 1.05;
     float a = -1.5708 + (fi - 1.5) * 0.62 + (hash(vec2(fi, 1.7)) - 0.5) * 0.35;
@@ -44,13 +35,11 @@ void main() {
         ray2 = ray(2.0, bends.z);
         ray3 = ray(3.0, bends.w);
     } else {
-        // Crumbs, two from each column from the panel's left on.
         float n = slot - 1.0;
         float k = mod(n, 2.0);
         float fade;
         vec4 c = crumb(floor(u.panel.x / CRUMB_COLUMN) + floor(n / 2.0), k, fade);
         c.xy += u.offset;
-        // It reaches at most sqrt(2) times its size and the outline past its middle.
         float e = (c.w + 2.4) * 1.4143 + 1.0;
         box = fade > 0.0 && c.y - e < u.ground ? vec4(c.xy - e, c.xy + e) : vec4(0.0);
         v = vec4(0.0, 0.0, 1.0, fade);

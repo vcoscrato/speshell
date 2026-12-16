@@ -1,48 +1,23 @@
 #version 440
-#extension GL_GOOGLE_include_directive : enable
-// Worked out once for each transition: when frost reaches each point of the screen and
-// how high it stands there, and when it thaws. Crystals start at the screen's corners,
-// along its edges, and later at a few specks inside it; each grows a fan of fronds: a
-// curved spine with branches leaning toward its tip on both sides, longest near its
-// root, and barbs along the longer branches. Spines grow fastest, branches out from
-// them, barbs last, and the matte frost between fills in behind them, so the frost
-// arrives as a dendrite. Each crystal claims what it reaches first, and what comes
-// late is hurried in, in the same order, so all of it is in by growEnd. The thaw spreads
-// from a few warm spots, gathering speed, lobed and ragged at two scales.
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
     float qt_Opacity;
     vec2 resolution;
-    float seed;
-    float growEnd;      // s, by when everything has frosted
-    float thawEnd;      // s, by when everything has thawed
-    float thawScale;    // the furthest any point lies from the spots, in their reaches
-    vec4 spot0;         // warm spots: center (px), start (s), reach (px)
-    vec4 spot1;
-    vec4 spot2;
-    vec4 spot3;
-    vec4 spot4;
-    vec4 spot5;
+    float seed, growEnd, thawEnd, thawScale;
+    vec4 spot0, spot1, spot2, spot3, spot4, spot5;
 } u;
 #include "../../fx/shaders/common.glsl"
 
-float S;                // px per px of a 1080 px tall screen
-float bestT, bestH;     // the earliest arrival so far, and the height there
+float S;
+float bestT, bestH;
 
-float rnd(float i, float k) {
-    return hash(vec2(i * 7.13 + k * 1.71, u.seed * 91.7 + k * 3.1));
-}
+float rnd(float i, float k) { return hash(vec2(i * 7.13 + k * 1.71, u.seed * 91.7 + k * 3.1)); }
 
-// One frond's spine: angle, curvature, length (px), speed (px/s).
 struct Spine { float a; float bend; float len; float speed; };
 
-// Arrival time along a line from a point that froze at t0: it widens to half width w
-// over 0.2 s, and past w hardly at all, so the fill takes over.
-float lineT(float t0, float d, float w) {
-    return t0 + d * 0.2 / w + max(d - w, 0.0) * 0.05;
-}
+float lineT(float t0, float d, float w) { return t0 + d * 0.2 / w + max(d - w, 0.0) * 0.05; }
 
 void keep(float t, float h) {
     if (t < bestT) {
@@ -51,7 +26,6 @@ void keep(float t, float h) {
     }
 }
 
-// The barbs along one branch, in its frame: a along it from its root, c across.
 void barbs(vec2 q, float id, float lb, float tRoot, float speed) {
     if (lb < 26.0 * S)
         return;
@@ -79,7 +53,6 @@ void barbs(vec2 q, float id, float lb, float tRoot, float speed) {
     }
 }
 
-// The branches of one spine, in its frame: u along it from the root, v across.
 void branches(vec2 q, float id, Spine s, float t0) {
     float side = sign(q.y);
     float w = abs(q.y);
@@ -107,7 +80,6 @@ void branches(vec2 q, float id, Spine s, float t0) {
         vec2 r = vec2(q.x - un, w);
         float a = dot(r, dir);
         float c = dir.x * r.y - dir.y * r.x;
-        // Each branch bows a little toward the spine's tip.
         c += 0.25 * a * a / max(lb, 1.0) * (rnd(bi, 15.0) - 0.3);
         float d = (a < 0.0) ? length(vec2(a, c)) : (a > lb ? length(vec2(a - lb, c)) : abs(c));
         float tr = t0 + un / s.speed * (1.0 + 0.35 * un / s.len);
@@ -126,16 +98,13 @@ void branches(vec2 q, float id, Spine s, float t0) {
         barbs(bq, bid, blb, bt, vb);
 }
 
-// Crystal i: root, start, the direction it grows in, its spines' reach, and how many.
 void crystal(vec2 p, float i, vec2 root, vec2 dir, float t0, float reach, float fan, int count) {
     vec2 rel = p - root;
     float r = length(rel);
     float speed = 1.6 * reach / mix(0.62, 0.8, rnd(i, 1.0));
     float fillSpeed = speed * 0.5;
-    // Nothing of it can come earlier than its spines' fastest.
     if (t0 + max(r - reach * 0.4, 0.0) / speed > bestT)
         return;
-    // The matte frost between its fronds, in blotches.
     float rf = r + 0.45 * reach * (fbm(p / (110.0 * S) + vec2(i * 5.3, u.seed * 11.0)) - 0.5);
     keep(t0 + 0.06 + max(rf, 0.0) / fillSpeed, 0.0);
     float phi = atan(rel.y, rel.x);
@@ -166,8 +135,6 @@ void crystal(vec2 p, float i, vec2 root, vec2 dir, float t0, float reach, float 
     }
 }
 
-// Point x along the screen's border, clockwise from the top-left corner, just outside
-// it, and the way in there.
 void border(float x, float W, float H, out vec2 at, out vec2 inward) {
     float o = 3.0 * S;
     if (x < W) { at = vec2(x, -o); inward = vec2(0.0, 1.0); return; }
@@ -183,15 +150,12 @@ void border(float x, float W, float H, out vec2 at, out vec2 inward) {
 float thawOf(vec2 p, vec4 s, float i) {
     if (s.w <= 0.0)
         return 1e3;
-    // Drawn out sideways, as a breath spreads, and a little tilted.
     vec2 rel = rot(p - s.xy, 0.5 * (rnd(i, 30.0) - 0.5)) * vec2(1.0, 1.6);
     float r = length(rel);
     vec2 dir = rel / max(r, 1.0);
-    // Lobed, and ragged along its edge, never further than its plain reach.
     float lobe = 1.0 - 0.4 * fbm(dir * 2.2 + vec2(i * 7.0, u.seed * 13.0));
     lobe *= 1.0 - 0.22 * fbm(p / (60.0 * S) + vec2(i * 3.0, u.seed * 7.0));
     float d = r * lobe / s.w / u.thawScale;
-    // Slow to open, then spreading faster, so the last of the frost goes briskly.
     return s.z + (u.thawEnd - s.z) * pow(min(d, 1.0), 0.8);
 }
 
@@ -201,8 +165,6 @@ void main() {
     S = H / 1080.0;
     bestT = 1e3;
     bestH = 0.0;
-
-    // The corners first, then the edges, then specks inside.
     for (int c = 0; c < 4; c++) {
         float i = float(c);
         vec2 root = vec2(c == 1 || c == 2 ? W : 0.0, c >= 2 ? H : 0.0);
@@ -219,7 +181,6 @@ void main() {
         if (k >= total)
             break;
         float i = 4.0 + k;
-        // Even shares of each side, jittered.
         float side = k < nW ? 0.0 : (k < nW + nH ? 1.0 : (k < 2.0 * nW + nH ? 2.0 : 3.0));
         float first = side == 0.0 ? 0.0 : (side == 1.0 ? nW : (side == 2.0 ? nW + nH : 2.0 * nW + nH));
         float n = mod(side, 2.0) == 0.0 ? nW : nH;
@@ -242,18 +203,12 @@ void main() {
         crystal(p, i, root, vec2(cos(a), sin(a)), mix(0.14, 0.3, rnd(i, 8.0)),
                 H * mix(0.28, 0.4, rnd(i, 9.0)), mix(2.0, 2.8, rnd(i, 10.0)), 3 + int(rnd(i, 11.0) * 1.99));
     }
-    // The fill a little blotchy; past g0 what comes late is hurried in, its order kept,
-    // all of it by growEnd.
     float tf = bestT + 0.1 * (fbm(p / (80.0 * S) + u.seed * 17.0) - 0.5) * step(bestH, 0.0);
     const float LATE = 0.32;
     float g0 = u.growEnd - LATE;
     tf = tf > g0 ? g0 + LATE * 0.97 * (1.0 - exp((g0 - tf) / LATE)) : tf;
-
     float tt = min(min(min(thawOf(p, u.spot0, 0.0), thawOf(p, u.spot1, 1.0)), min(thawOf(p, u.spot2, 2.0), thawOf(p, u.spot3, 3.0))),
                    min(thawOf(p, u.spot4, 4.0), thawOf(p, u.spot5, 5.0)));
-    // Nothing thaws before it has frosted a while. Stored less a second, which half
-    // floats hold finer; the fronds' thick ice is left to the shader drawing it, so the
-    // thaw's slope stays smooth across them.
     tt = min(max(tt, tf + 0.45), u.thawEnd);
     fragColor = vec4(tf, bestH, tt - 1.0, 1.0);
 }

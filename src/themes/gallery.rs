@@ -1,13 +1,7 @@
-//! The gallery previews a theme and then its wallpaper full screen
-//! on the focused screen. The previewed theme's colors go on the whole shell while it shows;
-//! behind, its wallpaper comes in by the theme's own transition (by a fade between a theme's
-//! wallpapers), and its clock face shows. Quick moves wait for the keys to rest. Applying
-//! lets the interface go, sets the theme under its wallpaper (already the one on screen, so
-//! the desktop there takes it at once), and lets the wallpaper behind go once the desktop
-//! shows it. Closed, it holds no pictures and runs nothing.
-
+//! Full-screen theme and wallpaper gallery on the focused monitor.
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
@@ -16,58 +10,40 @@ use std::{
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
-use crate::core::{hyprland, settings, windows};
+use crate::core::{settings, windows};
 use crate::platform::{self, LayerSpec, gl};
-use crate::themes::fx::{self, Effect, Frame, Texture, gpu, item::ShaderItem};
-use crate::themes::library::{self, Library};
-use crate::themes::wallpaper::{self, Fade, Source};
-use crate::themes::{self, Shown, palette};
+use crate::themes::fx::{
+    self, Effect, Frame, Texture, gpu,
+    host::{HostHandle, redraw_visible},
+    item::ShaderItem,
+};
+use crate::themes::library::Library;
+use crate::themes::wallpaper::{Fade, Source};
+use crate::themes::{self, palette};
 use crate::{GalleryCard, ThemeGalleryWindow};
 
-/// A pause between moves this long ends a quick run of them.
 const SETTLE: Duration = Duration::from_millis(280);
-/// How long opening waits for the pictures, so they arrive with it, not after.
-const OPEN_WAIT: Duration = Duration::from_millis(300);
-/// How long the wallpaper behind waits for the desktop to show an applied one.
-const DESKTOP_WAIT: Duration = Duration::from_secs(2);
-/// A wheel's notch, as the platform gives it.
 const NOTCH: f32 = 60.0;
+const MAX_THUMB_WORKERS: usize = 4;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Step {
+    #[default]
     Themes,
     Wallpapers,
 }
 
-/// "closed"; "opening" while its pictures come; "open"; then, closing, "chrome" while the
-/// interface fades, "waiting" for the wallpaper behind and the desktop to settle, and
-/// "backdrop" while the wallpaper behind fades.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Phase {
-    Closed,
-    Opening,
-    Open,
-    Chrome,
-    Waiting,
-    Backdrop,
-}
-
-/// What shows behind: the wallpaper, and how it came in.
 #[derive(Clone, Copy, PartialEq)]
 enum Arrival {
-    /// As it is, as the gallery opens on what the desktop shows.
     Placed,
-    /// By its theme's wallpaper transition.
     Theme,
     Fade,
 }
 
-/// The wallpaper behind: the picture it shows, and the transition bringing it in.
 struct Backdrop {
-    current: Option<Texture>,
+    current: Option<Rc<Texture>>,
     base: ShaderItem,
     transition: Option<Box<dyn Effect>>,
-    size: (f32, f32),
 }
 
 impl Effect for Backdrop {
@@ -79,21 +55,18 @@ impl Effect for Backdrop {
             }
         }
     }
-
     fn render(&mut self, frame: &mut Frame) {
         if let Some(current) = &self.current {
-            self.base.set_rect(0.0, 0.0, self.size.0, self.size.1).set_texture("source", current, false);
+            self.base.set_rect(0.0, 0.0, frame.size.0, frame.size.1).set_texture("source", current, false);
             frame.draw(&mut [&mut self.base]);
         }
         if let Some(t) = &mut self.transition {
             t.render(frame);
         }
     }
-
     fn animating(&self) -> bool {
         self.transition.is_some()
     }
-
     fn set_frame_rate(&mut self, fps: u32) {
         if let Some(t) = &mut self.transition {
             t.set_frame_rate(fps);
@@ -102,50 +75,50 @@ impl Effect for Backdrop {
 }
 
 type Preview = (fx::Theme, fx::palette::Palette);
-/// Wallpapers by path, with their titles.
-type Titled = Vec<(PathBuf, String)>;
+
+/// One entry in the currently visible dock (either a theme or a wallpaper of the chosen theme).
+struct Entry {
+    theme_id: String,
+    wallpaper: Option<PathBuf>,
+    title: String,
+    source: Source,
+    palette: palette::Palette,
+    in_use: bool,
+}
+
+#[derive(Default)]
+struct State {
+    open: bool,
+    output: String,
+    library: Library,
+    step: Step,
+    from_themes: bool,
+    selected: String,
+    wallpaper: Option<PathBuf>,
+    query: String,
+    last_move: Option<Instant>,
+    wheel: f32,
+    shown: Option<(String, Source)>,
+    asked: u64,
+    opened: u64,
+    thumbs: Vec<(Source, Image)>,
+    thumb_queue: VecDeque<(Source, u32, u32)>,
+    thumb_active: usize,
+    card_sources: Vec<Source>,
+    face_theme: Option<Preview>,
+}
 
 struct Part {
     window: ThemeGalleryWindow,
-    phase: Cell<Phase>,
-    output: RefCell<String>,
-    library: RefCell<Library>,
-    step: Cell<Step>,
-    from_themes: Cell<bool>,
-    selected: RefCell<String>,
-    wallpaper: RefCell<Option<PathBuf>>,
-    query: RefCell<String>,
-    last_move: Cell<Option<Instant>>,
-    wheel: Cell<f32>,
-    /// The theme and wallpaper to apply once the interface has gone.
-    pending: RefCell<Option<(String, Option<PathBuf>)>>,
-    /// Applied: the desktop under it is to show it.
-    applying: Cell<bool>,
-    /// What shows behind, and the theme it is of.
-    shown: RefCell<Option<(String, Source)>>,
-    /// Pictures being made for behind, and for the cards, until the window opens; `opened`
-    /// counts the openings, so a card's picture made for an earlier one is dropped.
-    asked: Cell<u64>,
-    opened: Cell<u64>,
-    decoding: Cell<bool>,
-    thumbs_waiting: Cell<usize>,
-    /// The cards' pictures, by what they show and their size.
-    thumbs: RefCell<Vec<(Source, Image)>>,
-    theme_cards: Rc<VecModel<GalleryCard>>,
-    theme_sources: RefCell<Vec<Source>>,
-    wallpaper_cards: Rc<VecModel<GalleryCard>>,
-    wallpaper_sources: RefCell<Vec<Source>>,
+    state: RefCell<State>,
+    cards: Rc<VecModel<GalleryCard>>,
     hues: Rc<VecModel<slint::Color>>,
     ramp: Rc<VecModel<slint::Color>>,
-    /// The effects whose clock face shows, with their palette.
-    face_theme: Cell<Option<Preview>>,
     backdrop: Option<Rc<RefCell<fx::Picture<Backdrop>>>>,
     face: Option<Rc<RefCell<fx::host::ClockFace>>>,
-    _timers: Vec<Rc<slint::Timer>>,
+    _handles: Vec<HostHandle>,
     settle: slint::Timer,
-    fade: slint::Timer,
     face_swap: slint::Timer,
-    wait: slint::Timer,
 }
 
 impl Drop for Part {
@@ -157,7 +130,6 @@ impl Drop for Part {
 }
 
 thread_local! {
-    /// The gallery while it shows; closed, it is gone, window and all.
     static PART: RefCell<Option<Rc<Part>>> = const { RefCell::new(None) };
     static WATCHING: Cell<bool> = const { Cell::new(false) };
 }
@@ -165,10 +137,12 @@ thread_local! {
 fn part() -> Option<Rc<Part>> {
     PART.with(|p| p.borrow().clone())
 }
+fn open_part() -> Option<Rc<Part>> {
+    part().filter(|p| p.state.borrow().open)
+}
 
-/// Opens the gallery at `step`, or starts it over there while it shows.
 pub fn open(step: Step) -> String {
-    let part = part().filter(|p| p.phase.get() != Phase::Closed).unwrap_or_else(|| {
+    let part = open_part().unwrap_or_else(|| {
         drop(PART.with(|p| p.take()));
         make()
     });
@@ -177,20 +151,17 @@ pub fn open(step: Step) -> String {
 }
 
 pub fn close() {
-    if let Some(part) = part()
-        && matches!(part.phase.get(), Phase::Open | Phase::Opening)
-    {
-        part.close();
+    if let Some(p) = open_part() {
+        p.close();
     }
 }
 
 pub fn toggle(step: Step) -> String {
-    match part().map(|p| p.phase.get()) {
-        Some(Phase::Open | Phase::Opening) => {
-            close();
-            String::new()
-        }
-        _ => open(step),
+    if open_part().is_some() {
+        close();
+        String::new()
+    } else {
+        open(step)
     }
 }
 
@@ -198,13 +169,11 @@ fn image_of(pixels: Vec<u8>, w: u32, h: u32) -> Image {
     Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&pixels, w, h))
 }
 
-/// A card's size in px on `output`, as the window lays it out: a 16:9 tile a seventh and a
-/// half of the screen's width, within half and four fifths of a panel's width.
 fn card_px(output: &str) -> (u32, u32) {
     let (w, h) = platform::screen_size(Some(output));
     let scale = platform::scale_of(output);
     let panel = (340.0 * settings::get().appearance.text_scale.max(1.0)).round();
-    let margin = (24f64).max(w.min(h) as f64 * 0.05).round();
+    let margin = 24f64.max(w.min(h) as f64 * 0.05).round();
     let card = (panel / 2.0).max((panel * 0.8).min((w as f64 - margin * 2.0) / 7.5)).round();
     (((card * scale).round().max(1.0)) as u32, ((card * 9.0 / 16.0 * scale).round().max(1.0)) as u32)
 }
@@ -220,192 +189,98 @@ fn make() -> Rc<Part> {
     };
     let window = platform::with_spec(spec, || ThemeGalleryWindow::new().expect("theme gallery"));
     windows::add("themes", windows::Win::Gallery(window.clone_strong()));
-    let mut timers = Vec::new();
+    let mut handles = Vec::new();
     let draws = themes::effects_can_draw();
     let backdrop = draws.then(|| {
+        let (shows, fits) = (window.as_weak(), window.as_weak());
         let picture = Rc::new(RefCell::new(
-            fx::Picture::new(Backdrop { current: None, base: copy(), transition: None, size: (0.0, 0.0) }, {
-                let window = window.as_weak();
-                move |image| {
-                    if let Some(w) = window.upgrade() {
-                        w.global::<crate::Gallery>().set_backdrop(image);
-                    }
+            fx::Picture::new(Backdrop { current: None, base: ShaderItem::new("copy.frag").blending(false), transition: None }, move |img| {
+                if let Some(w) = shows.upgrade() {
+                    w.global::<crate::Gallery>().set_backdrop(img);
                 }
             })
             .opaque(),
         ));
-        timers.push(fx::host::attach(
+        handles.push(fx::host::attach(
             window.window(),
             picture.clone(),
-            {
-                let window = window.as_weak();
-                move |p| {
-                    let Some(w) = window.upgrade() else { return };
+            move |p| {
+                if let Some(w) = fits.upgrade() {
                     let scale = w.window().scale_factor();
                     let size = w.window().size().to_logical(scale);
-                    p.effect.size = (size.width, size.height);
                     p.fit(size.width, size.height, scale);
                 }
             },
-            {
-                // A transition's end lets closing move on.
-                let mut was = false;
-                move |p| {
-                    let busy = p.effect.transition.is_some();
-                    if was && !busy {
-                        slint::Timer::single_shot(Duration::ZERO, || {
-                            if let Some(part) = part() {
-                                part.leave();
-                            }
-                        });
-                    }
-                    was = busy;
-                }
-            },
-            redraw(&window),
+            |_| {},
+            redraw_visible(window.as_weak()),
         ));
         picture
     });
     let face = draws.then(|| {
-        let picture: Rc<RefCell<fx::host::ClockFace>> = Rc::new(RefCell::new(fx::Picture::new(None, {
-            let window = window.as_weak();
-            move |image| {
-                if let Some(w) = window.upgrade() {
-                    w.global::<crate::Gallery>().set_face(image);
-                }
-            }
-        })));
-        let mut made = None;
-        timers.push(fx::host::attach(
-            window.window(),
-            picture.clone(),
-            {
-                let window = window.as_weak();
-                move |p| {
-                    let (Some(w), Some(part)) = (window.upgrade(), part()) else { return };
-                    let want = w.global::<crate::Gallery>().get_face_size();
-                    let face_theme = part.face_theme.get();
-                    let Some((theme, palette)) = face_theme.filter(|_| want > 0.0) else {
-                        p.effect = None;
-                        made = None;
-                        return;
-                    };
-                    if made != face_theme {
-                        made = face_theme;
-                        p.effect = None;
-                    }
-                    p.update_clock(theme, &palette, want, w.window().scale_factor(), true);
-                }
+        let (picture, handle) = fx::host::attach_clock_face(
+            &window,
+            |w, img| w.global::<crate::Gallery>().set_face(img),
+            |w| {
+                let (t, p) = part()?.state.borrow().face_theme?;
+                Some((t, p, w.global::<crate::Gallery>().get_face_size(), true))
             },
-            |_| {},
-            redraw(&window),
-        ));
+            |_| true,
+        );
+        handles.push(handle);
         picture
     });
     let made = Rc::new(Part {
         window,
-        phase: Cell::new(Phase::Closed),
-        output: RefCell::default(),
-        library: RefCell::new(Library::scan()),
-        step: Cell::new(Step::Themes),
-        from_themes: Cell::new(false),
-        selected: RefCell::default(),
-        wallpaper: RefCell::default(),
-        query: RefCell::default(),
-        last_move: Cell::new(None),
-        wheel: Cell::new(0.0),
-        pending: RefCell::default(),
-        applying: Cell::new(false),
-        shown: RefCell::default(),
-        asked: Cell::new(0),
-        opened: Cell::new(0),
-        decoding: Cell::new(false),
-        thumbs_waiting: Cell::new(0),
-        thumbs: RefCell::default(),
-        theme_cards: Rc::new(VecModel::default()),
-        theme_sources: RefCell::default(),
-        wallpaper_cards: Rc::new(VecModel::default()),
-        wallpaper_sources: RefCell::default(),
+        state: RefCell::default(),
+        cards: Rc::new(VecModel::default()),
         hues: Rc::new(VecModel::default()),
         ramp: Rc::new(VecModel::default()),
-        face_theme: Cell::default(),
         backdrop,
         face,
-        _timers: timers,
+        _handles: handles,
         settle: slint::Timer::default(),
-        fade: slint::Timer::default(),
         face_swap: slint::Timer::default(),
-        wait: slint::Timer::default(),
     });
     let g = made.window.global::<crate::Gallery>();
-    g.set_themes(ModelRc::from(made.theme_cards.clone()));
-    g.set_wallpapers(ModelRc::from(made.wallpaper_cards.clone()));
-    g.set_hues(ModelRc::from(made.hues.clone()));
-    g.set_ramp(ModelRc::from(made.ramp.clone()));
     let with = |f: fn(&Part)| {
         move || {
-            if let Some(p) = part().filter(|p| p.phase.get() == Phase::Open) {
+            if let Some(p) = open_part() {
                 f(&p);
             }
         }
     };
-    g.on_move(|delta, repeated| {
-        if let Some(p) = part().filter(|p| p.phase.get() == Phase::Open) {
-            p.step_by(delta, repeated);
-        }
-    });
-    g.on_wheel(|dx, dy| {
-        if let Some(p) = part().filter(|p| p.phase.get() == Phase::Open) {
-            let mut acc = p.wheel.get() + if dx != 0.0 { dx } else { dy };
-            while acc <= -NOTCH {
-                acc += NOTCH;
-                p.step_by(1, false);
+    crate::slint_set!(g,
+        set_cards => ModelRc::from(made.cards.clone()), set_hues => ModelRc::from(made.hues.clone()), set_ramp => ModelRc::from(made.ramp.clone()),
+        on_move => |delta, repeated| { if let Some(p) = open_part() { p.step_by(delta, repeated); } },
+        on_wheel => |dx, dy| {
+            let Some(p) = open_part() else { return };
+            let mut steps = 0i32;
+            {
+                let mut s = p.state.borrow_mut();
+                s.wheel += if dx != 0.0 { dx } else { dy };
+                while s.wheel.abs() >= NOTCH {
+                    let sign = s.wheel.signum() as i32;
+                    s.wheel -= sign as f32 * NOTCH;
+                    steps -= sign;
+                }
             }
-            while acc >= NOTCH {
-                acc -= NOTCH;
-                p.step_by(-1, false);
-            }
-            p.wheel.set(acc);
-        }
-    });
-    g.on_pick(|i| {
-        if let Some(p) = part().filter(|p| p.phase.get() == Phase::Open) {
-            p.pick(i as usize);
-        }
-    });
-    // A double-click goes on with the card its first click picked.
-    g.on_confirm(|_| {
-        if let Some(p) = part().filter(|p| p.phase.get() == Phase::Open) {
-            if p.step.get() == Step::Wallpapers { p.apply() } else { p.advance() }
-        }
-    });
-    g.on_advance(with(Part::advance));
-    g.on_retreat(with(Part::retreat));
-    g.on_back(with(Part::back_to_themes));
-    g.on_surprise(with(Part::surprise));
-    g.on_close(with(Part::close));
-    g.on_filtered(|text| {
-        if let Some(p) = part().filter(|p| p.phase.get() == Phase::Open) {
-            p.query.replace(text.trim().to_lowercase());
-            p.refilter();
-        }
-    });
+            for _ in 0..steps.abs() { p.step_by(steps.signum(), false); }
+        },
+        on_pick => |i| { if let Some(p) = open_part() { p.pick(i as usize); } },
+        on_confirm => |_| { if let Some(p) = open_part() { if p.state.borrow().step == Step::Wallpapers { p.apply() } else { p.advance() } } },
+        on_advance => with(Part::advance), on_retreat => with(Part::retreat), on_back => with(Part::back_to_themes),
+        on_surprise => with(Part::surprise), on_close => with(Part::close),
+        on_filtered => |text| { if let Some(p) = open_part() { p.state.borrow_mut().query = text.trim().to_lowercase(); p.refilter(); } },
+    );
     if !WATCHING.replace(true) {
-        // Another theme or wallpaper set while it shows (`msg theme set`): what is in use moves,
-        // and the colors it previews go back on.
         themes::on_worn(|| {
-            if let Some(p) = part().filter(|p| p.phase.get() == Phase::Open) {
+            if let Some(p) = open_part() {
                 p.rebuild();
             }
         });
-        wallpaper::on_shown(|output| {
-            if let Some(p) = part()
-                && p.applying.get()
-                && *p.output.borrow() == output
-            {
-                p.applying.set(false);
-                p.wait.stop();
-                p.leave();
+        platform::on_closed(|closed| {
+            if let Some(p) = open_part().filter(|p| std::ptr::eq(p.window.window(), closed)) {
+                p.close();
             }
         });
     }
@@ -413,412 +288,295 @@ fn make() -> Rc<Part> {
     made
 }
 
-fn copy() -> ShaderItem {
-    let mut item = ShaderItem::new("copy.frag");
-    item.blending = false;
-    item
-}
-
-/// Redraws the gallery's window while it shows: its effects' timer ticks run on this.
-fn redraw(window: &ThemeGalleryWindow) -> impl Fn() -> bool + 'static {
-    let window = window.as_weak();
-    move || {
-        window.upgrade().is_some_and(|w| {
-            let showing = w.window().is_visible();
-            if showing {
-                w.window().request_redraw();
-            }
-            showing
-        })
-    }
-}
-
 impl Part {
     fn g(&self) -> crate::Gallery<'_> {
         self.window.global::<crate::Gallery>()
     }
 
-    /// The themes the filter lets through; all of them at the wallpapers.
-    fn themes(&self) -> Vec<library::Theme> {
-        let q = self.query.borrow();
-        let library = self.library.borrow();
-        library
-            .themes
-            .iter()
-            .filter(|t| {
-                self.step.get() == Step::Wallpapers
-                    || q.is_empty()
-                    || t.name.to_lowercase().contains(q.as_str())
-                    || t.id.contains(q.as_str())
-                    || t.effects.contains(q.as_str())
-            })
-            .cloned()
-            .collect()
+    fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
+        f(&mut self.state.borrow_mut())
     }
 
-    /// The selected theme's wallpapers, and those the filter lets through: (path, title).
-    fn wallpapers(&self) -> (Titled, Titled) {
-        let library = self.library.borrow();
-        let selected = self.selected.borrow();
-        let all: Vec<(PathBuf, String)> = library.wallpapers_of(&selected).map(|w| (w.path.clone(), w.title.clone())).collect();
-        let q = self.query.borrow();
-        let shown = all.iter().filter(|w| self.step.get() == Step::Themes || w.1.to_lowercase().contains(q.as_str())).cloned().collect();
-        (all, shown)
+    fn source(s: &State, id: &str, path: Option<&PathBuf>) -> Source {
+        path.map_or_else(|| Source::default_for(&s.library.theme(id).palette), |p| Source::File(p.clone()))
     }
 
-    fn theme(&self, id: &str) -> library::Theme {
-        self.library.borrow().theme(id).clone()
+    fn preview_effects(s: &State) -> Option<Preview> {
+        let theme = s.library.theme(&s.selected);
+        theme.fx().filter(|_| themes::effects_can_draw()).map(|fx| (fx, (&theme.palette).into()))
     }
 
-    /// What a theme's wallpaper (`path`, or its default for none) shows.
-    fn source(&self, id: &str, path: Option<&PathBuf>) -> Source {
-        path.map_or_else(|| Source::default_for(&self.library.borrow().theme(id).palette), |p| Source::File(p.clone()))
+    fn select_theme(s: &mut State, id: &str) {
+        s.selected = id.to_string();
+        s.wallpaper = s.library.wallpaper_for(id, &themes::saved());
+    }
+
+    fn select_entry(s: &mut State, entry: &Entry) {
+        if s.step == Step::Wallpapers {
+            s.wallpaper = entry.wallpaper.clone();
+        } else {
+            Self::select_theme(s, &entry.theme_id);
+        }
+    }
+
+    /// The filtered dock entries and total unfiltered count for the active step.
+    fn entries(s: &State) -> (Vec<Entry>, usize) {
+        let saved = themes::saved();
+        if s.step == Step::Wallpapers {
+            let palette = s.library.theme(&s.selected).palette.clone();
+            let all: Vec<_> = s.library.wallpapers_of(&s.selected).collect();
+            let list = all
+                .iter()
+                .filter(|w| w.title.to_lowercase().contains(&s.query))
+                .map(|w| Entry {
+                    theme_id: s.selected.clone(),
+                    wallpaper: Some(w.path.clone()),
+                    title: w.title.clone(),
+                    source: Source::File(w.path.clone()),
+                    palette: palette.clone(),
+                    in_use: s.selected == saved.theme && w.path.as_os_str() == saved.wallpaper.as_str(),
+                })
+                .collect();
+            (list, all.len())
+        } else {
+            let list = s
+                .library
+                .themes
+                .iter()
+                .filter(|t| s.query.is_empty() || t.name.to_lowercase().contains(&s.query) || t.id.contains(&s.query) || t.effects.contains(&s.query))
+                .map(|t| {
+                    let wp = s.library.wallpaper_for(&t.id, &saved);
+                    Entry {
+                        theme_id: t.id.clone(),
+                        source: Self::source(s, &t.id, wp.as_ref()),
+                        wallpaper: wp,
+                        title: t.name.clone(),
+                        palette: t.palette.clone(),
+                        in_use: t.id == saved.theme,
+                    }
+                })
+                .collect();
+            (list, s.library.themes.len())
+        }
+    }
+
+    fn selected_in(s: &State, list: &[Entry]) -> Option<usize> {
+        if s.step == Step::Wallpapers { list.iter().position(|e| e.wallpaper == s.wallpaper) } else { list.iter().position(|e| e.theme_id == s.selected) }
+    }
+
+    fn applied(s: &State) -> bool {
+        let saved = themes::saved();
+        let wp = s.wallpaper.as_ref().map(|w| w.to_string_lossy().into_owned()).unwrap_or_default();
+        !themes::is_asking() && s.selected == saved.theme && (!themes::draws_wallpaper() || wp == saved.wallpaper)
     }
 
     fn start(&self, step: Step) {
-        // Closing: what it was to apply applies now, and it opens anew.
-        if matches!(self.phase.get(), Phase::Chrome | Phase::Waiting | Phase::Backdrop) {
-            self.apply_pending(None);
-            self.finish();
-        }
         crate::launcher::close();
         crate::bar::panels::close();
         self.settle.stop();
-        self.fade.stop();
-        self.wait.stop();
         self.face_swap.stop();
-        self.applying.set(false);
-        self.pending.replace(None);
-        self.from_themes.set(false);
-        self.query.replace(String::new());
         self.g().set_query(SharedString::new());
-        let reopening = matches!(self.phase.get(), Phase::Open | Phase::Opening);
-        if !reopening {
-            let output =
-                Some(hyprland::focused_monitor()).filter(|o| !o.is_empty()).or_else(|| platform::outputs().first().map(|o| o.0.clone())).unwrap_or_default();
-            self.output.replace(output.clone());
-            if let Some(adapter) = platform::adapter_of(self.window.window()) {
-                adapter.update_spec(|s| {
-                    s.output = Some(output.clone());
-                    s.keyboard = KeyboardInteractivity::Exclusive;
-                    s.input = true;
-                });
+        let (reopening, face, initial_source) = self.with(|s| {
+            let reopening = std::mem::replace(&mut s.open, true);
+            (s.from_themes, s.step) = (false, step);
+            s.query.clear();
+            if !reopening {
+                let output = crate::tools::focused_output();
+                s.output = output.clone();
+                platform::update_spec(self.window.window(), |spec| spec.output = Some(output));
+                (s.library, s.thumb_active, s.opened) = (Library::scan(), 0, s.opened + 1);
+                s.thumbs.clear();
+                s.thumb_queue.clear();
             }
-            self.library.replace(Library::scan());
-            self.thumbs.borrow_mut().clear();
-            self.thumbs_waiting.set(0);
-            self.opened.set(self.opened.get() + 1);
-        }
-        let saved = themes::saved();
-        self.select(&saved.theme);
-        if !saved.wallpaper.is_empty() {
-            self.wallpaper.replace(Some(PathBuf::from(&saved.wallpaper)));
-        }
-        self.step.set(step);
-        let face = self.preview_effects();
-        self.face_theme.set(face);
+            let saved = themes::saved();
+            Self::select_theme(s, &saved.theme);
+            if let Some(own) = s.library.own(&saved.theme, &saved.wallpaper) {
+                s.wallpaper = Some(own);
+            }
+            let face = Self::preview_effects(s);
+            s.face_theme = face;
+            (reopening, face, (!reopening).then(|| Self::source(s, &s.selected, s.wallpaper.as_ref())))
+        });
         themes::controls::preview(Some(face));
         self.g().set_face_shown(true);
         self.rebuild();
-        if reopening {
+        if let Some(source) = initial_source {
+            self.show_backdrop(source, Arrival::Placed);
+            let _ = self.window.show();
+            self.window.invoke_focus_filter();
+        } else if reopening {
             self.show_selection();
-            return;
-        }
-        // Opens once what it shows is there, so nothing arrives after it.
-        self.phase.set(Phase::Opening);
-        let source = self.source(&self.selected.borrow(), self.wallpaper.borrow().as_ref());
-        self.show_backdrop(source, Arrival::Placed);
-        self.wait.start(slint::TimerMode::SingleShot, OPEN_WAIT, || {
-            if let Some(p) = part() {
-                p.reveal();
-            }
-        });
-        self.ready();
-    }
-
-    /// Maps the window once its pictures are in, or opening has waited long enough.
-    fn ready(&self) {
-        if self.phase.get() == Phase::Opening && !self.decoding.get() && self.thumbs_waiting.get() == 0 {
-            self.reveal();
         }
     }
 
-    fn reveal(&self) {
-        if self.phase.get() != Phase::Opening {
-            return;
-        }
-        self.wait.stop();
-        self.phase.set(Phase::Open);
-        let g = self.g();
-        g.set_open(true);
-        g.set_backdrop_shown(true);
-        let _ = self.window.show();
-        self.window.invoke_focus_filter();
-        self.publish();
-    }
-
-    fn select(&self, id: &str) {
-        self.selected.replace(id.to_string());
-        let wallpaper = self.library.borrow().wallpaper_for(id, &themes::saved());
-        self.wallpaper.replace(wallpaper);
-    }
-
-    fn selected_active(&self) -> bool {
-        *self.selected.borrow() == themes::saved().theme
-    }
-
-    fn applied(&self) -> bool {
-        let saved = themes::saved();
-        let wallpaper = self.wallpaper.borrow().as_ref().map(|w| w.to_string_lossy().into_owned()).unwrap_or_default();
-        self.selected_active() && (!themes::draws_wallpaper() || wallpaper == saved.wallpaper)
-    }
-
-    fn picking_wallpapers(&self) -> bool {
-        themes::draws_wallpaper() && self.wallpapers().0.len() > 1
-    }
-
-    /// Rebuilds the rows from the library, the step, and the filter, and publishes.
     fn rebuild(&self) {
-        let saved = themes::saved();
-        let (cw, ch) = card_px(&self.output.borrow());
-        let themes = self.themes();
-        let mut sources = Vec::new();
-        let cards: Vec<GalleryCard> = themes
-            .iter()
-            .map(|t| {
-                let source = self.source(&t.id, self.library.borrow().wallpaper_for(&t.id, &saved).as_ref());
-                sources.push(source.clone());
-                card(&t.name, &t.palette, self.thumb(&source, cw, ch), t.id == saved.theme)
-            })
-            .collect();
-        self.theme_sources.replace(sources);
-        self.theme_cards.set_vec(cards);
-        let selected = self.selected.borrow().clone();
-        let p = self.library.borrow().theme(&selected).palette.clone();
-        let (_, wallpapers) = self.wallpapers();
-        let mut sources = Vec::new();
-        let cards: Vec<GalleryCard> = if self.step.get() == Step::Wallpapers {
-            wallpapers
-                .iter()
-                .map(|(path, title)| {
-                    let source = Source::File(path.clone());
-                    sources.push(source.clone());
-                    card(title, &p, self.thumb(&source, cw, ch), selected == saved.theme && path.as_os_str() == saved.wallpaper.as_str())
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        self.wallpaper_sources.replace(sources);
-        self.wallpaper_cards.set_vec(cards);
+        let cards: Vec<_> = self.with(|s| {
+            let ((cw, ch), (list, _)) = (card_px(&s.output), Self::entries(s));
+            s.card_sources = list.iter().map(|e| e.source.clone()).collect();
+            list.iter().map(|e| card(&e.title, &e.palette, Self::request_thumb(s, &e.source, cw, ch), e.in_use)).collect()
+        });
+        self.cards.set_vec(cards);
+        self.drain_thumbs();
         self.publish();
     }
 
-    /// A card's picture: made already, or made on a thread and put in its card when done.
-    fn thumb(&self, source: &Source, w: u32, h: u32) -> Image {
-        if let Some((_, image)) = self.thumbs.borrow().iter().find(|t| t.0 == *source) {
+    fn request_thumb(s: &mut State, source: &Source, w: u32, h: u32) -> Image {
+        if let Some((_, image)) = s.thumbs.iter().find(|t| t.0 == *source) {
             return image.clone();
         }
-        self.thumbs.borrow_mut().push((source.clone(), Image::default()));
-        self.thumbs_waiting.set(self.thumbs_waiting.get() + 1);
-        let source = source.clone();
-        let opened = self.opened.get();
-        std::thread::spawn(move || {
-            let pixels = source.pixels(w, h);
-            let _ = slint::invoke_from_event_loop(move || {
-                let Some(part) = part().filter(|p| p.opened.get() == opened) else { return };
-                part.thumbs_waiting.set(part.thumbs_waiting.get().saturating_sub(1));
-                if let Some(pixels) = pixels {
-                    let image = image_of(pixels, w, h);
-                    if let Some(entry) = part.thumbs.borrow_mut().iter_mut().find(|t| t.0 == source) {
-                        entry.1 = image.clone();
-                    }
-                    for (sources, cards) in [(&part.theme_sources, &part.theme_cards), (&part.wallpaper_sources, &part.wallpaper_cards)] {
-                        for (i, s) in sources.borrow().iter().enumerate() {
-                            if *s == source
-                                && let Some(mut c) = cards.row_data(i)
-                            {
-                                c.picture = image.clone();
-                                cards.set_row_data(i, c);
-                            }
-                        }
-                    }
-                }
-                part.ready();
-            });
-        });
+        s.thumbs.push((source.clone(), Image::default()));
+        s.thumb_queue.push_back((source.clone(), w, h));
         Image::default()
     }
 
-    /// Publishes what the window shows of the selection, and wears its colors.
+    fn drain_thumbs(&self) {
+        while let Some(((source, w, h), opened)) = self.with(|s| {
+            (s.open && s.thumb_active < MAX_THUMB_WORKERS)
+                .then(|| {
+                    s.thumb_queue.pop_front().map(|job| {
+                        s.thumb_active += 1;
+                        (job, s.opened)
+                    })
+                })
+                .flatten()
+        }) {
+            std::thread::spawn(move || {
+                let pixels = source.pixels(w, h);
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(part) = part() else { return };
+                    let matching = part.with(|s| {
+                        if s.opened != opened {
+                            return None;
+                        }
+                        s.thumb_active = s.thumb_active.saturating_sub(1);
+                        if !s.open {
+                            return None;
+                        }
+                        pixels.map(|px| {
+                            let image = image_of(px, w, h);
+                            if let Some(e) = s.thumbs.iter_mut().find(|t| t.0 == source) {
+                                e.1 = image.clone();
+                            }
+                            let indices: Vec<usize> = s.card_sources.iter().enumerate().filter(|(_, src)| **src == source).map(|(i, _)| i).collect();
+                            (image, indices)
+                        })
+                    });
+                    if let Some((image, indices)) = matching {
+                        for i in indices {
+                            if let Some(mut c) = part.cards.row_data(i) {
+                                c.picture = image.clone();
+                                part.cards.set_row_data(i, c);
+                            }
+                        }
+                    }
+                    part.drain_thumbs();
+                });
+            });
+        }
+    }
+
     fn publish(&self) {
         let g = self.g();
-        let at_wallpapers = self.step.get() == Step::Wallpapers;
-        let themes = self.themes();
-        let all_themes = self.library.borrow().themes.len();
-        let selected = self.selected.borrow().clone();
-        let theme = self.theme(&selected);
-        let (all, wallpapers) = self.wallpapers();
-        let wallpaper = self.wallpaper.borrow().clone();
-        let theme_index = themes.iter().position(|t| t.id == selected);
-        let wallpaper_index = wallpapers.iter().position(|w| Some(&w.0) == wallpaper.as_ref());
-        let q = self.query.borrow().clone();
-        let (applied, active, picking) = (self.applied(), self.selected_active(), self.picking_wallpapers());
-        let (index, count, in_use) = if at_wallpapers { (wallpaper_index, wallpapers.len(), applied) } else { (theme_index, themes.len(), active) };
-        g.set_at_wallpapers(at_wallpapers);
-        g.set_from_themes(self.from_themes.get());
-        g.set_theme_index(theme_index.map_or(-1, |i| i as i32));
-        g.set_wallpaper_index(wallpaper_index.map_or(-1, |i| i as i32));
-        g.set_count(
-            match (at_wallpapers, q.is_empty()) {
-                (true, true) => format!("{} in {}", all.len(), theme.name),
-                (true, false) => format!("{} of {}", wallpapers.len(), all.len()),
-                (false, true) => format!("{all_themes} installed"),
-                (false, false) => format!("{} of {all_themes}", themes.len()),
-            }
-            .into(),
-        );
-        g.set_place(
-            index
-                .map_or(String::new(), |i| {
-                    format!("{} {} of {count}{}", if at_wallpapers { "Wallpaper" } else { "Theme" }, i + 1, if in_use { "  ·  In use" } else { "" })
-                })
-                .into(),
-        );
-        g.set_in_use(in_use);
-        let wallpaper_title = wallpaper_index.map(|i| wallpapers[i].1.clone());
-        let has_selection = theme_index.is_some() || at_wallpapers;
-        g.set_name(
-            if !has_selection {
-                String::new()
-            } else if at_wallpapers {
-                wallpaper_title.clone().unwrap_or_default()
-            } else {
-                theme.name.clone()
-            }
-            .into(),
-        );
-        g.set_description(
-            if !has_selection {
-                String::new()
-            } else if at_wallpapers {
-                theme.name.clone()
-            } else {
-                theme.description.clone()
-            }
-            .into(),
-        );
+        let s = self.state.borrow();
+        let (at_wp, (list, total)) = (s.step == Step::Wallpapers, Self::entries(&s));
+        let (index, theme) = (Self::selected_in(&s, &list), s.library.theme(&s.selected).clone());
+        let wp_count = s.library.wallpapers_of(&s.selected).count();
+        let wp_title = s.library.wallpapers_of(&s.selected).find(|w| Some(&w.path) == s.wallpaper.as_ref()).map(|w| w.title.clone());
+        let (active, applied) = (!themes::is_asking() && s.selected == themes::saved().theme, Self::applied(&s));
+        let (onward, in_use) = (!at_wp && themes::draws_wallpaper() && wp_count > 1, if at_wp { applied } else { active });
+
+        let count = match (at_wp, s.query.is_empty()) {
+            (true, true) => format!("{total} in {}", theme.name),
+            (false, true) => format!("{total} installed"),
+            _ => format!("{} of {total}", list.len()),
+        };
+        let place = index.map_or(String::new(), |i| {
+            format!("{} {} of {}{}", if at_wp { "Wallpaper" } else { "Theme" }, i + 1, list.len(), if in_use { "  ·  In use" } else { "" })
+        });
+        let has_sel = index.is_some() || at_wp;
+        let (name, desc) = match (has_sel, at_wp) {
+            (false, _) => ("", ""),
+            (true, true) => (wp_title.as_deref().unwrap_or(""), theme.name.as_str()),
+            (true, false) => (theme.name.as_str(), theme.description.as_str()),
+        };
         let mut details = Vec::new();
-        if !at_wallpapers && has_selection {
+        if !at_wp && has_sel {
             if theme.fx().is_none() {
-                details.push("No effects".to_string());
+                details.push("No effects".into());
             } else if theme.effects != theme.id {
-                let mut chars = theme.effects.chars();
-                details.push(format!("{} effects", chars.next().map(|c| c.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()));
+                let mut ch = theme.effects.chars();
+                details.push(format!("{} effects", ch.next().map(|c| c.to_uppercase().chain(ch).collect::<String>()).unwrap_or_default()));
             }
-            details.extend(wallpaper_title);
-            if all.len() > 1 {
-                details.push(format!("{} wallpapers", all.len()));
+            details.extend(wp_title.clone());
+            if wp_count > 1 {
+                details.push(format!("{wp_count} wallpapers"));
             }
         }
-        g.set_details(details.join("  ·  ").into());
-        let onward = !at_wallpapers && picking;
-        g.set_primary(
-            if onward {
-                "Choose wallpaper"
-            } else if applied {
-                "In use"
-            } else if active {
-                "Apply wallpaper"
-            } else {
-                "Apply theme"
-            }
-            .into(),
+        let primary = match (onward, applied, active) {
+            (true, ..) => "Choose wallpaper",
+            (_, true, _) => "In use",
+            (_, _, true) => "Apply wallpaper",
+            _ => "Apply theme",
+        };
+        let empty = match (list.is_empty(), s.query.is_empty(), at_wp) {
+            (false, ..) => String::new(),
+            (true, true, true) => "No wallpapers".into(),
+            (true, true, false) => "No themes".into(),
+            (true, false, _) => format!("{} matches “{}”", if at_wp { "No wallpaper" } else { "No theme" }, g.get_query().trim()),
+        };
+        crate::slint_set!(g,
+            set_at_wallpapers => at_wp, set_from_themes => s.from_themes, set_selected => index.map_or(-1, |i| i as i32),
+            set_count => count.into(), set_place => place.into(), set_in_use => in_use, set_name => name.into(),
+            set_description => desc.into(), set_details => details.join("  ·  ").into(), set_onward => onward,
+            set_primary => primary.into(), set_primary_done => applied && !onward, set_can_surprise => list.len() > 1,
+            set_empty => empty.into(), set_has_face => s.face_theme.is_some(),
         );
-        g.set_primary_icon(
-            if onward {
-                "chevron-right"
-            } else if applied {
-                "check"
-            } else {
-                ""
-            }
-            .into(),
-        );
-        g.set_primary_done(applied && !onward);
-        g.set_can_surprise(if at_wallpapers { wallpapers.len() > 1 } else { themes.len() > 1 });
-        let empty = if at_wallpapers { wallpapers.is_empty() } else { themes.is_empty() };
-        g.set_empty(
-            if !empty {
-                String::new()
-            } else if q.is_empty() {
-                (if at_wallpapers { "No wallpapers" } else { "No themes" }).to_string()
-            } else {
-                format!("{} matches “{}”", if at_wallpapers { "No wallpaper" } else { "No theme" }, g.get_query().trim())
-            }
-            .into(),
-        );
-        g.set_enter_hint(if onward { "Choose wallpaper" } else { "Apply" }.into());
-        g.set_esc_hint(if at_wallpapers && self.from_themes.get() { "Back" } else { "Close" }.into());
         let colors = |keys: &[&str]| keys.iter().map(|k| theme.palette.get(k)).collect::<Vec<_>>();
-        set_colors(&self.hues, colors(&["accent", "red", "peach", "yellow", "green", "teal", "sky", "blue", "pink", "rosewater"]));
-        set_colors(&self.ramp, colors(&["crust", "mantle", "base", "surface0", "surface1", "surface2", "overlay0", "subtext0", "text"]));
-        g.set_has_face(self.face_theme.get().is_some());
-        // The shell wears the previewed theme's colors while it shows, and until the
-        // picked theme applies.
-        if self.phase.get() != Phase::Closed && (matches!(self.phase.get(), Phase::Open | Phase::Opening) || self.pending.borrow().is_some()) {
+        crate::components::sync_rows(&self.hues, colors(&["accent", "red", "peach", "yellow", "green", "teal", "sky", "blue", "pink", "rosewater"]));
+        crate::components::sync_rows(&self.ramp, colors(&["crust", "mantle", "base", "surface0", "surface1", "surface2", "overlay0", "subtext0", "text"]));
+        let open = s.open;
+        drop(s);
+        if open {
             themes::wear_palette(&theme.palette);
         }
     }
 
     fn pick(&self, i: usize) {
-        if self.step.get() == Step::Wallpapers {
-            let Some((path, _)) = self.wallpapers().1.get(i).cloned() else { return };
-            self.wallpaper.replace(Some(path));
-        } else {
-            let Some(id) = self.themes().get(i).map(|t| t.id.clone()) else { return };
-            self.select(&id);
+        if self.with(|s| Self::entries(s).0.get(i).inspect(|e| Self::select_entry(s, e)).is_some()) {
+            self.moved(false);
         }
-        self.moved(false);
     }
 
-    /// Steps through the step's row, wrapping around.
     fn step_by(&self, delta: i32, repeated: bool) {
-        if self.step.get() == Step::Wallpapers {
-            let (_, wallpapers) = self.wallpapers();
-            if wallpapers.is_empty() {
-                return;
+        let ok = self.with(|s| {
+            let list = Self::entries(s).0;
+            if list.is_empty() {
+                return false;
             }
-            let at = wallpapers.iter().position(|w| Some(&w.0) == self.wallpaper.borrow().as_ref()).unwrap_or(0) as i32;
-            let n = wallpapers.len() as i32;
-            self.wallpaper.replace(Some(wallpapers[(at + delta).rem_euclid(n) as usize].0.clone()));
-        } else {
-            let themes = self.themes();
-            if themes.is_empty() {
-                return;
-            }
-            let at = themes.iter().position(|t| t.id == *self.selected.borrow()).unwrap_or(0) as i32;
-            let n = themes.len() as i32;
-            self.select(&themes[(at + delta).rem_euclid(n) as usize].id.clone());
+            let at = Self::selected_in(s, &list).unwrap_or(0) as i32;
+            Self::select_entry(s, &list[(at + delta).rem_euclid(list.len() as i32) as usize]);
+            true
+        });
+        if ok {
+            self.moved(repeated);
         }
-        self.moved(repeated);
     }
 
-    /// The selection moved: it shows behind at once, or, in a quick run of moves (a held
-    /// key repeating them), once they rest, so a run doesn't start a transition per step.
     fn moved(&self, repeated: bool) {
         self.face_swap.stop();
-        let now = Instant::now();
-        let quick = repeated || self.last_move.get().is_some_and(|t| now - t < SETTLE);
-        self.last_move.set(Some(now));
+        let (quick, face_diff) = self.with(|s| {
+            let now = Instant::now();
+            let quick = repeated || s.last_move.replace(now).is_some_and(|t| now - t < SETTLE);
+            (quick, Self::preview_effects(s) != s.face_theme)
+        });
         self.publish();
         if quick {
             self.settle.start(slint::TimerMode::SingleShot, SETTLE, || {
-                if let Some(p) = part() {
+                if let Some(p) = open_part() {
                     p.show_selection();
                 }
             });
-            if self.preview_effects() != self.face_theme.get() {
+            if face_diff {
                 self.g().set_face_shown(false);
             }
         } else {
@@ -826,31 +584,25 @@ impl Part {
         }
     }
 
-    fn preview_effects(&self) -> Option<Preview> {
-        let library = self.library.borrow();
-        let theme = library.theme(&self.selected.borrow());
-        theme.fx().filter(|_| themes::effects_can_draw()).map(|fx| (fx, (&theme.palette).into()))
-    }
-
-    /// The selection shows behind, and its clock face, swapped out of sight.
     fn show_selection(&self) {
         self.settle.stop();
-        let selected = self.selected.borrow().clone();
-        let source = self.source(&selected, self.wallpaper.borrow().as_ref());
-        let theme_changed = self.shown.borrow().as_ref().is_none_or(|s| s.0 != selected);
-        let arrival = if self.step.get() == Step::Themes && theme_changed { Arrival::Theme } else { Arrival::Fade };
-        if self.shown.borrow().as_ref().is_none_or(|s| s.1 != source) {
+        let (backdrop_job, swap_face) = self.with(|s| {
+            let source = Self::source(s, &s.selected, s.wallpaper.as_ref());
+            let theme_changed = s.shown.as_ref().is_none_or(|sh| sh.0 != s.selected);
+            let arrival = if s.step == Step::Themes && theme_changed { Arrival::Theme } else { Arrival::Fade };
+            let face = Self::preview_effects(s);
+            (s.shown.as_ref().is_none_or(|sh| sh.1 != source).then_some((source, arrival)), (face != s.face_theme).then_some(face))
+        });
+        if let Some((source, arrival)) = backdrop_job {
             self.show_backdrop(source, arrival);
         }
-        let face = self.preview_effects();
-        if face != self.face_theme.get() {
+        if let Some(face) = swap_face {
             self.g().set_face_shown(false);
             self.face_swap.start(slint::TimerMode::SingleShot, Duration::from_millis(100), move || {
-                if let Some(p) = part() {
-                    p.face_theme.set(face);
+                if let Some(p) = open_part() {
+                    p.state.borrow_mut().face_theme = face;
                     themes::controls::preview(Some(face));
-                    p.g().set_has_face(face.is_some());
-                    p.g().set_face_shown(true);
+                    crate::slint_set!(p.g(), set_has_face => face.is_some(), set_face_shown => true);
                 }
             });
         } else {
@@ -858,277 +610,170 @@ impl Part {
         }
     }
 
-    /// Brings `source` in behind, made at the screen's size on a thread.
     fn show_backdrop(&self, source: Source, arrival: Arrival) {
-        let selected = self.selected.borrow().clone();
-        self.shown.replace(Some((selected, source.clone())));
-        let effects = if arrival == Arrival::Theme { self.preview_effects() } else { None };
-        let output = self.output.borrow().clone();
-        let (w, h) = platform::screen_size(Some(&output));
-        let scale = platform::scale_of(&output);
+        let (effects, output, asked) = self.with(|s| {
+            s.shown = Some((s.selected.clone(), source.clone()));
+            s.asked += 1;
+            ((arrival == Arrival::Theme).then(|| Self::preview_effects(s)).flatten(), s.output.clone(), s.asked)
+        });
+        let ((w, h), scale) = (platform::screen_size(Some(&output)), platform::scale_of(&output));
         let (pw, ph) = ((w as f64 * scale).round().max(1.0) as u32, (h as f64 * scale).round().max(1.0) as u32);
-        let asked = self.asked.get() + 1;
-        self.asked.set(asked);
-        self.decoding.set(true);
         std::thread::spawn(move || {
             let pixels = source.pixels(pw, ph);
             let _ = slint::invoke_from_event_loop(move || {
-                let Some(part) = part().filter(|p| p.asked.get() == asked) else { return };
-                part.decoding.set(false);
-                if let Some(pixels) = pixels {
+                if let Some(part) = open_part().filter(|p| p.state.borrow().asked == asked)
+                    && let Some(pixels) = pixels
+                {
                     part.place_backdrop(pixels, (pw, ph), (w as f32, h as f32), arrival, effects);
                 }
-                part.ready();
-                part.leave();
             });
         });
     }
 
     fn place_backdrop(&self, pixels: Vec<u8>, (pw, ph): (u32, u32), size: (f32, f32), arrival: Arrival, effects: Option<Preview>) {
         let Some(backdrop) = &self.backdrop else {
-            // Drawn on the CPU: the picture as it is.
-            self.g().set_backdrop(image_of(pixels, pw, ph));
-            return;
+            return self.g().set_backdrop(image_of(pixels, pw, ph));
         };
         gl::make_current();
         let gpu = gpu();
+        let incoming = Rc::new(gpu.texture_rgba(&pixels, pw, ph));
+        drop(pixels);
         let mut p = backdrop.borrow_mut();
         let speed = settings::get().appearance.wallpaper_transition_speed as f32;
-        let moving = arrival != Arrival::Placed && speed > 0.0 && fx::host::frame_rate().is_some();
-        let outgoing = if moving { p.snapshot() } else { None };
+        let outgoing = (arrival != Arrival::Placed && speed > 0.0 && fx::host::frame_rate().is_some()).then(|| p.snapshot()).flatten();
         let clock = fx::clock::EffectClock::new(fx::host::frame_rate().unwrap_or(0), speed);
         p.effect.transition = outgoing.map(|outgoing| -> Box<dyn Effect> {
             match effects {
-                Some((theme, palette)) => theme.wallpaper_transition(&palette, size.0, size.1, outgoing, || gpu.texture_rgba(&pixels, pw, ph), clock),
-                None => Box::new(Fade::new(outgoing, size, clock)),
+                Some((theme, palette)) => {
+                    gpu.prewarm_theme(theme.id());
+                    theme.wallpaper_transition(&palette, size.0, size.1, outgoing, &incoming, clock)
+                }
+                None => Box::new(Fade::new(outgoing, clock)),
             }
         });
-        p.effect.current = Some(gpu.texture_rgba(&pixels, pw, ph));
+        p.effect.current = Some(incoming);
         drop(p);
-        // The transition's programs built now, not in its first frame, which would then stall.
-        gpu.prewarm();
         self.window.window().request_redraw();
     }
 
-    fn busy(&self) -> bool {
-        self.decoding.get() || self.backdrop.as_ref().is_some_and(|b| b.borrow().effect.transition.is_some())
-    }
-
-    /// On to the selected theme's wallpapers, from the one previewed.
-    fn choose_wallpaper(&self) {
-        if self.themes().iter().all(|t| t.id != *self.selected.borrow()) {
-            return;
+    fn set_step(&self, step: Step, from_themes: Option<bool>) {
+        let ok = self.with(|s| {
+            if step == Step::Wallpapers && Self::selected_in(s, &Self::entries(s).0).is_none() {
+                return false;
+            }
+            s.query.clear();
+            if let Some(ft) = from_themes {
+                s.from_themes = ft;
+            }
+            s.step = step;
+            true
+        });
+        if ok {
+            self.g().set_query(SharedString::new());
+            self.rebuild();
         }
-        self.clear_query();
-        self.from_themes.set(true);
-        self.step.set(Step::Wallpapers);
-        self.rebuild();
     }
 
     fn back_to_themes(&self) {
-        self.clear_query();
-        self.step.set(Step::Themes);
-        self.rebuild();
+        self.set_step(Step::Themes, None);
     }
 
-    fn clear_query(&self) {
-        self.query.replace(String::new());
-        self.g().set_query(SharedString::new());
-    }
-
-    /// Enter: on from a theme with wallpapers to pick, otherwise apply.
     fn advance(&self) {
-        if self.step.get() == Step::Themes && self.picking_wallpapers() {
-            self.choose_wallpaper();
+        if self.with(|s| s.step == Step::Themes && themes::draws_wallpaper() && s.library.wallpapers_of(&s.selected).count() > 1) {
+            self.set_step(Step::Wallpapers, Some(true));
         } else {
             self.apply();
         }
     }
 
-    /// Escape: clears the filter, then steps back, then closes.
     fn retreat(&self) {
-        if !self.query.borrow().is_empty() || !self.g().get_query().is_empty() {
-            self.clear_query();
+        let (has_query, can_back) = self.with(|s| (!s.query.is_empty() || !self.g().get_query().is_empty(), s.step == Step::Wallpapers && s.from_themes));
+        if has_query {
+            self.state.borrow_mut().query.clear();
+            self.g().set_query(SharedString::new());
             self.refilter();
-        } else if self.step.get() == Step::Wallpapers && self.from_themes.get() {
+        } else if can_back {
             self.back_to_themes();
         } else {
             self.close();
         }
     }
 
-    /// The filter changed: the selection, once it leaves it out, moves to the first left.
     fn refilter(&self) {
-        let at_wallpapers = self.step.get() == Step::Wallpapers;
         self.rebuild();
-        if at_wallpapers {
-            let (_, wallpapers) = self.wallpapers();
-            if let Some(first) = wallpapers.first()
-                && !wallpapers.iter().any(|w| Some(&w.0) == self.wallpaper.borrow().as_ref())
-            {
-                self.wallpaper.replace(Some(first.0.clone()));
-                self.moved(false);
-            }
-        } else {
-            let themes = self.themes();
-            if let Some(first) = themes.first()
-                && !themes.iter().any(|t| t.id == *self.selected.borrow())
-            {
-                self.select(&first.id.clone());
-                self.moved(false);
-            }
-        }
-    }
-
-    /// Another theme at random, and one of its wallpapers; at the wallpapers, another of those.
-    fn surprise(&self) {
-        let library = Library::scan();
-        let selected = self.selected.borrow().clone();
-        if self.step.get() == Step::Wallpapers {
-            let (_, wallpapers) = self.wallpapers();
-            let pool: Vec<&PathBuf> = wallpapers.iter().map(|w| &w.0).filter(|p| Some(*p) != self.wallpaper.borrow().as_ref()).collect();
-            if pool.is_empty() {
-                return;
-            }
-            let pick = pool[((fx::random() * pool.len() as f64) as usize).min(pool.len() - 1)].clone();
-            self.wallpaper.replace(Some(pick));
+        if self.with(|s| {
+            let list = Self::entries(s).0;
+            (Self::selected_in(s, &list).is_none()).then(|| list.first().inspect(|e| Self::select_entry(s, e))).flatten().is_some()
+        }) {
             self.moved(false);
-            return;
         }
-        let themes = self.themes();
-        let pool: Vec<&library::Theme> = themes.iter().filter(|t| t.id != selected).collect();
-        if pool.is_empty() {
-            return;
-        }
-        let id = pool[((fx::random() * pool.len() as f64) as usize).min(pool.len() - 1)].id.clone();
-        self.select(&id);
-        if themes::draws_wallpaper()
-            && let Some(path) = library.random_wallpaper(&id, None)
-        {
-            self.wallpaper.replace(Some(path));
-        }
-        self.moved(false);
     }
 
-    /// Applies the selection as the gallery closes, once what still waits to show behind has.
-    fn apply(&self) {
-        let selected = self.selected.borrow().clone();
-        if !self.library.borrow().has(&selected) || (self.step.get() == Step::Themes && self.themes().iter().all(|t| t.id != selected)) {
-            return;
-        }
-        if !self.applied() {
-            self.show_selection();
-            self.pending.replace(Some((selected, self.wallpaper.borrow().clone())));
-        }
-        self.close();
-    }
-
-    /// The interface fades; without anything to apply, the wallpaper behind goes with it and
-    /// the shell takes its own colors back at once.
-    fn close(&self) {
-        self.settle.stop();
-        if self.phase.get() == Phase::Opening {
-            self.phase.set(Phase::Waiting);
-            self.finish();
-            return;
-        }
-        self.phase.set(Phase::Chrome);
-        let g = self.g();
-        g.set_open(false);
-        if self.pending.borrow().is_none() {
-            g.set_backdrop_shown(false);
-            themes::wear_palette(&themes::active().palette);
-            themes::controls::preview(None);
-        }
-        // Click-through while it fades.
-        if let Some(adapter) = platform::adapter_of(self.window.window()) {
-            adapter.update_spec(|s| {
-                s.keyboard = KeyboardInteractivity::None;
-                s.input = false;
-            });
-        }
-        self.fade.start(slint::TimerMode::SingleShot, Duration::from_millis(200), || {
-            if let Some(p) = part() {
-                p.phase.set(Phase::Waiting);
-                p.leave();
+    fn surprise(&self) {
+        let changed = self.with(|s| {
+            let list = Self::entries(s).0;
+            let cur = Self::selected_in(s, &list);
+            let pool: Vec<_> = list.iter().enumerate().filter(|(i, _)| Some(*i) != cur).map(|(_, e)| e).collect();
+            let Some(&pick) = pool.get(((fx::random() * pool.len() as f64) as usize).min(pool.len().saturating_sub(1))) else { return false };
+            Self::select_entry(s, pick);
+            if s.step == Step::Themes
+                && themes::draws_wallpaper()
+                && let Some(path) = s.library.random_wallpaper(&pick.theme_id, None)
+            {
+                s.wallpaper = Some(path);
             }
+            true
         });
+        if changed {
+            self.moved(false);
+        }
     }
 
-    /// Moves closing on as far as it can: once the interface is gone and the wallpaper behind
-    /// has finished coming in, applies the pick in place; once the desktop shows it, lets the
-    /// wallpaper behind go; then unmaps.
-    fn leave(&self) {
-        if self.phase.get() != Phase::Waiting {
-            return;
-        }
-        if self.pending.borrow().is_some() {
-            if self.busy() {
-                return;
+    fn apply(&self) {
+        let Some(pick) = self.with(|s| {
+            if !s.library.has(&s.selected) || (s.step == Step::Themes && Self::selected_in(s, &Self::entries(s).0).is_none()) {
+                return None;
             }
-            let output = self.output.borrow().clone();
-            // The desktop under it takes it at once; the wallpaper behind goes once it shows.
-            if self.apply_pending(Some(&output)) && themes::draws_wallpaper() {
-                self.applying.set(true);
-                self.wait.start(slint::TimerMode::SingleShot, DESKTOP_WAIT, || {
-                    if let Some(p) = part() {
-                        p.applying.set(false);
-                        p.leave();
-                    }
-                });
+            Some((!Self::applied(s)).then(|| (s.selected.clone(), s.wallpaper.clone())))
+        }) else {
+            return;
+        };
+        self.close();
+        if let Some((id, wallpaper)) = pick {
+            let _ = match wallpaper.filter(|_| themes::draws_wallpaper()) {
+                Some(path) => themes::set_wallpaper(&path, false).or_else(|_| themes::set_theme(&id, false)),
+                None => themes::set_theme(&id, false),
+            };
+        }
+    }
+
+    fn close(&self) {
+        if !self.with(|s| {
+            if !std::mem::replace(&mut s.open, false) {
+                return false;
             }
-        }
-        if self.applying.get() {
+            s.thumb_queue.clear();
+            true
+        }) {
             return;
         }
-        if self.g().get_backdrop_shown() {
-            self.g().set_backdrop_shown(false);
-            self.phase.set(Phase::Backdrop);
-            self.fade.start(slint::TimerMode::SingleShot, Duration::from_millis(200), || {
-                if let Some(p) = part() {
-                    p.finish();
-                }
-            });
-            return;
-        }
-        self.finish();
-    }
-
-    /// Sets the theme and wallpaper picked, the screen `placed` taking it at once.
-    fn apply_pending(&self, placed: Option<&str>) -> bool {
-        let Some((id, wallpaper)) = self.pending.take() else { return false };
-        let shown = Shown { instant: false, placed };
-        match wallpaper.filter(|_| themes::draws_wallpaper()) {
-            Some(path) => themes::set_wallpaper(&path, shown).or_else(|_| themes::set_theme(&id, shown)),
-            None => themes::set_theme(&id, shown),
-        }
-        .is_ok()
-    }
-
-    /// Unmapped: it lets go of its pictures, its rows, and the previewed colors.
-    fn finish(&self) {
-        self.phase.set(Phase::Closed);
         self.settle.stop();
         self.face_swap.stop();
-        self.wait.stop();
         let _ = self.window.hide();
-        // The fx host keeps a window's pictures until it next attaches one: their textures go now.
         if let Some(b) = &self.backdrop {
             let mut b = b.borrow_mut();
+            (b.effect.current, b.effect.transition) = (None, None);
             b.release();
-            b.effect.current = None;
-            b.effect.transition = None;
         }
         if let Some(f) = &self.face {
             let mut f = f.borrow_mut();
-            f.release();
             f.effect = None;
+            f.release();
         }
         themes::wear_palette(&themes::active().palette);
         themes::controls::preview(None);
-        // The window goes once out of its own callbacks, with what its renderer holds.
         slint::Timer::single_shot(Duration::ZERO, || {
-            if part().is_some_and(|p| p.phase.get() == Phase::Closed) {
+            if part().is_some_and(|p| !p.state.borrow().open) {
                 drop(PART.with(|p| p.take()));
                 themes::tidy();
             }
@@ -1136,19 +781,6 @@ impl Part {
     }
 }
 
-fn set_colors(model: &VecModel<slint::Color>, colors: Vec<slint::Color>) {
-    if model.row_count() != colors.len() {
-        model.set_vec(colors);
-        return;
-    }
-    for (i, c) in colors.into_iter().enumerate() {
-        if model.row_data(i) != Some(c) {
-            model.set_row_data(i, c);
-        }
-    }
-}
-
-/// A card in a palette's colors.
 fn card(title: &str, p: &palette::Palette, picture: Image, in_use: bool) -> GalleryCard {
     let (accent, text, crust) = (p.get("accent"), p.get("text"), p.get("crust"));
     GalleryCard {

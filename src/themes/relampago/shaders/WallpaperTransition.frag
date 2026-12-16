@@ -1,43 +1,26 @@
 #version 440
-#extension GL_GOOGLE_include_directive : enable
-// The old wallpaper split by lightning, like a cartoon. A fat bolt, outlined in
-// rubber and banded from a white-hot core through yellow to orange, strikes down the
-// screen in jagged zigzags, forking; for an instant the picture turns to a two-tone
-// impact frame, then flashes and shakes, and a comic starburst bursts where it lands.
-// The image tears apart along the bolt's path, arcs of electricity snapping across the
-// widening gap, and the two halves are flung off to either side, tipping outward
-// about their bottom corners, crisp: their torn edges inked, scorched, and glowing
-// hot and cooling, speed lines streaming off them and sparks spilling into the gap
-// where the new wallpaper shows.
+// The old wallpaper split by lightning, like a cartoon.
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
     float qt_Opacity;
     vec2 resolution;
-    float progress;     // 0..1
-    float seed;         // 0..1, a new bolt each time
-    vec4 cCore;
-    vec4 cGlow;
-    vec4 cEdge;
-    vec4 cPaint;
-    vec4 cRubber;
-    float columns;      // the bolt table's width
-    float bands;        // the embers table's width
+    float progress, seed;
+    vec4 cCore, cGlow, cEdge, cPaint, cRubber;
+    float columns, bands;
 } u;
 layout(binding = 1) uniform sampler2D source;
-layout(binding = 2) uniform sampler2D tear;     // WallpaperTransition.tear.frag
-layout(binding = 3) uniform sampler2D embers;   // WallpaperTransition.embers.frag
+layout(binding = 2) uniform sampler2D tear;
+layout(binding = 3) uniform sampler2D embers;
 #include "../../fx/shaders/common.glsl"
 #include "Star.glsl"
 #include "Tear.glsl"
 
-const float STRIKE = 0.08;      // the bolt reaching the bottom
-const float IMPACT = 0.06;      // how long the impact frame holds after it
-const float SPLIT = 0.16;       // the halves starting to move
+const float STRIKE = 0.08;
+const float IMPACT = 0.06;
+const float SPLIT = 0.16;
 
-// Where the bolt crosses height y (px), from its table: exact at each row's middle,
-// and straight between them.
 float tearX(float y) {
     float i = floor(y - 0.5);
     float a = texture(tear, vec2((i + 0.5) / u.columns, 0.25)).x;
@@ -45,12 +28,7 @@ float tearX(float y) {
     return mix(a, b, y - 0.5 - i);
 }
 
-// Texel i of the table's second row.
-vec4 traits(float i) {
-    return texture(tear, vec2((i + 0.5) / u.columns, 0.75));
-}
-
-float span(float x, float a, float b) { return clamp((x - a) / (b - a), 0.0, 1.0); }
+vec4 traits(float i) { return texture(tear, vec2((i + 0.5) / u.columns, 0.75)); }
 
 void main() {
     vec2 p = qt_TexCoord0 * u.resolution;
@@ -60,11 +38,9 @@ void main() {
     float gap = W * 0.72 * pow(s, 2.1);
     float tilt = 0.12 * pow(s, 1.6);
     float heat = 1.0 - span(t, 0.3, 0.95);
-    // The jolt of the strike, dying away as the halves start to move.
     float jolt = exp(-max(t - STRIKE, 0.0) * 28.0) * step(STRIKE, t);
     vec2 shake = 9.0 * jolt * vec2(sin(t * 260.0), cos(t * 190.0 + 1.0));
     float tx = tearX(p.y);
-
     vec4 col = vec4(0.0);
     // ── Arcs of electricity snapping across the gap as it opens, under the halves,
     //    which cover their ends ──
@@ -90,9 +66,7 @@ void main() {
             col = over(col, u.cCore.rgb, cover(w - d) * on);
         }
     }
-
     // ── Each half, flung out and tipping about its bottom outer corner, sampled
-    //    crisp: inked along its torn edge, scorched inside the ink, and inside that a
     //    band of heat that narrows and cools from white-hot to red ──
     for (int side = 0; side < 2; side++) {
         float dir = side == 0 ? -1.0 : 1.0;
@@ -100,7 +74,7 @@ void main() {
         vec2 src = pivot + rot(p - vec2(dir * gap, 0.0) - shake - pivot, -dir * tilt);
         float ex = tearX(src.y);
         float slope = tearX(src.y + 1.0) - ex;
-        float own = (side == 0 ? ex - src.x : src.x - ex) / sqrt(1.0 + slope * slope);  // px inside, < 0 past its edge
+        float own = (side == 0 ? ex - src.x : src.x - ex) / sqrt(1.0 + slope * slope);
         if (own > -2.0) {
             vec2 uv = clamp(src / u.resolution, vec2(0.0), vec2(1.0));
             vec4 half_ = texture(source, uv) * cover(own);
@@ -117,9 +91,6 @@ void main() {
             }
             col = half_ + col * (1.0 - half_.a);
         }
-        // Speed lines streaming off the edge into the gap as it is flung, back the way
-        // it came, each tapering from its head at the edge to a point, gone within
-        // about a fifth of a second so the new wallpaper is left clean.
         float burst = 1.0 - smoothstep(0.08, 0.2, s);
         if (own < 0.0 && s > 0.0 && burst > 0.0) {
             float rowH = 30.0;
@@ -127,7 +98,6 @@ void main() {
             vec3 h = vec3(hash(vec2(row, 7.0 + float(side))), hash(vec2(row, 9.0 + float(side))),
                           hash(vec2(row, 11.0 + float(side))));
             if (h.x < 0.32) {
-                // Hugging the edge, and longer the faster it goes.
                 float back = -own - 2.0;
                 float len = (30.0 + 260.0 * s) * mix(0.4, 1.0, h.y) * burst;
                 float w = mix(1.6, 3.2, h.z) * burst;
@@ -141,9 +111,7 @@ void main() {
             }
         }
     }
-
     // ── Sparks spilling into the gap, carried apart and falling, each a fat
-    //    teardrop along its flight. They stay within the gap's reach of the tear,
     //    so most pixels skip them ──
     if (s > 0.0 && s < 0.32 && abs(p.x - tx) < gap + 0.3 * W) {
         float bx = (floor(p.y / BAND) + 0.5) / u.bands;
@@ -165,9 +133,7 @@ void main() {
             col = mix(col, vec4(ec, 1.0), cover(-d) * lt.x);
         }
     }
-
     // ── The impact frame: for an instant as it lands, the picture printed in comic
-    //    halftone, ink dots as big as it is dark on paper lit by the bolt; then a
     //    flash that dies ──
     if (t > STRIKE && t < STRIKE + IMPACT) {
         float lum = dot(col.rgb, vec3(0.3, 0.55, 0.15)) / max(col.a, 1e-3);
@@ -178,7 +144,6 @@ void main() {
     }
     float flash = step(STRIKE + IMPACT, t) * (1.0 - smoothstep(STRIKE + IMPACT, 0.22, t));
     col.rgb = mix(col.rgb, u.cCore.rgb * col.a, 0.22 * flash);
-
     // ── A comic starburst where it lands, popping out and shrinking away ──
     float kb = span(t, STRIKE * 0.9, 0.5);
     if (kb > 0.0 && kb < 1.0) {
@@ -196,15 +161,11 @@ void main() {
             col = b + col * (1.0 - b.a);
         }
     }
-
     // ── The bolt, striking down, holding, and blinking out: fat and tapering,
-    //    banded from a white-hot core through yellow to an orange edge inside its
     //    ink, in a glow of two flat rings; jagged forks splay off it ──
     float on = (1.0 - step(0.45, t)) * max(step(t, 0.3), step(0.5, fract((t - 0.3) / 0.15 * 2.0 + 0.25)));
     float tip = H * min(1.0, t / STRIKE);
     if (on > 0.0 && p.y < tip + 30.0 && abs(p.x - tx) < 320.0) {
-        // The path as straight runs between rows 24 px apart, near enough to it under
-        // the stroke, and exact round its corners, where a row's slope is not.
         float y0 = floor(p.y / 24.0) * 24.0 - 72.0;
         vec2 prev = vec2(texture(tear, vec2((max(y0, 0.0) + 0.5) / u.columns, 0.25)).x, y0);
         float dm = 1e5;
@@ -217,7 +178,6 @@ void main() {
         float w = mix(22.0, 9.0, p.y / H) * (1.0 - 0.55 * s);
         float d = dm - w;
         float wb = w;
-        // Forks, read from the table, near where they could be.
         {
             for (int i = 0; i < FORKS; i++) {
                 vec4 f0 = traits(float(2 * i));
@@ -235,8 +195,7 @@ void main() {
             }
         }
         d = max(d, p.y - tip);
-        float inner = -d / wb;          // 0 at its edge .. 1 along its middle
-        // Its light on what lies round it, in two rings.
+        float inner = -d / wb;
         float ring = cover(34.0 - d) * 0.35 + cover(15.0 - d) * 0.4;
         col.rgb += (col.rgb * 0.8 + u.cGlow.rgb * 0.1 * col.a) * ring * on;
         col.rgb = min(col.rgb, vec3(col.a));
@@ -246,6 +205,5 @@ void main() {
         b = over(b, u.cCore.rgb, cover(inner - 0.62) * cover(-d));
         col = b * on + col * (1.0 - b.a * on);
     }
-
     fragColor = col * u.qt_Opacity;
 }

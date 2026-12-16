@@ -29,8 +29,7 @@ impl EffectClock {
         1.0 / self.frame_rate.max(1) as f64
     }
 
-    /// Advances by `real_dt` seconds; returns the effect's `dt`, or 0 when it did not
-    /// tick (EffectClock emits nothing then).
+    /// Advances by `real_dt` seconds; returns the effect's `dt`, or 0 when it did not tick.
     pub fn advance(&mut self, real_dt: f64) -> f64 {
         let dt = real_dt.min(0.1) * self.time_scale.max(0.0) as f64;
         if dt <= 0.0 {
@@ -42,10 +41,8 @@ impl EffectClock {
             return dt;
         }
         let step = self.step();
-        self.acc += dt;
-        if self.acc > 8.0 / 60.0 {
-            self.acc = step;
-        }
+        let cap = (step * 8.0).max(0.1 * self.time_scale.max(1.0) as f64);
+        self.acc = (self.acc + dt).min(cap);
         while self.acc >= step / 2.0 {
             self.acc -= step;
             self.sim_time += step;

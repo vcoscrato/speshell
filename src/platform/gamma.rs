@@ -15,7 +15,7 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{Connection, Proxy, QueueHandle, globals::GlobalList, protocol::wl_output::WlOutput};
 
-use super::{Noop, Shell};
+use super::{Noop, Shell, event_loop};
 
 struct Control {
     output: WlOutput,
@@ -78,6 +78,14 @@ impl Gamma {
     }
 }
 
+impl Shell {
+    pub(super) fn set_night_light(&mut self, kelvin: Option<u32>) {
+        let outputs: Vec<_> = self.output_state.outputs().collect();
+        self.gamma.set(kelvin, outputs.into_iter(), &self.qh);
+        let _ = self.conn.flush();
+    }
+}
+
 /// A colour temperature as the red, green and blue gains of the white point, after Tanner
 /// Helland's fit of the black body (hyprsunset's), scaled so 6500 K changes nothing.
 pub fn gains(kelvin: u32) -> [f64; 3] {
@@ -135,9 +143,7 @@ impl Dispatch2<ZwlrGammaControlV1, Shell> for GammaData {
                 let failed = gamma.controls.remove(at);
                 let name =
                     shell.output_state.info(&failed.output).and_then(|i| i.name).unwrap_or_else(|| format!("output {}", failed.output.id().protocol_id()));
-                if let Some(hook) = shell.hooks.gamma_failed.as_mut() {
-                    hook(name);
-                }
+                event_loop::emit_gamma_failed(&name);
             }
             _ => {}
         }

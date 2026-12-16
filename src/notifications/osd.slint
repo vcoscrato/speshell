@@ -1,11 +1,7 @@
 import { Theme } from "../components/theme.slint";
-import { Icon } from "../components/components.slint";
-import { Label, LabelRole } from "../components/text.slint";
-import { IconDisc } from "../components/indicators.slint";
-import { LevelRow } from "../components/inputs.slint";
+import { Icon, Label, LabelRole, IconDisc } from "../components/base.slint";
+import { LevelRow } from "../components/controls.slint";
 
-// What the OSD shows: a level, live and settable while the pointer is on it, under its
-// panel's header; or a state, as a lit row.
 export global Osd {
     in property <bool> level;
     in property <string> header;
@@ -15,95 +11,48 @@ export global Osd {
     in property <string> detail;
     in-out property <float> value;
     in property <float> maximum: 100;
-    in property <float> step: 1;
     in property <string> value-text;
-    // The level dragged, scrolled or keyed to a new value.
     callback set(float);
     callback hovered(bool);
 }
 
-// At the bottom of the focused screen, over everything and never taking the keyboard: the
-// card pops in as shown turns on and fades out as it turns off.
 export component OsdWindow inherits Window {
     in property <bool> shown;
-
-    background: transparent;
-    default-font-family: Theme.font-family;
-    preferred-width: Theme.panel-width + Theme.spacing-medium * 2;
+    background: transparent; default-font-family: Theme.font-family; preferred-width: Theme.panel-width + Theme.spacing-medium * 2;
     preferred-height: layout.preferred-height;
-
-    card := Rectangle {
-        opacity: root.shown ? 1 : 0;
-        transform-scale: root.shown ? 1 : 0.96;
+    Rectangle {
+        opacity: root.shown ? 1 : 0; transform-scale: root.shown ? 1 : 0.96;
         animate opacity { duration: root.shown ? Theme.anim : Theme.anim-exit; easing: root.shown ? ease-out : ease-in; }
         animate transform-scale { duration: root.shown ? Theme.anim : Theme.anim-exit; easing: root.shown ? ease-out-back : ease-in; }
-
         Rectangle {
-            border-radius: Theme.surface-radius;
-            background: Theme.bg;
-            border-width: Theme.outline-width;
-            border-color: Theme.frame;
+            border-radius: Theme.surface-radius; background: Theme.bg; border-width: Theme.outline-width; border-color: Theme.frame;
         }
-
-        hover := TouchArea {
-            changed has-hover => {
-                Osd.hovered(self.has-hover);
-            }
+        TouchArea {
+            changed has-hover => { Osd.hovered(self.has-hover); }
             layout := VerticalLayout {
-                padding: Theme.spacing-medium;
-                spacing: Theme.spacing-small;
+                padding: Theme.spacing-medium; spacing: Theme.spacing-small;
                 if Osd.level && Osd.header != "": HorizontalLayout {
-                    spacing: Theme.spacing-small;
-                    min-height: Theme.control-height-small;
+                    spacing: Theme.spacing-small; min-height: Theme.control-height-small;
                     if Osd.header-icon != "": Icon {
-                        cross-axis-self-alignment: center;
-                        name: Osd.header-icon;
-                        size: Theme.icon-small;
-                        tint: Theme.subtext;
+                        cross-axis-self-alignment: center; name: Osd.header-icon; size: Theme.icon-small; tint: Theme.subtext;
                     }
-                    Label {
-                        role: LabelRole.section;
-                        text: Osd.header;
-                    }
+                    Label { role: LabelRole.section; text: Osd.header; }
                 }
                 if Osd.level: LevelRow {
                     icon: Osd.icon;
                     value <=> Osd.value;
-                    maximum: Osd.maximum;
-                    step: Osd.step;
-                    value-text: Osd.value-text;
-                    label: Osd.header;
-                    changed(v) => {
-                        Osd.set(v);
-                    }
+                    maximum: Osd.maximum; value-text: Osd.value-text; label: Osd.header;
+                    changed(v) => { Osd.set(v); }
                 }
                 if !Osd.level: HorizontalLayout {
-                    spacing: Theme.spacing-medium;
-                    min-height: Theme.control-height;
-                    IconDisc {
-                        cross-axis-self-alignment: center;
-                        icon: Osd.icon;
-                        lit: true;
-                    }
+                    spacing: Theme.spacing-medium; min-height: Theme.control-height;
+                    IconDisc { cross-axis-self-alignment: center; icon: Osd.icon; lit: true; }
                     VerticalLayout {
-                        alignment: center;
-                        spacing: Theme.spacing-micro;
-                        horizontal-stretch: 1;
-                        Label {
-                            role: LabelRole.title;
-                            text: Osd.title;
-                        }
-                        if Osd.detail != "": Label {
-                            role: LabelRole.caption;
-                            text: Osd.detail;
-                        }
+                        alignment: center; spacing: Theme.spacing-micro; horizontal-stretch: 1;
+                        Label { role: LabelRole.title; text: Osd.title; }
+                        if Osd.detail != "": Label { role: LabelRole.caption; text: Osd.detail; }
                     }
-                    Icon {
-                        cross-axis-self-alignment: center;
-                        name: "check";
-                        size: Theme.icon-small;
-                        tint: Theme.accent;
-                    }
+                    Icon { cross-axis-self-alignment: center; name: "check"; size: Theme.icon-small; tint: Theme.accent; }
                 }
             }
         }

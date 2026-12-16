@@ -24,13 +24,9 @@ export global Theme {
     in-out property <color> frame: #685e56;
     in-out property <color> track-fill: #665c5480;
     in-out property <color> dim: #1b1b1b4d;
-    // These follow the colours above, so Rust doesn't set them. Small popups (menus,
-    // tooltips) over a surface, and a neutral control while it's pressed.
     out property <color> popup-fill: card;
     out property <color> popup-border: surface2;
     out property <color> pressed-fill: card-hover.mix(overlay, 0.75);
-
-    // [Appearance] textScale; the font sizes follow it.
     in-out property <float> text-scale: 1.0;
     out property <string> font-family: "Noto Sans";
     out property <length> font-micro: round(9 * text-scale) * 1px;
@@ -39,19 +35,19 @@ export global Theme {
     out property <length> font-normal: round(13 * text-scale) * 1px;
     out property <length> font-large: round(16 * text-scale) * 1px;
     out property <length> font-huge: round(40 * text-scale) * 1px;
-
+    out property <length> line-caption: round(font-caption * 1.4 / 1px) * 1px;
+    out property <length> line-body: round(font-small * 1.4 / 1px) * 1px;
+    out property <length> line-title: round(font-normal * 1.4 / 1px) * 1px;
     out property <length> icon-tiny: 12px;
     out property <length> icon-small: 14px;
     out property <length> icon-medium: 18px;
     out property <length> icon-large: 24px;
-
     out property <length> spacing-micro: 2px;
     out property <length> spacing-tiny: 4px;
     out property <length> spacing-small: 8px;
     out property <length> spacing-medium: 12px;
     out property <length> spacing-large: 16px;
     out property <length> spacing-xl: 24px;
-
     out property <length> panel-width: round(340 * max(1, text-scale)) * 1px;
     out property <length> control-height-small: 24px;
     out property <length> control-height: 32px;
@@ -59,20 +55,14 @@ export global Theme {
     out property <length> surface-radius: 16px;
     out property <length> border-width: 1px;
     out property <length> outline-width: 2px;
-
-    // Toned controls tint their tone: subtle at rest, strong when hovered, on, or selected;
-    // outline for their border, strong outline when on. Disabled controls fade to this.
     out property <float> tint-subtle: 0.12;
     out property <float> tint-strong: 0.2;
     out property <float> tint-outline: 0.45;
     out property <float> tint-outline-strong: 0.85;
     out property <float> disabled-opacity: 0.45;
-
-    // False in power saver: transitions end at once.
     in-out property <bool> motion: true;
     out property <duration> anim-fast: motion ? 100ms : 0ms;
     out property <duration> anim: motion ? 200ms : 0ms;
-    // Leaving, as a toast or the OSD fades out: quicker than coming.
     out property <duration> anim-exit: motion ? 140ms : 0ms;
 }
 

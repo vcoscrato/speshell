@@ -1,6 +1,5 @@
 //! The commands behind `speshell msg PART [ARGS]`: a socket the shell answers on, one
-//! command a line, and the client side that sends one and prints the answer. Each part
-//! registers its own commands by name.
+//! command a line, and the client side that sends one and prints the answer.
 
 use std::{
     cell::RefCell,
@@ -20,32 +19,40 @@ use crate::core::{paths, pss_kb, windows, within};
 type Handler = Rc<dyn Fn(&str) -> String>;
 
 thread_local! {
-    /// Each command: its name, what follows it, and what answers it.
     static COMMANDS: RefCell<Vec<(&'static str, &'static str, Handler)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Registers `msg NAME ...`: `handler` gets the rest of the line and returns the answer;
-/// `usage` says what may follow the name, for the list of commands.
 pub fn register(name: &'static str, usage: &'static str, handler: impl Fn(&str) -> String + 'static) {
     COMMANDS.with(|c| c.borrow_mut().push((name, usage, Rc::new(handler))));
 }
 
-/// $XDG_RUNTIME_DIR/speshell/ipc.sock, or SPESHELL_SOCKET (an absolute path), for a shell of
-/// one's own beside the session's.
+/// Registers a standard `[get|on|off|toggle]` IPC verb.
+pub fn register_toggle(name: &'static str, get: impl Fn() -> bool + 'static, set: impl Fn(bool) -> Result<(), String> + 'static) {
+    register(name, "[get|on|off|toggle]", move |args| {
+        let want = match args {
+            "" | "get" => return if get() { "on" } else { "off" }.into(),
+            "on" => true,
+            "off" => false,
+            "toggle" => !get(),
+            _ => return format!("usage: {name} [get|on|off|toggle]"),
+        };
+        match set(want) {
+            Ok(()) => if want { "on" } else { "off" }.into(),
+            Err(e) => format!("error: {e}"),
+        }
+    });
+}
+
 pub fn socket_path() -> PathBuf {
     std::env::var_os("SPESHELL_SOCKET").map(Into::into).unwrap_or_else(|| paths::own_runtime_dir().join("ipc.sock"))
 }
 
-/// A file beside the socket, named as it is with `extension`: the shell's log (`log`) and the
-/// lock one shell holds (`lock`).
 pub fn beside_socket(extension: &str) -> PathBuf {
     socket_path().with_extension(extension)
 }
 
 const MAX_COMMAND: usize = 2 * 1024 * 1024;
 
-/// One command per connection. The CLI uses a shorter timeout than diagnostic
-/// commands such as fx-check, which can render an entire set of wallpapers.
 pub fn exchange(mut stream: UnixStream, line: &str, timeout: Duration) -> io::Result<String> {
     if line.len() > MAX_COMMAND || line.contains(['\r', '\n']) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected one command line of at most 2 MiB"));
@@ -70,13 +77,12 @@ fn bind(path: &std::path::Path) -> io::Result<Async<UnixListener>> {
     Async::new(UnixListener::bind(path)?)
 }
 
-/// Answers on the socket from the event loop, until the shell quits.
 pub fn start() {
     register("pss", "", |_| pss_kb().to_string());
-    register("frames", "", |_| crate::platform::frame_stats());
+    #[cfg(feature = "diagnostics")]
+    register("frames", "", |_| crate::platform::frames::report());
     register("snap", "WINDOW PATH", |args| {
         let (name, path) = args.split_once(' ').unwrap_or((args, "/dev/null"));
-        // The clock panel shows in the dropdown.
         let name = if name == "clock" { "panel" } else { name };
         windows::named(name).map_or_else(|| format!("no such window; windows: {}", windows::names().join(", ")), |w| windows::snap(&w, path))
     });
@@ -85,14 +91,22 @@ pub fn start() {
         "bye".to_string()
     });
     let path = socket_path();
-    // Without it the shell still runs; only commands can't reach it.
     let listener = match bind(&path) {
         Ok(listener) => listener,
         Err(e) => return eprintln!("speshell: no command socket at {}: {e}", path.display()),
     };
     let _ = slint::spawn_local(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let _ = slint::spawn_local(serve(stream));
+        loop {
+            match listener.accept().await {
+                Ok((stream, _)) => {
+                    let _ = slint::spawn_local(serve(stream));
+                }
+                Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted | io::ErrorKind::WouldBlock) => {}
+                Err(e) => {
+                    eprintln!("speshell: ipc accept: {e}");
+                    async_io::Timer::after(Duration::from_millis(50)).await;
+                }
+            }
         }
     });
     if let Ok(bound) = path.symlink_metadata() {

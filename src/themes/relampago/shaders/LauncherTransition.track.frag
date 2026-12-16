@@ -1,48 +1,22 @@
 #version 440
-#extension GL_GOOGLE_include_directive : enable
-// Everything around the racing launcher, outside the panel: comic speed lines
-// streaming past in three depths, tapering from a round head to a point, the near
-// ones outlined, in yellow, orange, and red, all round it while it races and only
-// trailing off behind it in gusts once it stands; arcs of electricity crackling along
-// the panel's border; where a bolt strikes the border, a starburst popping outward
-// and a charge racing away along it both ways; the skid marks it leaves as it brakes;
-// and the two trails of fire its tires lay down as it tears away.
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
     float qt_Opacity;
-    vec2 offset;        // px, where this item's top left lies on the screen
-    vec2 resolution;    // this item's size, px
-    float screenWidth;  // px
-    float time;
-    vec4 rect;          // px, the panel where it is drawn now
-    float radius;       // its corner radius
-    float lines;        // 0..1 speed lines
-    float calm;         // 0..1 how far they have drawn back to trail behind it
-    float spread;       // how far above and below the panel they reach, 1 at rest
-    float travel;       // px the scenery has streamed past
-    float arcs;         // 0..1 electric crackle on the border
-    float skid;         // 0..1 skid marks
-    vec2 skidSpan;      // px, x where the marks start and end
-    float fire;         // 0..1 fire trail
-    vec2 fireSpan;      // px, x where the trail starts and the tires are now
-    float trackY;       // px, y of the tire tracks (the panel's bottom edge)
-    vec4 hitA;          // two bolts striking the border: where (px), s since they
-    vec4 hitB;          // landed (< 0 before), and a seed
-    vec4 cLine;
-    vec4 cCore;
-    vec4 cGlow;
-    vec4 cEdge;
-    vec4 cPaint;
-    vec4 cRubber;
+    vec2 offset, resolution;
+    float screenWidth, time;
+    vec4 rect;
+    float radius, lines, calm, spread, travel, arcs, skid;
+    vec2 skidSpan;
+    float fire;
+    vec2 fireSpan;
+    float trackY;
+    vec4 hitA, hitB, cLine, cCore, cGlow, cEdge, cPaint, cRubber;
 } u;
 #include "../../fx/shaders/common.glsl"
 #include "Star.glsl"
 
-// One depth of comic speed lines streaming left, in rows: lines of uneven lengths
-// and gaps, each tapering from a round head on its right to a point, coming in gusts
-// along the row. Returns (signed distance to the nearest, 0..1 which color).
 vec2 speedLines(vec2 p, float k, float rowH, float density, float speed, float width) {
     float row = floor(p.y / rowH);
     vec3 h = vec3(hash(vec2(row, k * 7.0 + 1.0)), hash(vec2(row, k * 7.0 + 2.0)), hash(vec2(row, k * 7.0 + 3.0)));
@@ -58,7 +32,7 @@ vec2 speedLines(vec2 p, float k, float rowH, float density, float speed, float w
     if (c.x > density * gust)
         return vec2(1e3, 0.0);
     float len = period * mix(0.3, 0.95, c.y * c.y);
-    float s = x - (cell + 0.05 * c.z) * period;      // px from its tail
+    float s = x - (cell + 0.05 * c.z) * period;
     float w = width * mix(0.65, 1.15, c.z);
     float body = max(len - w, 0.0);
     float taper = mix(0.12, 1.0, clamp(s / max(body, 1.0), 0.0, 1.0));
@@ -66,14 +40,11 @@ vec2 speedLines(vec2 p, float k, float rowH, float density, float speed, float w
     return vec2(d, c.z);
 }
 
-// Distance to an arc of electricity along the border, `du` px along it from the arc's
-// middle and `sd` px out from it: jumping out by up to `amp` and back over `len` px,
-// in sharp kinks that re-roll with `seed`.
 float borderArc(float sd, float du, float len, float amp, float seed) {
     float tt = du / len + 0.5;
     if (tt < 0.0 || tt > 1.0)
         return 1e3;
-    float env = amp * pow(sin(PI * tt), 0.7);
+    float env = amp * pow(max(sin(PI * tt), 0.0), 0.7);
     #define ARC(x) (1.5 + env * (0.5 + 1.2 * zig((x) / 13.0 + seed * 3.1, seed) + 0.4 * zig((x) / 5.0, seed + 1.0)))
     float off = ARC(du);
     float off2 = ARC(du + 1.0);
@@ -81,16 +52,12 @@ float borderArc(float sd, float du, float len, float amp, float seed) {
     return abs(sd - off) / sqrt(1.0 + (off2 - off) * (off2 - off));
 }
 
-// An arc at distance d, `w` px thick in its core, outlined.
 vec4 arcOver(vec4 col, float d, float w, float on) {
     col = over(col, u.cRubber.rgb, cover(w + 2.0 - d) * on);
     col = over(col, u.cGlow.rgb, cover(w + 0.9 - d) * on);
     return over(col, u.cCore.rgb, cover(w - d) * on);
 }
 
-// Where a bolt struck the border: a comic starburst popping out of the border and
-// shrinking away, and a charge racing off along the border both ways from it, its
-// arcs trailing the fronts and dying out.
 vec4 hitOver(vec4 col, vec4 hit, vec2 p, vec2 c, vec2 h, float sd, float s, float P) {
     float age = hit.z;
     if (age < 0.0 || age > 0.75)
@@ -117,7 +84,6 @@ vec4 hitOver(vec4 col, vec4 hit, vec2 p, vec2 c, vec2 h, float sd, float s, floa
         float fade = 1.0 - smoothstep(0.35, 0.75, age);
         float len = 90.0 * fade + 20.0;
         float flick = floor(u.time * 20.0);
-        // The arc that trails each front, its tail on the front's side nearest the hit.
         float side = du < 0.0 ? -1.0 : 1.0;
         float d = borderArc(sd, abs(du) - front + len * 0.5, len, 18.0 * fade + 5.0, hit.w * 7.0 + flick + side);
         float on = fade * step(0.2, hash(vec2(flick, hit.w + side)));
@@ -131,14 +97,12 @@ void main() {
     vec2 c = u.rect.xy + u.rect.zw * 0.5;
     vec2 h = u.rect.zw * 0.5;
     float sd = sdRoundRect(p - c, h, u.radius);
-    // Nothing is drawn over the panel.
     float keep = cover(sd - 2.0);
     if (keep <= 0.0) {
         fragColor = vec4(0.0);
         return;
     }
     vec4 col = vec4(0.0);
-
     // ── Speed lines, far to near: all round the panel while it races, then only
     //    the nearer ones trailing off behind it ──
     if (u.lines > 0.0) {
@@ -158,7 +122,6 @@ void main() {
             if (i == 0) {
                 col = over(col, u.cLine.rgb, cover(-l.x) * 0.22 * env);
             } else {
-                // Nearer: outlined in rubber, yellow, orange, or red.
                 vec3 lc = l.y < 0.4 ? u.cGlow.rgb : l.y < 0.75 ? u.cEdge.rgb : u.cPaint.rgb;
                 lc = mix(lc, u.cLine.rgb, k < 1.5 ? 0.3 : 0.0);
                 col = over(col, u.cRubber.rgb, cover(1.3 - l.x) * env * (0.55 + 0.4 * (k - 1.0)));
@@ -166,9 +129,7 @@ void main() {
             }
         }
     }
-
     // ── Electricity crackling along the border: arcs that jump out from it, their
-    //    kinks re-rolling as they flicker, and die, in a few places at a time; and
     //    where bolts strike it ──
     bool hits = u.hitA.z >= 0.0 && u.hitA.z < 0.75 || u.hitB.z >= 0.0 && u.hitB.z < 0.75;
     if ((u.arcs > 0.0 || hits) && sd < 60.0) {
@@ -194,7 +155,6 @@ void main() {
         col = hitOver(col, u.hitA, p, c, h, sd, s, P);
         col = hitOver(col, u.hitB, p, c, h, sd, s, P);
     }
-
     // ── Skid marks: two dark streaks left behind as it braked, fading ──
     if (u.skid > 0.0 && p.x > u.skidSpan.x && p.x < u.skidSpan.y) {
         float t = (p.x - u.skidSpan.x) / max(u.skidSpan.y - u.skidSpan.x, 1.0);
@@ -204,7 +164,6 @@ void main() {
         float fray = 0.55 + 0.45 * vnoise(vec2(p.x * 0.35, floor(p.y)));
         col = over(col, u.cRubber.rgb, cover(w - d) * fray * 0.7 * u.skid);
     }
-
     // ── Fire trail: flames standing on the two tire tracks, the old end burning
     //    out first ──
     if (u.fire > 0.0 && p.x > u.fireSpan.x && p.x < u.fireSpan.y + 6.0) {
@@ -214,7 +173,7 @@ void main() {
             float y0 = u.trackY + 7.0 + 8.0 * float(i);
             float ht = (4.0 + 13.0 * vnoise(vec2(p.x / 9.0 + u.time * 6.0, float(i) * 5.0))
                        * vnoise(vec2(p.x / 31.0 - u.time * 2.0, float(i) + 2.0))) * alive;
-            float y = (y0 - p.y) / max(ht, 0.5);       // 0 at the track .. 1 at the flame's tip
+            float y = (y0 - p.y) / max(ht, 0.5);
             if (y < -0.25 || y > 1.0 || ht < 0.6)
                 continue;
             float a = cover((1.0 - y) * ht) * cover(y0 + 2.5 - p.y);
@@ -224,6 +183,5 @@ void main() {
             col = over(col, fc, a);
         }
     }
-
     fragColor = col * keep * u.qt_Opacity;
 }

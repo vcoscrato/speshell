@@ -1,12 +1,5 @@
-// A change of wallpaper playing on one screen: the picture of the transition, over the still
-// wallpaper below it, shown only while one plays.
 export component WallpaperWindow inherits Window {
     in property <image> picture;
     background: transparent;
-    Image {
-        width: 100%;
-        height: 100%;
-        source: root.picture;
-        image-fit: fill;
-    }
+    Image { width: 100%; height: 100%; source: root.picture; image-fit: fill; }
 }

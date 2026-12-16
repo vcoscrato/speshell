@@ -1,18 +1,8 @@
 import { Theme } from "../components/theme.slint";
-import { Icon } from "../components/components.slint";
-import { Label } from "../components/text.slint";
-import { Tooltip } from "../components/tooltip.slint";
+import { Icon, Label, Tooltip } from "../components/base.slint";
 
 export struct ActivityChipData {
-    id: string,
-    label: string,
-    detail: string,
-    elapsed: string,
-    icon: string,
-    tone: string,
-    busy: bool,
-    has-actions: bool,
-    // What a click and a right-click do.
+    id: string, label: string, detail: string, elapsed: string, icon: string, tone: string, busy: bool, has-actions: bool,
     hint: string,
 }
 
@@ -22,13 +12,10 @@ export global Activity {
     callback act(string, int);
 }
 
-// One running activity chip inside the bar's well: icon in its tone (spinning while busy),
-// its name (hidden when compact), and elapsed time. Left-click runs action 0; right-click 1.
 export component ActivityChip inherits Rectangle {
     in property <ActivityChipData> chip;
     in property <length> size: Theme.control-height;
     in property <bool> compact;
-
     property <color> icon-tint: root.chip.tone == "accent" ? Theme.accent
         : root.chip.tone == "success" ? Theme.success
         : root.chip.tone == "warning" ? Theme.warning
@@ -38,33 +25,16 @@ export component ActivityChip inherits Rectangle {
     pure function joined(a: string, b: string) -> string {
         a == "" ? b : b == "" ? a : a + " · " + b
     }
-
-    height: root.size;
-    min-width: root.size;
-    preferred-width: max(root.size, row.preferred-width + Theme.spacing-small * 2);
-    horizontal-stretch: 0;
-    border-radius: Theme.border-radius;
-    background: touch.has-hover ? Theme.card-hover : transparent;
-
+    height: root.size; min-width: root.size; preferred-width: max(root.size, row.preferred-width + Theme.spacing-small * 2);
+    horizontal-stretch: 0; border-radius: Theme.border-radius; background: touch.has-hover ? Theme.card-hover : transparent;
     row := HorizontalLayout {
-        alignment: center;
-        spacing: Theme.spacing-small;
-        padding-left: Theme.spacing-small;
-        padding-right: Theme.spacing-small;
+        alignment: center; spacing: Theme.spacing-small; padding-left: Theme.spacing-small; padding-right: Theme.spacing-small;
         Icon {
-            cross-axis-self-alignment: center;
-            name: root.chip.icon;
-            size: Theme.icon-small;
-            tint: root.icon-tint;
-            // animation-tick() is read only while busy, so active chips ask for no frames.
+            cross-axis-self-alignment: center; name: root.chip.icon; size: Theme.icon-small; tint: root.icon-tint;
             transform-rotation: root.chip.busy ? mod(animation-tick() / 1ms, 900) / 900 * 360deg : 0deg;
         }
-        Label {
-            text: root.shown-text;
-            color: Theme.text;
-        }
+        Label { text: root.shown-text; color: Theme.text; }
     }
-
     touch := TouchArea {
         mouse-cursor: root.chip.has-actions ? pointer : default;
         pointer-event(event) => {
@@ -72,15 +42,10 @@ export component ActivityChip inherits Rectangle {
                 Activity.act(root.chip.id, 1);
             }
         }
-        clicked => {
-            Activity.act(root.chip.id, 0);
-        }
+        clicked => { Activity.act(root.chip.id, 0); }
     }
     Tooltip {
-        width: 100%;
-        height: 100%;
-        text: root.joined(root.joined(root.chip.label, root.chip.detail), root.chip.hint);
-        shown: touch.has-hover;
-        delay: 0ms;
+        width: 100%; height: 100%; text: root.joined(root.joined(root.chip.label, root.chip.detail), root.chip.hint);
+        shown: touch.has-hover; delay: 0ms;
     }
 }

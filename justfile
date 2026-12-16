@@ -1,5 +1,6 @@
 target := env("CARGO_TARGET_DIR", justfile_directory() / "target")
 bin := target / "release" / "speshell"
+features := ""
 dev := env("XDG_CACHE_HOME", env("HOME") / ".cache") / "speshell-dev"
 export RUFF_CACHE_DIR := dev / "ruff"
 
@@ -10,7 +11,7 @@ default:
 # Check Rust, shell scripts and Python.
 lint:
     cargo fmt --all --check
-    cargo clippy --workspace --release --all-targets --quiet -- -D warnings
+    cargo clippy --workspace --release --all-targets --all-features --quiet -- -D warnings
     shellcheck -x -P SCRIPTDIR $(git ls-files '*.sh') shell/greeter/speshell-greeter shell/greeter/speshell-greeter-theme \
         packaging/speshell-greeter-theme.generator
     ruff check --quiet --select E,F,W,B,UP,SIM --ignore E501 $(git ls-files '*.py')
@@ -27,7 +28,7 @@ format:
 
 # Build the shell.
 build:
-    cargo build --workspace --release --locked
+    cargo build --workspace --release --locked --features {{quote(features)}}
 
 # Preview the shell on the current display with private config and D-Bus.
 run *args: build
@@ -69,7 +70,7 @@ paint theme="": build
     #!/bin/sh
     set -e
     theme="{{ theme }}"
-    themes=$(for frag in src/themes/${theme:-*}/shaders/[[:lower:]]*.frag; do [ -f "$frag" ] && basename "$(dirname "$(dirname "$frag")")"; done | sort -u)
+    themes=$(for frag in src/themes/${theme:-*}/shaders/[[:lower:]]*.frag; do [ -f "$frag" ] || continue; d=$(basename "$(dirname "$(dirname "$frag")")"); [ "$d" = fx ] || echo "$d"; done | sort -u)
     [ -n "$themes" ] || { echo "no paintings for ${theme:-any theme}" >&2; exit 1; }
     scratch=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/speshell-paint.XXXXXX")
     chmod 700 "$scratch"

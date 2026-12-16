@@ -1,4 +1,7 @@
 /target/
+# Default output of standalone GLSL compilation.
+/frag.spv
+/vert.spv
 config.ini
 .DS_Store
 .codex

@@ -14,15 +14,15 @@ pub trait Effect {
     fn animating(&self) -> bool;
     /// The frames per second it ticks at (0: with every frame the display shows).
     fn set_frame_rate(&mut self, _fps: u32) {}
-    /// True once the effect has ended (as closingFinished/finished); drop it.
+    /// True once the effect has ended; drop it.
     fn finished(&self) -> bool {
         false
     }
 }
 
-/// A launcher transition, driven as Speshell's launcher host drives LauncherStage.
+/// A launcher transition driven by the launcher host.
 pub trait LauncherEffect: Effect {
-    /// The launcher panel as the CPU shell drew it, premultiplied RGBA8 rows (any scale).
+    /// The launcher panel as drawn, premultiplied RGBA8 rows (any scale).
     /// Call again while `capturing()` when it changes.
     fn set_panel_image(&mut self, pixels: &[u8], width: u32, height: u32);
     fn set_panel_rect(&mut self, rect: Rect);
@@ -30,7 +30,7 @@ pub trait LauncherEffect: Effect {
     fn set_active(&mut self, active: bool);
     /// While true, the host hides its own panel: the transition draws it.
     fn capturing(&self) -> bool;
-    /// closingFinished: the exit is done; hide the launcher and drop the transition.
+    /// The exit is done; hide the launcher and drop the transition.
     fn closing_finished(&self) -> bool;
 }
 
@@ -46,7 +46,6 @@ pub trait InteractionEffect: Effect {
     fn toggle(&mut self, area: Rect, on: bool);
 }
 
-/// A theme's effect, chosen when the shell starts (see fx::Theme).
 impl<E: Effect + ?Sized> Effect for Box<E> {
     fn advance(&mut self, dt: f64) {
         (**self).advance(dt);
@@ -65,7 +64,6 @@ impl<E: Effect + ?Sized> Effect for Box<E> {
     }
 }
 
-/// An effect that may not be there (a transition between its runs) draws nothing.
 impl<E: Effect> Effect for Option<E> {
     fn advance(&mut self, dt: f64) {
         if let Some(e) = self {
@@ -103,17 +101,16 @@ pub struct Frame<'a> {
     pub size: (f32, f32),
     pub scale: f32,
     pub(crate) cleared: bool,
-    pub draws: u32,
 }
 
 impl<'a> Frame<'a> {
     pub fn new(gpu: &'a Gpu, target: &'a Texture, size: (f32, f32), scale: f32) -> Frame<'a> {
-        Frame { gpu, target: Target::Texture(target), size, scale, cleared: false, draws: 0 }
+        Frame { gpu, target: Target::Texture(target), size, scale, cleared: false }
     }
 
     /// Slint has drawn the window. Blend directly over it, including when drawing a snapshot.
     pub(super) fn overlay(gpu: &'a Gpu, window: &'a Saved, size: (f32, f32), scale: f32) -> Self {
-        Frame { gpu, target: Target::Window(window), size, scale, cleared: true, draws: 0 }
+        Frame { gpu, target: Target::Window(window), size, scale, cleared: true }
     }
 
     fn bind(&self, tex: &Texture) {
@@ -132,7 +129,6 @@ impl<'a> Frame<'a> {
 
     /// Draws the visible items, in order, premultiplied over what is there.
     pub fn draw(&mut self, items: &mut [&mut ShaderItem]) {
-        // A simulation may have drawn into a separate layer since the previous draw.
         match self.target {
             Target::Texture(tex) => self.bind(tex),
             Target::Window(window) => window.bind(self.gpu),
@@ -141,16 +137,14 @@ impl<'a> Frame<'a> {
             self.clear();
             self.cleared = true;
         }
+        let window = matches!(self.target, Target::Window(_));
         for item in items.iter_mut() {
-            if item.draw(self.gpu, self.size, matches!(self.target, Target::Window(_))) {
-                self.draws += 1;
-            }
+            item.draw(self.gpu, self.size, window);
         }
     }
 
     /// Draws items into a layer (a float table or a low-resolution field) that later
-    /// items sample, as a ShaderEffectSource of a ShaderEffect. `size` is the layer's
-    /// logical size, in which these items are placed.
+    /// items sample. `size` is the layer's logical size, in which these items are placed.
     pub fn draw_into(&mut self, layer: &Texture, size: (f32, f32), items: &mut [&mut ShaderItem]) {
         self.bind(layer);
         self.clear();

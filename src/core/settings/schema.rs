@@ -1,7 +1,5 @@
-//! Strict INI parsing, typed settings and defaults. Themes use the same INI reader.
+//! Strict INI parsing, typed settings and defaults. Themes and icon themes share `Ini`.
 
-/// A problem in config.ini: where (`$`, `$[Section]` or `$[Section].key`), on which
-/// line (0 for the file as a whole), and what.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Diagnostic {
     pub path: String,
@@ -10,42 +8,30 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    pub(super) fn new(path: impl Into<String>, line: usize, message: impl Into<String>) -> Diagnostic {
-        Diagnostic { path: path.into(), line, message: message.into() }
+    pub(super) fn new(path: impl Into<String>, line: usize, message: impl Into<String>) -> Self {
+        Self { path: path.into(), line, message: message.into() }
     }
 
-    /// "line 4: Expected a whole number.", as the error window lists it.
     pub fn text(&self) -> String {
-        let location = if self.line > 0 {
+        let loc = if self.line > 0 {
             format!("line {}: ", self.line)
         } else if !self.path.is_empty() && self.path != "$" {
             format!("{}: ", self.path)
         } else {
             String::new()
         };
-        format!("{location}{}", self.message)
+        format!("{loc}{}", self.message)
     }
 }
 
-/// A setting that takes one of a few names.
 macro_rules! choice {
     ($name:ident { $($variant:ident = $text:literal),+ $(,)? }) => {
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-        pub enum $name {
-            $($variant),+
-        }
-
+        pub enum $name { $($variant),+ }
         impl $name {
             const ALL: &'static [Self] = &[$(Self::$variant),+];
-
-            pub fn parse(text: &str) -> Option<Self> {
-                Self::ALL.iter().copied().find(|v| v.name() == text)
-            }
-
-            pub fn name(self) -> &'static str {
-                match self { $(Self::$variant => $text),+ }
-            }
-
+            pub fn parse(text: &str) -> Option<Self> { Self::ALL.iter().copied().find(|v| v.name() == text) }
+            pub fn name(self) -> &'static str { match self { $(Self::$variant => $text),+ } }
             fn read(text: &str, _: &Self) -> Result<Self, String> {
                 Self::parse(text).ok_or_else(|| format!("Expected one of: {}.", Self::ALL.iter().map(|v| v.name()).collect::<Vec<_>>().join(", ")))
             }
@@ -58,127 +44,123 @@ choice!(BarPosition { Top = "top", Bottom = "bottom" });
 choice!(BarOutline { Edges = "edges", Full = "full" });
 choice!(PowerMode { Maximum = "maximum", Balanced = "balanced", Saver = "saver" });
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Appearance {
-    pub draw_wallpaper: bool,
-    pub text_scale: f64,
-    pub launcher_transition_speed: f64,
-    pub control_effects_speed: f64,
-    pub wallpaper_transition_speed: f64,
-    pub shuffle_at_launch: Shuffle,
+macro_rules! settings_schema {
+    ($(
+        $field:ident : $Struct:ident ($section:literal) {
+            $($key_field:ident : $ty:ty => $expr:expr),+ $(,)?
+        }
+    ),+ $(,)?) => {
+        $(
+            #[derive(Clone, Debug, PartialEq)]
+            pub struct $Struct { $(pub $key_field: $ty,)+ }
+        )+
+
+        #[derive(Clone, Debug, PartialEq)]
+        pub struct Settings { $(pub $field: $Struct,)+ }
+
+        impl Builder {
+            fn build(&mut self) -> Settings {
+                Settings {
+                    $($field: $Struct {
+                        $($key_field: {
+                            let s: &str = $section;
+                            let b: &mut Builder = self;
+                            ($expr)(b, s)
+                        },)+
+                    },)+
+                }
+            }
+        }
+    };
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Bar {
-    pub position: BarPosition,
-    pub height: i64,
-    pub width: i64,
-    pub margin: i64,
-    pub gap: i64,
-    pub outline: BarOutline,
+settings_schema! {
+    appearance: Appearance ("Appearance") {
+        draw_wallpaper: bool => |b: &mut Builder, s| b.value(s, "drawWallpaper", false, boolean),
+        text_scale: f64 => |b: &mut Builder, s| b.value(s, "textScale", 1.0, real(0.8, 1.5)),
+        launcher_transition_speed: f64 => |b: &mut Builder, s| b.value(s, "launcherTransitionSpeed", 1.0, real(0.0, 3.0)),
+        control_effects_speed: f64 => |b: &mut Builder, s| b.value(s, "controlEffectsSpeed", 1.0, real(0.0, 3.0)),
+        wallpaper_transition_speed: f64 => |b: &mut Builder, s| b.value(s, "wallpaperTransitionSpeed", 1.0, real(0.0, 3.0)),
+        shuffle_at_launch: Shuffle => |b: &mut Builder, s| b.value(s, "shuffleAtLaunch", Shuffle::Off, Shuffle::read),
+    },
+    bar: Bar ("Bar") {
+        position: BarPosition => |b: &mut Builder, s| b.value(s, "position", BarPosition::Top, BarPosition::read),
+        height: i64 => |b: &mut Builder, s| b.value(s, "height", 40, integer(24, 64)),
+        width: i64 => |b: &mut Builder, s| b.value(s, "width", 100, integer(20, 100)),
+        margin: i64 => |b: &mut Builder, s| b.value(s, "margin", 0, integer(0, 64)),
+        gap: i64 => |b: &mut Builder, s| b.value(s, "gap", 0, integer(0, 64)),
+        outline: BarOutline => |b: &mut Builder, s| b.value(s, "outline", BarOutline::Edges, BarOutline::read),
+    },
+    audio: Audio ("Audio") {
+        scroll_step: i64 => |b: &mut Builder, s| b.value(s, "scrollStep", 5, integer(1, 100)),
+        quick_switch: Vec<String> => |b: &mut Builder, _| b.list("Audio.QuickSwitch"),
+        input_quick_switch: Vec<String> => |b: &mut Builder, _| b.list("Audio.InputQuickSwitch"),
+        device_names: Vec<(String, String)> => |b: &mut Builder, _| b.map("Audio.DeviceNames"),
+        input_device_names: Vec<(String, String)> => |b: &mut Builder, _| b.map("Audio.InputDeviceNames"),
+    },
+    launcher: Launcher ("Launcher") {
+        width: i64 => |b: &mut Builder, s| b.value(s, "width", 540, integer(280, 1200)),
+        visible_rows: i64 => |b: &mut Builder, s| b.value(s, "visibleRows", 5, integer(1, 20)),
+        search_url: String => |b: &mut Builder, s| b.value(s, "searchUrl", "https://duckduckgo.com/?q={query}".into(), query_url),
+        bangs: Vec<(String, String)> => |b: &mut Builder, _| b.pairs("Launcher.Bangs", validate_bang),
+    },
+    clock: Clock ("Clock") {
+        calendar_url: String => |b: &mut Builder, s| b.text(s, "calendarUrl", ""),
+    },
+    weather: Weather ("Weather") {
+        enabled: bool => |b: &mut Builder, s| b.value(s, "enabled", false, boolean),
+        location: String => |b: &mut Builder, s| b.text(s, "location", ""),
+    },
+    notifications: Notifications ("Notifications") {
+        max_visible: i64 => |b: &mut Builder, s| b.value(s, "maxVisible", 3, |t, f| if t == "-1" { Ok(-1) } else { integer(1, 50)(t, f) }),
+    },
+    power: Power ("Power") {
+        mode: PowerMode => |b: &mut Builder, s| b.value(s, "mode", PowerMode::Balanced, PowerMode::read),
+        saver_on_battery: bool => |b: &mut Builder, s| b.value(s, "saverOnBattery", true, boolean),
+    },
+    battery: Battery ("Battery") {
+        low_level: i64 => |b: &mut Builder, s| b.value(s, "lowLevel", 20, integer(5, 50)),
+        critical_level: i64 => |b: &mut Builder, s| b.value(s, "criticalLevel", 10, integer(2, 30)),
+    },
+    idle: Idle ("Idle") {
+        dim_after: f64 => |b: &mut Builder, s| b.value(s, "dimAfter", 2.0, real(0.0, 240.0)),
+        lock_after: f64 => |b: &mut Builder, s| b.value(s, "lockAfter", 5.0, real(0.0, 240.0)),
+        screen_off_after: f64 => |b: &mut Builder, s| b.value(s, "screenOffAfter", 6.0, real(0.0, 240.0)),
+        sleep_after: f64 => |b: &mut Builder, s| b.value(s, "sleepAfter", 15.0, real(0.0, 240.0)),
+    },
+    backlight: Backlight ("Backlight") {
+        device: String => |b: &mut Builder, s| b.text(s, "device", ""),
+        battery_percent: i64 => |b: &mut Builder, s| b.value(s, "batteryPercent", 0, integer(0, 100)),
+    },
+    night_light: NightLight ("NightLight") {
+        enabled: bool => |b: &mut Builder, s| b.value(s, "enabled", false, boolean),
+        temperature: i64 => |b: &mut Builder, s| b.value(s, "temperature", 4000, integer(1000, 6500)),
+    },
+    tools: Tools ("Tools") {
+        ocr_languages: String => |b: &mut Builder, s| b.value(s, "ocrLanguages", "eng".into(), languages(|c| c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'), "+")),
+        dictation_languages: String => |b: &mut Builder, s| b.value(s, "dictationLanguages", String::new(), languages(|c| (2..=3).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_lowercase()), ",")),
+        dictation_vocabulary: String => |b: &mut Builder, s| b.text(s, "dictationVocabulary", ""),
+        dictation_model: String => |b: &mut Builder, s| b.text(s, "dictationModel", ""),
+        dictation_idle_minutes: i64 => |b: &mut Builder, s| b.value(s, "dictationIdleMinutes", 5, integer(0, 1440)),
+    },
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Audio {
-    pub scroll_step: i64,
-    pub quick_switch: Vec<String>,
-    pub input_quick_switch: Vec<String>,
-    /// A section's own keys, in file order.
-    pub device_names: Vec<(String, String)>,
-    pub input_device_names: Vec<(String, String)>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Launcher {
-    pub width: i64,
-    pub visible_rows: i64,
-    pub search_url: String,
-    pub bangs: Vec<(String, String)>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Clock {
-    /// "" hides the clock panel's calendar button.
-    pub calendar_url: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Weather {
-    pub enabled: bool,
-    pub location: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Notifications {
-    /// -1 shows every toast.
-    pub max_visible: i64,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Power {
-    pub mode: PowerMode,
-    pub saver_on_battery: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Battery {
-    pub low_level: i64,
-    pub critical_level: i64,
-}
-
-/// Minutes idle; 0 never.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Idle {
-    pub dim_after: f64,
-    pub lock_after: f64,
-    pub screen_off_after: f64,
-    pub sleep_after: f64,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Backlight {
-    pub device: String,
-    /// 0 leaves the brightness alone on battery.
-    pub battery_percent: i64,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct NightLight {
-    pub enabled: bool,
-    pub temperature: i64,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Tools {
-    pub ocr_languages: String,
-    pub dictation_languages: String,
-    pub dictation_vocabulary: String,
-    pub dictation_model: String,
-    /// Minutes the speech model stays loaded after a dictation; 0 unloads it at once.
-    pub dictation_idle_minutes: i64,
-}
-
-/// The settings, by section as config.ini has them.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Settings {
-    pub appearance: Appearance,
-    pub bar: Bar,
-    pub audio: Audio,
-    pub launcher: Launcher,
-    pub clock: Clock,
-    pub weather: Weather,
-    pub notifications: Notifications,
-    pub power: Power,
-    pub battery: Battery,
-    pub idle: Idle,
-    pub backlight: Backlight,
-    pub night_light: NightLight,
-    pub tools: Tools,
+fn validate_bang(key: &str, url: &str) -> Vec<&'static str> {
+    let name_ok = key.len() <= 32
+        && key.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    let mut wrong = Vec::new();
+    if !name_ok {
+        wrong.push("Bang names must use lowercase letters, digits, or hyphens.");
+    }
+    if !is_query_url(url) {
+        wrong.push("Bang URLs must use HTTPS and contain exactly one {query} placeholder.");
+    }
+    wrong
 }
 
 // ── Parsing ──
 
-/// Accept a byte-order mark before the first section.
 pub(super) fn trim(s: &str) -> &str {
     s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
 }
@@ -205,66 +187,58 @@ pub struct Ini {
 impl Ini {
     pub fn read(text: &str) -> Self {
         let mut doc = Self { sections: Vec::new(), errors: Vec::new() };
-        // The section keys go to: none before the first, or a repeated one's, whose keys go
-        // unread, the header's error standing for them.
         enum Current {
             None,
             Section(usize),
             Skipped,
         }
         let mut current = Current::None;
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        for (i, source) in text.split('\n').enumerate() {
+        let push_err = |errors: &mut Vec<Diagnostic>, number, msg: String| errors.push(Diagnostic::new("$", number, msg));
+        for (i, source) in text.strip_prefix('\u{feff}').unwrap_or(text).split('\n').enumerate() {
             let source = source.strip_suffix('\r').unwrap_or(source);
-            let line = trim(source);
-            let number = i + 1;
+            let (line, number) = (trim(source), i + 1);
             if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
                 continue;
             }
             if line.starts_with('[') {
                 let inner = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')).filter(|n| !n.is_empty() && !n.contains(']'));
-                let Some(inner) = inner else {
-                    doc.errors.push(Diagnostic::new("$", number, "Malformed section header."));
+                let Some(name) = inner.map(trim) else {
+                    push_err(&mut doc.errors, number, "Malformed section header.".into());
                     current = Current::None;
                     continue;
                 };
-                let name = trim(inner);
                 if name.is_empty() {
-                    doc.errors.push(Diagnostic::new("$", number, "Section names must not be empty."));
+                    push_err(&mut doc.errors, number, "Section names must not be empty.".into());
                     current = Current::None;
-                    continue;
-                }
-                if let Some(first) = doc.sections.iter().find(|s| s.name == name) {
-                    doc.errors.push(Diagnostic::new("$", number, format!("[{name}] is there already, on line {}.", first.line)));
+                } else if let Some(first) = doc.sections.iter().find(|s| s.name == name) {
+                    push_err(&mut doc.errors, number, format!("[{name}] is there already, on line {}.", first.line));
                     current = Current::Skipped;
-                    continue;
+                } else {
+                    doc.sections.push(Section { name: name.to_string(), line: number, entries: Vec::new(), read: false });
+                    current = Current::Section(doc.sections.len() - 1);
                 }
-                doc.sections.push(Section { name: name.to_string(), line: number, entries: Vec::new(), read: false });
-                current = Current::Section(doc.sections.len() - 1);
                 continue;
             }
             let section = match current {
                 Current::Skipped => continue,
                 Current::None => {
-                    doc.errors.push(Diagnostic::new("$", number, "Properties must appear inside a section."));
+                    push_err(&mut doc.errors, number, "Properties must appear inside a section.".into());
                     continue;
                 }
                 Current::Section(index) => &mut doc.sections[index],
             };
-            let Some((key, value)) = source.split_once('=') else {
-                doc.errors.push(Diagnostic::new("$", number, "Expected 'key = value'."));
+            let Some((raw_key, value)) = source.split_once('=') else {
+                push_err(&mut doc.errors, number, "Expected 'key = value'.".into());
                 continue;
             };
-            let key = trim(key);
+            let key = trim(raw_key);
             if key.is_empty() {
-                doc.errors.push(Diagnostic::new("$", number, "Property names must not be empty."));
-                continue;
+                push_err(&mut doc.errors, number, "Property names must not be empty.".into());
+            } else if let Some(first) = section.entries.iter().find(|e| e.key == key) {
+                push_err(&mut doc.errors, number, format!("'{key}' is set already, on line {}.", first.line));
+            } else {
+                section.entries.push(Entry { key: key.to_string(), value: trim(value).to_string(), line: number, used: false });
             }
-            if let Some(first) = section.entries.iter().find(|e| e.key == key) {
-                doc.errors.push(Diagnostic::new("$", number, format!("'{key}' is set already, on line {}.", first.line)));
-                continue;
-            }
-            section.entries.push(Entry { key: key.to_string(), value: trim(value).to_string(), line: number, used: false });
         }
         doc
     }
@@ -286,12 +260,9 @@ fn path_for(section: &str, key: &str) -> String {
     format!("$[{section}].{key}")
 }
 
-/// A search URL: HTTPS, with exactly one {query} placeholder for what was typed.
 fn is_query_url(text: &str) -> bool {
     text.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) && text.matches("{query}").count() == 1
 }
-
-// ── Readers of a value's text: each returns the value, or what is wrong ──
 
 fn boolean(text: &str, _: &bool) -> Result<bool, String> {
     match text.to_lowercase().as_str() {
@@ -314,19 +285,18 @@ fn integer(min: i64, max: i64) -> impl Fn(&str, &i64) -> Result<i64, String> {
         if !digits(text.strip_prefix('-').unwrap_or(text)) {
             return Err("Expected a whole number.".into());
         }
-        let value = text.parse().map_err(|_| format!("Expected a value from {min} to {max}."))?;
-        in_range(value, min, max)
+        in_range(text.parse().map_err(|_| format!("Expected a value from {min} to {max}."))?, min, max)
     }
 }
 
 fn real(min: f64, max: f64) -> impl Fn(&str, &f64) -> Result<f64, String> {
     move |text, _| {
         let unsigned = text.strip_prefix('-').unwrap_or(text);
-        let well_formed = match unsigned.split_once('.') {
+        let ok = match unsigned.split_once('.') {
             Some((whole, fraction)) => digits(fraction) && (whole.is_empty() || digits(whole)),
             None => digits(unsigned),
         };
-        if !well_formed {
+        if !ok {
             return Err("Expected a number.".into());
         }
         in_range(text.parse().map_err(|_| "Expected a number.")?, min, max)
@@ -337,8 +307,6 @@ fn query_url(text: &str, _: &String) -> Result<String, String> {
     if is_query_url(text) { Ok(text.to_string()) } else { Err("URL templates must use HTTPS and contain exactly one {query} placeholder.".into()) }
 }
 
-/// Language codes, each passing `valid`, however they're separated, joined by `separator`;
-/// none is the fallback.
 fn languages(valid: fn(&str) -> bool, separator: &'static str) -> impl Fn(&str, &String) -> Result<String, String> {
     move |text, fallback| {
         let codes: Vec<&str> = text.split(|c: char| c.is_whitespace() || c == ',' || c == '+').filter(|c| !c.is_empty()).collect();
@@ -361,7 +329,6 @@ impl Builder {
         Some(section)
     }
 
-    /// [section] key as `read` takes its text; `fallback` when it is missing or wrong.
     fn value<T>(&mut self, section: &str, key: &str, fallback: T, read: impl Fn(&str, &T) -> Result<T, String>) -> T {
         let Some(entry) = self.section(section).and_then(|s| s.entries.iter_mut().find(|e| e.key == key)) else { return fallback };
         entry.used = true;
@@ -379,8 +346,6 @@ impl Builder {
         self.value(section, key, fallback.to_string(), |t, _| Ok(t.to_string()))
     }
 
-    /// A section whose keys are the user's own, as a list's or a map's: its pairs in file
-    /// order, but for those `problems` finds fault with.
     fn pairs(&mut self, section: &str, problems: impl Fn(&str, &str) -> Vec<&'static str>) -> Vec<(String, String)> {
         let mut found = Vec::new();
         let mut errors = Vec::new();
@@ -404,7 +369,6 @@ impl Builder {
         self.pairs(section, |_, v| if v.is_empty() { vec!["Value must not be empty."] } else { vec![] })
     }
 
-    /// Every section and key the build didn't read, so a misspelled one doesn't pass unseen.
     fn unknown(&mut self) {
         for section in &self.doc.sections {
             if !section.read {
@@ -416,106 +380,14 @@ impl Builder {
             }
         }
     }
-
-    fn build(&mut self) -> Settings {
-        Settings {
-            appearance: Appearance {
-                draw_wallpaper: self.value("Appearance", "drawWallpaper", false, boolean),
-                text_scale: self.value("Appearance", "textScale", 1.0, real(0.8, 1.5)),
-                launcher_transition_speed: self.value("Appearance", "launcherTransitionSpeed", 1.0, real(0.0, 3.0)),
-                control_effects_speed: self.value("Appearance", "controlEffectsSpeed", 1.0, real(0.0, 3.0)),
-                wallpaper_transition_speed: self.value("Appearance", "wallpaperTransitionSpeed", 1.0, real(0.0, 3.0)),
-                shuffle_at_launch: self.value("Appearance", "shuffleAtLaunch", Shuffle::Off, Shuffle::read),
-            },
-            bar: Bar {
-                position: self.value("Bar", "position", BarPosition::Top, BarPosition::read),
-                height: self.value("Bar", "height", 40, integer(24, 64)),
-                width: self.value("Bar", "width", 100, integer(20, 100)),
-                margin: self.value("Bar", "margin", 0, integer(0, 64)),
-                gap: self.value("Bar", "gap", 0, integer(0, 64)),
-                outline: self.value("Bar", "outline", BarOutline::Edges, BarOutline::read),
-            },
-            audio: Audio {
-                scroll_step: self.value("Audio", "scrollStep", 5, integer(1, 100)),
-                quick_switch: self.list("Audio.QuickSwitch"),
-                input_quick_switch: self.list("Audio.InputQuickSwitch"),
-                device_names: self.map("Audio.DeviceNames"),
-                input_device_names: self.map("Audio.InputDeviceNames"),
-            },
-            launcher: Launcher {
-                width: self.value("Launcher", "width", 540, integer(280, 1200)),
-                visible_rows: self.value("Launcher", "visibleRows", 5, integer(1, 20)),
-                search_url: self.value("Launcher", "searchUrl", "https://duckduckgo.com/?q={query}".to_string(), query_url),
-                bangs: self.pairs("Launcher.Bangs", |key, url| {
-                    let name_ok = key.len() <= 32
-                        && key.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-                        && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-                    let mut wrong = Vec::new();
-                    if !name_ok {
-                        wrong.push("Bang names must use lowercase letters, digits, or hyphens.");
-                    }
-                    if !is_query_url(url) {
-                        wrong.push("Bang URLs must use HTTPS and contain exactly one {query} placeholder.");
-                    }
-                    wrong
-                }),
-            },
-            clock: Clock { calendar_url: self.text("Clock", "calendarUrl", "") },
-            weather: Weather { enabled: self.value("Weather", "enabled", false, boolean), location: self.text("Weather", "location", "") },
-            notifications: Notifications {
-                max_visible: self.value("Notifications", "maxVisible", 3, |t, f| if t == "-1" { Ok(-1) } else { integer(1, 50)(t, f) }),
-            },
-            power: Power {
-                mode: self.value("Power", "mode", PowerMode::Balanced, PowerMode::read),
-                saver_on_battery: self.value("Power", "saverOnBattery", true, boolean),
-            },
-            battery: Battery {
-                low_level: self.value("Battery", "lowLevel", 20, integer(5, 50)),
-                critical_level: self.value("Battery", "criticalLevel", 10, integer(2, 30)),
-            },
-            idle: Idle {
-                dim_after: self.value("Idle", "dimAfter", 2.0, real(0.0, 240.0)),
-                lock_after: self.value("Idle", "lockAfter", 5.0, real(0.0, 240.0)),
-                screen_off_after: self.value("Idle", "screenOffAfter", 6.0, real(0.0, 240.0)),
-                sleep_after: self.value("Idle", "sleepAfter", 15.0, real(0.0, 240.0)),
-            },
-            backlight: Backlight {
-                device: self.text("Backlight", "device", ""),
-                battery_percent: self.value("Backlight", "batteryPercent", 0, integer(0, 100)),
-            },
-            night_light: NightLight {
-                enabled: self.value("NightLight", "enabled", false, boolean),
-                temperature: self.value("NightLight", "temperature", 4000, integer(1000, 6500)),
-            },
-            tools: Tools {
-                ocr_languages: self.value(
-                    "Tools",
-                    "ocrLanguages",
-                    "eng".to_string(),
-                    languages(|c| c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'), "+"),
-                ),
-                dictation_languages: self.value(
-                    "Tools",
-                    "dictationLanguages",
-                    String::new(),
-                    languages(|c| (2..=3).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_lowercase()), ","),
-                ),
-                dictation_vocabulary: self.text("Tools", "dictationVocabulary", ""),
-                dictation_model: self.text("Tools", "dictationModel", ""),
-                dictation_idle_minutes: self.value("Tools", "dictationIdleMinutes", 5, integer(0, 1440)),
-            },
-        }
-    }
 }
 
 impl Default for Settings {
-    /// Every setting at its default, for before config.ini reads valid.
     fn default() -> Settings {
         Builder { doc: Ini::read(""), errors: Vec::new() }.build()
     }
 }
 
-/// The settings in `text`, or every problem in it, by line.
 pub(super) fn parse(text: &str) -> Result<Settings, Vec<Diagnostic>> {
     if trim(text).is_empty() {
         return Err(vec![Diagnostic::new("$", 1, "The configuration file is empty.")]);

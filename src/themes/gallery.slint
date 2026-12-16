@@ -1,59 +1,32 @@
 import { Theme } from "../components/theme.slint";
-import { Icon } from "../components/components.slint";
-import { Label } from "../components/text.slint";
-import { Field, ToggleSwitch, SegmentedControl, LevelRow } from "../components/inputs.slint";
-import { Button, ButtonKind, HeaderButton } from "../components/buttons.slint";
-import { ClockDial, IconDisc } from "../components/indicators.slint";
+import { Icon, Label, ClockDial, IconDisc } from "../components/base.slint";
+import { Field, ToggleSwitch, SegmentedControl, LevelRow, Button, ButtonKind, HeaderButton } from "../components/controls.slint";
 import { Clock } from "../clock/clock.slint";
 
-// A theme or a wallpaper along the bottom: its picture (the theme's wallpaper, or the
-// default one, at the card's size), its name, and the colors it shows them in.
 export struct GalleryCard {
-    title: string,
-    picture: image,
-    crust: color,
-    accent: color,
-    text: color,
-    // The check's color on the accent.
-    on-accent: color,
-    swatches: [color],
-    in-use: bool,
+    title: string, picture: image, crust: color, accent: color, text: color, on-accent: color, swatches: [color], in-use: bool,
 }
 
-// The theme gallery's state, set by the themes part.
 export global Gallery {
-    // The interface shows, and the wallpaper behind it.
-    in property <bool> open;
-    in property <bool> backdrop-shown;
     in property <image> backdrop;
-    // The step: the themes, or the selected theme's wallpapers; got to from the themes.
     in property <bool> at-wallpapers;
     in property <bool> from-themes;
     in property <string> count;
-    // The selection: where it is in its row, whether it is in use, its name and words.
     in property <string> place;
     in property <bool> in-use;
     in property <string> name;
     in property <string> description;
-    // The accent and the hues; the surfaces from the darkest to the text.
     in property <[color]> hues;
     in property <[color]> ramp;
     in property <string> details;
-    // What Enter does, as the first button says it.
+    in property <bool> onward;
     in property <string> primary;
-    in property <string> primary-icon;
     in property <bool> primary-done;
     in property <bool> can-surprise;
-    in property <[GalleryCard]> themes;
-    in property <[GalleryCard]> wallpapers;
-    in property <int> theme-index: -1;
-    in property <int> wallpaper-index: -1;
+    in property <[GalleryCard]> cards;
+    in property <int> selected: -1;
     in property <string> empty;
-    in property <string> enter-hint;
-    in property <string> esc-hint;
     in-out property <string> query;
-    // The selected theme's clock face, drawn by its effects; it fades while a run of moves
-    // goes by.
     in property <image> face;
     in property <bool> has-face;
     in property <bool> face-shown: true;
@@ -70,20 +43,14 @@ export global Gallery {
     callback filtered(string);
 }
 
-// A key and what it does.
 component Hint inherits HorizontalLayout {
     in property <string> keys;
-    // Keys drawn as icons, as arrows, rather than named.
     in property <[string]> icons;
     in property <string> label;
     spacing: Theme.spacing-small;
     Rectangle {
-        cross-axis-self-alignment: center;
-        width: cap.preferred-width + Theme.spacing-small * 2;
-        height: Theme.control-height-small;
-        border-radius: Theme.border-radius;
-        background: Theme.control-fill;
-        border-width: Theme.border-width;
+        cross-axis-self-alignment: center; width: cap.preferred-width + Theme.spacing-small * 2; height: Theme.control-height-small;
+        border-radius: Theme.border-radius; background: Theme.control-fill; border-width: Theme.border-width;
         border-color: Theme.control-border;
         cap := HorizontalLayout {
             alignment: center;
@@ -94,8 +61,6 @@ component Hint inherits HorizontalLayout {
     Label { role: caption; text: root.label; }
 }
 
-// A card along the bottom: a ring while chosen, a check on the one in use. A click picks
-// it, a double-click goes on with it.
 component Card {
     in property <GalleryCard> card;
     in property <bool> chosen;
@@ -104,72 +69,45 @@ component Card {
     callback confirm();
     transform-scale: root.chosen ? 1 : touch.has-hover ? 0.97 : 0.93;
     animate transform-scale { duration: Theme.anim; easing: ease-in-out; }
-
     Rectangle {
-        border-radius: Theme.border-radius + root.ring;
-        border-width: Theme.border-width * 2;
-        border-color: root.card.accent;
+        border-radius: Theme.border-radius + root.ring; border-width: Theme.border-width * 2; border-color: root.card.accent;
         opacity: root.chosen ? 1 : 0;
         animate opacity { duration: Theme.anim; easing: ease-in-out; }
     }
     Rectangle {
-        x: root.ring;
-        y: root.ring;
-        width: parent.width - root.ring * 2;
-        height: parent.height - root.ring * 2;
-        border-radius: Theme.border-radius;
-        clip: true;
-        background: root.card.crust;
-        opacity: root.chosen || touch.has-hover ? 1 : 0.8;
+        x: root.ring; y: root.ring; width: parent.width - root.ring * 2; height: parent.height - root.ring * 2;
+        border-radius: Theme.border-radius; clip: true; background: root.card.crust; opacity: root.chosen || touch.has-hover ? 1 : 0.8;
         animate opacity { duration: Theme.anim; easing: ease-in-out; }
         Image { width: 100%; height: 100%; source: root.card.picture; image-fit: cover; }
         Rectangle {
-            y: parent.height * 0.4;
-            height: parent.height * 0.6;
+            y: parent.height * 0.4; height: parent.height * 0.6;
             background: @linear-gradient(180deg, root.card.crust.with-alpha(0) 0%, root.card.crust.with-alpha(0.9) 100%);
         }
         HorizontalLayout {
-            y: parent.height - self.height - Theme.spacing-small;
-            height: Theme.control-height-small;
-            padding-left: Theme.spacing-small;
-            padding-right: Theme.spacing-small;
-            spacing: Theme.spacing-small;
+            y: parent.height - self.height - Theme.spacing-small; height: Theme.control-height-small;
+            padding-left: Theme.spacing-small; padding-right: Theme.spacing-small; spacing: Theme.spacing-small;
             Label { role: title; color: root.card.text; text: root.card.title; horizontal-stretch: 1; }
             HorizontalLayout {
-                spacing: Theme.spacing-micro;
-                alignment: end;
+                spacing: Theme.spacing-micro; alignment: end;
                 for c in root.card.swatches: Rectangle {
-                    cross-axis-self-alignment: center;
-                    width: Theme.spacing-small;
-                    height: self.width;
-                    border-radius: self.width / 2;
-                    background: c;
+                    cross-axis-self-alignment: center; width: Theme.spacing-small; height: self.width;
+                    border-radius: self.width / 2; background: c;
                 }
             }
         }
         if root.card.in-use: Rectangle {
-            x: parent.width - self.width - Theme.spacing-small;
-            y: Theme.spacing-small;
-            width: Theme.icon-tiny + Theme.spacing-small;
-            height: self.width;
-            border-radius: self.width / 2;
-            background: root.card.accent;
+            x: parent.width - self.width - Theme.spacing-small; y: Theme.spacing-small;
+            width: Theme.icon-tiny + Theme.spacing-small; height: self.width;
+            border-radius: self.width / 2; background: root.card.accent;
             Icon { name: "check"; size: Theme.icon-tiny; tint: root.card.on-accent; }
         }
     }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { if !root.chosen { root.pick(); } }
-        double-clicked => { root.confirm(); }
-    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { if !root.chosen { root.pick(); } } double-clicked => { root.confirm(); } }
 }
 
-// The row of themes or of wallpapers along the bottom, fading in while `shown`; it keeps
-// the selection in view.
 component Dock inherits Rectangle {
     in property <[GalleryCard]> cards;
     in property <int> selected;
-    in property <bool> shown;
     in property <length> card-width;
     in property <length> room;
     callback pick(int);
@@ -181,14 +119,7 @@ component Dock inherits Rectangle {
     property <length> scroll;
     property <length> shift: clamp(root.scroll, 0px, max(0px, root.content - root.width));
     animate shift { duration: Theme.anim; easing: ease-in-out; }
-    width: min(root.content, root.room);
-    height: round(root.card-width * 9 / 16 / 1px) * 1px + root.ring * 2;
-    opacity: root.shown ? 1 : 0;
-    visible: self.opacity > 0;
-    animate opacity { duration: Theme.anim; easing: ease-in-out; }
-    clip: true;
-
-    // Scrolled the least that brings the selection in.
+    width: min(root.content, root.room); height: round(root.card-width * 9 / 16 / 1px) * 1px + root.ring * 2; clip: true;
     function keep() {
         let at = root.selected * root.step;
         if (root.selected < 0 || root.width <= 0) { return; }
@@ -197,30 +128,19 @@ component Dock inherits Rectangle {
     }
     changed selected => { root.keep(); }
     changed width => { root.keep(); }
-
     for card[i] in root.cards: Card {
-        x: i * root.step - root.shift;
-        width: root.card-full;
-        height: root.height;
-        card: card;
-        ring: root.ring;
-        chosen: i == root.selected;
+        x: i * root.step - root.shift; width: root.card-full; height: root.height;
+        card: card; ring: root.ring; chosen: i == root.selected;
         pick => { root.pick(i); }
         confirm => { root.confirm(i); }
     }
 }
 
-// A shell surface in the previewed theme's colors: some of the controls its panels hold.
-// It only shows them: the pointer changes nothing.
 component Specimen inherits Rectangle {
-    background: Theme.bg;
-    border-radius: Theme.surface-radius;
-    border-width: Theme.outline-width;
-    border-color: Theme.frame;
+    background: Theme.bg; border-radius: Theme.surface-radius; border-width: Theme.outline-width; border-color: Theme.frame;
     preferred-height: rows.preferred-height;
     rows := VerticalLayout {
-        padding: Theme.spacing-medium;
-        spacing: Theme.spacing-small;
+        padding: Theme.spacing-medium; spacing: Theme.spacing-small;
         HorizontalLayout {
             spacing: Theme.spacing-small;
             IconDisc { icon: "wifi"; lit: true; }
@@ -237,28 +157,13 @@ component Specimen inherits Rectangle {
     TouchArea { }
 }
 
-// The theme gallery, in two steps: a theme, then its wallpaper. The theme it previews fills
-// the screen: its wallpaper behind (brought in by its own transition, a wallpaper of it by a
-// fade), its colors on the whole shell and on a surface of its controls, its name, palette,
-// and clock face; along the bottom line up the themes, then the picked theme's wallpapers.
-// Typing filters the row; arrows step through it, Enter goes on, Escape comes back.
 export component ThemeGalleryWindow inherits Window {
     property <length> margin: round(max(Theme.spacing-xl, min(self.width, self.height) * 0.05) / 1px) * 1px;
     property <length> card-width: round(max(Theme.panel-width / 2, min(Theme.panel-width * 0.8, (self.width - root.margin * 2) / 7.5)) / 1px) * 1px;
     property <duration> slow: Theme.motion ? 350ms : 0ms;
     public function focus-filter() { filter.focus(); }
-    background: transparent;
-    default-font-family: Theme.font-family;
-
-    Image {
-        width: 100%;
-        height: 100%;
-        source: Gallery.backdrop;
-        image-fit: fill;
-        opacity: Gallery.backdrop-shown ? 1 : 0;
-        animate opacity { duration: Theme.anim; easing: ease-in-out; }
-    }
-
+    background: Theme.crust; default-font-family: Theme.font-family;
+    Image { width: 100%; height: 100%; source: Gallery.backdrop; image-fit: fill; }
     keys := FocusScope {
         capture-key-pressed(event) => {
             if (event.text == Key.LeftArrow) { Gallery.move(-1, event.repeat); return accept; }
@@ -267,234 +172,111 @@ export component ThemeGalleryWindow inherits Window {
             if (event.text == Key.Escape) { Gallery.retreat(); return accept; }
             reject
         }
-
-        content := Rectangle {
-            opacity: Gallery.open ? 1 : 0;
-            animate opacity { duration: Theme.anim; easing: ease-in-out; }
-
-            TouchArea {
-                scroll-event(event) => {
-                    Gallery.wheel(event.delta-x, event.delta-y);
-                    accept
-                }
+        TouchArea { scroll-event(event) => { Gallery.wheel(event.delta-x, event.delta-y); accept } }
+        Rectangle { background: @linear-gradient(90deg, Theme.crust.with-alpha(0.88) 0%, Theme.crust.with-alpha(0.7) 30%, Theme.crust.with-alpha(0.35) 50%, Theme.crust.with-alpha(0) 75%); }
+        Rectangle {
+            y: parent.height - self.height; height: dock.height + hints.height + root.margin * 4;
+            background: @linear-gradient(180deg, Theme.crust.with-alpha(0) 0%, Theme.crust.with-alpha(0.72) 55%, Theme.crust.with-alpha(0.92) 100%);
+        }
+        Rectangle { y: 0; height: root.margin * 2.5; background: @linear-gradient(180deg, Theme.crust.with-alpha(0.6) 0%, Theme.crust.with-alpha(0) 100%); }
+        header := HorizontalLayout {
+            x: root.margin; y: round(root.margin * 0.6 / 1px) * 1px;
+            width: parent.width - root.margin * 2; height: Theme.control-height; spacing: Theme.spacing-small;
+            if Gallery.at-wallpapers && Gallery.from-themes: HeaderButton {
+                cross-axis-self-alignment: center; size: Theme.control-height; icon-size: Theme.icon-medium;
+                icon: "chevron-left"; label: "Themes"; tooltip-below: true;
+                clicked => { Gallery.back(); }
             }
-
-            // Scrims, so the text reads over any wallpaper.
-            Rectangle {
-                background: @linear-gradient(90deg, Theme.crust.with-alpha(0.88) 0%, Theme.crust.with-alpha(0.7) 30%, Theme.crust.with-alpha(0.35) 50%, Theme.crust.with-alpha(0) 75%);
+            Icon { cross-axis-self-alignment: center; name: Gallery.at-wallpapers ? "photo" : "palette"; size: Theme.icon-medium; tint: Theme.accent; }
+            Label { role: heading; text: Gallery.at-wallpapers ? "Wallpapers" : "Themes"; }
+            Label { role: caption; text: Gallery.count; }
+            Rectangle { horizontal-stretch: 1; }
+            filter := Field {
+                cross-axis-self-alignment: center; width: Theme.panel-width * 0.7; horizontal-stretch: 0;
+                opacity: self.text != "" ? 1 : 0; icon: "search";
+                placeholder: Gallery.at-wallpapers ? "Filter wallpapers" : "Filter themes";
+                text <=> Gallery.query;
+                edited(text) => { Gallery.filtered(text); }
             }
-            Rectangle {
-                y: parent.height - self.height;
-                height: themes.height + hints.height + root.margin * 4;
-                background: @linear-gradient(180deg, Theme.crust.with-alpha(0) 0%, Theme.crust.with-alpha(0.72) 55%, Theme.crust.with-alpha(0.92) 100%);
+            HeaderButton {
+                cross-axis-self-alignment: center; size: Theme.control-height; icon-size: Theme.icon-medium;
+                icon: "close"; label: "Close"; tooltip-below: true;
+                clicked => { Gallery.close(); }
             }
-            Rectangle {
-                y: 0;
-                height: root.margin * 2.5;
-                background: @linear-gradient(180deg, Theme.crust.with-alpha(0.6) 0%, Theme.crust.with-alpha(0) 100%);
-            }
-
-            // The step's name, the filter typed so far, and closing.
-            header := HorizontalLayout {
-                x: root.margin;
-                y: round(root.margin * 0.6 / 1px) * 1px;
-                width: parent.width - root.margin * 2;
-                height: Theme.control-height;
-                spacing: Theme.spacing-small;
-                if Gallery.at-wallpapers && Gallery.from-themes: HeaderButton {
-                    cross-axis-self-alignment: center;
-                    size: Theme.control-height;
-                    icon-size: Theme.icon-medium;
-                    icon: "chevron-left";
-                    label: "Themes";
-                    tooltip-below: true;
-                    clicked => { Gallery.back(); }
+        }
+        hero := Rectangle {
+            x: root.margin; y: header.y + header.height; width: parent.width - root.margin * 2; height: dock.y - self.y - root.margin;
+            visible: Gallery.name != "";
+            info := VerticalLayout {
+                width: min(round(root.width * 0.42 / 1px) * 1px, Theme.panel-width * 2);
+                height: self.preferred-height; y: (parent.height - self.height) / 2; spacing: Theme.spacing-large;
+                VerticalLayout {
+                    spacing: Theme.spacing-small;
+                    if Gallery.place != "": Label { role: section; color: Gallery.in-use ? Theme.accent : Theme.subtext; text: Gallery.place; }
+                    Label { role: display; font-size: round(Theme.font-huge * 1.5 / 1px) * 1px; font-weight: 600; text: Gallery.name; }
+                    if Gallery.description != "": Label { font-size: Theme.font-large; color: Theme.subtext-bright; wrap: word-wrap; max-lines: 3; text: Gallery.description; }
                 }
-                Icon {
-                    cross-axis-self-alignment: center;
-                    name: Gallery.at-wallpapers ? "photo" : "palette";
-                    size: Theme.icon-medium;
-                    tint: Theme.accent;
-                }
-                Label { role: heading; text: Gallery.at-wallpapers ? "Wallpapers" : "Themes"; }
-                Label { role: caption; text: Gallery.count; }
-                Rectangle { horizontal-stretch: 1; }
-                // Takes what is typed; shows once there is something.
-                filter := Field {
-                    cross-axis-self-alignment: center;
-                    width: Theme.panel-width * 0.7;
-                    horizontal-stretch: 0;
-                    opacity: self.text != "" ? 1 : 0;
-                    icon: "search";
-                    placeholder: Gallery.at-wallpapers ? "Filter wallpapers" : "Filter themes";
-                    text <=> Gallery.query;
-                    edited(text) => { Gallery.filtered(text); }
-                }
-                HeaderButton {
-                    cross-axis-self-alignment: center;
-                    size: Theme.control-height;
-                    icon-size: Theme.icon-medium;
-                    icon: "close";
-                    label: "Close";
-                    tooltip-below: true;
-                    clicked => { Gallery.close(); }
-                }
-            }
-
-            // The previewed theme: what it is, its palette, its controls, and its clock face.
-            hero := Rectangle {
-                x: root.margin;
-                y: header.y + header.height;
-                width: parent.width - root.margin * 2;
-                height: themes.y - self.y - root.margin;
-                visible: Gallery.name != "";
-
-                info := VerticalLayout {
-                    width: min(round(root.width * 0.42 / 1px) * 1px, Theme.panel-width * 2);
-                    height: self.preferred-height;
-                    y: (parent.height - self.height) / 2;
-                    spacing: Theme.spacing-large;
-                    VerticalLayout {
-                        spacing: Theme.spacing-small;
-                        if Gallery.place != "": Label {
-                            role: section;
-                            color: Gallery.in-use ? Theme.accent : Theme.subtext;
-                            text: Gallery.place;
-                        }
-                        Label {
-                            role: display;
-                            font-size: round(Theme.font-huge * 1.5 / 1px) * 1px;
-                            font-weight: 600;
-                            text: Gallery.name;
-                        }
-                        if Gallery.description != "": Label {
-                            font-size: Theme.font-large;
-                            color: Theme.subtext-bright;
-                            wrap: word-wrap;
-                            max-lines: 3;
-                            text: Gallery.description;
-                        }
-                    }
+                HorizontalLayout {
+                    spacing: Theme.spacing-xl; alignment: start;
                     HorizontalLayout {
-                        spacing: Theme.spacing-xl;
-                        alignment: start;
-                        HorizontalLayout {
-                            spacing: Theme.spacing-small;
-                            // The accent half again as large as the hues.
-                            for c[i] in Gallery.hues: Rectangle {
-                                cross-axis-self-alignment: center;
-                                width: i == 0 ? round(Theme.icon-medium * 1.5 / 1px) * 1px : Theme.icon-medium;
-                                height: self.width;
-                                border-radius: self.width / 2;
-                                background: c;
-                                border-width: Theme.border-width;
-                                border-color: Theme.text.with-alpha(0.22);
-                                animate background { duration: root.slow; easing: ease-in-out; }
-                            }
-                        }
-                        Rectangle {
+                        spacing: Theme.spacing-small;
+                        for c[i] in Gallery.hues: Rectangle {
                             cross-axis-self-alignment: center;
-                            width: Gallery.ramp.length * (Theme.icon-medium + Theme.spacing-tiny);
-                            height: Theme.icon-small;
-                            border-radius: self.height / 2;
-                            clip: true;
-                            HorizontalLayout {
-                                for c in Gallery.ramp: Rectangle {
-                                    background: c;
-                                    animate background { duration: root.slow; easing: ease-in-out; }
-                                }
-                            }
-                            Rectangle {
-                                border-radius: parent.border-radius;
-                                border-width: Theme.border-width;
-                                border-color: Theme.text.with-alpha(0.22);
-                            }
+                            width: i == 0 ? round(Theme.icon-medium * 1.5 / 1px) * 1px : Theme.icon-medium; height: self.width;
+                            border-radius: self.width / 2; background: c;
+                            border-width: Theme.border-width; border-color: Theme.text.with-alpha(0.22);
+                            animate background { duration: root.slow; easing: ease-in-out; }
                         }
                     }
-                    HorizontalLayout {
-                        alignment: start;
-                        Specimen { width: min(info.width, Theme.panel-width); }
-                    }
-                    if Gallery.details != "": Label { role: caption; font-size: Theme.font-small; text: Gallery.details; }
-                    HorizontalLayout {
-                        spacing: Theme.spacing-small;
-                        alignment: start;
-                        Button {
-                            kind: Gallery.primary-done ? ButtonKind.secondary : ButtonKind.primary;
-                            checked: Gallery.primary-done;
-                            icon: Gallery.primary-icon;
-                            text: Gallery.primary;
-                            clicked => { Gallery.advance(); }
+                    Rectangle {
+                        cross-axis-self-alignment: center;
+                        width: Gallery.ramp.length * (Theme.icon-medium + Theme.spacing-tiny); height: Theme.icon-small;
+                        border-radius: self.height / 2; clip: true;
+                        HorizontalLayout {
+                            for c in Gallery.ramp: Rectangle { background: c; animate background { duration: root.slow; easing: ease-in-out; } }
                         }
-                        Button {
-                            icon: "shuffle";
-                            text: "Surprise me";
-                            enabled: Gallery.can-surprise;
-                            clicked => { Gallery.surprise(); }
-                        }
+                        Rectangle { border-radius: parent.border-radius; border-width: Theme.border-width; border-color: Theme.text.with-alpha(0.22); }
                     }
                 }
-
-                ClockDial {
-                    property <length> side: round(min(root.height * 0.34, root.width * 0.24, Theme.panel-width * 1.2) / 1px) * 1px;
-                    width: self.side;
-                    height: self.side;
-                    x: parent.width - self.width - round(root.width * 0.06 / 1px) * 1px;
-                    y: (parent.height - self.height) / 2;
-                    hour-turn: Clock.hour-turn;
-                    minute-turn: Clock.minute-turn;
-                    face: Gallery.face;
-                    has-face: Gallery.has-face;
-                    opacity: Gallery.face-shown ? 1 : 0;
-                    animate opacity { duration: Gallery.face-shown ? Theme.anim : Theme.anim-fast; easing: ease-in-out; }
-                    init => { Gallery.face-size = self.side; }
-                    changed side => { Gallery.face-size = self.side; }
+                HorizontalLayout { alignment: start; Specimen { width: min(info.width, Theme.panel-width); } }
+                if Gallery.details != "": Label { role: caption; font-size: Theme.font-small; text: Gallery.details; }
+                HorizontalLayout {
+                    spacing: Theme.spacing-small; alignment: start;
+                    Button {
+                        kind: Gallery.primary-done ? ButtonKind.secondary : ButtonKind.primary; checked: Gallery.primary-done;
+                        icon: Gallery.onward ? "chevron-right" : Gallery.primary-done ? "check" : ""; text: Gallery.primary;
+                        clicked => { Gallery.advance(); }
+                    }
+                    Button { icon: "shuffle"; text: "Surprise me"; enabled: Gallery.can-surprise; clicked => { Gallery.surprise(); } }
                 }
             }
-
-            // The themes, each over its wallpaper in its own colors; then the selected
-            // theme's wallpapers at the same size and place.
-            themes := Dock {
-                x: (parent.width - self.width) / 2;
-                y: hints.y - self.height - Theme.spacing-xl;
-                room: parent.width - root.margin * 2;
-                card-width: root.card-width;
-                cards: Gallery.themes;
-                selected: Gallery.theme-index;
-                shown: !Gallery.at-wallpapers;
-                pick(i) => { Gallery.pick(i); }
-                confirm(i) => { Gallery.confirm(i); }
+            ClockDial {
+                property <length> side: round(min(root.height * 0.34, root.width * 0.24, Theme.panel-width * 1.2) / 1px) * 1px;
+                width: self.side; height: self.side; x: parent.width - self.width - round(root.width * 0.06 / 1px) * 1px;
+                y: (parent.height - self.height) / 2; hour-turn: Clock.hour-turn; minute-turn: Clock.minute-turn;
+                face: Gallery.face; has-face: Gallery.has-face; opacity: Gallery.face-shown ? 1 : 0;
+                animate opacity { duration: Gallery.face-shown ? Theme.anim : Theme.anim-fast; easing: ease-in-out; }
+                init => { Gallery.face-size = self.side; }
+                changed side => { Gallery.face-size = self.side; }
             }
-            Dock {
-                x: (parent.width - self.width) / 2;
-                y: themes.y;
-                room: parent.width - root.margin * 2;
-                card-width: root.card-width;
-                cards: Gallery.wallpapers;
-                selected: Gallery.wallpaper-index;
-                shown: Gallery.at-wallpapers;
-                pick(i) => { Gallery.pick(i); }
-                confirm(i) => { Gallery.confirm(i); }
-            }
-            if Gallery.empty != "": Label {
-                x: (parent.width - self.width) / 2;
-                y: themes.y + (themes.height - self.height) / 2;
-                role: title;
-                color: Theme.subtext;
-                text: Gallery.empty;
-            }
-
-            hints := HorizontalLayout {
-                x: (parent.width - self.width) / 2;
-                y: parent.height - self.height - round(root.margin * 0.6 / 1px) * 1px;
-                width: self.preferred-width;
-                height: Theme.control-height-small;
-                spacing: Theme.spacing-xl;
-                Hint { icons: ["chevron-left", "chevron-right"]; label: Gallery.at-wallpapers ? "Wallpapers" : "Themes"; }
-                Hint { keys: "Enter"; label: Gallery.enter-hint; }
-                Hint { keys: "Type"; label: "Filter"; }
-                Hint { keys: "Esc"; label: Gallery.esc-hint; }
-            }
+        }
+        dock := Dock {
+            x: (parent.width - self.width) / 2; y: hints.y - self.height - Theme.spacing-xl;
+            room: parent.width - root.margin * 2; card-width: root.card-width; cards: Gallery.cards; selected: Gallery.selected;
+            pick(i) => { Gallery.pick(i); }
+            confirm(i) => { Gallery.confirm(i); }
+        }
+        if Gallery.empty != "": Label {
+            x: (parent.width - self.width) / 2; y: dock.y + (dock.height - self.height) / 2;
+            role: title; color: Theme.subtext; text: Gallery.empty;
+        }
+        hints := HorizontalLayout {
+            x: (parent.width - self.width) / 2; y: parent.height - self.height - round(root.margin * 0.6 / 1px) * 1px;
+            width: self.preferred-width; height: Theme.control-height-small; spacing: Theme.spacing-xl;
+            Hint { icons: ["chevron-left", "chevron-right"]; label: Gallery.at-wallpapers ? "Wallpapers" : "Themes"; }
+            Hint { keys: "Enter"; label: Gallery.onward ? "Choose wallpaper" : "Apply"; }
+            Hint { keys: "Type"; label: "Filter"; }
+            Hint { keys: "Esc"; label: Gallery.at-wallpapers && Gallery.from-themes ? "Back" : "Close"; }
         }
     }
 }
