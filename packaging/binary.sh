@@ -81,7 +81,7 @@ component() (
     _compile "$crate"
     cd "$work"
     pkgdir="$work/$crate-root"
-    "package_$crate-git"
+    _manager=speshell-system-bin "package_$crate-git"
     name="$crate-$pkgver"
     file="$name-${arch[0]}.tar.zst"
     archive "$out/$file" -C "$pkgdir" usr

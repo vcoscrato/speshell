@@ -87,8 +87,12 @@ build() {
   _compile speshell --offline
 }
 
+# Either manager can serve the shell while an AUR helper switches providers.
+# binary.sh selects the binary manager explicitly for fresh binary installs.
+_manager=speshell-system
+
 package_speshell-git() {
-  depends+=("speshell-system-${pkgname##*-}")
+  depends+=("$_manager")
   cd speshell
 
   install -Dm755 target/release/speshell "$pkgdir/usr/bin/speshell"

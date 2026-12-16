@@ -19,9 +19,27 @@ The x86_64 package includes `speshell-system-bin` as a dependency. Both follow
 `main` through [GitHub Releases](https://github.com/vcoscrato/speshell/releases).
 After upgrading, run `speshell relaunch` to load the new binary and assets.
 
-Moving from `speshell-git`? Rename it in your machine modules and accept the
-package conflict. Config and data under `~/.config/speshell` and
-`~/.local/share/speshell` stay in place. Log back in when switching from
+Moving from `speshell-git`? Change the `-git` package names in your machine
+modules to `-bin`. Older builds of `speshell-git` require `speshell-system-git`
+by name. If Paru tries to replace the manager first, install both archives in
+one pacman transaction. From an empty directory, fetch and review the recipes,
+then build the two packages locally.
+
+```sh
+paru -G speshell-system-bin speshell-bin
+less speshell-system-bin/PKGBUILD speshell-bin/PKGBUILD
+(cd speshell-system-bin && makepkg)
+(cd speshell-bin && makepkg --nodeps)
+sudo pacman -U speshell-system-bin/*.pkg.tar.zst speshell-bin/*.pkg.tar.zst
+```
+
+`makepkg --nodeps` skips dependency checks while repackaging the prebuilt
+shell. Pacman checks all dependencies when installing the pair. Confirm
+the two replacements, then
+run `speshell-system apply` if you manage the machine with modules.
+
+Config and data under `~/.config/speshell` and `~/.local/share/speshell`
+stay in place. Log back in when switching from
 [Quickshell](https://github.com/vcoscrato/speshell/tree/quickshell).
 
 ### Start with Hyprland
