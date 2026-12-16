@@ -163,10 +163,48 @@ file, = (Path.home() / "Pictures/Screenshots").glob("*.png")
 assert file.read_bytes() == sys.stdin.buffer.read()
 '
 
+# Enter Tools by keyboard. A theme name there must stay local, even on Enter.
+shell launcher open
+wtype -k Shift_L -s 400 -k Shift_L -s 150 -k Tab -k Right -k Right -k Return -s 150 'fire' -s 200 -k Return -s 150
+expect cosmos theme get
+[[ $(shell msg snap launcher /out/launcher-no-match.png) == *" saved"* ]]
+# Return to global search and open a panel by an alias.
+wtype -k Shift_L -s 400 -k Escape -s 150 'calendar' -s 150 -k Return -s 500
+[[ $(shell msg snap panel /out/launcher-calendar.png) == *" saved"* ]]
+shell panel close
+
+# Browse without applying, then filter and commit a theme.
+shell launcher open
+wtype -k Shift_L -s 400 -k Shift_L -s 150 '!theme' -s 100 -k Down -s 300
+expect cosmos theme get
+[[ $(shell msg snap launcher /out/launcher-themes.png) == *" saved"* ]]
+wtype -k Shift_L -s 400 ' fire' -s 200 -k Return
+wait_for_reply fire shell theme get
+
+# Tab chooses the full screen. A region capture would block in slurp.
+shell launcher open
+wtype -k Shift_L -s 400 -k Shift_L -s 150 'screen' -s 300
+[[ $(shell msg snap launcher /out/launcher-tools.png) == *" saved"* ]]
+wtype -k Shift_L -s 400 -k Tab -s 100 -k Return
+for _ in {1..60}; do
+    captures=(/root/Pictures/Screenshots/*.png)
+    if (( ${#captures[@]} == 2 )); then break; fi
+    sleep 0.1
+done
+(( ${#captures[@]} == 2 ))
+shell theme set cosmos
+
 wait_for_reply 'adapter=true' shell msg bluetooth status
 wait_for_reply 'playing: Test Tone' shell msg media
-expect ok msg media toggle
+# The fixture has no cover, duration or skip actions. Tab must reach playback directly.
+shell panel open media
+sleep 0.5
+[[ $(shell msg snap panel /out/media.png) == *" saved"* ]]
+wtype -k Shift_L -s 400 -k Tab -s 150 -k Return
 wait_for_reply 'paused: Test Tone' shell msg media
+shell panel close
+expect ok msg media toggle
+wait_for_reply 'playing: Test Tone' shell msg media
 
 # A second shell must use the existing watcher, then take over when it exits.
 python /fixtures.py First >> /out/services.log 2>&1 &

@@ -77,7 +77,17 @@ Enable `greetd` in place of your display manager. Enable and start
 
 ## Everyday use
 
-- Open the launcher to find apps and windows, calculate `= sqrt(144)` or search with `? query`.
+- The launcher opens with frequently used apps. Start typing to search across
+  apps, open windows, tools, themes, panels and commands. Try `volume` or `calendar`.
+- Click a section or press Tab, move with the arrow keys and press Enter.
+  Searches now stay in that section. Esc, the All button or Backspace with an
+  empty query returns to the main search.
+- From the main search, calculate with `= sqrt(144)`, run commands with `!`
+  or search the web with `? query`.
+- Open Tools or type `!tools` to browse installed tools. Try `screen`, `ocr`,
+  `timer` or `dictate`. Use ↑ and ↓ to choose an action, Tab to switch
+  between area and whole screen, and Enter to run it.
+- Click the cover in the bar to open Now Playing. Right-click it to play or pause.
 - Run `speshell panel list` and `speshell panel toggle clock`. Scroll over
   the speaker or display button to change volume or brightness.
 - Use `speshell help` for commands and `speshell msg` for live IPC verbs.
@@ -95,7 +105,8 @@ an external client.
 <details>
 <summary>Optional tools and their Arch packages</summary>
 
-The Tools panel shows each action when its dependencies are installed.
+The launcher shows each tool when its dependencies are installed.
+You can still open the separate panel with `speshell panel open tools`.
 Speshell copies directly through Wayland data control. Install `wl-clipboard`
 for the fallback on other compositors.
 
@@ -127,8 +138,10 @@ after `dictationIdleMinutes` of inactivity.
 
 ## Themes
 
-Type `!theme` or `!wallpaper` in the launcher. Filter by typing, preview with
-the arrows, press Enter to choose or Esc to go back.
+Type `!theme` in the launcher to preview installed themes and their saved wallpapers.
+Filter by name with a space, as in `!theme fire`. Use ↑ and ↓ to preview and Enter
+to apply. Tab then Enter opens the full gallery. Use `!wallpaper` to browse
+other wallpapers for the current theme when available.
 
 Add images to `~/.config/speshell/themes/NAME/`. Using a built-in name extends
 its wallpapers. A local `theme.ini` replaces the shipped palette.

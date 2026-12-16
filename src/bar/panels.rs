@@ -188,6 +188,10 @@ const LABELS: [(&str, &str); 16] = [
     ("weather", "Weather"),
 ];
 
+pub(crate) fn available() -> impl Iterator<Item = (&'static str, &'static str)> {
+    LABELS.into_iter().filter(|(name, _)| supported(name))
+}
+
 /// Check registration and hardware availability before offering a panel.
 fn supported(name: &str) -> bool {
     LABELS.iter().any(|(n, _)| *n == name)
@@ -195,7 +199,7 @@ fn supported(name: &str) -> bool {
         && match name {
             "battery" => crate::power::battery::available(),
             "bluetooth" => crate::network::bluetooth_available(),
-            "display" => hyprland::running(),
+            "display" => crate::display::available(),
             "keyboard" => crate::input::layouts() > 1,
             "media" => crate::audio::media::has_player(),
             "timer" => crate::clock::timers::any(),
@@ -209,7 +213,7 @@ fn supported(name: &str) -> bool {
 fn command(args: &str) -> String {
     let (verb, name) = args.split_once(' ').map_or((args, ""), |(v, n)| (v, n.trim()));
     match verb {
-        "" | "list" => LABELS.iter().filter(|(n, _)| supported(n)).map(|(n, label)| format!("{n}\t{label}")).collect::<Vec<_>>().join("\n"),
+        "" | "list" => available().map(|(n, label)| format!("{n}\t{label}")).collect::<Vec<_>>().join("\n"),
         "close" => {
             close();
             String::new()

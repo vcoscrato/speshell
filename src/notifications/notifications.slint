@@ -48,6 +48,8 @@ component NotificationRow inherits Pressable {
     in property <bool> expanded;
     in property <length> compact-height;
     callback toggled();
+    property <bool> has-picture: root.item.picture.width > 0 || root.item.notice;
+    property <bool> show-source: !root.has-picture && root.item.app != "" && root.item.body != "" && root.item.app != root.item.summary;
     property <bool> cut: summary.preferred-width > summary.width
         || detail.preferred-width > detail.width
         || (root.item.body != "" && root.item.body != root.item.line);
@@ -70,7 +72,7 @@ component NotificationRow inherits Pressable {
         padding-left: Theme.spacing-small; padding-right: Theme.spacing-tiny;
         padding-top: root.expanded ? Theme.spacing-small : Theme.spacing-tiny; padding-bottom: self.padding-top;
         spacing: Theme.spacing-small;
-        VerticalLayout {
+        if root.has-picture: VerticalLayout {
             alignment: root.expanded ? start : center;
             NotificationPicture { item: root.item; }
         }
@@ -83,16 +85,18 @@ component NotificationRow inherits Pressable {
                     wrap: root.expanded ? word-wrap : no-wrap; horizontal-stretch: 1; accessible-role: none;
                 }
                 Label {
-                    role: LabelRole.caption; text: root.item.age; color: Theme.overlay; horizontal-stretch: 0; vertical-alignment: top;
+                    role: LabelRole.caption; text: root.item.age; color: Theme.subtext; horizontal-stretch: 0; vertical-alignment: top;
                 }
             }
             detail := Label {
-                text: root.expanded && root.item.body != "" ? root.item.body : root.item.line; color: Theme.subtext;
+                text: root.expanded && root.item.body != "" ? root.item.body
+                    : root.show-source ? root.item.app + "  ·  " + root.item.line : root.item.line;
+                color: Theme.subtext;
                 wrap: root.expanded ? word-wrap : no-wrap; max-lines: root.expanded ? 12 : 1; visible: self.text != "";
                 accessible-role: none;
             }
-            if root.expanded && root.item.body != "": Label {
-                role: LabelRole.caption; text: root.item.app; color: Theme.overlay; accessible-role: none;
+            if root.expanded && root.item.body != "" && root.item.app != "": Label {
+                role: LabelRole.caption; text: root.item.app; color: Theme.subtext; accessible-role: none;
             }
         }
         VerticalLayout {
@@ -103,12 +107,12 @@ component NotificationRow inherits Pressable {
                     visible: root.expandable; enabled: root.expandable; size: Theme.control-height-small; icon-size: Theme.icon-small;
                     icon: "chevron-down"; icon-rotation: root.expanded ? 180deg : 0deg;
                     label: root.expanded ? "Collapse notification" : "Read full notification";
-                    tint: self.hovered ? Theme.text : Theme.overlay;
+                    tint: self.hovered ? Theme.text : Theme.subtext;
                     clicked => { root.toggled(); }
                 }
                 IconButton {
                     size: Theme.control-height-small; icon-size: Theme.icon-small; icon: "close"; label: "Dismiss notification";
-                    tint: self.hovered ? Theme.error : Theme.overlay; hover-fill: Theme.error.with-alpha(Theme.tint-strong);
+                    tint: self.hovered ? Theme.error : Theme.subtext; hover-fill: Theme.error.with-alpha(Theme.tint-strong);
                     clicked => {
                         if root.expanded {
                             root.toggled();

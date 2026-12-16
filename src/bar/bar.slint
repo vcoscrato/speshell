@@ -4,7 +4,7 @@ import { Separator, Well, SpeshellMark, BarButton, Tooltip } from "../components
 import { Hyprland } from "../core/hyprland.slint";
 import { Clock } from "../clock/clock.slint";
 import { Timers, TimerChip } from "../clock/timer.slint";
-import { Media, MediaControls } from "../audio/media.slint";
+import { Media, NowPlayingButton } from "../audio/media.slint";
 import { AudioButtons } from "../audio/audio.slint";
 import { Launcher } from "../launcher/launcher.slint";
 import { Power } from "../power/power.slint";
@@ -44,12 +44,15 @@ export component BarWindow inherits Window {
     property <bool> show-weather: Weather.enabled && (Weather.ready || Weather.phase == "unknown" || root.open-panel == "weather");
     property <length> before-clock: Media.available ? media.preferred-width + Theme.spacing-tiny : 0px;
     property <length> after-clock-w: after-clock.preferred-width > 0 ? after-clock.preferred-width + Theme.spacing-tiny : 0px;
-    property <length> after-clock-full: (root.show-weather ? root.item-size + weather-full.preferred-width + Theme.spacing-small * 2 + Theme.spacing-tiny : 0px)
-        + (Timers.chips.length + Activity.chips.length > 0 ? (Timers.chips.length + Activity.chips.length) * 140px + Theme.spacing-tiny : 0px);
-    property <bool> compact: root.edge * 2 + left.preferred-width + right.preferred-width + Theme.spacing-medium * 2
-        + root.before-clock + clock-full.preferred-width + Theme.spacing-large * 2 + root.after-clock-full > root.screen-width;
-    property <length> holds: root.edge * 2 + left.preferred-width + right.preferred-width + Theme.spacing-medium * 2
-        + root.before-clock + clock.preferred-width + root.after-clock-w;
+    property <int> chip-count: Timers.chips.length + Activity.chips.length;
+    property <length> fixed-width: root.edge * 2 + left.preferred-width + right.preferred-width + Theme.spacing-medium * 2 + root.before-clock;
+    property <length> weather-width: !root.show-weather ? 0px : Theme.spacing-tiny
+        + max(root.item-size, Weather.bar-temp == "" ? 0px : Theme.icon-small + Theme.spacing-small * 3 + weather-full.preferred-width);
+    property <length> chips-width: root.chip-count == 0 ? 0px : Theme.spacing-tiny + chips-full.preferred-width
+        + root.chip-count * (Theme.icon-small + Theme.spacing-small * 3) + (root.chip-count + 1) * Theme.spacing-micro;
+    property <bool> compact: root.fixed-width + clock-full.preferred-width + Theme.spacing-large * 2
+        + root.weather-width + root.chips-width > root.screen-width;
+    property <length> holds: root.fixed-width + clock.preferred-width + root.after-clock-w;
     property <length> frame-off: root.full-outline ? 0px : Theme.outline-width;
     property <bool> spans: root.width >= root.screen-width;
     property <string> weather-summary: !Weather.ready ? "" : root.joined(root.joined(Weather.condition, Weather.current-temp), Weather.place);
@@ -100,6 +103,12 @@ export component BarWindow inherits Window {
     // ── Center: media, clock, weather, timers/activities ──
     clock-full := Text { visible: false; text: Clock.date + Clock.time; font-size: Theme.font-normal; font-weight: 600; }
     weather-full := Text { visible: false; text: Weather.bar-temp; font-size: Theme.font-small; }
+    // Measure the full labels independently of the compact choice, so they can expand again.
+    chips-full := HorizontalLayout {
+        visible: false;
+        for timer in Timers.chips: Text { text: Timers.prefix(timer) + timer.text; font-size: Theme.font-small; }
+        for chip in Activity.chips: Text { text: chip.label + "  " + chip.elapsed; font-size: Theme.font-small; }
+    }
     clock := BarButton {
         size: root.item-size;
         x: max(left.x + left.width + Theme.spacing-medium + root.before-clock,
@@ -109,11 +118,11 @@ export component BarWindow inherits Window {
         detail: Clock.date; text: Clock.time; font-size: Theme.font-normal; font-weight: 600;
         clicked => { Panels.toggle("clock", root.monitor, self.x + self.width / 2); }
     }
-    media := MediaControls {
+    media := NowPlayingButton {
         visible: Media.available; x: clock.x - self.preferred-width - Theme.spacing-tiny; y: (root.height - root.item-size) / 2;
-        width: Media.available ? self.preferred-width : 0px; height: root.item-size; size: root.item-size;
+        width: Media.available ? self.preferred-width : 0px; size: root.item-size;
         open: root.open-panel == "media";
-        toggle(x) => { Panels.toggle("media", root.monitor, x); }
+        clicked => { Panels.toggle("media", root.monitor, self.absolute-position.x + self.width / 2); }
     }
     after-clock := HorizontalLayout {
         x: clock.x + clock.width + Theme.spacing-tiny; y: (root.height - root.item-size) / 2; width: self.preferred-width;
@@ -124,7 +133,7 @@ export component BarWindow inherits Window {
             label: Weather.phase == "unknown" ? "Weather: location not found" : root.weather-summary != "" ? root.weather-summary : "Weather";
             icon: Weather.bar-icon; detail: Weather.bar-temp;
         }
-        if Timers.chips.length + Activity.chips.length > 0: Well {
+        if root.chip-count > 0: Well {
             height: root.item-size;
             HorizontalLayout {
                 padding: Theme.spacing-micro; spacing: Theme.spacing-micro;
@@ -156,7 +165,6 @@ export component BarWindow inherits Window {
             panel-button: false; text: Input.active-code; label: "Keyboard: " + Input.active-name; font-weight: 600;
             scrolled(dir) => { Input.step-layout(-dir); }
         }
-        PanelButton { size: root.item-size; panel: "tools"; monitor: root.monitor; open-panel: root.open-panel; icon: "tools"; label: "Tools"; }
         PanelButton {
             size: root.item-size; panel: "clipboard"; monitor: root.monitor; open-panel: root.open-panel; icon: "clipboard";
             label: Clipboard.total-count == 0 ? "Clipboard" : "Clipboard (" + Clipboard.total-count + (Clipboard.total-count == 1 ? " item)" : " items)");

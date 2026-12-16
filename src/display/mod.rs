@@ -19,7 +19,7 @@ pub fn start_early() {
 }
 
 /// Whether the panel has anything to show: Hyprland's monitors, a backlight or the night light.
-fn available() -> bool {
+pub(crate) fn available() -> bool {
     hyprland::running() || backlight::available() || platform::gamma_supported()
 }
 

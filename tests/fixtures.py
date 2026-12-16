@@ -36,6 +36,13 @@ else:
         player,
         {"PlaybackStatus": "Playing", "Metadata": dbus.Dictionary({"xesam:title": "Test Tone"}, signature="sv")},
     )
-    music.AddMethod(player, "PlayPause", "", "", f"self.UpdateProperties('{player}', {{'PlaybackStatus': 'Paused'}})")
+    music.AddMethod(
+        player,
+        "PlayPause",
+        "",
+        "",
+        f"state = 'Paused' if self.Get('{player}', 'PlaybackStatus') == 'Playing' else 'Playing'\n"
+        f"self.UpdateProperties('{player}', {{'PlaybackStatus': state}})",
+    )
 
 GLib.MainLoop().run()

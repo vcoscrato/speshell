@@ -1,8 +1,10 @@
 //! The launcher: apps, open windows and hidden tray apps, calculator, `!` commands and
 //! configured bangs, and `?` web searches, with optional themed transition stage.
 
+mod actions;
 pub mod apps;
 mod calc;
+mod preview;
 mod search;
 
 use std::{
@@ -13,11 +15,12 @@ use std::{
 use slint::{ComponentHandle, ModelRc, SharedString};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
-use crate::LauncherWindow;
 use crate::core::{hyprland, icon_theme, launch, paths, settings, windows};
 use crate::platform::{self, LayerSpec, with_spec};
 use crate::themes::{self, fx};
+use crate::{LauncherScope, LauncherWindow};
 
+use preview::{Preview, preview_selected};
 use search::{Action, Search};
 
 type Picture = fx::Picture<Option<Box<dyn fx::LauncherEffect>>>;
@@ -27,6 +30,7 @@ struct Launcher {
     shown: Rc<Cell<bool>>,
     screen: RefCell<Option<String>>,
     search: RefCell<Search>,
+    preview: RefCell<Preview>,
     stage: Cell<bool>,
     fx: Option<(Rc<RefCell<Picture>>, fx::host::HostHandle)>,
     need_capture: Rc<Cell<bool>>,
@@ -53,7 +57,6 @@ fn launcher_top(height: i32, full_height: i32) -> i32 {
 fn place_stage(w: &LauncherWindow, width: f32, height: f32) {
     crate::slint_set!(w,
         set_stage_width => width, set_stage_height => height,
-        set_panel_x => ((width - w.get_panel_width()) / 2.0).round(),
         set_panel_y => launcher_top(height as i32, w.get_full_height() as i32) as f32,
     );
 }
@@ -90,7 +93,16 @@ fn capture_panel(window: &LauncherWindow, t: &mut dyn fx::LauncherEffect) -> boo
     true
 }
 
+fn browse(scope: LauncherScope) {
+    let Some(l) = launcher() else { return };
+    l.window.set_scope(scope);
+    l.window.invoke_reset();
+    l.search.borrow_mut().run("", &l.window);
+    l.need_capture.set(true);
+}
+
 fn complete_to(l: &Launcher, text: &str) {
+    l.window.set_scope(LauncherScope::All);
     l.window.invoke_set_query(text.into());
     l.search.borrow_mut().run(text, &l.window);
     l.need_capture.set(true);
@@ -122,6 +134,7 @@ impl Launcher {
         *self.screen.borrow_mut() = screen.clone();
         self.publish(screen.clone());
         if open {
+            window.set_scope(LauncherScope::All);
             self.search.borrow_mut().open(window);
             let epoch = self.open_gen.get().wrapping_add(1);
             self.open_gen.set(epoch);
@@ -135,7 +148,8 @@ impl Launcher {
                 });
             }
             let (width, height) = platform::screen_size(screen.as_deref());
-            let top = launcher_top(height, window.get_full_height() as i32);
+            place_stage(window, width as f32, height as f32);
+            let top = window.get_panel_y() as i32;
             let mut moved = false;
             let stage = self.stage.get();
             platform::update_spec(window.window(), |s| {
@@ -148,7 +162,6 @@ impl Launcher {
             window.invoke_reset();
             window.set_dimmed(true);
             if let (true, Some((picture, _)), Some(theme)) = (stage, &self.fx, themes::active().effects) {
-                place_stage(window, width as f32, height as f32);
                 let mut p = picture.borrow_mut();
                 if moved && p.effect.is_some() {
                     end_transition(window, &mut p);
@@ -200,10 +213,11 @@ impl Launcher {
                 }
             }
             platform::set_dim(None);
+            self.preview.borrow_mut().clear(self);
         }
     }
 
-    fn wear_theme(&self) {
+    fn hide_immediately(&self) {
         if self.shown.get() {
             self.set_open(false, "");
         }
@@ -211,6 +225,10 @@ impl Launcher {
             end_transition(&self.window, &mut picture.borrow_mut());
         }
         let _ = self.window.hide();
+    }
+
+    fn wear_theme(&self) {
+        self.hide_immediately();
         let stage = self.fx.is_some() && themes::active().effects.is_some();
         self.stage.set(stage);
         self.window.set_stage(stage);
@@ -226,6 +244,13 @@ pub fn open(screen: &str) {
     if let Some(l) = launcher() {
         crate::bar::panels::close();
         l.set_open(true, screen);
+    }
+}
+
+pub(crate) fn tools_changed() {
+    if let Some(l) = launcher().filter(|l| l.shown.get()) {
+        l.search.borrow_mut().refresh_tools(&l.window);
+        l.need_capture.set(true);
     }
 }
 
@@ -301,6 +326,65 @@ fn attach_transition(window: &LauncherWindow, shown: Rc<Cell<bool>>, need_captur
     (picture, timer)
 }
 
+fn activate(i: i32, secondary: bool) {
+    let Some(l) = launcher().filter(|l| l.shown.get()) else { return };
+    // Activating a theme or opening another panel can synchronously close the launcher.
+    let action = l.search.borrow().shown.get(i as usize).map(|e| e.action.clone());
+    let Some(action) = action else { return };
+    match action {
+        Action::NonActivatable => return,
+        Action::Complete(text) => return complete_to(&l, &text),
+        Action::Command("theme") => return browse(LauncherScope::Themes),
+        Action::Command("tools") => return browse(LauncherScope::Tools),
+        Action::Tool { id, mode, secondary: alternate, busy } => {
+            if (secondary && alternate.is_empty()) || (!secondary && busy) {
+                return;
+            }
+            let target = if secondary { alternate } else { mode };
+            // Unmap the transition stage and let the compositor present a clean frame.
+            l.hide_immediately();
+            slint::Timer::single_shot(std::time::Duration::from_millis(180), move || {
+                let _ = crate::tools::run(&id, &target, true);
+            });
+        }
+        Action::Theme(id) => {
+            if secondary {
+                themes::gallery::open_at(themes::gallery::Step::Themes, Some(&id));
+            } else if let Err(error) = themes::set_theme(&id, false) {
+                crate::notifications::toast("Couldn’t apply theme", &error, &[], None);
+            }
+        }
+        Action::App(index) => {
+            let mut s = l.search.borrow_mut();
+            let app = &s.apps[index];
+            app.launch();
+            s.usage = apps::record_launch(&app.id);
+        }
+        Action::Hidden(index) => l.search.borrow().apps[index].launch(),
+        Action::Window(index) => hyprland::focus_window(&l.search.borrow().windows[index]),
+        Action::CalcCopy(text) => {
+            crate::clipboard::copy_text(&text);
+        }
+        Action::Command(cmd @ ("apply" | "update")) => {
+            let engine = paths::system_manager().display().to_string();
+            launch::in_terminal("speshell-system", &[engine, cmd.into(), "--hold".into()], None);
+        }
+        Action::Command("timer") => crate::clock::timers::create_and_open(),
+        Action::Panel(id) => crate::bar::panels::toggle_on_focused(id),
+        Action::Command("wallpaper") => {
+            themes::gallery::open(themes::gallery::Step::Wallpapers);
+        }
+        Action::Command("mirror") => {
+            crate::display::monitors::toggle_mirror();
+        }
+        Action::Command(_) => return,
+        Action::Web(url) => {
+            launch::run("xdg-open", &["xdg-open".into(), url], None);
+        }
+    }
+    close();
+}
+
 pub fn start() {
     let stage = themes::effects_can_draw() && themes::active().effects.is_some();
     let window = with_spec(
@@ -316,7 +400,7 @@ pub fn start() {
     );
     windows::add("launcher", windows::Win::Launcher(window.clone_strong()));
     let size = |window: &LauncherWindow, s: &settings::Settings| {
-        window.set_panel_width(s.launcher.width as f32);
+        window.set_compact_width(s.launcher.width as f32);
         window.set_visible_rows(s.launcher.visible_rows as i32);
     };
     size(&window, &settings::get());
@@ -339,6 +423,7 @@ pub fn start() {
         shown,
         screen: RefCell::new(None),
         search: RefCell::new(search),
+        preview: RefCell::default(),
         stage: Cell::new(stage),
         fx,
         need_capture: need_capture.clone(),
@@ -348,69 +433,20 @@ pub fn start() {
     crate::slint_set!(window,
         on_edited => move |text| { if let Some(l) = launcher() { l.search.borrow_mut().run(&text, &l.window); } nc1.set(true); },
         on_panel_changed => move || nc2.set(true),
-        on_complete => |i| if let Some(l) = launcher() && let Some(t) = l.search.borrow().shown.get(i as usize).and_then(|e| e.completion.clone()) { complete_to(&l, &t); },
+        on_complete => |i| {
+            let Some(l) = launcher() else { return };
+            let text = l.search.borrow().shown.get(i as usize).and_then(|e| e.completion.clone());
+            if let Some(t) = text { complete_to(&l, &t); }
+        },
+        on_browse => browse,
+        on_preview_requested => |i| {
+            if let Some(l) = launcher() && let Ok(s) = l.search.try_borrow() {
+                preview_selected(&s, i);
+            }
+        },
         on_dismiss => close,
     );
-    window.on_activate(|i| {
-        let Some(l) = launcher() else { return };
-        let mut complete = None;
-        let should_close = {
-            let mut s = l.search.borrow_mut();
-            let Some(entry) = s.shown.get(i as usize) else { return };
-            match &entry.action {
-                Action::NonActivatable => false,
-                Action::Complete(text) => {
-                    complete = Some(text.clone());
-                    false
-                }
-                Action::App(index) => {
-                    let id = s.apps[*index].id.clone();
-                    s.apps[*index].launch();
-                    s.usage = apps::record_launch(&id);
-                    true
-                }
-                Action::Hidden(index) => {
-                    s.apps[*index].launch();
-                    true
-                }
-                Action::Window(index) => {
-                    hyprland::focus_window(&s.windows[*index]);
-                    true
-                }
-                Action::CalcCopy(text) => {
-                    crate::clipboard::copy_text(text);
-                    true
-                }
-                Action::Command(cmd @ ("apply" | "update")) => {
-                    let engine = paths::system_manager().display().to_string();
-                    launch::in_terminal("speshell-system", &[engine, (*cmd).into(), "--hold".into()], None);
-                    true
-                }
-                Action::Command("theme") => {
-                    themes::gallery::open(themes::gallery::Step::Themes);
-                    true
-                }
-                Action::Command("wallpaper") => {
-                    themes::gallery::open(themes::gallery::Step::Wallpapers);
-                    true
-                }
-                Action::Command("mirror") => {
-                    crate::display::monitors::toggle_mirror();
-                    true
-                }
-                Action::Command(_) => false,
-                Action::Web(url) => {
-                    launch::run("xdg-open", &["xdg-open".into(), url.clone()], None);
-                    true
-                }
-            }
-        };
-        if let Some(text) = complete {
-            complete_to(&l, &text);
-        } else if should_close {
-            close();
-        }
-    });
+    window.on_activate(activate);
     windows::publish("launcher.actions", |w| w.global::<crate::Launcher>().on_toggle(|screen| toggle(&screen)));
     platform::on_closed(|closed| {
         let Some(l) = launcher().filter(|l| std::ptr::eq(l.window.window(), closed)) else { return };

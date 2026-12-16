@@ -134,11 +134,11 @@ fn publish_activities() {
     activity::set_tools(list);
 }
 
-fn publish_panel() {
+pub(crate) fn rows() -> Vec<ToolRow> {
     let now = SystemTime::now();
     let rec_secs = with(|s| s.recording.as_ref().map(|r| now.duration_since(r.started_at).map_or(0, |d| d.as_secs())));
     let (dict_act, dict_detail) = (dictation::activity(), dictation::panel_detail());
-    let rows: Vec<ToolRow> = CATALOG
+    CATALOG
         .iter()
         .filter(|s| is_installed(s))
         .map(|spec| {
@@ -163,6 +163,7 @@ fn publish_panel() {
                     id: spec.id.into(),
                     label: act.detail.as_str().into(),
                     detail: dict_detail.into(),
+                    primary_label: act.actions.iter().find(|a| a.id != "cancel").map_or_default(|a| a.label.as_str().into()),
                     icon: act.icon_name.as_str().into(),
                     tone: "accent".into(),
                     active: true,
@@ -185,8 +186,11 @@ fn publish_panel() {
                 ..Default::default()
             }
         })
-        .collect();
-    ITEMS.with(|m| m.set_vec(rows));
+        .collect()
+}
+
+fn publish_panel() {
+    ITEMS.with(|m| m.set_vec(rows()));
     sync_panel_timer();
 }
 
@@ -205,6 +209,7 @@ fn sync_panel_timer() {
 fn sync_all() {
     publish_activities();
     publish_panel();
+    crate::launcher::tools_changed();
 }
 
 // ── Recording detection (survives Relaunch) ──────────────────────────────────

@@ -142,11 +142,15 @@ fn open_part() -> Option<Rc<Part>> {
 }
 
 pub fn open(step: Step) -> String {
+    open_at(step, None)
+}
+
+pub(crate) fn open_at(step: Step, theme: Option<&str>) -> String {
     let part = open_part().unwrap_or_else(|| {
         drop(PART.with(|p| p.take()));
         make()
     });
-    part.start(step);
+    part.start(step, theme);
     String::new()
 }
 
@@ -370,7 +374,7 @@ impl Part {
         !themes::is_asking() && s.selected == saved.theme && (!themes::draws_wallpaper() || wp == saved.wallpaper)
     }
 
-    fn start(&self, step: Step) {
+    fn start(&self, step: Step, theme: Option<&str>) {
         crate::launcher::close();
         crate::bar::panels::close();
         self.settle.stop();
@@ -389,8 +393,11 @@ impl Part {
                 s.thumb_queue.clear();
             }
             let saved = themes::saved();
-            Self::select_theme(s, &saved.theme);
-            if let Some(own) = s.library.own(&saved.theme, &saved.wallpaper) {
+            let initial = theme.filter(|id| s.library.has(id)).unwrap_or(&saved.theme);
+            Self::select_theme(s, initial);
+            if initial == saved.theme
+                && let Some(own) = s.library.own(&saved.theme, &saved.wallpaper)
+            {
                 s.wallpaper = Some(own);
             }
             let face = Self::preview_effects(s);

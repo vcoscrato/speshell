@@ -1,9 +1,9 @@
 import { Theme } from "../components/theme.slint";
-import { Icon } from "../components/base.slint";
-
-export struct LauncherResult {
-    title: string, subtitle: string, icon: image, symbol: string, badge: string, bold: bool, error: bool, activatable: bool,
-}
+import { Icon, Label, LabelRole } from "../components/base.slint";
+import { Pressable } from "../components/controls.slint";
+import { Preview, Keycap, Shortcuts, LauncherResult } from "preview.slint";
+import { LauncherScope, Sections, SearchHints } from "navigation.slint";
+export { LauncherResult, LauncherScope }
 
 export global Launcher {
     in property <bool> open;
@@ -15,24 +15,46 @@ export component LauncherWindow inherits Window {
     in property <[LauncherResult]> results;
     in-out property <int> selected;
     in property <bool> mixed-kinds;
-    in property <length> panel-width: 540px;
+    in property <length> compact-width: 540px;
+    in property <bool> expanded;
+    in property <image> preview;
+    private property <bool> alternate;
+    property <LauncherResult> current: root.results[root.selected];
+    property <length> available-width: max(280px, root.stage-width - 32px);
+    out property <length> panel-width: min(root.available-width, root.wide ? max(root.compact-width, 774px * max(1, Theme.text-scale)) : root.compact-width);
     in property <int> visible-rows: 5;
     in property <string> empty-message: "No matches";
     in property <bool> stage;
     in property <length> stage-width;
     in property <length> stage-height;
-    in property <length> panel-x;
+    out property <length> panel-x: round((root.stage-width - root.panel-width) / 2px) * 1px;
     in property <length> panel-y;
     in property <bool> panel-hidden;
     in property <bool> capture;
     in property <bool> dimmed;
     callback edited(string);
     callback panel-changed();
-    callback activate(int);
+    callback activate(int, bool);
+    in property <LauncherScope> scope;
+    private property <int> section: -1;
+    private property <bool> home: root.scope == LauncherScope.all && field.text == "" && field.preedit-text == "";
+    private property <bool> scoped: root.scope != LauncherScope.all;
+    private property <string> scope-title: root.scope == LauncherScope.apps ? "Apps"
+        : root.scope == LauncherScope.windows ? "Windows" : root.scope == LauncherScope.tools ? "Tools"
+        : root.scope == LauncherScope.themes ? "Themes" : root.scope == LauncherScope.panels ? "Panels" : "Commands";
+    private property <bool> hints: root.home && root.panel-width >= 342px * Theme.text-scale;
+    callback browse(LauncherScope);
+    changed section => { root.panel-changed(); }
+    function cycle(delta: int) {
+        root.section = mod(root.section + delta + sections.count, sections.count);
+    }
+    callback preview-requested(int);
     callback dismiss();
     callback complete(int);
     public function reset() {
         field.text = "";
+        root.section = -1;
+        root.alternate = false;
         root.selected = 0;
         list.content-y = 0;
         field.focus();
@@ -40,38 +62,64 @@ export component LauncherWindow inherits Window {
     public function set-query(text: string) {
         field.text = text;
         field.set-selection-offsets(2147483647, 2147483647);
+        root.section = -1;
+        root.alternate = false;
         root.selected = 0;
         list.content-y = 0;
         field.focus();
     }
     property <length> icon-size: Theme.icon-large + Theme.spacing-tiny;
-    property <length> row-height: max(root.icon-size, ceil((Theme.font-normal + Theme.font-small) * 1.25 / 1px) * 1px + Theme.spacing-micro) + Theme.spacing-medium * 2;
+    property <length> section-height: Theme.line-body + 17px;
+    property <length> compact-row: max(root.icon-size, ceil((Theme.font-normal + Theme.font-small) * 1.25 / 1px) * 1px + Theme.spacing-micro) + Theme.spacing-medium * 2;
+    property <length> row-height: root.expanded ? Theme.line-title + 28px : root.compact-row;
     property <length> row-spacing: Theme.spacing-tiny;
-    property <length> viewport-height: root.visible-rows * root.row-height + max(0, root.visible-rows - 1) * root.row-spacing;
-    property <length> content-height: root.results.length * root.row-height + max(0, root.results.length - 1) * root.row-spacing;
-    property <length> list-height: root.results.length == 0 ? root.row-height : min(root.content-height, root.viewport-height);
-    property <int> page-rows: max(1, root.visible-rows - 1);
+    property <length> viewport-height: root.visible-rows * root.compact-row + max(0, root.visible-rows - 1) * root.row-spacing;
+    property <length> content-height: (root.expanded && root.results.length > 0 ? root.results[root.results.length - 1].sections * root.section-height : 0px)
+        + root.results.length * root.row-height + max(0, root.results.length - 1) * root.row-spacing;
+    property <length> header-height: 48px;
+    property <bool> wide: root.expanded || root.scope == LauncherScope.tools || root.scope == LauncherScope.themes;
+    property <length> chrome: Theme.spacing-large * 2 + root.header-height
+        + (root.expanded ? Theme.spacing-medium * 4 + Theme.line-body + 14px - (root.scoped ? Theme.spacing-medium + 1px : 0px) : Theme.spacing-medium)
+        + (root.home ? sections.natural-height + Theme.spacing-medium * 2 + 1px : 0px)
+        + (root.hints ? Theme.line-body + 6px + Theme.spacing-medium : 0px)
+        + (root.scoped ? Theme.line-title + 8px + Theme.spacing-medium : 0px);
+    property <length> max-list: max(100px, root.stage-height - root.panel-y - root.chrome - 16px);
+    property <length> list-height: root.expanded ? min(root.max-list, 320px * max(1, Theme.text-scale)) : root.results.length == 0 ? root.row-height : min(root.content-height, root.viewport-height, root.max-list);
+    property <int> page-rows: max(1, floor(root.list-height / (root.row-height + root.row-spacing)));
     property <int> result-count: root.results.length;
     changed result-count => {
         if root.selected >= root.result-count {
             root.selected = max(0, root.result-count - 1);
         }
     }
+    pure function row-top(index: int) -> length {
+        return index * (root.row-height + root.row-spacing) + (root.expanded ? root.results[index].sections * root.section-height : 0px);
+    }
     function select(index: int) {
+        root.section = -1;
         if (root.results.length == 0) { return; }
         root.selected = max(0, min(index, root.results.length - 1));
-        let top = root.selected * (root.row-height + root.row-spacing);
-        if (top < -list.content-y) { list.content-y = -top; }
+        let top = root.row-top(root.selected);
+        let start = top - (root.current.heading ? root.section-height : 0px);
+        if (start < -list.content-y) { list.content-y = -start; }
         if (top + root.row-height > -list.content-y + list.height) { list.content-y = -(top + root.row-height - list.height); }
     }
-    changed selected => { root.panel-changed(); }
+    changed selected => {
+        root.alternate = false;
+        root.preview-requested(root.selected);
+        root.panel-changed();
+    }
+    changed current => {
+        if root.current.secondary == "" { root.alternate = false; }
+    }
+    changed alternate => { root.panel-changed(); }
     function move(delta: int) {
         if (root.results.length == 0) { return; }
         root.select(mod(root.selected + delta + root.results.length, root.results.length));
     }
     background: transparent; default-font-family: Theme.font-family;
     out property <length> full-height: Theme.spacing-large * 2 + 48px + Theme.spacing-medium + root.viewport-height;
-    out property <length> panel-height: Theme.spacing-large * 2 + 48px + Theme.spacing-medium + root.list-height;
+    out property <length> panel-height: root.chrome + root.list-height;
     width: root.stage ? root.stage-width : root.panel-width; height: root.stage ? root.stage-height : root.panel-height;
     if root.stage: Rectangle { background: root.dimmed && !root.capture ? Theme.dim : transparent; }
     if root.stage: TouchArea { clicked => { root.dismiss(); } }
@@ -84,84 +132,168 @@ export component LauncherWindow inherits Window {
         }
         FocusScope {
             capture-key-pressed(event) => {
+                if root.scoped && (event.text == Key.Escape || (event.text == Key.Backspace && field.text == "" && field.preedit-text == "")) {
+                    root.browse(LauncherScope.all);
+                    return accept;
+                }
                 if (event.text == Key.Escape) { root.dismiss(); return accept; }
+                if root.home {
+                    if event.text == Key.Tab || event.text == Key.Backtab {
+                        let backwards = event.text == Key.Backtab || event.modifiers.shift;
+                        root.section = backwards ? (root.section < 0 ? sections.count - 1 : root.section - 1)
+                            : (root.section + 1 == sections.count ? -1 : root.section + 1);
+                        return accept;
+                    }
+                    if root.section >= 0 {
+                        if event.text == Key.Return { sections.choose(root.section); return accept; }
+                        if event.text == Key.LeftArrow { root.cycle(-1); return accept; }
+                        if event.text == Key.RightArrow { root.cycle(1); return accept; }
+                        if event.text == Key.DownArrow {
+                            root.section = root.section + sections.columns < sections.count ? root.section + sections.columns : -1;
+                            return accept;
+                        }
+                        if event.text == Key.UpArrow { root.cycle(-sections.columns); return accept; }
+                    }
+                }
                 if (event.text == Key.DownArrow) { root.move(1); return accept; }
                 if (event.text == Key.UpArrow) { root.move(-1); return accept; }
                 if (event.text == Key.PageDown) { root.select(root.selected + root.page-rows); return accept; }
                 if (event.text == Key.PageUp) { root.select(root.selected - root.page-rows); return accept; }
-                if (event.text == Key.Return) { root.activate(root.selected); return accept; }
-                if (event.text == Key.Tab || event.text == Key.Backtab) { root.complete(root.selected); return accept; }
+                if (event.text == Key.Return) { root.activate(root.selected, root.alternate); return accept; }
+                if (event.text == Key.Tab || event.text == Key.Backtab) {
+                    if root.current.secondary != "" { root.alternate = !root.alternate; }
+                    else { root.complete(root.selected); }
+                    return accept;
+                }
                 reject
             }
             VerticalLayout {
                 padding: Theme.spacing-large; spacing: Theme.spacing-medium;
+                if root.scoped: HorizontalLayout {
+                    height: Theme.line-title + 8px; spacing: Theme.spacing-small; cross-axis-alignment: center;
+                    back := Pressable {
+                        width: back-row.preferred-width; focusable: false; accessible-role: button; accessible-label: "Back to all";
+                        clicked => { root.browse(LauncherScope.all); }
+                        back-row := HorizontalLayout {
+                            cross-axis-alignment: center; spacing: Theme.spacing-tiny;
+                            Icon { name: "chevron-left"; tint: back.hovered ? Theme.text : Theme.accent; size: Theme.icon-small; }
+                            Label { text: "All"; color: back.hovered ? Theme.text : Theme.accent; font-size: Theme.font-normal; font-weight: 600; }
+                        }
+                    }
+                    Label { text: "/"; color: Theme.overlay; horizontal-stretch: 0; }
+                    Label { text: root.scope-title; font-size: Theme.font-normal; font-weight: 600; horizontal-stretch: 1; }
+                    Keycap { name: "Esc"; }
+                }
                 Rectangle {
-                    height: 48px; border-radius: Theme.border-radius; background: Theme.control-fill; border-width: Theme.border-width;
-                    border-color: field.has-focus ? Theme.accent : Theme.control-border;
-                    HorizontalLayout {
-                        padding-left: Theme.spacing-medium; padding-right: Theme.spacing-medium; spacing: Theme.spacing-medium;
-                        Icon {
-                            y: (parent.height - self.height) / 2; name: "search"; size: Theme.icon-medium;
-                            tint: field.has-focus ? Theme.accent : Theme.subtext;
-                        }
-                        Rectangle {
-                            field := TextInput {
-                                width: 100%; height: 100%; vertical-alignment: center; font-size: Theme.font-large; color: Theme.text;
-                                selection-background-color: Theme.selected-border; single-line: true;
-                                edited => { root.selected = 0; list.content-y = 0; root.edited(self.text); }
-                                changed cursor-position-byte-offset => { root.panel-changed(); }
-                                changed anchor-position-byte-offset => { root.panel-changed(); }
-                                changed has-focus => { root.panel-changed(); }
+                    height: root.header-height + (root.home ? sections.natural-height + Theme.spacing-medium : 0px);
+                    Rectangle {
+                        y: 0; height: root.header-height; border-radius: 8px;
+                        background: Theme.control-fill; border-width: Theme.border-width;
+                        border-color: field.has-focus ? Theme.accent : Theme.control-border;
+                        HorizontalLayout {
+                            padding-left: Theme.spacing-medium; padding-right: Theme.spacing-medium; spacing: Theme.spacing-medium;
+                            Icon {
+                                cross-axis-self-alignment: center; name: "search"; size: Theme.icon-medium;
+                                tint: root.expanded || field.has-focus ? Theme.accent : Theme.subtext;
                             }
-                            Text {
-                                visible: field.text == "" && field.preedit-text == ""; y: (parent.height - self.height) / 2;
-                                text: "Search apps, calculate, ! for commands, ? for the web"; font-size: Theme.font-large;
-                                color: Theme.overlay; overflow: elide; width: 100%;
+                            Rectangle {
+                                field := TextInput {
+                                    width: 100%; height: 100%; vertical-alignment: center; font-size: Theme.font-large; color: Theme.text;
+                                    selection-background-color: Theme.selected-border; single-line: true; accessible-label: "Search apps, windows and tools";
+                                    edited => { root.section = -1; root.alternate = false; root.selected = 0; list.content-y = 0; root.edited(self.text); }
+                                    changed cursor-position-byte-offset => { root.panel-changed(); }
+                                    changed anchor-position-byte-offset => { root.panel-changed(); }
+                                    changed has-focus => { root.panel-changed(); }
+                                }
+                                if field.text == "" && field.preedit-text == "": Label {
+                                    width: 100%; height: 100%; text: root.scoped ? "Search " + root.scope-title.to-lowercase() : "Search everything";
+                                    font-size: Theme.font-large; color: Theme.subtext;
+                                }
                             }
                         }
+                    }
+                    sections := Sections {
+                        visible: root.home; y: root.header-height + Theme.spacing-medium; height: self.natural-height;
+                        highlighted: root.section; browse(scope) => { root.browse(scope); }
                     }
                 }
-                list := Flickable {
-                    height: root.list-height; content-height: root.content-height;
-                    changed content-y => { root.panel-changed(); }
-                    for r[i] in root.results: Rectangle {
-                        y: i * (root.row-height + root.row-spacing); height: root.row-height; width: list.width;
-                        border-radius: Theme.border-radius; opacity: r.activatable ? 1 : 0.72;
-                        background: i == root.selected ? Theme.selected-fill : (row-touch.has-hover ? Theme.card : transparent);
-                        border-width: i == root.selected ? Theme.border-width : 0; border-color: Theme.selected-border;
-                        if r.icon.width > 0: Image {
-                            x: Theme.spacing-medium; y: (parent.height - self.height) / 2; width: root.icon-size;
-                            height: root.icon-size; source: r.icon; image-fit: contain;
+                if root.home || (root.expanded && !root.scoped): Rectangle { height: 1px; background: Theme.separator; }
+                Rectangle {
+                    height: root.list-height;
+                    list := Flickable {
+                        x: 0; width: root.expanded ? parent.width * 0.42 : parent.width;
+                        height: root.list-height; content-height: max(root.row-height, root.content-height);
+                        changed content-y => { root.panel-changed(); }
+                        for r[i] in root.results: Rectangle {
+                            y: root.row-top(i); height: root.row-height; width: list.width;
+                            border-radius: 8px; opacity: r.activatable ? 1 : 0.72;
+                            background: root.section < 0 && i == root.selected ? Theme.selected-fill : (row-touch.has-hover ? Theme.card : transparent);
+                            border-width: root.section < 0 && i == root.selected && !root.expanded ? Theme.border-width : 0; border-color: Theme.selected-border;
+                            if r.heading: Label {
+                                x: Theme.spacing-medium; y: -root.section-height; height: root.section-height;
+                                text: r.badge; role: LabelRole.section; font-weight: 600; font-size: Theme.font-small;
+                            }
+                            if r.swatches.length > 0: Rectangle {
+                                x: Theme.spacing-medium; width: 22px; height: 22px; border-radius: 11px; clip: true;
+                                background: r.swatches[1];
+                                Rectangle { y: 11px; height: 11px; background: r.swatches[0]; }
+                                Rectangle { x: 5px; y: 4px; width: 7px; height: 7px; border-radius: 4px; background: r.swatches[4]; }
+                            }
+                            if r.icon.width > 0: Image {
+                                x: Theme.spacing-medium; y: (parent.height - self.height) / 2; width: root.icon-size;
+                                height: root.icon-size; source: r.icon; image-fit: contain;
+                            }
+                            if r.icon.width == 0 && r.swatches.length == 0: Icon {
+                                x: Theme.spacing-medium + (root.icon-size - Theme.icon-large) / 2; y: (parent.height - self.height) / 2;
+                                name: r.symbol; size: root.expanded ? 20px : Theme.icon-large;
+                                tint: r.error ? Theme.error : root.expanded && root.selected == i ? Theme.accent : Theme.subtext-bright;
+                            }
+                            VerticalLayout {
+                                x: root.expanded ? 46px : Theme.spacing-medium * 2 + root.icon-size;
+                                width: parent.width - self.x - Theme.spacing-medium - (badge.visible ? badge.width + Theme.spacing-medium : root.expanded ? 20px : 0px);
+                                alignment: center; spacing: Theme.spacing-micro;
+                                Text { text: r.title; font-size: root.expanded ? Theme.font-normal + 1px : Theme.font-normal;
+                                    font-weight: r.bold || (root.expanded && root.selected == i) ? 700 : 500; color: Theme.text; overflow: elide; }
+                                if !root.expanded && r.subtitle != "": Text {
+                                    text: root.selected == i && r.secondary != "" ? (root.alternate ? r.secondary : r.primary) + "  ·  Tab to switch" : r.subtitle; font-size: Theme.font-small; color: r.error ? Theme.error : Theme.subtext; overflow: elide; }
+                            }
+                            badge := Text {
+                                visible: root.expanded ? r.in-use : root.mixed-kinds && r.badge != ""; x: parent.width - self.width - Theme.spacing-medium;
+                                y: (parent.height - self.height) / 2; text: root.expanded ? "In use" : r.badge;
+                                font-size: root.expanded ? Theme.font-small : Theme.font-micro; font-weight: root.expanded ? 400 : 700;
+                                color: i == root.selected ? Theme.accent : Theme.overlay;
+                            }
+                            if root.expanded && !r.in-use && root.selected == i: Icon {
+                                x: parent.width - self.width - Theme.spacing-medium; size: 16px; name: "chevron-right"; tint: Theme.accent;
+                            }
+                            row-touch := TouchArea {
+                                enabled: r.activatable; mouse-cursor: r.activatable ? pointer : default;
+                                moved => { if !root.expanded { root.section = -1; root.selected = i; } }
+                                clicked => {
+                                    root.selected = i;
+                                    if !root.expanded || r.badge == "APP" || r.badge == "WINDOW" { root.activate(i, root.alternate); }
+                                }
+                                changed has-hover => { root.panel-changed(); }
+                            }
                         }
-                        if r.icon.width == 0: Icon {
-                            x: Theme.spacing-medium + (root.icon-size - Theme.icon-large) / 2; y: (parent.height - self.height) / 2;
-                            name: r.symbol; size: Theme.icon-large; tint: r.error ? Theme.error : Theme.subtext;
-                        }
-                        VerticalLayout {
-                            x: Theme.spacing-medium * 2 + root.icon-size;
-                            width: parent.width - self.x - Theme.spacing-medium - (badge.visible ? badge.width + Theme.spacing-medium : 0);
-                            alignment: center; spacing: Theme.spacing-micro;
-                            Text { text: r.title; font-size: Theme.font-normal; font-weight: r.bold ? 700 : 500; color: Theme.text; overflow: elide; }
-                            if r.subtitle != "": Text { text: r.subtitle; font-size: Theme.font-small; color: r.error ? Theme.error : Theme.subtext; overflow: elide; }
-                        }
-                        badge := Text {
-                            visible: root.mixed-kinds && r.badge != ""; x: parent.width - self.width - Theme.spacing-medium;
-                            y: (parent.height - self.height) / 2; text: r.badge; font-size: Theme.font-micro; font-weight: 700;
-                            color: i == root.selected ? Theme.accent : Theme.overlay;
-                        }
-                        row-touch := TouchArea {
-                            enabled: r.activatable; mouse-cursor: r.activatable ? pointer : default;
-                            moved => { root.selected = i; }
-                            clicked => { root.selected = i; root.activate(i); }
-                            changed has-hover => { root.panel-changed(); }
+                        if root.results.length == 0: HorizontalLayout {
+                            width: list.width; height: root.row-height; alignment: center; spacing: Theme.spacing-small;
+                            Icon { y: (parent.height - self.height) / 2; name: "search"; size: Theme.icon-medium; tint: Theme.overlay; }
+                            Text { vertical-alignment: center; text: root.empty-message; font-size: Theme.font-normal; font-weight: 500; color: Theme.subtext; }
                         }
                     }
-                    if root.results.length == 0: HorizontalLayout {
-                        alignment: center; spacing: Theme.spacing-small;
-                        Icon { y: (parent.height - self.height) / 2; name: "search"; size: Theme.icon-medium; tint: Theme.overlay; }
-                        Text { vertical-alignment: center; text: root.empty-message; font-size: Theme.font-normal; font-weight: 500; color: Theme.subtext; }
+                    if root.expanded: Rectangle {
+                        x: list.width + 18px; width: 1px; background: Theme.separator;
+                    }
+                    if root.expanded: Preview {
+                        x: list.width + 37px; width: parent.width - self.x; height: parent.height;
+                        preview: root.preview; item: root.current; alternate: root.alternate;
+                        activate(secondary) => { root.activate(root.selected, secondary); }
                     }
                 }
+                if root.expanded: Rectangle { height: 1px; background: Theme.separator; }
+                if root.hints: SearchHints {}
+                if root.expanded: Shortcuts { item: root.current; alternate: root.alternate; }
             }
         }
     }

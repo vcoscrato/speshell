@@ -25,7 +25,7 @@ export component ActivityChip inherits Rectangle {
     pure function joined(a: string, b: string) -> string {
         a == "" ? b : b == "" ? a : a + " · " + b
     }
-    height: root.size; min-width: root.size; preferred-width: max(root.size, row.preferred-width + Theme.spacing-small * 2);
+    height: root.size; min-width: root.size; preferred-width: max(root.size, row.preferred-width);
     horizontal-stretch: 0; border-radius: Theme.border-radius; background: touch.has-hover ? Theme.card-hover : transparent;
     row := HorizontalLayout {
         alignment: center; spacing: Theme.spacing-small; padding-left: Theme.spacing-small; padding-right: Theme.spacing-small;

@@ -1,0 +1,123 @@
+import { Theme } from "../components/theme.slint";
+import { Label, Icon } from "../components/base.slint";
+import { Pressable } from "../components/controls.slint";
+
+export struct LauncherResult {
+    title: string, subtitle: string, icon: image, symbol: string, badge: string, bold: bool, error: bool, activatable: bool,
+    primary: string, secondary: string, secondary-symbol: string, busy: bool, region: bool,
+    in-use: bool, swatches: [color], heading: bool, sections: int,
+}
+
+export component Keycap inherits Rectangle {
+    in property <string> name;
+    height: Theme.line-body + 7px; width: t.preferred-width + 14px;
+    background: Theme.control-fill; border-radius: 5px;
+    border-width: Theme.border-width; border-color: Theme.control-border;
+    t := Label { text: root.name; color: Theme.subtext-bright; horizontal-alignment: center; }
+}
+
+export component Shortcuts inherits HorizontalLayout {
+    in property <LauncherResult> item;
+    in property <bool> alternate;
+    property <bool> themes: item.swatches.length > 0;
+    height: Theme.line-body + 12px; padding-left: 10px; padding-right: 5px; spacing: Theme.spacing-small; cross-axis-alignment: center;
+    if root.width >= 535px * Theme.text-scale: Keycap { name: "↑ ↓"; }
+    if root.width >= 535px * Theme.text-scale: Label {
+        text: root.themes ? "Preview theme" : "Choose action"; color: Theme.subtext; horizontal-stretch: 0; font-size: Theme.font-normal - 1px;
+    }
+    if root.item.secondary != "": Keycap { name: "Tab"; }
+    if root.item.secondary != "": Label {
+        text: root.item.region ? "Switch target" : "Switch action"; color: Theme.subtext; font-size: Theme.font-normal - 1px;
+    }
+    Rectangle { horizontal-stretch: 1; }
+    if !root.item.busy || root.alternate: Keycap { name: "Enter"; }
+    Label { text: root.alternate ? root.item.secondary : root.item.primary; horizontal-stretch: 0; font-size: Theme.font-normal - 1px; }
+}
+
+component ActionButton inherits Pressable {
+    in property <string> text;
+    in property <string> symbol;
+    in property <bool> chosen;
+    accessible-role: button; accessible-label: root.text; focusable: false;
+    height: Theme.line-title + 23px; horizontal-stretch: 1;
+    opacity: root.enabled ? 1 : Theme.disabled-opacity;
+    Rectangle {
+        border-radius: 8px;
+        background: root.chosen ? Theme.primary-fill(root.pressed, root.hovered) : root.pressed ? Theme.pressed-fill
+            : root.hovered ? Theme.card-hover : Theme.control-fill;
+        HorizontalLayout {
+            alignment: center; spacing: Theme.spacing-small; cross-axis-alignment: center;
+            padding-left: Theme.spacing-small; padding-right: Theme.spacing-small;
+            if root.width > 148px * Theme.text-scale: Icon {
+                name: root.symbol; tint: root.chosen ? Theme.text-on-accent : Theme.subtext-bright;
+            }
+            Label { text: root.text; font-size: Theme.font-normal; font-weight: 600; color: root.chosen ? Theme.text-on-accent : Theme.text; }
+        }
+    }
+}
+
+component Artwork inherits Rectangle {
+    in property <image> preview;
+    in property <LauncherResult> item;
+    in property <bool> alternate;
+    border-radius: 10px; clip: true; background: Theme.control-fill;
+    if root.preview.width > 0: Image { width: 100%; height: 100%; image-fit: cover; source: root.preview; }
+    if root.preview.width == 0 && root.item.icon.width > 0: Image {
+        width: 48px; height: 48px; image-fit: contain; source: root.item.icon;
+    }
+    if root.preview.width == 0 && root.item.icon.width == 0: Icon {
+        name: root.item.swatches.length > 0 ? "palette" : root.item.symbol; size: 36px; tint: Theme.accent;
+    }
+    if root.item.region && !root.alternate: Rectangle {
+        background: #0006;
+        Rectangle {
+            width: 56%; height: 69%; clip: true;
+            if root.preview.width > 0: Image { width: root.width; height: root.height; image-fit: cover; source: root.preview; }
+        }
+        Rectangle {
+            width: 56%; height: 69%; border-color: white; border-width: 1px;
+            for corner in [{x:0,y:0},{x:1,y:0},{x:0,y:1},{x:1,y:1}]: Rectangle {
+                width: 8px; height: 8px; x: parent.width * corner.x - 4px; y: parent.height * corner.y - 4px;
+                background: white; border-radius: 2px;
+            }
+        }
+    }
+}
+
+export component Preview inherits VerticalLayout {
+    in property <image> preview;
+    in property <LauncherResult> item;
+    in property <bool> alternate;
+    callback activate(bool);
+    spacing: Theme.spacing-small; padding-right: 5px;
+    property <bool> stack: root.width < 298px * Theme.text-scale && item.secondary != "";
+    Artwork {
+        vertical-stretch: 1; max-height: root.height * (root.item.swatches.length > 0 ? 0.55 : 0.51);
+        preview: root.preview; item: root.item; alternate: root.alternate;
+    }
+    HorizontalLayout {
+        height: Theme.line-title * 1.6; spacing: Theme.spacing-tiny; cross-axis-alignment: center;
+        Label { text: root.item.title; font-size: Theme.font-large * 1.25; font-weight: 650; horizontal-stretch: 1; }
+        for swatch in root.item.swatches: Rectangle {
+            width: root.width < 330px ? 9px : 14px; height: self.width; border-radius: self.width / 2; background: swatch;
+        }
+    }
+    Label {
+        text: root.item.subtitle; font-size: Theme.font-normal; color: Theme.subtext; wrap: word-wrap; max-lines: 2;
+        vertical-alignment: top; height: Theme.line-title * 2 + 4px;
+    }
+    Rectangle { max-height: 30px; vertical-stretch: 0; }
+    Rectangle {
+        height: primary.height * (root.stack ? 2 : 1) + (root.stack ? Theme.spacing-small : 0px);
+        primary := ActionButton {
+            x: 0; y: 0; width: root.stack || root.item.secondary == "" ? parent.width : (parent.width - Theme.spacing-small) / 2;
+            chosen: !root.alternate; enabled: !root.item.busy; text: root.item.primary; symbol: root.item.symbol;
+            clicked => { root.activate(false); }
+        }
+        if root.item.secondary != "": ActionButton {
+            x: parent.width - self.width; y: parent.height - self.height; width: primary.width;
+            chosen: root.alternate; text: root.item.secondary; symbol: root.item.secondary-symbol;
+            clicked => { root.activate(true); }
+        }
+    }
+}

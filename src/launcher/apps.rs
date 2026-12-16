@@ -288,7 +288,14 @@ pub fn record_launch(app_id: &str) -> HashMap<String, f64> {
     map
 }
 
-pub(super) fn search_with_extras<T>(apps: &[App], extras: &[Extra<T>], query: &str, usage: &HashMap<String, f64>, limit: usize) -> Vec<Hit> {
+pub(super) fn search_with_extras<T>(
+    apps: &[App],
+    extras: &[Extra<T>],
+    query: &str,
+    usage: &HashMap<String, f64>,
+    limit: usize,
+    include: impl Fn(&T) -> bool,
+) -> Vec<Hit> {
     let words = words(query);
     let cap = if words.is_empty() { 320.0 } else { 25.0 };
     let mut matches: Vec<(f64, f64, i32, Hit)> = Vec::new();
@@ -303,8 +310,8 @@ pub(super) fn search_with_extras<T>(apps: &[App], extras: &[Extra<T>], query: &s
     for (i, app) in apps.iter().enumerate() {
         push(&app.id, app.terms.score(&words), 0.0, Hit::App(i));
     }
-    if !words.is_empty() {
-        for (i, extra) in extras.iter().enumerate() {
+    for (i, extra) in extras.iter().enumerate() {
+        if include(&extra.item) {
             push(&extra.id, extra.terms.score(&words), extra.bonus, Hit::Extra(i));
         }
     }
@@ -348,7 +355,7 @@ mod tests {
     #[test]
     fn search_preserves_unicode_and_ranks_matching_results() {
         let entries = [Extra::new((), "a".into(), "Café", "", "", 0.0), Extra::new((), "b".into(), "東京", "", "", 0.0)];
-        let search = |query| search_with_extras(&[], &entries, query, &HashMap::new(), 10);
+        let search = |query| search_with_extras(&[], &entries, query, &HashMap::new(), 10, |_| true);
         assert_eq!(search("cafe"), [Hit::Extra(0)]);
         assert_eq!(search("東京"), [Hit::Extra(1)]);
         assert!(search("京都").is_empty());

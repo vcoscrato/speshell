@@ -9,6 +9,7 @@ const MISSING: &str = "M12 2A10 10 0 1 1 12 22A10 10 0 1 1 12 2 M8.8 9C9 4.8 16 
 // Space-separated names share one outline. Round caps also form the dot accents.
 const GLYPHS: &[(&str, &str)] = &[
     // Navigation and actions
+    ("command", "M3 5H21V19H3Z M7 9L10 12L7 15 M13 15H17"),
     ("apps", "M4 3H9V9H3V4Q3 3 4 3Z M17 2L21 6L17 10L13 6Z M3 14H9V20H4Q3 20 3 19Z M14 14H20V19Q20 20 19 20H14Z"),
     ("back", "M8 5L3 10L8 15 M4 10H15A5.5 5.5 0 0 1 15 21H11"),
     ("check", "M4 12L9 17L20 6"),
@@ -99,7 +100,7 @@ const GLYPHS: &[(&str, &str)] = &[
     ("screenshot", "M3 8V3H8 M16 3H21V8 M21 16V21H16 M8 21H3V16 M8 12A4 4 0 1 0 16 12A4 4 0 1 0 8 12"),
     ("text-scan", "M2 8V4H6 M18 4H22V8 M22 16V20H18 M6 20H2V16 M7 9V8H17V9 M12 8V16 M9 16H15"),
     ("timer", "M5 3H19 M5 21H19 M7 3V7L12 12L17 7V3 M7 21V17L12 12L17 17V21 M10 7H14"),
-    ("tools", "M5 4L10 9L14 5L12 3Q20 0 21 8Q21 15 13 15L7 21Q5 23 2 19L9 12Q5 10 5 4Z"),
+    ("tools", "M16.5 2.5C11.6 1.6 8 5.6 9.2 10.2L3.3 16.1A3.25 3.25 0 0 0 7.9 20.7L13.8 14.8C18.4 16 22.4 12.4 21.5 7.5L17.7 11.3L12.7 6.3Z"),
     // Weather and light
     ("location", "M12 22Q4 14 4 10A8 8 0 1 1 20 10Q20 14 12 22Z M9 10A3 3 0 1 0 15 10A3 3 0 1 0 9 10"),
     (

@@ -1,7 +1,7 @@
 import { Theme } from "../components/theme.slint";
 import { Icon, BarButton, Label, LabelRole } from "../components/base.slint";
 import { IconButton, Slider } from "../components/controls.slint";
-import { PanelHeader, EmptyState } from "../components/layout.slint";
+import { EmptyState } from "../components/layout.slint";
 
 // The track of the player shown: the playing one, else the one shown last, else the first.
 export global Media {
@@ -29,100 +29,96 @@ export global Media {
     }
 }
 
-export component MediaControls inherits HorizontalLayout {
-    in property <length> size;
-    in property <bool> open;
-    callback toggle(length);
-    spacing: Theme.spacing-micro;
-    BarButton {
-        size: root.size; icon: Media.playing ? "media-pause" : "media-play"; label: Media.playing ? "Pause" : "Play";
-        clicked => { Media.toggle(); }
+// One hit target, including the playback indicator. The full transport lives in the panel.
+export component NowPlayingButton inherits BarButton {
+    label: (Media.title != "" ? Media.title : "Unknown track") + (Media.detail != "" ? " · " + Media.detail : "")
+        + (Media.playing ? "  ·  Right-click to pause" : "  ·  Right-click to play");
+    right-clicked => { Media.toggle(); }
+    Rectangle {
+        width: root.size - Theme.spacing-tiny; height: self.width;
+        border-radius: Theme.border-radius * 1.5; clip: true;
+        background: Theme.control-fill;
+        if Media.cover.width > 0: Image { width: 100%; height: 100%; source: Media.cover; image-fit: cover; }
+        if Media.cover.width == 0: Icon { name: "media"; size: min(Theme.icon-medium, parent.width * 0.68); tint: Theme.subtext-bright; }
     }
-    cover-button := BarButton {
-        size: root.size; open: root.open;
-        label: (Media.title != "" ? Media.title : "Unknown track") + (Media.detail != "" ? " · " + Media.detail : "");
-        clicked => { root.toggle(self.absolute-position.x + self.width / 2); }
-        Rectangle {
-            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: root.size - Theme.spacing-small;
-            height: self.width; border-radius: Theme.border-radius;
-            background: Media.cover.width > 0 ? transparent : Theme.control-fill;
-            opacity: Media.playing || cover-button.hovered || root.open ? 1 : Theme.disabled-opacity; clip: true;
-            if Media.cover.width > 0: Image { width: 100%; height: 100%; source: Media.cover; image-fit: cover; }
-            if Media.cover.width == 0: Icon {
-                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; name: "media"; size: Theme.icon-small;
-                tint: root.open ? Theme.accent : Theme.subtext-bright;
+    Rectangle {
+        x: parent.width - self.width; y: parent.height - self.height;
+        width: min(16px, root.size * 0.56); height: self.width; border-radius: self.width / 2;
+        background: Media.playing ? Theme.accent : Theme.text;
+        border-width: 1px; border-color: Theme.bg;
+        if Media.playing: HorizontalLayout {
+            width: self.preferred-width; alignment: center; spacing: 1px; cross-axis-alignment: center;
+            for h in [0.30, 0.53, 0.40]: Rectangle {
+                width: 2px; height: max(2px, round(parent.height * h / 1px) * 1px);
+                border-radius: 1px; background: Theme.text-on-accent;
             }
         }
+        if !Media.playing: Icon { name: "media-play"; size: parent.width * 0.65; tint: Theme.bg; }
     }
 }
 
-export component MediaPanel inherits Rectangle {
-    property <length> controls-height: Theme.control-height + Theme.spacing-small;
-    property <length> details-height: two-lines.preferred-height + one-line.preferred-height + Theme.spacing-micro * 3 + root.controls-height;
-    preferred-width: Theme.panel-width; preferred-height: layout.preferred-height;
-    layout := VerticalLayout {
-        spacing: Theme.spacing-small;
-        PanelHeader { icon: "media"; title: "Now playing"; }
-        if !Media.available: EmptyState { icon: "media"; title: "Nothing playing"; detail: "Music and videos you play show up here."; }
-        if Media.available: HorizontalLayout {
-            spacing: Theme.spacing-medium;
-            Rectangle {
-                property <float> aspect: Media.cover.height > 0 ? Media.cover.width / Media.cover.height : 1;
-                property <bool> wide: self.aspect > 1.2;
-                width: self.wide ? round(root.details-height * 1.5 / 1px) * 1px : root.details-height;
-                height: self.wide ? round(self.width / min(self.aspect, 16 / 9) / 1px) * 1px : root.details-height;
-                cross-axis-self-alignment: center; border-radius: Theme.border-radius; background: Theme.surface2; clip: true;
-                if Media.cover.width > 0: Image { width: 100%; height: 100%; source: Media.cover; image-fit: cover; }
-                if Media.cover.width == 0: Icon {
-                    x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; name: "media"; size: Theme.icon-large;
-                    tint: Theme.overlay;
-                }
-            }
-            VerticalLayout {
-                height: root.details-height; cross-axis-self-alignment: center; spacing: Theme.spacing-micro;
-                Label { vertical-stretch: 0; role: LabelRole.title; text: Media.title; wrap: word-wrap; max-lines: 2; }
-                Label { vertical-stretch: 0; text: Media.detail; color: Theme.subtext; }
-                Rectangle { vertical-stretch: 1; }
-                HorizontalLayout {
-                    height: root.controls-height; alignment: center; spacing: Theme.spacing-medium;
-                    IconButton {
-                        cross-axis-self-alignment: center; icon: "media-previous"; label: "Previous track";
-                        enabled: Media.can-previous;
-                        clicked => { Media.previous(); }
-                    }
-                    IconButton {
-                        cross-axis-self-alignment: center; icon: Media.playing ? "media-pause" : "media-play";
-                        label: Media.playing ? "Pause" : "Play"; size: root.controls-height; icon-size: Theme.icon-large;
-                        tint: Theme.accent;
-                        clicked => { Media.toggle(); }
-                    }
-                    IconButton {
-                        cross-axis-self-alignment: center; icon: "media-next"; label: "Next track"; enabled: Media.can-next;
-                        clicked => { Media.next(); }
-                    }
-                }
-            }
-        }
-        if Media.available && Media.length > 0: seek := VerticalLayout {
+component TrackInfo inherits HorizontalLayout {
+    spacing: Theme.spacing-medium; cross-axis-alignment: center;
+    if Media.cover.width > 0: Rectangle {
+        property <float> aspect: Media.cover.width / max(1, Media.cover.height);
+        property <length> side: Theme.spacing-xl * 3;
+        width: self.aspect > 1.2 ? self.side * 1.5 : self.side;
+        height: self.aspect > 1.2 ? round(self.width / min(self.aspect, 16 / 9) / 1px) * 1px : self.side;
+        border-radius: Theme.border-radius * 2; clip: true;
+        Image { width: 100%; height: 100%; source: Media.cover; image-fit: cover; }
+    }
+    if Media.cover.width == 0: Rectangle {
+        width: Theme.control-height; height: self.width; border-radius: self.width / 2; background: Theme.selected-fill;
+        Icon { name: "media"; tint: Theme.accent; }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1; alignment: center; spacing: Theme.spacing-tiny;
+        Label { role: LabelRole.heading; text: Media.title; wrap: word-wrap; max-lines: 3; }
+        if Media.detail != "": Label { text: Media.detail; color: Theme.subtext; wrap: word-wrap; max-lines: 2; }
+    }
+}
+
+component Transport inherits HorizontalLayout {
+    alignment: center; cross-axis-alignment: center; spacing: Theme.spacing-medium;
+    IconButton {
+        icon: "media-previous"; label: "Previous track"; enabled: Media.can-previous;
+        clicked => { Media.previous(); }
+    }
+    IconButton {
+        icon: Media.playing ? "media-pause" : "media-play"; label: Media.playing ? "Pause" : "Play";
+        primary: true; size: Theme.control-height + Theme.spacing-small; icon-size: Theme.icon-large;
+        clicked => { Media.toggle(); }
+    }
+    IconButton {
+        icon: "media-next"; label: "Next track"; enabled: Media.can-next;
+        clicked => { Media.next(); }
+    }
+}
+
+export component MediaPanel inherits VerticalLayout {
+    width: Theme.panel-width; spacing: Theme.spacing-small;
+    if !Media.available: EmptyState { icon: "media"; title: "Nothing playing"; detail: "Music and videos you play show up here."; }
+    if Media.available: TrackInfo { }
+    if Media.available: playback := VerticalLayout {
+        property <float> shown: Media.position;
+        spacing: Theme.spacing-micro;
+        if Media.length > 0: slider := Slider {
             property <float> playhead: Media.position;
-            property <float> shown: Media.position;
             changed playhead => {
-                if !slider.dragging {
-                    self.shown = self.playhead;
-                }
+                if !self.dragging { self.value = self.playhead; }
             }
-            spacing: Theme.spacing-micro;
-            slider := Slider {
-                value <=> seek.shown;
-                maximum: max(1, Media.length); step: 5; enabled: Media.can-seek; label: "Track position";
-                released(seconds) => { Media.seek(seconds); }
-            }
-            HorizontalLayout {
-                Label { text: Media.clock(seek.shown); color: Theme.subtext; }
-                Label { text: Media.clock(Media.length); color: Theme.subtext; horizontal-alignment: right; }
+            value <=> playback.shown;
+            maximum: max(1, Media.length); step: 5; enabled: Media.can-seek; label: "Track position";
+            released(seconds) => { Media.seek(seconds); }
+        }
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            // Equal time columns keep play centered as the elapsed time gains digits.
+            if Media.length > 0: Label { width: Theme.panel-width / 4; text: Media.clock(playback.shown); color: Theme.subtext; }
+            Transport { horizontal-stretch: 1; }
+            if Media.length > 0: Label {
+                width: Theme.panel-width / 4; text: Media.clock(Media.length); color: Theme.subtext; horizontal-alignment: right;
             }
         }
     }
-    two-lines := Label { x: 0; y: 0; visible: false; role: LabelRole.title; text: "X\nX"; }
-    one-line := Label { x: 0; y: 0; visible: false; text: "X"; }
 }

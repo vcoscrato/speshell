@@ -27,6 +27,9 @@ export global Theme {
     out property <color> popup-fill: card;
     out property <color> popup-border: surface2;
     out property <color> pressed-fill: card-hover.mix(overlay, 0.75);
+    public pure function primary-fill(pressed: bool, hovered: bool) -> color {
+        pressed ? accent.mix(crust, 0.85) : hovered ? accent.mix(text, 0.88) : accent
+    }
     in-out property <float> text-scale: 1.0;
     out property <string> font-family: "Noto Sans";
     out property <length> font-micro: round(9 * text-scale) * 1px;
