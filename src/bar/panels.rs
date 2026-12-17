@@ -25,8 +25,8 @@ thread_local! {
     static PANELS: RefCell<Vec<(&'static str, Shown)>> = const { RefCell::new(Vec::new()) };
     /// The panel shown and its screen; "" while none is.
     static OPEN: RefCell<(String, String)> = const { RefCell::new((String::new(), String::new())) };
-    /// The middle of the button it hangs from, on the screen.
-    static CENTER: Cell<f32> = const { Cell::new(0.0) };
+    /// Bar-local button center. Without a visible button, use the middle of the bar.
+    static CENTER: Cell<Option<f32>> = const { Cell::new(None) };
 }
 
 /// The dropdown's window, for a part that draws into it (the clock's face).
@@ -49,6 +49,13 @@ pub fn showing() -> String {
     OPEN.with(|o| o.borrow().0.clone())
 }
 
+fn showing_on(name: &str, screen: &str) -> bool {
+    OPEN.with(|o| {
+        let open = o.borrow();
+        open.0 == name && open.1 == screen
+    })
+}
+
 fn publish() {
     let (open, screen) = OPEN.with(|o| o.borrow().clone());
     let (open, screen): (SharedString, SharedString) = (open.into(), screen.into());
@@ -57,20 +64,18 @@ fn publish() {
     });
 }
 
-/// Opens panel `name` on `screen` hung from `x` along its bar, closing the launcher; closes
-/// it if it shows. A name no part registered opens nothing.
-pub fn toggle(name: &str, screen: &str, x: f32) {
-    let (open, open_screen) = OPEN.with(|o| o.borrow().clone());
+/// Close an existing dropdown on this output or open it at its button.
+fn toggle(name: &str, screen: &str, x: Option<f32>) {
     let target = if screen.is_empty() { hyprland::focused_monitor() } else { screen.to_string() };
-    if open == name && (target.is_empty() || open_screen == target) {
+    if showing_on(name, &target) {
         return close();
     }
     open_at(name, &target, x);
 }
 
-/// Opens (or repositions, if already showing the same panel) `name` on `screen` hung from `x`
-/// along its bar.
-pub fn open_at(name: &str, screen: &str, x: f32) {
+/// Clicks supply a bar-local center immediately. For shortcuts, the highlighted
+/// button reports its center after layout, including newly created timer chips.
+pub fn open_at(name: &str, screen: &str, x: Option<f32>) {
     let Some(window) = window() else { return };
     let Some(shown) = hook(name) else { return };
     crate::launcher::close();
@@ -82,12 +87,12 @@ pub fn open_at(name: &str, screen: &str, x: f32) {
     {
         went(false);
     }
+    CENTER.set(x);
     publish();
     window.set_panel(name.into());
     shown(true);
     window.invoke_focus_panel();
     let output = (!screen.is_empty()).then_some(screen.clone());
-    CENTER.set(super::rect(&screen).0 + x);
     platform::update_spec(window.window(), |s| s.output = output.clone());
     place(&window);
     // Swapped on the same screen, the new panel shows at once; else the dropdown comes in.
@@ -96,6 +101,16 @@ pub fn open_at(name: &str, screen: &str, x: f32) {
         let _ = window.show();
         window.set_entered(true);
         dim();
+    }
+}
+
+// A button can move as the bar reflows. Ignore events from a previous panel or output.
+fn align(name: &str, screen: &str, x: f32) {
+    if showing_on(name, screen)
+        && CENTER.replace(Some(x)) != Some(x)
+        && let Some(window) = window()
+    {
+        place(&window);
     }
 }
 
@@ -117,7 +132,9 @@ fn left(window: &PanelWindow) -> i32 {
     let width = window.get_want_width();
     let screen = OPEN.with(|o| o.borrow().1.clone());
     let screen_width = platform::screen_size(Some(&screen)).0 as f32;
-    (CENTER.get() - width / 2.0).clamp(MARGIN as f32, (screen_width - MARGIN as f32 - width).max(MARGIN as f32)).round() as i32
+    let (start, _, bar_width, _) = super::rect(&screen);
+    let center = start + CENTER.get().unwrap_or(bar_width / 2.0);
+    (center - width / 2.0).clamp(MARGIN as f32, (screen_width - MARGIN as f32 - width).max(MARGIN as f32)).round() as i32
 }
 
 /// Hangs the dropdown from the bar: under it, or over it on a bottom bar, its left edge
@@ -155,17 +172,14 @@ pub fn placed() -> Option<(String, (f32, f32))> {
     Some((screen, (left(&window) as f32, top)))
 }
 
-/// Toggles a panel centred on the focused screen's bar.
 pub fn toggle_on_focused(name: &str) {
-    let screen = hyprland::focused_monitor();
-    let x = super::rect(&screen).2 / 2.0;
-    toggle(name, &screen, x);
+    toggle(name, "", None);
 }
 
-/// Opens a panel centred on the focused screen, unless it shows.
 fn open_on_focused(name: &str) {
-    if showing() != name {
-        toggle_on_focused(name);
+    let screen = hyprland::focused_monitor();
+    if !showing_on(name, &screen) {
+        open_at(name, &screen, None);
     }
 }
 
@@ -277,7 +291,7 @@ pub fn start() {
     windows::add("panel", windows::Win::Panel(window.clone_strong()));
     WINDOW.set(Some(window));
     windows::publish("panels.actions", |w| {
-        crate::slint_set!(w.global::<crate::Panels>(), on_toggle => |n, s, x| toggle(&n, &s, x), on_close => close);
+        crate::slint_set!(w.global::<crate::Panels>(), on_toggle => |n, s, x| toggle(&n, &s, Some(x)), on_align => |n, s, x| align(&n, &s, x), on_close => close);
     });
     publish();
     platform::on_dim_clicked(close);

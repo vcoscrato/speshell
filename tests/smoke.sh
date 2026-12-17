@@ -174,6 +174,26 @@ wtype -k Shift_L -s 400 -k Escape -s 150 'calendar' -s 150 -k Return -s 500
 [[ $(shell msg snap panel /out/launcher-calendar.png) == *" saved"* ]]
 shell panel close
 
+# The Network button is on the right of the bottom bar. Check the composited
+# position, since a panel snapshot alone would also pass for a centered panel.
+shell launcher open
+wtype -k Shift_L -s 400 -k Shift_L -s 150 'network' -s 150 -k Return -s 800
+grim -g '0,900 1920x100' /out/launcher-network.png
+shell panel close
+shell panel open network
+sleep 0.5
+grim -g '0,900 1920x100' /out/ipc-network.png
+shell panel close
+python -c '
+from PIL import Image, ImageChops
+def bounds(source):
+    with Image.open(f"/out/{source}-network.png") as image:
+        rgb = image.convert("RGB")
+        return ImageChops.difference(rgb, Image.new("RGB", rgb.size, rgb.getpixel((0, 0)))).getbbox()
+launcher, ipc = bounds("launcher"), bounds("ipc")
+assert launcher and launcher[0] > 1200 and launcher == ipc, (launcher, ipc)
+'
+
 # Browse without applying, then filter and commit a theme.
 shell launcher open
 wtype -k Shift_L -s 400 -k Shift_L -s 150 '!theme' -s 100 -k Down -s 300

@@ -37,7 +37,7 @@ export component TimerChip inherits BarButton {
     horizontal-padding: root.compact ? Theme.spacing-tiny : Theme.spacing-small;
     detail: Timers.prefix(root.chip); text: root.chip.text;
     label: !root.chip.is-set ? "Set this timer" : (root.chip.name != "" ? root.chip.name : "Timer") + " · " + (root.chip.paused ? "paused" : "ends at " + root.chip.ends);
-    clicked => { Timers.open-panel(root.chip.key, root.monitor, self.absolute-position.x + self.width / 2); }
+    clicked => { Timers.open-panel(root.chip.key, root.monitor, self.center-x); }
     right-clicked => { Timers.toggle(root.chip.key); }
     scrolled(dir) => { Timers.add(root.chip.key, dir * 60); }
 }

@@ -23,7 +23,8 @@ component PanelButton inherits BarButton {
     in property <string> monitor;
     in property <string> open-panel;
     open: root.open-panel == root.panel;
-    clicked => { Panels.toggle(root.panel, root.monitor, self.absolute-position.x + self.width / 2); }
+    clicked => { Panels.toggle(root.panel, root.monitor, self.center-x); }
+    positioned(x) => { Panels.align(root.panel, root.monitor, x); }
 }
 
 export component BarWindow inherits Window {
@@ -109,20 +110,21 @@ export component BarWindow inherits Window {
         for timer in Timers.chips: Text { text: Timers.prefix(timer) + timer.text; font-size: Theme.font-small; }
         for chip in Activity.chips: Text { text: chip.label + "  " + chip.elapsed; font-size: Theme.font-small; }
     }
-    clock := BarButton {
+    clock := PanelButton {
         size: root.item-size;
         x: max(left.x + left.width + Theme.spacing-medium + root.before-clock,
             min(right.x - Theme.spacing-medium - root.after-clock-w - self.width, (root.width - self.width) / 2));
         y: (root.height - self.height) / 2; width: self.preferred-width; panel-button: false; compact: root.compact;
-        open: root.open-panel == "clock"; horizontal-padding: Theme.spacing-large; label: root.compact ? Clock.long-date : "";
+        panel: "clock"; monitor: root.monitor; open-panel: root.open-panel;
+        horizontal-padding: Theme.spacing-large; label: root.compact ? Clock.long-date : "";
         detail: Clock.date; text: Clock.time; font-size: Theme.font-normal; font-weight: 600;
-        clicked => { Panels.toggle("clock", root.monitor, self.x + self.width / 2); }
     }
     media := NowPlayingButton {
         visible: Media.available; x: clock.x - self.preferred-width - Theme.spacing-tiny; y: (root.height - root.item-size) / 2;
         width: Media.available ? self.preferred-width : 0px; size: root.item-size;
         open: root.open-panel == "media";
-        clicked => { Panels.toggle("media", root.monitor, self.absolute-position.x + self.width / 2); }
+        clicked => { Panels.toggle("media", root.monitor, self.center-x); }
+        positioned(x) => { Panels.align("media", root.monitor, x); }
     }
     after-clock := HorizontalLayout {
         x: clock.x + clock.width + Theme.spacing-tiny; y: (root.height - root.item-size) / 2; width: self.preferred-width;
@@ -140,6 +142,7 @@ export component BarWindow inherits Window {
                 for timer in Timers.chips: TimerChip {
                     chip: timer; monitor: root.monitor; size: root.item-size - Theme.spacing-micro * 2; compact: root.compact;
                     open: root.open-panel == "timer" && Timers.open-key == timer.key;
+                    positioned(x) => { Panels.align("timer", root.monitor, x); }
                 }
                 for chip in Activity.chips: ActivityChip {
                     chip: chip; size: root.item-size - Theme.spacing-micro * 2; compact: root.compact;
@@ -174,6 +177,7 @@ export component BarWindow inherits Window {
         AudioButtons {
             size: root.item-size; open-panel: root.open-panel;
             toggle(panel, x) => { Panels.toggle(panel, root.monitor, x); }
+            positioned(panel, x) => { Panels.align(panel, root.monitor, x); }
         }
         if Display.available: PanelButton {
             size: root.item-size; panel: "display"; monitor: root.monitor; open-panel: root.open-panel;

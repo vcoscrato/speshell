@@ -342,6 +342,7 @@ fn activate(i: i32, secondary: bool) {
     // Activating a theme or opening another panel can synchronously close the launcher.
     let action = l.search.borrow().shown.get(i as usize).map(|e| e.action.clone());
     let Some(action) = action else { return };
+    let screen = || l.screen.borrow().clone().unwrap_or_default();
     match action {
         Action::NonActivatable => return,
         Action::Complete(text) => return complete_to(&l, &text),
@@ -382,8 +383,8 @@ fn activate(i: i32, secondary: bool) {
             let engine = paths::system_manager().display().to_string();
             launch::in_terminal("speshell-system", &[engine, cmd.into(), "--hold".into()], None);
         }
-        Action::Command("timer") => crate::clock::timers::create_and_open(),
-        Action::Panel(id) => crate::bar::panels::toggle_on_focused(id),
+        Action::Command("timer") => crate::clock::timers::create_and_open(&screen()),
+        Action::Panel(id) => crate::bar::panels::open_at(id, &screen(), None),
         Action::Command("wallpaper") => return browse(LauncherScope::Wallpapers),
         Action::Wallpaper(path) => {
             if let Err(error) = themes::set_wallpaper(&path, false) {

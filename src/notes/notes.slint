@@ -32,6 +32,8 @@ export component NotesPanel inherits VerticalLayout {
     property <bool> creating-note: false;
     property <int> open-sync: Notes.open-epoch;
     property <int> edit-sync: Notes.edit-epoch;
+    property <string> note: Notes.current;
+    changed note => { preview-scroll.content-y = 0; edit-scroll.content-y = 0; }
     width: Theme.panel-width; spacing: Theme.spacing-small;
     function exit-edit() {
         if !root.preview-mode { root.preview-mode = true; Notes.flush(); }
@@ -179,7 +181,7 @@ export component NotesPanel inherits VerticalLayout {
             }
             FocusRing { shown: preview-focus.has-focus; }
         }
-        ScrollView {
+        edit-scroll := ScrollView {
             visible: !root.preview-mode; x: Theme.spacing-small; y: Theme.spacing-small; width: parent.width - Theme.spacing-small * 2;
             height: parent.height - Theme.spacing-small * 2;
             Rectangle {
@@ -190,6 +192,16 @@ export component NotesPanel inherits VerticalLayout {
                     font-family: Theme.font-family; font-size: Theme.font-small; color: Theme.text;
                     selection-background-color: Theme.accent; selection-foreground-color: Theme.text-on-accent;
                     edited => { Notes.set-text(self.text); }
+                    cursor-position-changed(pos) => {
+                        if !root.preview-mode {
+                            let bottom = pos.y + Theme.line-body;
+                            if pos.y + edit-scroll.content-y < 0px {
+                                edit-scroll.content-y = -pos.y;
+                            } else if bottom + edit-scroll.content-y > edit-scroll.visible-height {
+                                edit-scroll.content-y = edit-scroll.visible-height - bottom;
+                            }
+                        }
+                    }
                     changed has-focus => { if !self.has-focus && !root.preview-mode { root.exit-edit(); } }
                     key-pressed(e) => {
                         if e.text == Key.Escape || (e.text == Key.Return && !e.modifiers.shift) { root.exit-edit(); return accept; }

@@ -97,7 +97,8 @@ Enable `greetd` in place of your display manager. Enable and start
 
 - The launcher opens with frequently used apps. Start typing to search across
   apps, open windows, tools, themes, available wallpapers, panels and commands.
-  Try `volume` or `calendar` to open a panel directly.
+  Try `volume` or `calendar` to open a panel at its bar button. Panels opened
+  by command use the same position on the focused screen.
 - Click a section or press Tab, move with the arrow keys and press Enter.
   Searches now stay in that section. Esc, the All button or Backspace with an
   empty query returns to the main search.

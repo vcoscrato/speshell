@@ -216,6 +216,12 @@ export component TooltipWindow inherits Window {
 }
 
 export component BarButton inherits Rectangle {
+    // Only the highlighted button tracks layout changes for the dropdown.
+    out property <length> center-x: self.absolute-position.x + self.width / 2;
+    private property <length> active-center: self.open && self.visible ? self.center-x : 0px;
+    callback positioned(length);
+    changed active-center => { if self.active-center > 0px { self.positioned(self.active-center); } }
+    init => { if self.active-center > 0px { self.positioned(self.active-center); } }
     in property <length> size: Theme.control-height;
     in property <bool> open;
     in property <string> icon;
@@ -277,13 +283,16 @@ export component ScrollView {
     in property <length> spacing: Theme.spacing-small;
     in-out property <length> content-y <=> flick.content-y;
     out property <length> visible-height: flick.height;
-    property <length> overflow: max(0px, column.preferred-height - flick.height);
+    property <length> overflow: flick.content-height - flick.height;
     property <bool> gutter;
     changed overflow => { root.gutter = self.overflow > 0; }
     init => { root.gutter = self.overflow > 0; }
     preferred-height: column.preferred-height; min-height: min(column.preferred-height, Theme.control-height * 3); vertical-stretch: 1;
     flick := Flickable {
         width: 100%; height: 100%; mouse-drag-pan-enabled: false;
+        // Flickable otherwise infers the minimum height, which can be much
+        // shorter than the wrapped text the scrollbar measures.
+        content-height: max(self.height, column.preferred-height);
         column := VerticalLayout {
             spacing: root.spacing; padding-right: root.gutter ? Theme.spacing-medium : 0;
             @children
@@ -293,7 +302,7 @@ export component ScrollView {
         property <length> track: flick.height - Theme.spacing-micro * 2;
         visible: root.overflow > 0; x: parent.width - self.width - Theme.spacing-micro;
         y: Theme.spacing-micro + (self.track - self.height) * (root.overflow > 0 ? -flick.content-y / root.overflow : 0);
-        width: Theme.spacing-tiny; height: max(Theme.control-height, self.track * flick.height / max(1px, column.preferred-height));
+        width: Theme.spacing-tiny; height: max(Theme.control-height, self.track * flick.height / max(1px, flick.content-height));
         border-radius: self.width / 2; background: drag.pressed ? Theme.subtext : Theme.overlay;
         opacity: drag.pressed || drag.has-hover ? 0.85 : 0.5;
         animate opacity { duration: Theme.anim; }

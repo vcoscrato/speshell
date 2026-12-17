@@ -31,12 +31,14 @@ export component AudioButtons inherits HorizontalLayout {
     in property <length> size;
     in property <string> open-panel;
     callback toggle(string, length);
+    callback positioned(string, length);
     spacing: Theme.spacing-tiny;
     BarButton {
         size: root.size; icon: Audio.output-icon;
         label: (Audio.output-label != "" ? Audio.output-label : "Volume") + ": " + round(Audio.output-volume) + "%";
         open: root.open-panel == "audio";
-        clicked => { root.toggle("audio", self.absolute-position.x + self.width / 2); }
+        clicked => { root.toggle("audio", self.center-x); }
+        positioned(x) => { root.positioned("audio", x); }
         scrolled(direction) => { Audio.step-volume(true, direction); }
         right-clicked => { Audio.cycle(true); }
     }
@@ -44,7 +46,8 @@ export component AudioButtons inherits HorizontalLayout {
         size: root.size; icon: Audio.input-icon;
         label: (Audio.input-label != "" ? Audio.input-label : "Mic") + ": " + round(Audio.input-volume) + "%";
         open: root.open-panel == "microphone";
-        clicked => { root.toggle("microphone", self.absolute-position.x + self.width / 2); }
+        clicked => { root.toggle("microphone", self.center-x); }
+        positioned(x) => { root.positioned("microphone", x); }
         scrolled(direction) => { Audio.step-volume(false, direction); }
         right-clicked => { Audio.cycle(false); }
     }

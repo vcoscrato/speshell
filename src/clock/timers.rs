@@ -306,8 +306,8 @@ pub fn any() -> bool {
     with(|st| !st.timers.is_empty())
 }
 
-/// Creates (or reuses) an unset timer and opens its panel centred on the focused screen.
-pub fn create_and_open() {
+/// Creates (or reuses) an unset timer and opens its panel at the corresponding chip.
+pub fn create_and_open(screen: &str) {
     let key = with(|st| {
         if let Some(t) = st.timers.iter().find(|t| !t.is_set()) {
             return t.key;
@@ -317,9 +317,7 @@ pub fn create_and_open() {
         st.timers.push(Countdown { key, name: String::new(), total: 0, remaining: 0, phase: TimerPhase::Unset });
         key
     });
-    let screen = crate::tools::focused_output();
-    let x = crate::bar::rect(&screen).2 / 2.0;
-    open_panel(key, &screen, x);
+    open_panel(key, screen, None);
 }
 
 fn start_timer(seconds: u64, name: &str) -> bool {
@@ -445,7 +443,7 @@ fn find(name: &str, running_filter: Option<bool>) -> Option<i32> {
     })
 }
 
-fn open_panel(key: i32, screen: &str, x: f32) {
+fn open_panel(key: i32, screen: &str, x: Option<f32>) {
     if panels::showing() == "timer" && with(|st| st.open_key == key) {
         return panels::close();
     }
@@ -483,7 +481,7 @@ fn handle_ipc(args: &str) -> String {
             })
         }
         "new" => {
-            create_and_open();
+            create_and_open("");
             "ok".into()
         }
         "start" if !rest.is_empty() => {
@@ -522,7 +520,7 @@ pub fn start() {
     windows::publish("timers", move |w| {
         crate::slint_set!(w.global::<crate::Timers>(),
             set_chips => ModelRc::from(chips.clone()),
-            on_open_panel => |k, s, x| open_panel(k, &s, x),
+            on_open_panel => |k, s, x| open_panel(k, &s, Some(x)),
             on_add => |k, d| { add_timer(k, d as i64); },
             on_toggle => |k| { set_paused(k, None); },
             on_stop => |k| { stop(k); },

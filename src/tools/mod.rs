@@ -380,7 +380,7 @@ pub fn start() {
     let items = ITEMS.with(Rc::clone);
     windows::publish("tools", move |w| {
         crate::slint_set!(w.global::<crate::Tools>(),
-            set_items => ModelRc::from(items.clone()), on_new_timer => crate::clock::timers::create_and_open,
+            set_items => ModelRc::from(items.clone()), on_new_timer => || crate::clock::timers::create_and_open(""),
             on_run => |id, mode| { let _ = run(&id, &mode, true); },
         );
     });

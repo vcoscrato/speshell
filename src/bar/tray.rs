@@ -456,7 +456,7 @@ fn open_item_menu(key: &str, screen: &str, x: f32) {
     let Some((owner, menu_path, tp, title, has_menu)) = info else { return };
     if has_menu {
         tray_menu::open_for(key.to_string(), owner, menu_path, tp, title);
-        panels::open_at("tray-menu", screen, x);
+        panels::open_at("tray-menu", screen, Some(x));
     } else {
         tell_item(key, "ContextMenu", (0i32, 0i32));
     }
