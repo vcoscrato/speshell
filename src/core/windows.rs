@@ -53,7 +53,6 @@ windows! {
     Gate(GateWindow),
     Polkit(PolkitWindow),
     Dictation(DictationWindow),
-    Gallery(ThemeGalleryWindow),
     Tooltip(TooltipWindow),
 }
 

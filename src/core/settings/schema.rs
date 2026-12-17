@@ -103,6 +103,12 @@ settings_schema! {
         visible_rows: i64 => |b: &mut Builder, s| b.value(s, "visibleRows", 5, integer(1, 20)),
         search_url: String => |b: &mut Builder, s| b.value(s, "searchUrl", "https://duckduckgo.com/?q={query}".into(), query_url),
         bangs: Vec<(String, String)> => |b: &mut Builder, _| b.pairs("Launcher.Bangs", validate_bang),
+        commands: Vec<(String, String)> => |b: &mut Builder, _| b.pairs("Launcher.Commands", |_, command| {
+            match shlex::split(command) {
+                Some(args) if args.first().is_some_and(|s| !s.is_empty() && !s.starts_with('-')) && !command.contains('\0') => vec![],
+                _ => vec!["Expected a program name followed by optional arguments with balanced quotes."],
+            }
+        }),
     },
     clock: Clock ("Clock") {
         calendar_url: String => |b: &mut Builder, s| b.text(s, "calendarUrl", ""),

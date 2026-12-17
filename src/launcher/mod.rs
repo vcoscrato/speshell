@@ -95,10 +95,21 @@ fn capture_panel(window: &LauncherWindow, t: &mut dyn fx::LauncherEffect) -> boo
 
 fn browse(scope: LauncherScope) {
     let Some(l) = launcher() else { return };
-    l.window.set_scope(scope);
-    l.window.invoke_reset();
-    l.search.borrow_mut().run("", &l.window);
+    l.search.borrow_mut().navigate(&l.window, scope, None);
     l.need_capture.set(true);
+}
+
+pub(crate) fn picker(scope: LauncherScope, verb: &str) -> String {
+    let current = launcher().filter(|l| l.shown.get()).map(|l| l.window.get_scope());
+    if verb == "close" || (verb == "toggle" && current == Some(scope)) {
+        if matches!(current, Some(LauncherScope::Themes | LauncherScope::Wallpapers)) {
+            close();
+        }
+    } else {
+        open("");
+        browse(scope);
+    }
+    String::new()
 }
 
 fn complete_to(l: &Launcher, text: &str) {
@@ -349,7 +360,9 @@ fn activate(i: i32, secondary: bool) {
         }
         Action::Theme(id) => {
             if secondary {
-                themes::gallery::open_at(themes::gallery::Step::Themes, Some(&id));
+                l.search.borrow_mut().navigate(&l.window, LauncherScope::Wallpapers, Some(id));
+                l.need_capture.set(true);
+                return;
             } else if let Err(error) = themes::set_theme(&id, false) {
                 crate::notifications::toast("Couldn’t apply theme", &error, &[], None);
             }
@@ -371,8 +384,16 @@ fn activate(i: i32, secondary: bool) {
         }
         Action::Command("timer") => crate::clock::timers::create_and_open(),
         Action::Panel(id) => crate::bar::panels::toggle_on_focused(id),
-        Action::Command("wallpaper") => {
-            themes::gallery::open(themes::gallery::Step::Wallpapers);
+        Action::Command("wallpaper") => return browse(LauncherScope::Wallpapers),
+        Action::Wallpaper(path) => {
+            if let Err(error) = themes::set_wallpaper(&path, false) {
+                crate::notifications::toast("Couldn’t apply wallpaper", &error, &[], None);
+            }
+        }
+        Action::Terminal(command) => {
+            if let Some(args) = shlex::split(&command) {
+                launch::in_terminal("launcher", &args, None);
+            }
         }
         Action::Command("mirror") => {
             crate::display::monitors::toggle_mirror();

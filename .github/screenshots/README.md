@@ -4,7 +4,7 @@ Each theme has its own wallpaper, palette and clock face.
 
 ## Cosmos
 
-![Theme gallery showing the Cosmos palette, spiral galaxy and orrery clock](cosmos.jpg)
+![Themes in the launcher showing the Cosmos palette and spiral galaxy](cosmos.jpg)
 
 ## Fire
 

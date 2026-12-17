@@ -1,11 +1,11 @@
 //! Contextual results share the Tools panel's availability and live action modes.
-use slint::{ModelRc, VecModel};
+use slint::{Image, ModelRc, VecModel};
 use std::rc::Rc;
 
 use super::apps::Extra;
 use super::search::{Action, Source, row};
-use crate::ToolRow;
 use crate::themes::{self, library::Library, wallpaper};
+use crate::{LauncherScope as Scope, ToolRow};
 
 fn tool(t: ToolRow) -> Extra<Source> {
     let (title, detail, primary, keywords) = match t.id.as_str() {
@@ -27,14 +27,14 @@ fn tool(t: ToolRow) -> Extra<Source> {
     result.secondary_symbol = t.secondary_icon;
     result.region = screen || matches!(t.id.as_str(), "ocr" | "qr");
     result.busy = t.busy;
-    Extra::new(Source::Tool(Box::new((result, entry))), format!("tool:{}", t.id), title, "", keywords, 0.0)
+    Extra::new(Source::Row(Scope::Tools, Box::new((result, entry))), format!("tool:{}", t.id), title, "", keywords, 0.0)
 }
 
 pub(super) fn tools() -> Vec<Extra<Source>> {
     let mut extras: Vec<_> = crate::tools::rows().into_iter().map(tool).collect();
     let (mut timer, entry) = row("Timer", "Set a countdown and follow it in the bar.", "timer", "TOOLS", Action::Command("timer"));
     timer.primary = "New timer".into();
-    extras.push(Extra::new(Source::Tool(Box::new((timer, entry))), "tool:timer".into(), "Timer", "", "countdown alarm", 0.0));
+    extras.push(Extra::new(Source::Row(Scope::Tools, Box::new((timer, entry))), "tool:timer".into(), "Timer", "", "countdown alarm", 0.0));
     extras
 }
 
@@ -65,8 +65,24 @@ pub(super) fn panels() -> impl Iterator<Item = Extra<Source>> {
             _ => label,
         };
         let pair = row(title, description, icon, "PANELS", Action::Panel(id));
-        Some(Extra::new(Source::Panel(Box::new(pair)), format!("panel:{id}"), title, id, terms, 0.0))
+        Some(Extra::new(Source::Row(Scope::All, Box::new(pair)), format!("panel:{id}"), title, id, terms, 0.0))
     })
+}
+
+fn emblem(id: &str) -> Image {
+    thread_local! {
+        static EMBLEMS: [(&'static str, Image); 8] = [
+            ("air", Image::load_from_svg_data(include_bytes!("../themes/air/emblem.svg")).expect("built-in emblem")),
+            ("christmas", Image::load_from_svg_data(include_bytes!("../themes/christmas/emblem.svg")).expect("built-in emblem")),
+            ("cosmos", Image::load_from_svg_data(include_bytes!("../themes/cosmos/emblem.svg")).expect("built-in emblem")),
+            ("earth", Image::load_from_svg_data(include_bytes!("../themes/earth/emblem.svg")).expect("built-in emblem")),
+            ("fire", Image::load_from_svg_data(include_bytes!("../themes/fire/emblem.svg")).expect("built-in emblem")),
+            ("relampago", Image::load_from_svg_data(include_bytes!("../themes/relampago/emblem.svg")).expect("built-in emblem")),
+            ("sugar", Image::load_from_svg_data(include_bytes!("../themes/sugar/emblem.svg")).expect("built-in emblem")),
+            ("water", Image::load_from_svg_data(include_bytes!("../themes/water/emblem.svg")).expect("built-in emblem")),
+        ];
+    }
+    EMBLEMS.with(|icons| icons.iter().find(|(name, _)| *name == id).map(|(_, image)| image.clone()).unwrap_or_default())
 }
 
 pub(super) fn themes(library: &Library) -> Vec<Extra<Source>> {
@@ -82,19 +98,48 @@ pub(super) fn themes(library: &Library) -> Vec<Extra<Source>> {
             let detail = if !themes::draws_wallpaper() {
                 "Palette only · Shell wallpaper disabled".to_string()
             } else if let Some(w) = wallpaper {
-                format!("{}   ·   Wallpaper and palette", w.title)
+                let summary = t.description.split('.').next().filter(|s| !s.is_empty()).unwrap_or("Wallpaper and palette");
+                format!("{}   ·   {summary}", w.title)
             } else {
                 "Default wallpaper and palette".to_string()
             };
             let (mut result, mut entry) = row(&t.name, &detail, "check", "THEMES", Action::Theme(t.id.clone()));
             result.in_use = t.id == active.id;
             result.primary = format!("Apply {}", t.name).into();
-            result.secondary = "Open gallery".into();
-            result.secondary_symbol = "photo".into();
+            result.icon = emblem(&t.id);
+            if themes::draws_wallpaper() && library.wallpapers_of(&t.id).nth(1).is_some() {
+                result.secondary = "Choose wallpaper".into();
+                result.secondary_symbol = "photo".into();
+            }
             let colors = ["surface2", "accent", "peach", "yellow", "text"].map(|key| t.palette.get(key));
             result.swatches = ModelRc::from(Rc::new(VecModel::from(colors.to_vec())));
             entry.wallpaper = Some(path.map_or_else(|| wallpaper::Source::default_for(&t.palette), wallpaper::Source::File));
-            Extra::new(Source::Theme(Box::new((result, entry))), format!("theme:{}", t.id), &t.name, &t.id, "theme palette", 0.0)
+            Extra::new(Source::Row(Scope::Themes, Box::new((result, entry))), format!("theme:{}", t.id), &t.name, &t.id, "theme palette", 0.0)
+        })
+        .collect()
+}
+
+pub(super) fn wallpapers(library: &Library, id: &str) -> Vec<Extra<Source>> {
+    let active = themes::active();
+    let theme = library.theme(id);
+    let chosen = library.wallpaper_for(id, &themes::saved());
+    let mut pictures: Vec<_> = library.wallpapers_of(id).collect();
+    pictures.sort_by_key(|w| Some(&w.path) != chosen.as_ref());
+    pictures
+        .into_iter()
+        .map(|w| {
+            let (mut result, mut entry) = row(&w.title, &theme.name, "photo", "WALLPAPERS", Action::Wallpaper(w.path.clone()));
+            result.in_use = active.wallpaper.as_ref() == Some(&w.path);
+            result.primary = if active.id == id { "Set wallpaper".into() } else { format!("Apply {} with wallpaper", theme.name).into() };
+            entry.wallpaper = Some(wallpaper::Source::File(w.path.clone()));
+            Extra::new(
+                Source::Row(Scope::Wallpapers, Box::new((result, entry))),
+                format!("wallpaper:{}", w.path.display()),
+                &w.title,
+                "",
+                "background wallpaper",
+                0.0,
+            )
         })
         .collect()
 }
@@ -104,17 +149,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bundled_themes_have_emblems_and_other_ids_use_palette_swatches() {
+        for id in ["air", "christmas", "cosmos", "earth", "fire", "relampago", "sugar", "water"] {
+            assert_eq!(emblem(id).size().width, 24);
+        }
+        assert_eq!(emblem("custom").size().width, 0);
+    }
+
+    #[test]
     fn capture_targets_and_live_modes_follow_the_tools_panel() {
         let capture = tool(ToolRow { id: "screenshot".into(), secondary_mode: "screen".into(), ..Default::default() });
-        let Source::Tool(pair) = capture.item else { panic!() };
+        let Source::Row(Scope::Tools, pair) = capture.item else { panic!() };
         assert!(pair.0.region);
         assert!(matches!(pair.1.action, Action::Tool { ref secondary, .. } if secondary == "screen"));
         let recording = tool(ToolRow { id: "record".into(), active: true, mode: "stop".into(), ..Default::default() });
-        let Source::Tool(pair) = recording.item else { panic!() };
+        let Source::Row(Scope::Tools, pair) = recording.item else { panic!() };
         assert!(pair.0.secondary.is_empty() && !pair.0.region);
         assert!(matches!(pair.1.action, Action::Tool { ref mode, .. } if mode == "stop"));
         let dictation = tool(ToolRow { id: "dictate".into(), active: true, busy: true, secondary_mode: "cancel".into(), ..Default::default() });
-        let Source::Tool(pair) = dictation.item else { panic!() };
+        let Source::Row(Scope::Tools, pair) = dictation.item else { panic!() };
         assert!(pair.0.busy);
         assert!(matches!(pair.1.action, Action::Tool { ref secondary, .. } if secondary == "cancel"));
     }

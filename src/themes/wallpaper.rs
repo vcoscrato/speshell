@@ -228,6 +228,12 @@ fn start() {
     if STARTED.replace(true) {
         return;
     }
+    // Screen::drop uses Slint and the renderer. Release transition windows
+    // before the event loop tears down their thread-local state.
+    platform::on_exit(|| {
+        SAFETY.set(None);
+        SCREENS.with(|s| s.borrow_mut().clear());
+    });
     platform::on_wallpaper_shown(|output| {
         if let Some(screen) = screen(output) {
             screen.shown.set(true);

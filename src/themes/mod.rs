@@ -3,7 +3,6 @@
 //! and SPESHELL_FX allow a temporary preview without updating that selection.
 pub mod controls;
 pub mod fx;
-pub mod gallery;
 pub mod library;
 pub mod palette;
 pub mod wallpaper;
@@ -267,12 +266,7 @@ fn theme_verb(args: &str) -> String {
             rescan();
             String::new()
         }
-        "open" => gallery::open(gallery::Step::Themes),
-        "close" => {
-            gallery::close();
-            String::new()
-        }
-        "toggle" => gallery::toggle(gallery::Step::Themes),
+        "open" | "close" | "toggle" => crate::launcher::picker(crate::LauncherScope::Themes, verb),
         name => ask(name),
     }
 }
@@ -284,8 +278,7 @@ fn wallpaper_verb(args: &str) -> String {
         "set" if !draws_wallpaper() => NO_WALLPAPER.into(),
         "set" => set_wallpaper(Path::new(rest), false).err().map_or(String::new(), |e| format!("error: {e}")),
         "open" | "toggle" if !draws_wallpaper() => NO_WALLPAPER.into(),
-        "open" => gallery::open(gallery::Step::Wallpapers),
-        "toggle" => gallery::toggle(gallery::Step::Wallpapers),
+        "open" | "toggle" => crate::launcher::picker(crate::LauncherScope::Wallpapers, verb),
         _ => "usage: wallpaper [get | set PATH | open | toggle]".into(),
     }
 }
@@ -445,13 +438,4 @@ fn prewarm() {
         fx::gpu().prewarm_theme(theme.id());
     });
     PREWARM.set(Some(timer));
-}
-
-pub fn tidy() {
-    if effects_can_draw() {
-        gl::make_current();
-        fx::gpu().forget_unused();
-        prewarm();
-    }
-    unsafe { libc::malloc_trim(0) };
 }

@@ -23,7 +23,7 @@ export component Shortcuts inherits HorizontalLayout {
     height: Theme.line-body + 12px; padding-left: 10px; padding-right: 5px; spacing: Theme.spacing-small; cross-axis-alignment: center;
     if root.width >= 535px * Theme.text-scale: Keycap { name: "↑ ↓"; }
     if root.width >= 535px * Theme.text-scale: Label {
-        text: root.themes ? "Preview theme" : "Choose action"; color: Theme.subtext; horizontal-stretch: 0; font-size: Theme.font-normal - 1px;
+        text: root.themes ? "Preview theme" : root.item.badge == "WALLPAPERS" ? "Preview wallpaper" : "Choose action"; color: Theme.subtext; horizontal-stretch: 0; font-size: Theme.font-normal - 1px;
     }
     if root.item.secondary != "": Keycap { name: "Tab"; }
     if root.item.secondary != "": Label {
@@ -92,7 +92,7 @@ export component Preview inherits VerticalLayout {
     spacing: Theme.spacing-small; padding-right: 5px;
     property <bool> stack: root.width < 298px * Theme.text-scale && item.secondary != "";
     Artwork {
-        vertical-stretch: 1; max-height: root.height * (root.item.swatches.length > 0 ? 0.55 : 0.51);
+        vertical-stretch: 1; max-height: root.height * (root.item.badge == "WALLPAPERS" ? 0.68 : root.item.swatches.length > 0 ? 0.55 : 0.51);
         preview: root.preview; item: root.item; alternate: root.alternate;
     }
     HorizontalLayout {
@@ -104,7 +104,7 @@ export component Preview inherits VerticalLayout {
     }
     Label {
         text: root.item.subtitle; font-size: Theme.font-normal; color: Theme.subtext; wrap: word-wrap; max-lines: 2;
-        vertical-alignment: top; height: Theme.line-title * 2 + 4px;
+        vertical-alignment: top; height: root.item.badge == "WALLPAPERS" ? Theme.line-title : Theme.line-title * 2 + 4px;
     }
     Rectangle { max-height: 30px; vertical-stretch: 0; }
     Rectangle {

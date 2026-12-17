@@ -46,6 +46,7 @@ config=/root/.config/speshell/config.ini
 mkdir -p "${config%/*}"
 printf '[Bar]\nheight = invalid\n' > "$config"
 speshell --no-duplicate > /out/shell.log 2>&1 &
+shell_pid=$!
 wait_for_reply invalid shell msg config status
 sed 's/^position = top$/position = bottom/' /speshell/config.example.ini > "$config.new"
 mv "$config.new" "$config"
@@ -206,6 +207,26 @@ shell panel close
 expect ok msg media toggle
 wait_for_reply 'playing: Test Tone' shell msg media
 
+# Browse another theme's wallpapers without committing, then apply both at once.
+other=/root/.config/speshell/themes/fire/valley.jpg
+mkdir -p "${other%/*}"
+cp /speshell/themes/earth/jade-valley.jpg "$other"
+sed 's/^drawWallpaper = false$/drawWallpaper = true/' "$config" > "$config.new"
+mv "$config.new" "$config"
+drawing_wallpaper() { [[ $(shell msg theme) != *'not drawn'* ]] && echo yes; }
+wait_for_reply yes drawing_wallpaper
+shell theme open
+wtype -k Shift_L -s 400 -k Shift_L -s 150 'fire' -s 150 -k Tab -k Return -s 200 'valley' -s 200
+expect cosmos theme get
+[[ $(shell msg snap launcher /out/launcher-wallpapers.png) == *" saved"* ]]
+wtype -k Shift_L -s 400 -k Escape -s 150 -k Tab -k Return -s 150 'valley' -s 150 -k Return
+wait_for_reply "$other" shell wallpaper get
+expect fire theme get
+shell wallpaper open
+wtype -k Shift_L -s 400 -k Shift_L -s 150 'ember' -s 150 -k Return
+wait_for_reply /speshell/themes/fire/ember-dusk.jpg shell wallpaper get
+shell theme set cosmos
+
 # A second shell must use the existing watcher, then take over when it exits.
 python /fixtures.py First >> /out/services.log 2>&1 &
 tray_ids() { "$@" msg tray list | cut -f2 | sort | paste -sd,; }
@@ -219,6 +240,7 @@ python /fixtures.py Second >> /out/services.log 2>&1 &
 wait_for_reply First,Second tray_ids second
 [[ $(watcher) == "$first_watcher" ]]
 expect bye msg quit
+wait "$shell_pid"
 for _ in {1..60}; do
     if [[ $(watcher) != "$first_watcher" ]]; then break; fi
     sleep 0.1

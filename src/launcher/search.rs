@@ -21,6 +21,8 @@ const ICON_CACHE_MAX: usize = 512;
 pub(super) enum Action {
     Tool { id: String, mode: String, secondary: String, busy: bool },
     Theme(String),
+    Wallpaper(PathBuf),
+    Terminal(String),
     Panel(&'static str),
     App(usize),
     Hidden(usize),
@@ -50,11 +52,8 @@ struct CommandSpec {
 }
 
 pub(super) enum Source {
-    Tool(Box<ResultRow>),
-    Panel(Box<ResultRow>),
-    Theme(Box<ResultRow>),
+    Row(Scope, Box<ResultRow>),
     Bang(String),
-    Command(usize),
     Window { index: usize, title: String, subtitle: String, icon: String },
     Hidden(usize),
 }
@@ -62,10 +61,8 @@ pub(super) enum Source {
 impl Source {
     fn scope(&self) -> Scope {
         match self {
-            Self::Tool(_) => Scope::Tools,
-            Self::Panel(_) => Scope::Panels,
-            Self::Theme(_) => Scope::Themes,
-            Self::Command(_) | Self::Bang(_) => Scope::Commands,
+            Self::Row(scope, _) => *scope,
+            Self::Bang(_) => Scope::All,
             Self::Hidden(_) | Self::Window { .. } => Scope::Windows,
         }
     }
@@ -82,6 +79,8 @@ pub(super) struct Search {
     pub model: Rc<VecModel<LauncherResult>>,
     apps_stamp: Vec<(PathBuf, Option<SystemTime>)>,
     query: String,
+    // Only set while choosing a wallpaper from a theme result.
+    parent: Option<(Scope, String, String)>,
     commands: Vec<CommandSpec>,
     extras: Vec<apps::Extra<Source>>,
     icons: HashMap<String, Option<Image>>,
@@ -122,6 +121,23 @@ fn command_row(spec: &CommandSpec) -> ResultRow {
     let (res, mut entry) = row(&spec.title, &format!("!{} · {}", spec.bang, spec.detail), spec.icon, "ACTION", Action::Command(spec.bang));
     entry.completion = Some(format!("!{}", spec.bang));
     (res, entry)
+}
+
+fn command_entries(config: &settings::Launcher, commands: &[CommandSpec]) -> Vec<apps::Extra<Source>> {
+    let mut extras = Vec::new();
+    for cmd in commands {
+        let (scope, pair) = if matches!(cmd.bang, "apply" | "update") {
+            (Scope::Commands, row(&cmd.title, &cmd.detail, cmd.icon, "COMMAND", Action::Command(cmd.bang)))
+        } else {
+            (Scope::All, command_row(cmd))
+        };
+        extras.push(apps::Extra::new(Source::Row(scope, Box::new(pair)), format!("command:{}", cmd.bang), &cmd.title, cmd.bang, cmd.keywords, 0.0));
+    }
+    for (name, command) in &config.commands {
+        let pair = row(name, command, "command", "COMMAND", Action::Terminal(command.clone()));
+        extras.push(apps::Extra::new(Source::Row(Scope::Commands, Box::new(pair)), format!("terminal:{name}"), name, "", "terminal", 0.0));
+    }
+    extras
 }
 
 fn web_row(title: &str, subtitle: &str, url: String) -> ResultRow {
@@ -272,6 +288,7 @@ impl Search {
         self.usage = apps::usage();
         self.windows.clear();
         self.extras.clear();
+        self.parent = None;
         self.query.clear();
         self.refresh(window);
     }
@@ -283,24 +300,49 @@ impl Search {
         self.extras.extend(actions::tools());
         self.extras.extend(actions::panels());
         self.extras.extend(actions::themes(&library));
+        let available = self.commands.iter().any(|c| c.bang == "wallpaper");
+        window.set_has_wallpapers(available);
+        window.set_nested(self.parent.is_some());
+        if themes::draws_wallpaper() && (available || window.get_scope() == Scope::Wallpapers) {
+            let active = themes::active();
+            let id = self.parent.as_ref().map_or(&active.id, |(_, _, id)| id);
+            self.extras.extend(actions::wallpapers(&library, id));
+        }
         for (name, _) in &settings::get().launcher.bangs {
             self.extras.push(apps::Extra::new(Source::Bang(name.clone()), format!("bang:{name}"), name, "", "web shortcut", 0.0));
         }
-        for (i, cmd) in self.commands.iter().enumerate() {
-            self.extras.push(apps::Extra::new(
-                Source::Command(i),
-                format!("command:{}", cmd.bang),
-                &cmd.title,
-                "",
-                &format!("{} {}", cmd.bang, cmd.keywords),
-                0.0,
-            ));
-        }
+        self.extras.extend(command_entries(&settings::get().launcher, &self.commands));
         self.publish(window);
     }
 
+    pub fn navigate(&mut self, window: &LauncherWindow, scope: Scope, theme: Option<String>) {
+        let previous = self.parent.take();
+        let mut restore = None;
+        if let Some(id) = theme {
+            self.parent = Some((window.get_scope(), std::mem::take(&mut self.query), id));
+        } else if let Some((parent, query, id)) = previous
+            && scope == Scope::All
+        {
+            restore = Some((parent, query, id));
+        }
+        let reload = self.parent.is_some() || restore.is_some() || window.get_scope() == Scope::Wallpapers || scope == Scope::Wallpapers;
+        window.set_scope(restore.as_ref().map_or(scope, |(parent, _, _)| *parent));
+        self.query = restore.as_ref().map(|(_, query, _)| query.clone()).unwrap_or_default();
+        window.invoke_set_query(self.query.as_str().into());
+        if reload {
+            self.refresh(window);
+        } else {
+            self.publish(window);
+        }
+        if let Some((_, _, id)) = restore
+            && let Some(i) = self.shown.iter().position(|e| matches!(&e.action, Action::Theme(t) if *t == id))
+        {
+            window.invoke_select(i as i32);
+        }
+    }
+
     pub fn refresh_tools(&mut self, window: &LauncherWindow) {
-        self.extras.retain(|e| !matches!(e.item, Source::Tool(_)));
+        self.extras.retain(|e| e.item.scope() != Scope::Tools);
         self.extras.extend(actions::tools());
         self.publish(window);
     }
@@ -364,9 +406,8 @@ impl Search {
                 (app.name.as_str(), app.subtitle.as_str(), &app.icon, "APP", Action::App(i))
             }
             apps::Hit::Extra(i) => match &self.extras[i].item {
-                Source::Tool(pair) | Source::Panel(pair) | Source::Theme(pair) => return (**pair).clone(),
+                Source::Row(_, pair) => return (**pair).clone(),
                 Source::Bang(name) => return bang_row(name),
-                Source::Command(i) => return command_row(&self.commands[*i]),
                 Source::Window { index, title, subtitle, icon } => (title.as_str(), subtitle.as_str(), icon, "WINDOW", Action::Window(*index)),
                 Source::Hidden(i) => {
                     let app = &self.apps[*i];
@@ -411,6 +452,9 @@ impl Search {
         let (prefix, filter) = trimmed.split_once(char::is_whitespace).unwrap_or((trimmed, ""));
         match prefix.to_ascii_lowercase().as_str() {
             "!theme" => return self.matches(Scope::Themes, filter.trim(), to_fetch),
+            "!wallpaper" if self.commands.iter().any(|cmd| cmd.bang == "wallpaper") || !config.bangs.iter().any(|(name, _)| name == "wallpaper") => {
+                return self.matches(Scope::Wallpapers, filter.trim(), to_fetch);
+            }
             "!tools" if config.bangs.iter().any(|(name, _)| name == "tools") => {}
             "!tools" | "tools" => return self.matches(Scope::Tools, filter.trim(), to_fetch),
             _ => {}
@@ -503,6 +547,7 @@ mod tests {
             width: 540,
             visible_rows: 5,
             search_url: "https://duckduckgo.com/?q={query}".into(),
+            commands: Vec::new(),
             bangs: vec![
                 ("yt".into(), "https://youtube.com/results?search_query={query}".into()),
                 ("arch".into(), "https://wiki.archlinux.org/index.php?search={query}".into()),
@@ -517,9 +562,9 @@ mod tests {
         let theme = row("Fire", "", "palette", "THEMES", Action::Theme("fire".into()));
         let mut search = Search {
             extras: vec![
-                apps::Extra::new(Source::Tool(Box::new(tool)), "capture".into(), "Screenshot", "", "snapshot", 0.0),
-                apps::Extra::new(Source::Panel(Box::new(panel)), "display".into(), "Display settings", "", "screen", 0.0),
-                apps::Extra::new(Source::Theme(Box::new(theme)), "fire".into(), "Fire", "", "theme", 0.0),
+                apps::Extra::new(Source::Row(Scope::Tools, Box::new(tool)), "capture".into(), "Screenshot", "", "snapshot", 0.0),
+                apps::Extra::new(Source::Row(Scope::All, Box::new(panel)), "display".into(), "Display settings", "", "screen", 0.0),
+                apps::Extra::new(Source::Row(Scope::Themes, Box::new(theme)), "fire".into(), "Fire", "", "theme", 0.0),
             ],
             ..Default::default()
         };
@@ -530,14 +575,41 @@ mod tests {
         assert!(titles(Scope::All, "").is_empty());
         assert_eq!(titles(Scope::All, "screen"), ["Screenshot", "Display settings"]);
         assert_eq!(titles(Scope::Tools, "screen"), ["Screenshot"]);
-        assert_eq!(titles(Scope::Panels, "screen"), ["Display settings"]);
+        assert!(titles(Scope::Commands, "screen").is_empty());
         assert_eq!(titles(Scope::Themes, ""), ["Fire"]);
         assert_eq!(titles(Scope::All, "fire"), ["Fire"]);
         assert_eq!(titles(Scope::All, "!tools snapshot"), ["Screenshot"]);
         assert_eq!(titles(Scope::All, "!theme fire"), ["Fire"]);
+        assert!(titles(Scope::All, "!wallpaper snow").is_empty());
         for query in ["fire", "unknown", "?missing", "!theme", "=2+3"] {
             assert!(titles(Scope::Tools, query).is_empty());
         }
+    }
+
+    #[test]
+    fn commands_only_list_system_actions_and_configured_terminal_programs() {
+        let mut config = cfg();
+        config.commands.push(("Watch logs".into(), "journalctl -f".into()));
+        let commands = ["theme", "tools", "apply", "update", "wallpaper", "mirror"].map(|bang| CommandSpec {
+            bang,
+            title: bang.into(),
+            detail: "test".into(),
+            icon: "command",
+            keywords: "",
+        });
+        let mut search = Search { extras: command_entries(&config, &commands), commands: commands.to_vec(), ..Default::default() };
+        search.extras.push(apps::Extra::new(Source::Bang("yt".into()), "yt".into(), "yt", "", "", 0.0));
+        let results = search.results(Scope::Commands, &config, &mut vec![]);
+        assert_eq!(results.iter().map(|(r, _)| r.title.as_str()).collect::<Vec<_>>(), ["apply", "update", "Watch logs"]);
+        assert!(results.iter().all(|(r, e)| !r.subtitle.starts_with('!') && e.completion.is_none()));
+        search.query = "watch".into();
+        for scope in [Scope::Commands, Scope::All] {
+            let hits = search.results(scope, &config, &mut vec![]);
+            assert!(matches!(hits[0].1.action, Action::Terminal(ref command) if command == "journalctl -f"));
+        }
+        search.query = "!mirror".into();
+        assert!(search.results(Scope::Commands, &config, &mut vec![]).is_empty());
+        assert!(matches!(search.results(Scope::All, &config, &mut vec![])[0].1.action, Action::Command("mirror")));
     }
 
     #[test]

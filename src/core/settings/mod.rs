@@ -345,6 +345,17 @@ mod tests {
     }
 
     #[test]
+    fn launcher_commands_preserve_arguments_and_reject_invalid_programs() {
+        let settings = parse("[Launcher.Commands]\nWatch logs = journalctl -f -u 'two words'").unwrap();
+        let (label, command) = &settings.launcher.commands[0];
+        assert_eq!(label, "Watch logs");
+        assert_eq!(shlex::split(command).unwrap(), ["journalctl", "-f", "-u", "two words"]);
+        for invalid in ["", "''", "-e", "echo 'unfinished", "echo \0"] {
+            assert!(parse(&format!("[Launcher.Commands]\nTest = {invalid}")).is_err());
+        }
+    }
+
+    #[test]
     fn set_ini_property_replaces_existing_key() {
         let ini = "# comment\n[Power]\nmode = balanced\nsaverOnBattery = true\n";
         let out = set_ini_property(ini, "Power", "mode", "saver");

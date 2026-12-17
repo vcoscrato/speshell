@@ -2,9 +2,10 @@ import { Theme } from "../components/theme.slint";
 import { Icon, Label } from "../components/base.slint";
 import { Pressable } from "../components/controls.slint";
 
-export enum LauncherScope { all, apps, windows, tools, themes, panels, commands }
+export enum LauncherScope { all, apps, windows, tools, themes, wallpapers, commands }
 
 export component Sections inherits Rectangle {
+    in property <bool> has-wallpapers;
     in property <int> highlighted: -1;
     callback browse(LauncherScope);
     private property <[{scope: LauncherScope, name: string, icon: string}]> items: [
@@ -12,15 +13,19 @@ export component Sections inherits Rectangle {
         {scope: LauncherScope.windows, name: "Windows", icon: "copy"},
         {scope: LauncherScope.tools, name: "Tools", icon: "tools"},
         {scope: LauncherScope.themes, name: "Themes", icon: "palette"},
-        {scope: LauncherScope.panels, name: "Panels", icon: "config"},
+        {scope: LauncherScope.wallpapers, name: "Wallpapers", icon: "photo"},
         {scope: LauncherScope.commands, name: "Commands", icon: "command"},
     ];
-    out property <int> count: items.length;
-    out property <int> columns: self.width < 230px * Theme.text-scale ? 2 : self.width < 456px * Theme.text-scale ? 3 : 6;
+    out property <int> count: root.has-wallpapers ? items.length : items.length - 1;
+    out property <int> columns: self.width < 230px * Theme.text-scale ? 2 : self.width < 82px * self.count * Theme.text-scale ? 3 : self.count;
     out property <length> stride: 42px + Theme.line-body;
-    out property <length> natural-height: self.stride * (self.count / self.columns);
-    public function choose(index: int) { root.browse(root.items[index].scope); }
-    for item[i] in root.items: Rectangle {
+    out property <length> natural-height: self.stride * ceil(self.count / self.columns);
+    pure function item-index(index: int) -> int {
+        return !root.has-wallpapers && index == root.count - 1 ? index + 1 : index;
+    }
+    public function choose(index: int) { root.browse(root.items[root.item-index(index)].scope); }
+    for i in root.count: Rectangle {
+        private property <{scope: LauncherScope, name: string, icon: string}> item: root.items[root.item-index(i)];
         x: mod(i, root.columns) * self.width; y: floor(i / root.columns) * root.stride;
         width: root.width / root.columns; height: root.stride;
         control := Pressable {
@@ -43,7 +48,7 @@ export component Sections inherits Rectangle {
 // Plain text and symbols, deliberately outside the editable field.
 export component SearchHints inherits HorizontalLayout {
     height: Theme.line-body + 6px; alignment: center; spacing: Theme.spacing-xl; cross-axis-alignment: center;
-    for hint in [{ key: "=", label: "Calculate" }, { key: "!", label: "Commands" }, { key: "?", label: "Web" }]: HorizontalLayout {
+    for hint in [{ key: "=", label: "Calculate" }, { key: "!", label: "Shortcuts" }, { key: "?", label: "Web" }]: HorizontalLayout {
         spacing: Theme.spacing-small; cross-axis-alignment: center;
         if hint.key == "=": VerticalLayout {
             width: Theme.font-small; height: 8px; spacing: 4px;

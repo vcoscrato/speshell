@@ -101,17 +101,14 @@ struct Stage {
 thread_local! {
     static KNOBS: RefCell<Knobs> = RefCell::default();
     static STAGE: RefCell<Option<Rc<Stage>>> = const { RefCell::new(None) };
-    static PREVIEW: RefCell<Option<Option<(fx::Theme, Palette)>>> = const { RefCell::new(None) };
 }
 
 fn effects() -> Option<(fx::Theme, Palette)> {
     if !super::effects_can_draw() {
         return None;
     }
-    PREVIEW.with(|p| *p.borrow()).unwrap_or_else(|| {
-        let active = super::active();
-        active.effects.map(|t| (t, active.fx_palette))
-    })
+    let active = super::active();
+    active.effects.map(|t| (t, active.fx_palette))
 }
 
 fn moving() -> Option<(fx::Theme, Palette)> {
@@ -507,12 +504,6 @@ fn changed() {
         stop(&stage);
     }
     publish();
-}
-
-pub fn preview(effects: Option<Option<(fx::Theme, Palette)>>) {
-    if PREVIEW.with(|p| p.replace(effects)) != effects {
-        changed();
-    }
 }
 
 pub fn start() {

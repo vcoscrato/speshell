@@ -96,12 +96,17 @@ Enable `greetd` in place of your display manager. Enable and start
 ## Everyday use
 
 - The launcher opens with frequently used apps. Start typing to search across
-  apps, open windows, tools, themes, panels and commands. Try `volume` or `calendar`.
+  apps, open windows, tools, themes, available wallpapers, panels and commands.
+  Try `volume` or `calendar` to open a panel directly.
 - Click a section or press Tab, move with the arrow keys and press Enter.
   Searches now stay in that section. Esc, the All button or Backspace with an
   empty query returns to the main search.
-- From the main search, calculate with `= sqrt(144)`, run commands with `!`
+- From the main search, calculate with `= sqrt(144)`, browse shortcuts with `!`
   or search the web with `? query`.
+- Commands lists Apply system, Update system and any terminal programs you add
+  under `[Launcher.Commands]` in `config.ini`. For example, `Watch logs = journalctl --user -f`
+  adds a searchable entry. Quote arguments that contain spaces. Speshell runs
+  the program directly without shell expansion or substitution of search text.
 - Open Tools or type `!tools` to browse installed tools. Try `screen`, `ocr`,
   `timer` or `dictate`. Use ↑ and ↓ to choose an action, Tab to switch
   between area and whole screen, and Enter to run it.
@@ -156,10 +161,15 @@ after `dictationIdleMinutes` of inactivity.
 
 ## Themes
 
-Type `!theme` in the launcher to preview installed themes and their saved wallpapers.
-Filter by name with a space, as in `!theme fire`. Use ↑ and ↓ to preview and Enter
-to apply. Tab then Enter opens the full gallery. Use `!wallpaper` to browse
-other wallpapers for the current theme when available.
+Open Themes in the launcher or run `speshell theme open`. You can also type
+`!theme` or filter by name with `!theme fire`. Use ↑ and ↓ to preview and Enter
+to apply. Each theme remembers its last wallpaper.
+
+With `drawWallpaper = true`, Wallpapers appears when the active theme has
+multiple images. Open it directly with `speshell wallpaper open` or filter by
+name with `!wallpaper snow`. To choose a wallpaper for another theme, highlight
+that theme and press Tab then Enter. Enter applies both together. Esc returns
+to the previous results without changing your desktop.
 
 Add images to `~/.config/speshell/themes/NAME/`. Using a built-in name extends
 its wallpapers. A local `theme.ini` replaces the shipped palette.
@@ -268,7 +278,7 @@ speshell msg fx-check clock cosmos out=/tmp/speshell-clock
 For a built-in theme, register its module in `src/themes/mod.rs` and effects
 in `src/themes/fx/theme.rs`. The lowercase painting shaders in
 `src/themes/NAME/shaders/` generate the static wallpapers. Run `just paint NAME`
-and commit the shaders and JPEGs together. The gallery, greeter and software
+and commit the shaders and JPEGs together. The launcher, greeter and software
 renderer can then load the same image from `shell/themes/NAME/` without GL.
 The shell renders animated effects live.
 
