@@ -203,7 +203,7 @@ wait_for_reply $'text\t5|image' history
 
 # Enter Tools by keyboard. A theme name there must stay local, even on Enter.
 shell launcher open
-wtype -k Shift_L -s 400 -k Shift_L -s 150 -k Tab -k Right -k Right -k Return -s 150 'fire' -s 200 -k Return -s 150
+wtype -k Shift_L -s 400 -k Shift_L -s 150 -k Tab -k Right -k Right -k Right -k Return -s 150 'fire' -s 200 -k Return -s 150
 expect cosmos theme get
 [[ $(shell msg snap launcher /out/launcher-no-match.png) == *" saved"* ]]
 # Return to global search and open a panel by an alias.

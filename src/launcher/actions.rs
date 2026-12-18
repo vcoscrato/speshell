@@ -28,7 +28,6 @@ fn tool(t: ToolRow) -> Extra<Source> {
     result.primary = primary.into();
     result.secondary = if screen { "Entire screen".into() } else { t.secondary_label };
     result.secondary_symbol = t.secondary_icon;
-    result.region = screen || matches!(t.id, "ocr" | "qr");
     result.busy = t.busy;
     Extra::new(Source::Row(Scope::Tools, Box::new((result, entry))), format!("tool:{}", t.id), title, "", keywords, 0.0)
 }
@@ -86,6 +85,8 @@ fn emblem(id: &str) -> Image {
     EMBLEMS.with(|icons| icons.iter().find(|(name, _)| *name == id).map(|(_, image)| image.clone()).unwrap_or_default())
 }
 
+/// Each theme twice: to apply in Themes, and to find from the main search, where Enter opens
+/// it in Themes first. The main search ranks them after apps and windows that match as well.
 pub(super) fn themes(library: &Library) -> Vec<Extra<Source>> {
     let active = themes::active();
     let saved = themes::saved();
@@ -93,14 +94,14 @@ pub(super) fn themes(library: &Library) -> Vec<Extra<Source>> {
     themes.sort_by_key(|t| t.id != active.id);
     themes
         .into_iter()
-        .map(|t| {
+        .flat_map(|t| {
             let path = library.wallpaper_for(&t.id, &saved);
             let wallpaper = library.wallpapers_of(&t.id).find(|w| Some(&w.path) == path.as_ref());
+            let summary = t.description.split('.').next().filter(|s| !s.is_empty());
             let detail = if !themes::draws_wallpaper() {
                 "Colors and effects · Keep current wallpaper".to_string()
             } else if let Some(w) = wallpaper {
-                let summary = t.description.split('.').next().filter(|s| !s.is_empty()).unwrap_or("Wallpaper and palette");
-                format!("{}   ·   {summary}", w.title)
+                format!("{}   ·   {}", w.title, summary.unwrap_or("Wallpaper and palette"))
             } else {
                 "Default wallpaper and palette".to_string()
             };
@@ -119,7 +120,14 @@ pub(super) fn themes(library: &Library) -> Vec<Extra<Source>> {
             if !result.palette_only {
                 entry.picture = Some(Picture::Wallpaper(path.map_or_else(|| wallpaper::Source::default_for(&t.palette), wallpaper::Source::File)));
             }
-            Extra::new(Source::Row(Scope::Themes, Box::new((result, entry))), format!("theme:{}", t.id), &t.name, &t.id, "theme palette", 0.0)
+            let about = summary.map_or_else(|| "Theme".to_string(), |s| format!("Theme  ·  {s}"));
+            let (mut find, show) = row(&t.name, &about, "check", "THEMES", Action::ShowTheme(t.id.clone()));
+            (find.icon, find.swatches) = (result.icon.clone(), result.swatches.clone());
+            find.primary = "Preview".into();
+            [
+                Extra::new(Source::Row(Scope::Themes, Box::new((result, entry))), format!("theme:{}", t.id), &t.name, &t.id, "theme palette", 0.0),
+                Extra::new(Source::Row(Scope::All, Box::new((find, show))), format!("show-theme:{}", t.id), &t.name, &t.id, "theme", -50.0),
+            ]
         })
         .collect()
 }
@@ -212,11 +220,10 @@ mod tests {
     fn capture_targets_and_live_modes_in_the_launcher() {
         let capture = tool(ToolRow { id: "screenshot", secondary_mode: "screen", ..Default::default() });
         let Source::Row(Scope::Tools, pair) = capture.item else { panic!() };
-        assert!(pair.0.region);
         assert!(matches!(pair.1.action, Action::Tool { ref secondary, .. } if secondary == "screen"));
         let recording = tool(ToolRow { id: "record", active: true, mode: "stop", ..Default::default() });
         let Source::Row(Scope::Tools, pair) = recording.item else { panic!() };
-        assert!(pair.0.secondary.is_empty() && !pair.0.region);
+        assert!(pair.0.secondary.is_empty());
         assert!(matches!(pair.1.action, Action::Tool { ref mode, .. } if mode == "stop"));
         let dictation = tool(ToolRow { id: "dictate", active: true, busy: true, secondary_mode: "cancel", ..Default::default() });
         let Source::Row(Scope::Tools, pair) = dictation.item else { panic!() };

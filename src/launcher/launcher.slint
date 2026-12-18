@@ -1,7 +1,7 @@
 import { Theme } from "../components/theme.slint";
 import { Icon, Label, LabelRole } from "../components/base.slint";
 import { Pressable, Button } from "../components/controls.slint";
-import { Preview, Keycap, Shortcuts, LauncherResult, ActionButton } from "preview.slint";
+import { Preview, Keycap, Shortcuts, LauncherResult } from "preview.slint";
 import { LauncherScope, LauncherSection, Sections, SearchHints } from "navigation.slint";
 export { LauncherResult, LauncherScope, LauncherSection }
 
@@ -20,15 +20,15 @@ export component LauncherWindow inherits Window {
     in-out property <int> selected;
     in property <bool> mixed-kinds;
     in property <length> compact-width: 540px;
-    in property <bool> expanded;
-    in property <bool> inline-clipboard;
+    // Sections of pictures and copied text show the selected item beside the list.
+    property <bool> expanded: root.scope == LauncherScope.themes || root.scope == LauncherScope.wallpapers || root.scope == LauncherScope.clipboard;
     callback search-all(string);
     property <bool> can-broaden: root.scoped && !root.nested && root.results.length == 0 && field.text != "";
     in property <image> preview;
     private property <bool> alternate;
     property <LauncherResult> current: root.results[root.selected];
     property <length> available-width: max(280px, root.stage-width - 32px);
-    out property <length> panel-width: min(root.available-width, root.wide ? max(root.compact-width, 774px * max(1, Theme.text-scale)) : root.compact-width);
+    out property <length> panel-width: min(root.available-width, root.expanded ? max(root.compact-width, 774px * max(1, Theme.text-scale)) : root.compact-width);
     in property <int> visible-rows: 5;
     in property <string> empty-message: "No matches";
     in property <bool> stage;
@@ -79,19 +79,14 @@ export component LauncherWindow inherits Window {
         field.focus();
     }
     property <length> icon-size: Theme.icon-large + Theme.spacing-tiny;
-    property <length> section-height: Theme.line-body + 17px;
     property <length> compact-row: max(root.icon-size, ceil((Theme.font-normal + Theme.font-small) * 1.25 / 1px) * 1px + Theme.spacing-micro) + Theme.spacing-medium * 2;
     property <length> row-height: root.scope == LauncherScope.themes && root.expanded ? Theme.line-title + 18px : root.expanded ? Theme.line-title + 28px : root.compact-row;
     property <length> row-spacing: Theme.spacing-tiny;
     property <length> viewport-height: root.visible-rows * root.compact-row + max(0, root.visible-rows - 1) * root.row-spacing;
-    property <length> content-height: (root.expanded && root.results.length > 0 ? root.results[root.results.length - 1].sections * root.section-height : 0px)
-        + root.results.length * root.row-height + max(0, root.results.length - 1) * root.row-spacing;
+    property <length> content-height: root.results.length * root.row-height + max(0, root.results.length - 1) * root.row-spacing;
     property <length> header-height: 48px;
-    property <bool> wide: root.expanded || root.scope == LauncherScope.tools || root.scope == LauncherScope.themes
-        || root.scope == LauncherScope.wallpapers;
     property <length> chrome: Theme.spacing-large * 2 + root.header-height
-        + (root.expanded ? Theme.spacing-medium * 4 + Theme.line-body + 14px - (root.scoped ? Theme.spacing-medium + 1px : 0px) : Theme.spacing-medium)
-        + (root.inline-clipboard ? Theme.line-title + 23px + Theme.spacing-medium : 0px)
+        + (root.expanded ? Theme.spacing-medium * 3 + Theme.line-body + 13px : Theme.spacing-medium)
         + (root.home ? sections.natural-height + Theme.spacing-medium * 2 + 1px : 0px)
         + (root.hints ? Theme.line-body + 6px + Theme.spacing-medium : 0px)
         + (root.scoped ? Theme.line-title + 8px + Theme.spacing-medium : 0px);
@@ -105,7 +100,7 @@ export component LauncherWindow inherits Window {
         }
     }
     pure function row-top(index: int) -> length {
-        return index * (root.row-height + root.row-spacing) + (root.expanded ? root.results[index].sections * root.section-height : 0px);
+        return index * (root.row-height + root.row-spacing);
     }
     public pure function row-visible(index: int) -> bool {
         let top = root.row-top(index) + list.content-y;
@@ -116,8 +111,7 @@ export component LauncherWindow inherits Window {
         if (root.results.length == 0) { return; }
         root.selected = max(0, min(index, root.results.length - 1));
         let top = root.row-top(root.selected);
-        let start = top - (root.current.heading ? root.section-height : 0px);
-        if (start < -list.content-y) { list.content-y = -start; }
+        if (top < -list.content-y) { list.content-y = -top; }
         if (top + root.row-height > -list.content-y + list.height) { list.content-y = -(top + root.row-height - list.height); }
     }
     changed selected => {
@@ -238,22 +232,21 @@ export component LauncherWindow inherits Window {
                         items: root.sections; highlighted: root.section; browse(scope) => { root.browse(scope); }
                     }
                 }
-                if root.home || (root.expanded && !root.scoped): Rectangle { height: 1px; background: Theme.separator; }
+                if root.home: Rectangle { height: 1px; background: Theme.separator; }
                 Rectangle {
                     height: root.list-height;
                     list := Flickable {
-                        x: 0; width: root.expanded ? parent.width * 0.42 : parent.width;
+                        x: 0; width: root.expanded && root.results.length > 0 ? parent.width * 0.42 : parent.width;
                         height: root.list-height; content-height: max(root.row-height, root.content-height);
                         changed content-y => { root.panel-changed(); root.preview-requested(root.selected); }
-                        for r[i] in root.results: Rectangle {
+                        for r[i] in root.results: line := Rectangle {
+                            property <bool> chosen: root.section < 0 && i == root.selected;
+                            // A list row names the selected item's action on its right; Tab or a click there switches it.
+                            property <bool> acting: !root.expanded && self.chosen && r.primary != "";
                             y: root.row-top(i); height: root.row-height; width: list.width;
                             border-radius: 8px; opacity: r.activatable ? 1 : 0.72;
-                            background: root.section < 0 && i == root.selected ? Theme.selected-fill : (row-touch.has-hover ? Theme.card : transparent);
-                            border-width: root.section < 0 && i == root.selected && !root.expanded ? Theme.border-width : 0; border-color: Theme.selected-border;
-                            if r.heading: Label {
-                                x: Theme.spacing-medium; y: -root.section-height; height: root.section-height;
-                                text: r.badge; role: LabelRole.section; font-weight: 600; font-size: Theme.font-small;
-                            }
+                            background: self.chosen ? Theme.selected-fill : (row-touch.has-hover ? Theme.card : transparent);
+                            border-width: self.chosen && !root.expanded ? Theme.border-width : 0; border-color: Theme.selected-border;
                             if r.swatches.length > 0 && r.icon.width == 0: HorizontalLayout {
                                 x: Theme.spacing-medium; width: 22px; height: 17px; spacing: 1px;
                                 for c in [r.swatches[0], r.swatches[1], r.swatches[4]]: Rectangle { background: c; border-radius: 3px; }
@@ -268,34 +261,45 @@ export component LauncherWindow inherits Window {
                             if r.icon.width == 0 && r.swatches.length == 0: Icon {
                                 x: Theme.spacing-medium + (root.icon-size - Theme.icon-large) / 2; y: (parent.height - self.height) / 2;
                                 name: r.symbol; size: root.expanded ? 20px : Theme.icon-large;
-                                tint: r.error ? Theme.error : root.expanded && root.selected == i ? Theme.accent : Theme.subtext-bright;
+                                tint: r.error ? Theme.error : root.expanded && line.chosen ? Theme.accent : Theme.subtext-bright;
                             }
                             VerticalLayout {
                                 x: r.thumbnail ? 72px : root.expanded ? 46px : Theme.spacing-medium * 2 + root.icon-size;
-                                width: parent.width - self.x - Theme.spacing-medium - (badge.visible ? badge.width + Theme.spacing-medium : root.expanded ? 20px : 0px);
+                                width: parent.width - self.x - Theme.spacing-medium - (trailing.width > 0 ? trailing.width + Theme.spacing-medium : 0px);
                                 alignment: center; spacing: Theme.spacing-micro;
                                 Text { text: r.title; font-size: root.expanded ? Theme.font-normal + 1px : Theme.font-normal;
-                                    font-weight: r.bold || (root.expanded && root.selected == i) ? 700 : 500; color: Theme.text; overflow: elide; }
+                                    font-weight: r.bold || (root.expanded && line.chosen) ? 700 : 500; color: Theme.text; overflow: elide; }
                                 if !root.expanded && r.subtitle != "": Text {
-                                    text: !root.inline-clipboard && root.selected == i && r.secondary != "" ? (root.alternate ? r.secondary : r.primary) + "  ·  Tab to switch" : r.subtitle; font-size: Theme.font-small; color: r.error ? Theme.error : Theme.subtext; overflow: elide; }
-                            }
-                            badge := Text {
-                                visible: root.expanded ? r.in-use : root.mixed-kinds && r.badge != ""; x: parent.width - self.width - Theme.spacing-medium;
-                                y: (parent.height - self.height) / 2; text: root.expanded ? "In use" : r.badge;
-                                font-size: root.expanded ? Theme.font-small : Theme.font-micro; font-weight: root.expanded ? 400 : 700;
-                                color: i == root.selected ? Theme.accent : Theme.subtext;
-                            }
-                            if root.expanded && !r.in-use && root.selected == i: Icon {
-                                x: parent.width - self.width - Theme.spacing-medium; size: 16px; name: "chevron-right"; tint: Theme.accent;
+                                    text: r.subtitle; font-size: Theme.font-small; color: r.error ? Theme.error : Theme.subtext; overflow: elide; }
                             }
                             row-touch := TouchArea {
                                 enabled: r.activatable; mouse-cursor: r.activatable ? pointer : default;
-                                moved => { if !root.expanded && !root.inline-clipboard { root.section = -1; root.selected = i; } }
+                                moved => { if !root.expanded { root.section = -1; root.selected = i; } }
                                 clicked => {
                                     root.selected = i;
-                                    if (!root.expanded && !root.inline-clipboard) || r.badge == "APP" || r.badge == "WINDOW" { root.activate(i, root.alternate); }
+                                    if !root.expanded { root.activate(i, root.alternate); }
                                 }
                                 changed has-hover => { root.panel-changed(); }
+                                trailing := HorizontalLayout {
+                                    x: parent.width - self.width - Theme.spacing-medium; y: (parent.height - self.height) / 2;
+                                    width: self.preferred-width; height: Theme.line-body + 7px; spacing: Theme.spacing-small; cross-axis-alignment: center;
+                                    if root.expanded && r.in-use: Text {
+                                        text: "In use"; font-size: Theme.font-small; color: line.chosen ? Theme.accent : Theme.subtext; vertical-alignment: center;
+                                    }
+                                    if root.expanded && !r.in-use && line.chosen: Icon { size: 16px; name: "chevron-right"; tint: Theme.accent; }
+                                    if line.acting: Text {
+                                        text: root.alternate ? r.secondary : r.primary; font-size: Theme.font-small; font-weight: 600;
+                                        color: Theme.accent; vertical-alignment: center;
+                                    }
+                                    if line.acting && r.secondary != "": Keycap { name: "Tab"; }
+                                    if !root.expanded && !line.acting && root.mixed-kinds && r.badge != "": Text {
+                                        text: r.badge; font-size: Theme.font-micro; font-weight: 700; color: Theme.subtext; vertical-alignment: center;
+                                    }
+                                }
+                                if line.acting && r.secondary != "": TouchArea {
+                                    x: trailing.x - Theme.spacing-small; width: trailing.width + Theme.spacing-small * 2; mouse-cursor: pointer;
+                                    clicked => { root.alternate = !root.alternate; }
+                                }
                             }
                         }
                         if root.results.length == 0: HorizontalLayout {
@@ -310,10 +314,10 @@ export component LauncherWindow inherits Window {
                             }
                         }
                     }
-                    if root.expanded: Rectangle {
+                    if root.expanded && root.results.length > 0: Rectangle {
                         x: list.width + 18px; width: 1px; background: Theme.separator;
                     }
-                    if root.expanded: Preview {
+                    if root.expanded && root.results.length > 0: Preview {
                         x: list.width + 37px; width: parent.width - self.x; height: parent.height;
                         preview: root.preview; item: root.current; alternate: root.alternate;
                         activate(secondary) => { root.activate(root.selected, secondary); }
@@ -321,23 +325,10 @@ export component LauncherWindow inherits Window {
                 }
                 if root.expanded: Rectangle { height: 1px; background: Theme.separator; }
                 if root.hints: SearchHints {}
-                if root.inline-clipboard: HorizontalLayout {
-                    height: Theme.line-title + 23px; spacing: Theme.spacing-small; cross-axis-alignment: center;
-                    if root.panel-width >= 440px * Theme.text-scale: Keycap { name: "Shift Del"; }
-                    if root.panel-width >= 440px * Theme.text-scale: Label { text: "Remove"; color: Theme.subtext; }
-                    Rectangle { horizontal-stretch: 1; }
-                    ActionButton {
-                        width: min(root.panel-width * 0.33, 136px * Theme.text-scale); chosen: !root.alternate;
-                        text: root.current.primary; symbol: root.current.primary-symbol;
-                        clicked => { root.activate(root.selected, false); }
-                    }
-                    if root.current.secondary != "": ActionButton {
-                        width: min(root.panel-width * 0.33, 136px * Theme.text-scale); chosen: root.alternate;
-                        text: root.current.secondary; symbol: root.current.secondary-symbol;
-                        clicked => { root.activate(root.selected, true); }
-                    }
+                if root.expanded: Rectangle {
+                    height: Theme.line-body + 12px;
+                    if root.results.length > 0: Shortcuts { item: root.current; alternate: root.alternate; }
                 }
-                if root.expanded: Shortcuts { item: root.current; alternate: root.alternate; }
             }
         }
     }

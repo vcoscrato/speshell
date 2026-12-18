@@ -326,7 +326,7 @@ fn show_text_scale(s: &settings::Settings) {
     windows::publish("theme.scale", move |w| w.global::<crate::Theme>().set_text_scale(scale));
 }
 
-pub fn wallpaper_source(active: &Active) -> Source {
+fn wallpaper_source(active: &Active) -> Source {
     active.wallpaper.clone().map_or_else(|| Source::default_for(&active.palette), Source::File)
 }
 

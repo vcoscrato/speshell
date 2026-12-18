@@ -95,7 +95,7 @@ fn capture_panel(window: &LauncherWindow, t: &mut dyn fx::LauncherEffect) -> boo
 
 fn browse(scope: LauncherScope) {
     let Some(l) = launcher() else { return };
-    l.search.borrow_mut().navigate(&l.window, scope, None);
+    l.search.borrow_mut().navigate(&l.window, scope, None, "");
     l.need_capture.set(true);
     l.publish();
 }
@@ -119,6 +119,17 @@ pub(crate) fn picker(scope: LauncherScope, verb: &str, screen: &str) -> String {
         browse(scope);
     }
     String::new()
+}
+
+/// Searches, or opens the section a main search names, as `!theme ` does.
+fn edited(l: &Launcher, text: &str) {
+    let section = (l.window.get_scope() == LauncherScope::All).then(|| l.search.borrow().section(text)).flatten();
+    if let Some((scope, filter)) = section {
+        l.search.borrow_mut().navigate(&l.window, scope, None, &filter);
+        l.publish();
+    } else {
+        l.search.borrow_mut().run(text, &l.window);
+    }
 }
 
 fn complete_to(l: &Launcher, text: &str) {
@@ -378,12 +389,17 @@ fn activate(i: i32, secondary: bool) {
         }
         Action::Theme(id) => {
             if secondary {
-                l.search.borrow_mut().navigate(&l.window, LauncherScope::Wallpapers, Some(id));
+                l.search.borrow_mut().navigate(&l.window, LauncherScope::Wallpapers, Some(id), "");
                 l.need_capture.set(true);
                 return l.publish();
             } else if let Err(error) = themes::set_theme(&id, false) {
                 crate::notifications::toast("Couldn’t apply theme", &error, &[], None);
             }
+        }
+        Action::ShowTheme(id) => {
+            l.search.borrow_mut().show_theme(&l.window, &id);
+            l.need_capture.set(true);
+            return l.publish();
         }
         Action::App(index) => {
             let mut s = l.search.borrow_mut();
@@ -483,7 +499,7 @@ pub fn start() {
     });
     let (nc1, nc2) = (need_capture.clone(), need_capture.clone());
     crate::slint_set!(window,
-        on_edited => move |text| { if let Some(l) = launcher() { l.search.borrow_mut().run(&text, &l.window); } nc1.set(true); },
+        on_edited => move |text| { if let Some(l) = launcher() { edited(&l, &text); } nc1.set(true); },
         on_panel_changed => move || nc2.set(true),
         on_complete => |i| {
             let Some(l) = launcher() else { return };

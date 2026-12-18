@@ -97,7 +97,7 @@ Enable `greetd` in place of your display manager. Enable and start
 ## Everyday use
 
 - The launcher opens with frequently used apps. Start typing to search across
-  apps, open windows, tools, themes, available wallpapers, panels and commands.
+  apps, open windows, tools, themes, panels and commands.
   Try `volume` or `calendar` to open a panel at its bar button. Panels opened
   by command use the same position on the focused screen.
 - Click a section or press Tab, move with the arrow keys and press Enter.
@@ -187,8 +187,8 @@ after `dictationIdleMinutes` of inactivity.
 ## Themes
 
 Open Themes in the launcher or run `speshell theme open`. You can also type
-`!theme` or filter by name with `!theme fire`. Use ↑ and ↓ to preview and Enter
-to apply. Each theme remembers its last wallpaper.
+`!theme` or filter by name with `!theme fire`. A theme found from the main
+search opens here first. Use ↑ and ↓ to preview and Enter to apply. Each theme remembers its last wallpaper.
 
 With `drawWallpaper = true`, Wallpapers appears when the active theme has
 multiple images. Open it directly with `speshell wallpaper open` or filter by

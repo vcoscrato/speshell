@@ -21,6 +21,7 @@ const ICON_CACHE_MAX: usize = 512;
 pub(super) enum Action {
     Tool { id: String, mode: String, secondary: String, busy: bool },
     Theme(String),
+    ShowTheme(String),
     Wallpaper(PathBuf),
     Clipboard(u64),
     Terminal(String),
@@ -329,7 +330,7 @@ impl Search {
             sections.into_iter().filter(|s| s.3).map(|(scope, name, icon, _)| LauncherSection { scope, name: name.into(), icon: icon.into() }).collect();
         window.set_sections(ModelRc::from(Rc::new(VecModel::from(sections))));
         window.set_nested(self.parent.is_some());
-        if themes::draws_wallpaper() && (available || window.get_scope() == Scope::Wallpapers) {
+        if themes::draws_wallpaper() && window.get_scope() == Scope::Wallpapers {
             let active = themes::active();
             let id = self.parent.as_ref().map_or(&active.id, |(_, _, id)| id);
             self.extras.extend(actions::wallpapers(&library, id));
@@ -341,7 +342,7 @@ impl Search {
         self.publish(window);
     }
 
-    pub fn navigate(&mut self, window: &LauncherWindow, scope: Scope, theme: Option<String>) {
+    pub fn navigate(&mut self, window: &LauncherWindow, scope: Scope, theme: Option<String>, query: &str) {
         let previous = self.parent.take();
         let mut restore = None;
         if let Some(id) = theme {
@@ -353,18 +354,42 @@ impl Search {
         }
         let reload = self.parent.is_some() || restore.is_some() || window.get_scope() == Scope::Wallpapers || scope == Scope::Wallpapers;
         window.set_scope(restore.as_ref().map_or(scope, |(parent, _, _)| *parent));
-        self.query = restore.as_ref().map(|(_, query, _)| query.clone()).unwrap_or_default();
+        self.query = restore.as_ref().map_or_else(|| query.to_owned(), |(_, query, _)| query.clone());
         window.invoke_set_query(self.query.as_str().into());
         if reload {
             self.refresh(window);
         } else {
             self.publish(window);
         }
-        if let Some((_, _, id)) = restore
-            && let Some(i) = self.shown.iter().position(|e| matches!(&e.action, Action::Theme(t) if *t == id))
-        {
+        if let Some((_, _, id)) = restore {
+            self.select_theme(window, &id);
+        }
+    }
+
+    /// Opens Themes on one theme, to look before applying it.
+    pub fn show_theme(&mut self, window: &LauncherWindow, id: &str) {
+        self.navigate(window, Scope::Themes, None, "");
+        self.select_theme(window, id);
+    }
+
+    fn select_theme(&self, window: &LauncherWindow, id: &str) {
+        if let Some(i) = self.shown.iter().position(|e| matches!(&e.action, Action::Theme(t) if t == id)) {
             window.invoke_select(i as i32);
         }
+    }
+
+    /// The section a main search names with its `!` command and a space, and the filter after it.
+    pub fn section(&self, text: &str) -> Option<(Scope, String)> {
+        let (name, filter) = text.trim_start().strip_prefix('!')?.split_once(char::is_whitespace)?;
+        let name = name.to_ascii_lowercase();
+        let scope = match name.as_str() {
+            "theme" => Scope::Themes,
+            "tools" => Scope::Tools,
+            "wallpaper" => Scope::Wallpapers,
+            "clipboard" => Scope::Clipboard,
+            _ => return None,
+        };
+        self.commands.iter().any(|c| c.bang == name).then(|| (scope, filter.trim_start().to_owned()))
     }
 
     pub fn refresh_tools(&mut self, window: &LauncherWindow) {
@@ -476,7 +501,11 @@ impl Search {
             self.extras.iter().enumerate().filter(|(_, e)| e.item.scope() == scope).map(|(i, _)| apps::Hit::Extra(i)).collect()
         } else {
             apps::search_with_extras(apps, &self.extras, query, &self.usage, 100, |item| {
-                if scope == Scope::All { !query.is_empty() && item.scope() != Scope::Clipboard } else { item.scope() == scope }
+                if scope == Scope::All {
+                    !query.is_empty() && !matches!(item.scope(), Scope::Clipboard | Scope::Themes | Scope::Wallpapers)
+                } else {
+                    item.scope() == scope
+                }
             })
         };
         hits.into_iter().map(|hit| self.hit(hit, to_fetch)).collect()
@@ -488,17 +517,6 @@ impl Search {
         // Scopes never interpret a query as another provider or fall back to the web.
         if scope != Scope::All {
             return self.matches(scope, trimmed, to_fetch);
-        }
-        let (prefix, filter) = trimmed.split_once(char::is_whitespace).unwrap_or((trimmed, ""));
-        match prefix.to_ascii_lowercase().as_str() {
-            "!theme" => return self.matches(Scope::Themes, filter.trim(), to_fetch),
-            "!clipboard" if self.commands.iter().any(|cmd| cmd.bang == "clipboard") => return self.matches(Scope::Clipboard, filter.trim(), to_fetch),
-            "!wallpaper" if self.commands.iter().any(|cmd| cmd.bang == "wallpaper") || !config.bangs.iter().any(|(name, _)| name == "wallpaper") => {
-                return self.matches(Scope::Wallpapers, filter.trim(), to_fetch);
-            }
-            "!tools" if config.bangs.iter().any(|(name, _)| name == "tools") => {}
-            "!tools" | "tools" => return self.matches(Scope::Tools, filter.trim(), to_fetch),
-            _ => {}
         }
         if trimmed.starts_with('!') {
             return bang_results(&self.query, config, &self.commands);
@@ -528,45 +546,7 @@ impl Search {
     fn publish(&mut self, window: &LauncherWindow) {
         let mut to_fetch = Vec::new();
         let scope = window.get_scope();
-        let mut pairs = self.results(scope, &settings::get().launcher, &mut to_fetch);
-        // Choose once per result set so moving the selection never changes the layout.
-        let inline = scope == Scope::Clipboard
-            && !pairs.is_empty()
-            && pairs.iter().all(|(row, _)| row.symbol == "text" && row.title == row.body && row.body.chars().count() <= 36);
-        window.set_inline_clipboard(inline);
-        let expanded = !inline && pairs.first().is_some_and(|(r, _)| !r.primary.is_empty());
-        if expanded {
-            // Group by first appearance without changing the best match.
-            let mut groups = Vec::new();
-            for (r, _) in &pairs {
-                if !groups.contains(&r.badge) {
-                    groups.push(r.badge.clone());
-                }
-            }
-            pairs.sort_by_key(|(r, _)| groups.iter().position(|badge| *badge == r.badge));
-            let mut last = slint::SharedString::default();
-            let mut sections = 0;
-            for (r, entry) in &mut pairs {
-                if scope == Scope::All && r.badge != last {
-                    last = r.badge.clone();
-                    r.heading = true;
-                    sections += 1;
-                }
-                r.sections = sections;
-                if r.primary.is_empty() {
-                    r.primary = match r.badge.as_str() {
-                        "APP" => "Launch",
-                        "WINDOW" => "Switch to window",
-                        _ => "Open",
-                    }
-                    .into();
-                } else if entry.picture.is_none() && !r.palette_only && r.body.is_empty() && !matches!(entry.action, Action::Clipboard(_)) {
-                    entry.picture = Some(Picture::Wallpaper(themes::wallpaper_source(&themes::active())));
-                }
-            }
-        }
-        let (rows, shown): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
-        window.set_expanded(expanded);
+        let (rows, shown): (Vec<_>, Vec<_>) = self.results(scope, &settings::get().launcher, &mut to_fetch).into_iter().unzip();
         window.set_mixed_kinds(rows.first().is_some_and(|first| rows.iter().any(|r| r.badge != first.badge)));
         window.set_empty_message(
             match scope {
@@ -623,12 +603,21 @@ mod tests {
         assert_eq!(titles(Scope::Tools, "screen"), ["Screenshot"]);
         assert!(titles(Scope::Commands, "screen").is_empty());
         assert_eq!(titles(Scope::Themes, ""), ["Fire"]);
-        assert_eq!(titles(Scope::All, "fire"), ["Fire"]);
-        assert_eq!(titles(Scope::All, "!tools snapshot"), ["Screenshot"]);
-        assert_eq!(titles(Scope::All, "!theme fire"), ["Fire"]);
-        assert!(titles(Scope::All, "!wallpaper snow").is_empty());
+        assert_eq!(titles(Scope::All, "fire"), ["Search the web for “fire”"]);
         for query in ["fire", "unknown", "?missing", "!theme", "=2+3"] {
             assert!(titles(Scope::Tools, query).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_command_and_a_space_open_its_section_with_the_rest_as_filter() {
+        let commands = ["theme", "clipboard"].map(|bang| CommandSpec { bang, title: bang.into(), detail: String::new(), icon: "command", keywords: "" });
+        let search = Search { commands: commands.to_vec(), ..Default::default() };
+        assert!(matches!(search.section("!Theme  wa"), Some((Scope::Themes, ref filter)) if filter == "wa"));
+        assert!(matches!(search.section(" !clipboard "), Some((Scope::Clipboard, ref filter)) if filter.is_empty()));
+        // Without the space the command is still being typed; without the command, the section is off.
+        for text in ["!theme", "!themes x", "!tools x", "theme x", "!wallpaper x"] {
+            assert!(search.section(text).is_none(), "{text}");
         }
     }
 
