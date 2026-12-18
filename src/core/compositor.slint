@@ -1,0 +1,8 @@
+// The workspaces each bar shows, from the compositor.
+
+export struct Workspace { id: int, name: string, active: bool, occupied: bool, title: string }
+
+export global Workspaces {
+    pure callback list(string) -> [Workspace];
+    callback focus(int);
+}

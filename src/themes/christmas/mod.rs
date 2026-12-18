@@ -274,7 +274,7 @@ impl InteractionEffect for ParticlesOnly<ChristmasState> {
 
 // ── Launcher transition ──
 
-const ENTER_TIME: f64 = 0.4;
+const ENTER_TIME: f64 = 0.25;
 const EXIT_TIME: f64 = 0.6;
 const TAIL_TIME: f64 = 0.05;
 const HANG_START: f32 = 0.45;
@@ -333,6 +333,11 @@ impl LauncherBody for ChristmasLauncher {
     }
 
     fn advance(&mut self, real_dt: f64, stage: &mut LauncherStage, _rect: Rect) {
+        // An interrupted exit should unwrap immediately, even halfway through the bow.
+        if stage.active && stage.leave > 0.0 {
+            stage.leave = 0.0;
+            stage.enter = 1.0;
+        }
         if let Some(dt) = stage.advance(real_dt)
             && stage.active
             && stage.leave == 0.0

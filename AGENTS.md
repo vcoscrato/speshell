@@ -10,6 +10,7 @@ The workspace builds a Wayland shell (`speshell`) and an independent Arch CLI an
 - `src/<feature>/` pairs a Rust service with its Slint views. `src/bar/panels.{rs,slint}` connects panels to the dropdown.
 - `src/components/` holds shared widgets, glyphs (`icons.rs`) and theme tokens. `src/platform/` owns Wayland, rendering and the event loop.
 - `src/core/` contains settings, D-Bus, process launch, window state and IPC. Register verbs in the feature with `ipc::register` and expose commands in `core/cli.rs`.
+- `core/compositor.rs` is the only code that talks to the compositor (Hyprland's IPC). Features use its API in their own terms and hide what isn't available. Keep compositor names, JSON and dispatchers inside it.
 - `src/themes/` contains effects and painting shaders. `shell/themes/` contains palettes and rendered wallpapers. `shell/` installs to `/usr/share/speshell`, overridable with `SPESHELL_DIR`.
 - `system/src/` parses modules (`config.rs`), inspects the machine (`machine.rs`), plans and applies changes (`plan.rs`, `apply.rs`). `main.rs` is the CLI.
 - `justfile` lists local tasks. `packaging/PKGBUILD` stages both packages. `.github/workflows/binary.yml` runs the build and publication scripts in `packaging/`.

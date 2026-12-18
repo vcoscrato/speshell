@@ -5,7 +5,7 @@ use std::{cell::RefCell, path::PathBuf};
 
 use serde_json::Value;
 
-use crate::core::{Coalesce, files, hyprland, paths};
+use crate::core::{Coalesce, compositor, files, paths};
 use crate::display::monitors::{self, Monitor};
 
 fn parked_path() -> PathBuf {
@@ -32,7 +32,7 @@ pub fn describe() -> String {
 }
 
 pub fn follow() {
-    if !hyprland::running() || !super::battery::available() || super::session::lid_closed().is_none() || monitors::holds_lid() {
+    if !compositor::available() || !super::battery::available() || super::session::lid_closed().is_none() || monitors::holds_lid() {
         return;
     }
     COALESCE.with(|c| c.run(sync_lid));
@@ -42,7 +42,7 @@ async fn sync_lid() {
     if monitors::holds_lid() {
         return;
     }
-    let Some(monitors) = monitors::read(&hyprland::json("monitors all").await).filter(|m| !m.is_empty()) else { return };
+    let Some(monitors) = monitors::read().await.filter(|m| !m.is_empty()) else { return };
     if monitors::holds_lid() {
         return;
     }
@@ -82,5 +82,5 @@ async fn apply_one(monitor: Monitor) -> bool {
 }
 
 pub fn start() {
-    hyprland::on_monitors_changed(follow);
+    compositor::on_outputs_changed(follow);
 }

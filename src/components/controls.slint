@@ -495,6 +495,10 @@ export component Slider {
         height: self.size; border-radius: self.size / 2; background: root.themed ? transparent : Theme.bg;
         border-width: root.themed ? 0 : Theme.outline-width; border-color: root.fill;
         animate size { duration: Theme.anim; easing: ease-out; }
+        if root.themed: Rectangle {
+            width: parent.width + 4px; height: self.width; border-radius: self.width / 2;
+            border-color: Theme.bg; border-width: 2px;
+        }
         if root.themed: ThemeKnob {
             width: parent.width; height: parent.height; travel: knob.x; hovered: touch.has-hover; pressed: touch.pressed;
             pointer-x: touch.mouse-x - knob.x; pointer-y: touch.mouse-y - knob.y;

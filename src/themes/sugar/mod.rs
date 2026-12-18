@@ -270,9 +270,9 @@ pub fn interactions(p: &Palette, clock: EffectClock) -> impl InteractionEffect +
 const ENTER_TIME: f64 = 1.0;
 const EXIT_TIME: f64 = 0.48;
 const TAIL_TIME: f64 = 0.25;
-const PIPE_START: f64 = 0.15;
-const PIPE_END: f64 = PIPE_START + 3.2;
-const CHERRY_START: f64 = PIPE_END + 0.35;
+const PIPE_START: f64 = 0.055;
+const PIPE_END: f64 = PIPE_START + 1.65;
+const CHERRY_START: f64 = PIPE_END + 0.18;
 const LIFT_TIME: f64 = 0.5;
 const CHERRY_GAP: f64 = 0.45;
 const CHERRY_DROP: f64 = 0.55;

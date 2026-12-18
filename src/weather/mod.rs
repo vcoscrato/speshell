@@ -310,10 +310,8 @@ struct View {
     cur_icon: SharedString,
     condition: SharedString,
     feels_like: SharedString,
-    today_range: SharedString,
     humidity: SharedString,
     wind: SharedString,
-    rain_today: SharedString,
     sun_icon: SharedString,
     sun_time: SharedString,
     sun_label: SharedString,
@@ -325,9 +323,9 @@ fn project(f: &Forecast, now_secs: i64, imperial: bool) -> (View, Vec<WeatherHou
         .iter()
         .filter(|h| h.timestamp + 3600 > now_secs)
         .skip(1)
-        .take(8)
+        .take(6)
         .map(|h| WeatherHour {
-            time: spot_hm(h.timestamp, f.utc_offset).into(),
+            time: spot_hm(h.timestamp, f.utc_offset).replace(":00", "h").into(),
             icon: h.icon.into(),
             temp: temp(h.temperature).into(),
             rain: format!("{}%", h.rain.round() as i64).into(),
@@ -359,9 +357,6 @@ fn project(f: &Forecast, now_secs: i64, imperial: bool) -> (View, Vec<WeatherHou
         })
         .collect();
 
-    let (today_range, rain_today) = active
-        .first()
-        .map_or((String::new(), "0%".into()), |t| (format!("High {} · Low {}", temp(t.high), temp(t.low)), format!("{}%", t.rain.round() as i64)));
     let next_sun =
         f.days.iter().find_map(|d| (d.sunrise > now_secs).then_some((true, d.sunrise)).or_else(|| (d.sunset > now_secs).then_some((false, d.sunset))));
     let (sun_icon, sun_time, sun_label) = match next_sun {
@@ -379,10 +374,8 @@ fn project(f: &Forecast, now_secs: i64, imperial: bool) -> (View, Vec<WeatherHou
         cur_icon: f.current.icon.into(),
         condition: f.current.condition.into(),
         feels_like: format!("Feels like {}", temp(f.current.apparent)).into(),
-        today_range: today_range.into(),
         humidity: format!("{}%", f.current.humidity.round() as i64).into(),
         wind: format!("{} {}", f.current.wind.round() as i64, if imperial { "mph" } else { "km/h" }).into(),
-        rain_today: rain_today.into(),
         sun_icon: sun_icon.into(),
         sun_time: sun_time.into(),
         sun_label: sun_label.into(),
@@ -421,8 +414,8 @@ fn publish() {
             set_enabled => view.enabled, set_phase => view.phase.clone(), set_ready => view.ready, set_busy => view.busy,
             set_location => view.location.clone(), set_place => view.place.clone(), set_bar_icon => view.bar_icon.clone(),
             set_bar_temp => view.bar_temp.clone(), set_current_temp => view.cur_temp.clone(), set_current_icon => view.cur_icon.clone(),
-            set_condition => view.condition.clone(), set_feels_like => view.feels_like.clone(), set_today_range => view.today_range.clone(),
-            set_humidity => view.humidity.clone(), set_wind => view.wind.clone(), set_rain_today => view.rain_today.clone(),
+            set_condition => view.condition.clone(), set_feels_like => view.feels_like.clone(),
+            set_humidity => view.humidity.clone(), set_wind => view.wind.clone(),
             set_sun_icon => view.sun_icon.clone(), set_sun_time => view.sun_time.clone(), set_sun_label => view.sun_label.clone(),
         );
     });

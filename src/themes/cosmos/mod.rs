@@ -139,8 +139,8 @@ pub fn interactions(p: &Palette, clock: EffectClock) -> impl InteractionEffect +
 
 // ── Launcher transition ──
 
-const FLARE_TIME: f32 = 0.16;
-const OPEN_TIME: f32 = 0.6;
+const FLARE_TIME: f32 = 0.07;
+const OPEN_TIME: f32 = 0.40;
 const CLOSE_TIME: f32 = 0.42;
 const TAIL_TIME: f32 = 0.24;
 const PERIODS: [f32; 5] = [8.0, 10.5, 13.5, 16.5, 26.0];
@@ -312,7 +312,9 @@ impl LauncherBody for CosmosLauncher {
             return;
         }
         let (time, origin, eased) = (stage.clock.clock as f32, rect.center(), 1.0 - (1.0 - self.s.open).powi(3));
-        let circle = eased * (rect.w.hypot(rect.h) / 2.0 + 6.0);
+        // Open the portal ahead of the orbit expansion so the input is readable early.
+        let aperture = 1.0 - (1.0 - self.s.open).powi(6);
+        let circle = aperture * (rect.w.hypot(rect.h) / 2.0 + 6.0);
 
         let (reach, lift) = (OUTER_ORBIT * self.s.half_width + 70.0, self.lift());
         let depth = RATIO * reach;
@@ -339,7 +341,7 @@ impl LauncherBody for CosmosLauncher {
         self.portal.visible = stage.capturing() && panel.is_some();
         fx_set!(self.portal.set_source(panel).set_box(p_rect),
             "rect" => p_rect, "panel" => rect, "radius" => radius, "origin" => origin, "circle" => circle,
-            "lens" => 14.0 * (1.0 - eased), "ring" => self.s.open > 0.0 && self.s.open < 1.0);
+            "lens" => 14.0 * (1.0 - aperture), "ring" => self.s.open > 0.0 && self.s.open < 1.0);
 
         self.glint.visible = glint_k > 0.001;
         fx_set!(self.glint.set_rect(origin.0 - 100.0, origin.1 - 100.0, 200.0, 200.0), "k" => glint_k, "spin" => 0.2 + self.s.open * 0.8);

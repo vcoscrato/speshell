@@ -146,8 +146,8 @@ pub fn interactions(p: &Palette, clock: EffectClock) -> impl InteractionEffect +
 
 // ── Launcher transition ──
 
-const ARRIVE_TIME: f64 = 0.5;
-const SETTLE_TIME: f64 = 0.3;
+const ARRIVE_TIME: f64 = 0.25;
+const SETTLE_TIME: f64 = 0.20;
 const ENTER_TIME: f64 = ARRIVE_TIME + SETTLE_TIME;
 const EXIT_TIME: f64 = 0.42;
 const TAIL_TIME: f64 = 0.18;
@@ -203,7 +203,7 @@ impl RelampagoLauncher {
             -Self::far_left(rect) * (1.0 - stage.enter / ARRIVE_END).powf(3.2)
         } else {
             let s = (stage.enter - ARRIVE_END) / (1.0 - ARRIVE_END);
-            16.0 * (PI * (s * 1.15).min(1.0)).sin() * (1.0 - s)
+            9.0 * (PI * (s * 1.15).min(1.0)).sin() * (1.0 - s)
         }
     }
 
@@ -211,14 +211,14 @@ impl RelampagoLauncher {
         (self.s.skid_age, self.s.stretch_vel) = (0.0, self.s.stretch_vel - 4.5);
         let (x0, w, floor_y) = (rect.x as f64, rect.w as f64, rect.y as f64 + rect.h as f64);
         for i in 0..6 {
-            let p = Spawn::at(x0 + w * rnd(-0.08, 0.06), floor_y + rnd(8.0, 18.0), rnd(1.0, 1.4), rnd(70.0, 120.0).round())
+            let p = Spawn::at(x0 + w * rnd(-0.08, 0.06), floor_y + rnd(8.0, 18.0), rnd(0.42, 0.64), rnd(55.0, 96.0).round())
                 .vel(rnd(-220.0, -80.0), rnd(-45.0, -10.0))
                 .drag(1.8)
                 .delay(i as f64 * 0.035);
             self.bits.emit(SMOKE, p);
         }
         for i in 0..4 {
-            let p = Spawn::at(x0 + w * rnd(0.9, 1.04), floor_y + rnd(8.0, 16.0), rnd(0.8, 1.1), rnd(50.0, 84.0).round())
+            let p = Spawn::at(x0 + w * rnd(0.9, 1.04), floor_y + rnd(8.0, 16.0), rnd(0.4, 0.58), rnd(44.0, 72.0).round())
                 .vel(rnd(50.0, 140.0), rnd(-40.0, -10.0))
                 .drag(1.8)
                 .delay(0.05 + i as f64 * 0.04);
@@ -235,7 +235,6 @@ impl RelampagoLauncher {
         self.bits.emit(GLINT, Spawn::at(x0 + 18.0, rect.y as f64 + 6.0, 0.45, 30.0).delay(0.12));
         let left = random() < 0.5;
         self.strike_border(rect, 0.04, if left { -0.08 } else { 0.55 }, if left { 0.45 } else { 1.08 });
-        self.strike_border(rect, rnd(0.18, 0.26), if left { 0.55 } else { -0.08 }, if left { 1.08 } else { 0.45 });
     }
 
     fn strike_border(&mut self, rect: Rect, delay: f64, from: f64, to: f64) {
@@ -388,7 +387,7 @@ impl LauncherBody for RelampagoLauncher {
         }
 
         let (py, ph, pw) = ((rect.y as f64 - 24.0 - rect.h as f64 * 0.25) as f32, (rect.h as f64 * 1.25 + 48.0) as f32, frame.size.0);
-        let stretch = self.s.stretch * if leave > 0.0 { 1.0 } else { 1.0 - span(enter, 0.85, 1.0) };
+        let stretch = self.s.stretch * if leave > 0.0 { 1.0 } else { 1.0 - span(enter, 0.28, ARRIVE_END) };
         self.panel_item.visible = capturing && panel.is_some();
         fx_set!(self.panel_item.set_source(panel).set_rect(0.0, py, pw, ph),
             "origin" => (0.0f32, py), "resolution" => (pw, ph), "rect" => rect, "offset" => self.s.drive_x as f32,

@@ -147,8 +147,8 @@ pub fn interactions(p: &Palette, clock: EffectClock) -> impl InteractionEffect +
 
 // ── Launcher transition ──
 
-const ENTER_TIME: f64 = 1.0;
-const EXIT_TIME: f64 = 0.7;
+const ENTER_TIME: f64 = 0.72;
+const EXIT_TIME: f64 = 0.48;
 const TAIL_TIME: f64 = 0.25;
 const PAD: f64 = 30.0;
 const BURST_AT: f64 = 0.08;
@@ -184,15 +184,15 @@ impl LauncherBody for EarthLauncher {
     fn render(&mut self, frame: &mut Frame, stage: &LauncherStage, panel: Option<&Texture>, pr: Rect, radius: f32) {
         let ((enter, leave), span) = ((stage.enter, stage.leave), LauncherStage::span);
         let (ground, depth) = (pr.y as f64 + pr.h as f64, pr.h as f64 + 24.0);
-        let rise = if leave > 0.0 { span(leave, 0.22, 0.85).powi(2) * depth } else { (1.0 - back_out(span(enter, 0.08, 0.37))) * depth };
-        let cracks = if leave > 0.0 { 1.0 } else { span(enter, 0.37, 0.5) };
-        let crumble = if leave > 0.0 { 1.0 - span(leave, 0.0, 0.25) } else { span(enter, 0.42, 1.0) };
-        let jolt_s = span(enter, 0.37, 0.5);
-        let jolt = if leave > 0.0 { 0.0 } else { 4.0 * (jolt_s * PI * 4.0).sin() * (1.0 - jolt_s) };
+        let rise = if leave > 0.0 { span(leave, 0.22, 0.85).powi(2) * depth } else { (1.0 - back_out(span(enter, 0.025, 0.20))) * depth };
+        let cracks = if leave > 0.0 { 1.0 } else { span(enter, 0.075, 0.22) };
+        let crumble = if leave > 0.0 { 1.0 - span(leave, 0.0, 0.25) } else { span(enter, 0.12, 1.0) };
+        let jolt_s = span(enter, 0.10, 0.24);
+        let jolt = if leave > 0.0 { 0.0 } else { 2.5 * (jolt_s * PI * 4.0).sin() * (1.0 - jolt_s) };
         let crack_open =
             if leave > 0.0 { span(leave, 0.15, 0.3).min(1.0 - span(leave, 0.88, 1.0)) } else { span(enter, 0.0, 0.1).min(1.0 - span(enter, 0.48, 0.75)) };
         let crack_len = (pr.w as f64 / 2.0 + 40.0) * if leave > 0.0 { 1.0 } else { span(enter, 0.0, 0.14) };
-        let (lift, fall) = (span(enter, 0.4, 1.0), span(leave, 0.0, 0.55));
+        let (lift, fall) = (span(enter, 0.20, 1.0), span(leave, 0.0, 0.55));
         let dust = if leave > 0.0 { span(leave, 0.22, 1.0) } else { span(enter, 0.08, 1.0) };
 
         let capturing = stage.capturing();

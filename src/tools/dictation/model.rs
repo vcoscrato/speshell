@@ -1,4 +1,4 @@
-//! Choose a local engine and stage verified model downloads atomically.
+//! Choose the speech engine and stage verified model downloads atomically.
 
 use crate::core::{self, files, launch, paths, settings};
 use futures_lite::AsyncReadExt;
@@ -28,10 +28,12 @@ const PARAKEET: &[(&str, u64, &str)] = &[
 pub(super) enum Model {
     Whisper(PathBuf),
     Parakeet { dir: PathBuf, vocabulary: String },
+    Gemini { key: String, vocabulary: String },
 }
 
-fn model_name<'a>(configured: &'a str, languages: &str, whisper_only: bool) -> &'a str {
+fn model_name<'a>(configured: &'a str, has_key: bool, languages: &str, whisper_only: bool) -> &'a str {
     match configured.trim() {
+        "" if has_key => "gemini",
         "" if whisper_only || !languages.is_empty() => "whisper",
         "" => "parakeet",
         name => name,
@@ -54,7 +56,8 @@ impl Model {
     pub(super) fn selected() -> Self {
         let cfg = &settings::get().tools;
         let whisper_only = !Path::new(super::parakeet::RUNTIME).is_file() && launch::has_command("whisper-server");
-        match model_name(&cfg.dictation_model, &cfg.dictation_languages, whisper_only) {
+        match model_name(&cfg.dictation_model, !cfg.dictation_api_key.trim().is_empty(), &cfg.dictation_languages, whisper_only) {
+            "gemini" => Self::Gemini { key: cfg.dictation_api_key.trim().into(), vocabulary: cfg.dictation_vocabulary.clone() },
             "parakeet" => Self::Parakeet { dir: paths::data_dir().join("parakeet/tdt-v3-int8"), vocabulary: cfg.dictation_vocabulary.clone() },
             "whisper" => Self::Whisper(paths::data_dir().join("whisper").join(WHISPER)),
             name => Self::Whisper(resolve_whisper_path(name, &paths::data_dir(), &paths::home())),
@@ -92,6 +95,7 @@ impl Model {
                     done += size;
                 }
             }
+            Self::Gemini { .. } => {}
         }
         Ok(())
     }
@@ -155,16 +159,17 @@ mod tests {
 
     #[test]
     fn default_prefers_parakeet_unless_whisper_is_required() {
-        assert_eq!(model_name("", "", false), "parakeet");
-        assert_eq!(model_name("", "", true), "whisper");
-        assert_eq!(model_name("", "en,pt", false), "whisper");
+        assert_eq!(model_name("", false, "", false), "parakeet");
+        assert_eq!(model_name("", false, "", true), "whisper");
+        assert_eq!(model_name("", false, "en,pt", false), "whisper");
+        assert_eq!(model_name("", true, "en,pt", true), "gemini");
     }
 
     #[test]
     fn explicit_models_override_automatic_selection() {
-        assert_eq!(model_name("whisper", "", false), "whisper");
-        assert_eq!(model_name("~/custom.bin", "", false), "~/custom.bin");
-        assert_eq!(model_name("parakeet", "", true), "parakeet");
+        assert_eq!(model_name("whisper", true, "", false), "whisper");
+        assert_eq!(model_name("~/custom.bin", false, "", false), "~/custom.bin");
+        assert_eq!(model_name("parakeet", true, "", true), "parakeet");
         let (data, home) = (Path::new("/data"), Path::new("/home/u"));
         assert_eq!(resolve_whisper_path("ggml-small.bin", data, home), PathBuf::from("/data/whisper/ggml-small.bin"));
         assert_eq!(resolve_whisper_path("~/custom.bin", data, home), PathBuf::from("/home/u/custom.bin"));

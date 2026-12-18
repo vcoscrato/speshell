@@ -209,8 +209,8 @@ impl InteractionEffect for ParticlesOnly<WaterState> {
 
 // ── Launcher transition ──
 
-const ENTER_TIME: f64 = 1.0;
-const EXIT_TIME: f64 = 0.65;
+const ENTER_TIME: f64 = 0.74;
+const EXIT_TIME: f64 = 0.5;
 const TAIL_TIME: f64 = 0.1;
 const PAD: f32 = 40.0;
 const HELD_MARGIN: f32 = 240.0;
@@ -266,15 +266,15 @@ impl LauncherBody for WaterLauncher {
             return;
         }
         let ((enter, leave, t), (span, ease)) = ((stage.enter, stage.leave, stage.clock.sim_time as f32), (LauncherStage::span, LauncherStage::ease));
-        let grow = if leave > 0.0 { 1.0 - ease(span(leave, 0.25, 0.75)) } else { ease(span(enter, 0.36, 0.75)) };
-        let flow = if leave > 0.0 { 1.0 - span(leave, 0.0, 0.3) } else { ease(span(enter, 0.7, 1.0)) };
-        let settle = if leave > 0.0 { 1.0 - ease(span(leave, 0.0, 0.35)) } else { ease(span(enter, 0.62, 1.0)) };
+        let grow = if leave > 0.0 { 1.0 - ease(span(leave, 0.25, 0.75)) } else { ease(span(enter, 0.055, 0.33)) };
+        let flow = if leave > 0.0 { 1.0 - span(leave, 0.0, 0.3) } else { ease(span(enter, 0.42, 1.0)) };
+        let settle = if leave > 0.0 { 1.0 - ease(span(leave, 0.0, 0.35)) } else { span(enter, 0.045, 0.67) };
         let (full, center) = (Rect::new(0.0, 0.0, frame.size.0, frame.size.1), pr.center());
 
         let start_r = (reach * 3.4).max(22.0);
-        let (arrive, arr_s) = ((start_r / 22.0).ln() / 0.2, span(enter, 0.0, 0.46));
-        self.arriving.visible = leave == 0.0 && enter < 0.7;
-        let arr_span = (((0.5 * arr_s + 0.5 * smooth_curve(arr_s)) * arrive) as f32, (5.0 * (1.0 - smooth_curve(span(enter, 0.4, 0.68)))) as f32);
+        let (arrive, arr_s) = ((start_r / 22.0).ln() / 0.2, span(enter, 0.0, 0.31));
+        self.arriving.visible = leave == 0.0 && enter < 0.48;
+        let arr_span = (((0.5 * arr_s + 0.5 * smooth_curve(arr_s)) * arrive) as f32, (5.0 * (1.0 - smooth_curve(span(enter, 0.23, 0.48)))) as f32);
         prepare_whip(&mut self.arriving, full, t, center, Some(start_r as f32), arr_span);
 
         let dep_head = span(leave, 0.55, 1.0).powf(1.7) * (arrive + 5.0);

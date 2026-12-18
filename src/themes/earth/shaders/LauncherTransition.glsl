@@ -1,4 +1,4 @@
-// What LauncherTransition.
+// Shared geometry for the stone slab and its fragments.
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
     float qt_Opacity;
@@ -20,11 +20,12 @@ vec2 chunkSite(vec2 cell) { return (cell + 0.5 + (hash2(cell) - 0.5) * JIT) * CH
 
 vec2 impact() { return vec2(u.panel.x + u.panel.z * 0.5, u.panel.y + u.panel.w); }
 
-float reach(vec2 q) {
-    return clamp(distance(q, impact()) / max(length(vec2(u.panel.z * 0.5, u.panel.w)), 1.0), 0.0, 1.0);
-}
 
-float chunkStart(vec2 site) { return clamp(0.55 * reach(site) + 0.45 * hash(site * 0.031), 0.0, 1.0); }
+// Shed the upper stones first so the shell can show the query while the rest falls.
+float chunkStart(vec2 site) {
+    float depth = clamp((site.y - u.panel.y) / u.panel.w, 0.0, 1.0);
+    return 0.74 * depth + 0.26 * hash(site * 0.031);
+}
 
 float chunkAge(vec2 site) { return clamp((u.crumble * (1.0 + W) - chunkStart(site)) / W, 0.0, 1.0); }
 

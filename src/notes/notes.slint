@@ -118,8 +118,9 @@ export component NotesPanel inherits VerticalLayout {
         min-height: self.min-h;
         preferred-height: clamp(root.preview-mode ? preview-scroll.preferred-height + Theme.spacing-small * 2
             : editor.preferred-height + Theme.spacing-small * 2, self.min-h, self.max-h);
-        max-height: self.max-h; border-radius: Theme.border-radius; background: Theme.control-fill; border-width: Theme.border-width;
-        border-color: !root.preview-mode && editor.has-focus ? Theme.accent : Theme.control-border;
+        max-height: self.max-h; border-radius: Theme.border-radius; background: root.preview-mode ? transparent : Theme.control-fill;
+        border-width: Theme.border-width;
+        border-color: editor.has-focus && !root.preview-mode ? Theme.accent : transparent;
         animate border-color { duration: Theme.anim-fast; }
         preview-focus := FocusScope {
             visible: root.preview-mode; enabled: root.preview-mode; width: 100%; height: 100%; focus-on-click: false;
@@ -133,11 +134,11 @@ export component NotesPanel inherits VerticalLayout {
                     preview-col := VerticalLayout {
                         spacing: Theme.spacing-tiny; alignment: start;
                         if Notes.blocks.length == 0: Label {
-                            text: "Keep notes, prompts, commands, or text you want nearby.\nClick to start writing.";
+                            text: "Click to start writing.";
                             color: Theme.subtext; wrap: word-wrap;
                         }
-                        for b in Notes.blocks: VerticalLayout {
-                            if b.kind == "heading": Label {
+                        for b[i] in Notes.blocks: VerticalLayout {
+                            if b.kind == "heading" && !(i == 0 && Notes.blocks.length > 1 && b.text == Notes.current): Label {
                                 text: b.text; font-weight: 700; color: Theme.text; wrap: word-wrap;
                                 font-size: b.level == 1 ? Theme.font-large : b.level == 2 ? Theme.font-normal : Theme.font-small;
                             }
@@ -210,7 +211,7 @@ export component NotesPanel inherits VerticalLayout {
                 }
                 if editor.text == "" && editor.preedit-text == "": Label {
                     width: 100%; vertical-alignment: top; color: Theme.subtext; wrap: word-wrap;
-                    text: "Keep notes, prompts, commands, or text you want nearby.\nEnter to finish · Shift+Enter for a new line";
+                    text: "Enter to finish · Shift+Enter for a new line";
                 }
             }
         }

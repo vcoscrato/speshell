@@ -15,7 +15,7 @@ use std::{
 use slint::{ComponentHandle, ModelRc, SharedString};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
-use crate::core::{hyprland, icon_theme, launch, paths, settings, windows};
+use crate::core::{compositor, icon_theme, launch, paths, settings, windows};
 use crate::platform::{self, LayerSpec, with_spec};
 use crate::themes::{self, fx};
 use crate::{LauncherScope, LauncherWindow};
@@ -46,7 +46,7 @@ fn launcher() -> Option<Rc<Launcher>> {
 }
 
 fn screen_or_focused(name: &str) -> Option<String> {
-    let name = if name.is_empty() { hyprland::focused_monitor() } else { name.to_string() };
+    let name = if name.is_empty() { compositor::focused_output() } else { name.to_string() };
     (!name.is_empty()).then_some(name)
 }
 
@@ -97,16 +97,25 @@ fn browse(scope: LauncherScope) {
     let Some(l) = launcher() else { return };
     l.search.borrow_mut().navigate(&l.window, scope, None);
     l.need_capture.set(true);
+    l.publish();
 }
 
-pub(crate) fn picker(scope: LauncherScope, verb: &str) -> String {
-    let current = launcher().filter(|l| l.shown.get()).map(|l| l.window.get_scope());
+/// Opens a section, on `screen` or the focused one, or closes the launcher showing it (or,
+/// for Themes and Wallpapers, either).
+pub(crate) fn picker(scope: LauncherScope, verb: &str, screen: &str) -> String {
+    let Some(l) = launcher() else { return String::new() };
+    let here = screen.is_empty() || l.screen.borrow().as_deref() == Some(screen);
+    let current = (l.shown.get() && here).then(|| l.window.get_scope());
+    let family = |s| if s == LauncherScope::Wallpapers { LauncherScope::Themes } else { s };
     if verb == "close" || (verb == "toggle" && current == Some(scope)) {
-        if matches!(current, Some(LauncherScope::Themes | LauncherScope::Wallpapers)) {
+        if current.is_some_and(|c| family(c) == family(scope)) {
             close();
         }
     } else {
-        open("");
+        if !here {
+            close();
+        }
+        open(screen);
         browse(scope);
     }
     String::new()
@@ -128,10 +137,11 @@ pub(super) fn icons_ready(decoded: Vec<(String, Option<icon_theme::Decoded>)>) {
 }
 
 impl Launcher {
-    fn publish(&self, screen: Option<String>) {
-        let (open, screen) = (self.shown.get(), SharedString::from(screen.unwrap_or_default()));
+    fn publish(&self) {
+        let (open, scope) = (self.shown.get(), self.window.get_scope());
+        let screen = SharedString::from(self.screen.borrow().clone().unwrap_or_default());
         windows::publish("launcher", move |w| {
-            crate::slint_set!(w.global::<crate::Launcher>(), set_open => open, set_screen => screen.clone());
+            crate::slint_set!(w.global::<crate::Launcher>(), set_open => open, set_screen => screen.clone(), set_scope => scope);
         });
     }
 
@@ -143,18 +153,16 @@ impl Launcher {
         self.shown.set(open);
         let screen = if open { screen_or_focused(screen) } else { None };
         *self.screen.borrow_mut() = screen.clone();
-        self.publish(screen.clone());
         if open {
             window.set_scope(LauncherScope::All);
             self.search.borrow_mut().open(window);
             let epoch = self.open_gen.get().wrapping_add(1);
             self.open_gen.set(epoch);
-            if hyprland::running() {
+            if compositor::available() {
                 let _ = slint::spawn_local(async move {
-                    let (monitors, clients) = futures_lite::future::zip(hyprland::json("monitors"), hyprland::json("clients")).await;
+                    let windows = compositor::open_windows().await;
                     let Some(l) = launcher().filter(|l| l.shown.get() && l.open_gen.get() == epoch) else { return };
-                    let windows = hyprland::parse_open_windows(&monitors, &clients);
-                    l.search.borrow_mut().update_windows(windows, &clients, &l.window);
+                    l.search.borrow_mut().update_windows(windows, &l.window);
                     l.need_capture.set(true);
                 });
             }
@@ -226,6 +234,7 @@ impl Launcher {
             platform::set_dim(None);
             self.preview.borrow_mut().clear(self);
         }
+        self.publish();
     }
 
     fn hide_immediately(&self) {
@@ -255,6 +264,13 @@ pub fn open(screen: &str) {
     if let Some(l) = launcher() {
         crate::bar::panels::close();
         l.set_open(true, screen);
+    }
+}
+
+pub(crate) fn clipboard_changed() {
+    if let Some(l) = launcher().filter(|l| l.shown.get()) {
+        l.search.borrow_mut().refresh_clipboard(&l.window);
+        l.need_capture.set(true);
     }
 }
 
@@ -348,6 +364,7 @@ fn activate(i: i32, secondary: bool) {
         Action::Complete(text) => return complete_to(&l, &text),
         Action::Command("theme") => return browse(LauncherScope::Themes),
         Action::Command("tools") => return browse(LauncherScope::Tools),
+        Action::Command("clipboard") => return browse(LauncherScope::Clipboard),
         Action::Tool { id, mode, secondary: alternate, busy } => {
             if (secondary && alternate.is_empty()) || (!secondary && busy) {
                 return;
@@ -363,7 +380,7 @@ fn activate(i: i32, secondary: bool) {
             if secondary {
                 l.search.borrow_mut().navigate(&l.window, LauncherScope::Wallpapers, Some(id));
                 l.need_capture.set(true);
-                return;
+                return l.publish();
             } else if let Err(error) = themes::set_theme(&id, false) {
                 crate::notifications::toast("Couldn’t apply theme", &error, &[], None);
             }
@@ -375,7 +392,20 @@ fn activate(i: i32, secondary: bool) {
             s.usage = apps::record_launch(&app.id);
         }
         Action::Hidden(index) => l.search.borrow().apps[index].launch(),
-        Action::Window(index) => hyprland::focus_window(&l.search.borrow().windows[index]),
+        Action::Clipboard(id) => {
+            let paste = !secondary && crate::clipboard::can_paste();
+            let terminal = l.search.borrow().focused_terminal();
+            if !crate::clipboard::copy(id) {
+                return;
+            }
+            if paste {
+                // Let the app that had the focus take it back before its paste shortcut.
+                l.hide_immediately();
+                slint::Timer::single_shot(std::time::Duration::from_millis(180), move || crate::clipboard::paste_into_focused(terminal));
+            }
+        }
+        Action::Command("clear-clipboard") => crate::clipboard::clear(),
+        Action::Window(index) => compositor::focus_window(&l.search.borrow().windows[index]),
         Action::CalcCopy(text) => {
             crate::clipboard::copy_text(&text);
         }
@@ -461,15 +491,33 @@ pub fn start() {
             if let Some(t) = text { complete_to(&l, &t); }
         },
         on_browse => browse,
+        on_search_all => |query| {
+            if let Some(l) = launcher() {
+                complete_to(&l, &query);
+                l.publish();
+            }
+        },
         on_preview_requested => |i| {
             if let Some(l) = launcher() && let Ok(s) = l.search.try_borrow() {
                 preview_selected(&s, i);
             }
         },
         on_dismiss => close,
+        on_remove => |i| {
+            let Some(l) = launcher() else { return };
+            let action = l.search.borrow().shown.get(i as usize).map(|e| e.action.clone());
+            if let Some(Action::Clipboard(id)) = action { crate::clipboard::remove(id); }
+        },
     );
     window.on_activate(activate);
-    windows::publish("launcher.actions", |w| w.global::<crate::Launcher>().on_toggle(|screen| toggle(&screen)));
+    windows::publish("launcher.actions", |w| {
+        let launcher = w.global::<crate::Launcher>();
+        launcher.set_has_clipboard(crate::clipboard::available());
+        launcher.on_toggle(|screen| toggle(&screen));
+        launcher.on_toggle_section(|scope, screen| {
+            picker(scope, "toggle", &screen);
+        });
+    });
     platform::on_closed(|closed| {
         let Some(l) = launcher().filter(|l| std::ptr::eq(l.window.window(), closed)) else { return };
         if let Some((picture, ..)) = &l.fx {

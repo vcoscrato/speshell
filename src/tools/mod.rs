@@ -1,5 +1,5 @@
 //! Capture and input tools (`screenshot`, `record`, `ocr`, `qr`, `color`) and dictation:
-//! the Tools panel, `msg tool` IPC, activity chips in the bar, themed `slurp` selection,
+//! launcher actions, `msg tool` IPC, activity chips in the bar, themed `slurp` selection,
 //! and in-process toasts with actions. Zero timers, children, or threads run at idle.
 
 mod capture;
@@ -15,14 +15,13 @@ use std::{
 };
 
 use async_process::Child;
-use slint::{Color, ModelRc, VecModel};
+use slint::{Color, SharedString};
 
-use crate::ToolRow;
 use crate::bar::activity::{self, ActivityAction, ActivityEntry};
 use crate::bar::panels;
 use crate::clock::timers::format_clock;
-use crate::core::{self, Task, hyprland, ipc, launch, paths, windows};
-use crate::{notifications, platform};
+use crate::core::{self, Task, ipc, launch, paths};
+use crate::notifications;
 
 struct ToolSpec {
     id: &'static str,
@@ -34,7 +33,7 @@ struct ToolSpec {
 }
 
 const CATALOG: &[ToolSpec] = &[
-    ToolSpec { id: "dictate", label: "Dictation", detail: "Speak, then type it out", icon: "dictation", requires: &["pw-record", "wtype"], screen_mode: false },
+    ToolSpec { id: "dictate", label: "Dictation", detail: "Speak, then type it out", icon: "dictation", requires: &["pw-record"], screen_mode: false },
     ToolSpec {
         id: "ocr",
         label: "Copy text",
@@ -58,14 +57,11 @@ struct ActiveRecording {
 #[derive(Default)]
 struct State {
     recording: Option<ActiveRecording>,
-    panel_open: bool,
-    panel_timer: slint::Timer,
     launch_timer: slint::Timer,
 }
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::default();
-    static ITEMS: Rc<VecModel<ToolRow>> = Rc::new(VecModel::default());
 }
 
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
@@ -89,11 +85,6 @@ fn preview(text: &str) -> String {
     if compact.chars().count() <= 120 { compact } else { format!("{}…", compact.chars().take(120).collect::<String>()) }
 }
 
-pub(crate) fn focused_output() -> String {
-    let s = hyprland::focused_monitor();
-    if !s.is_empty() { s } else { platform::outputs().into_iter().next().map_or_default(|o| o.0) }
-}
-
 fn toast_open(summary: &str, body: &str, target: &str) {
     if launch::has_command("xdg-open") {
         let target = target.to_string();
@@ -112,7 +103,7 @@ fn toast_open(summary: &str, body: &str, target: &str) {
     }
 }
 
-// ── Activity & panel rows ────────────────────────────────────────────────────
+// ── Activity & launcher rows ────────────────────────────────────────────────────
 
 fn publish_activities() {
     let mut list = Vec::new();
@@ -134,6 +125,21 @@ fn publish_activities() {
     activity::set_tools(list);
 }
 
+#[derive(Default)]
+pub(crate) struct ToolRow {
+    pub id: &'static str,
+    pub label: SharedString,
+    pub detail: &'static str,
+    pub primary_label: SharedString,
+    pub icon: SharedString,
+    pub active: bool,
+    pub busy: bool,
+    pub secondary_icon: SharedString,
+    pub secondary_label: SharedString,
+    pub mode: &'static str,
+    pub secondary_mode: &'static str,
+}
+
 pub(crate) fn rows() -> Vec<ToolRow> {
     let now = SystemTime::now();
     let rec_secs = with(|s| s.recording.as_ref().map(|r| now.duration_since(r.started_at).map_or(0, |d| d.as_secs())));
@@ -146,13 +152,12 @@ pub(crate) fn rows() -> Vec<ToolRow> {
                 && let Some(secs) = rec_secs
             {
                 return ToolRow {
-                    id: spec.id.into(),
+                    id: spec.id,
                     label: format!("Recording · {}", format_clock(secs)).into(),
-                    detail: "Click to stop and save".into(),
+                    detail: "Click to stop and save",
                     icon: "record-stop".into(),
-                    tone: "error".into(),
                     active: true,
-                    mode: "stop".into(),
+                    mode: "stop",
                     ..Default::default()
                 };
             }
@@ -160,55 +165,35 @@ pub(crate) fn rows() -> Vec<ToolRow> {
                 && let Some(act) = &dict_act
             {
                 return ToolRow {
-                    id: spec.id.into(),
+                    id: spec.id,
                     label: act.detail.as_str().into(),
-                    detail: dict_detail.into(),
+                    detail: dict_detail,
                     primary_label: act.actions.iter().find(|a| a.id != "cancel").map_or_default(|a| a.label.as_str().into()),
                     icon: act.icon_name.as_str().into(),
-                    tone: "accent".into(),
                     active: true,
                     busy: act.state == "busy",
                     secondary_icon: "close".into(),
                     secondary_label: "Discard".into(),
-                    secondary_mode: "cancel".into(),
+                    secondary_mode: "cancel",
                     ..Default::default()
                 };
             }
             ToolRow {
-                id: spec.id.into(),
+                id: spec.id,
                 label: spec.label.into(),
-                detail: spec.detail.into(),
+                detail: spec.detail,
                 icon: spec.icon.into(),
-                tone: "accent".into(),
                 secondary_icon: if spec.screen_mode { "display" } else { "" }.into(),
                 secondary_label: if spec.screen_mode { "Whole screen" } else { "" }.into(),
-                secondary_mode: if spec.screen_mode { "screen" } else { "" }.into(),
+                secondary_mode: if spec.screen_mode { "screen" } else { "" },
                 ..Default::default()
             }
         })
         .collect()
 }
 
-fn publish_panel() {
-    ITEMS.with(|m| m.set_vec(rows()));
-    sync_panel_timer();
-}
-
-fn sync_panel_timer() {
-    with(|s| {
-        if s.panel_open && s.recording.is_some() {
-            if !s.panel_timer.running() {
-                s.panel_timer.start(slint::TimerMode::Repeated, Duration::from_secs(1), publish_panel);
-            }
-        } else {
-            s.panel_timer.stop();
-        }
-    });
-}
-
 fn sync_all() {
     publish_activities();
-    publish_panel();
     crate::launcher::tools_changed();
 }
 
@@ -332,7 +317,7 @@ pub fn run(id: &str, mode: &str, close_panels: bool) -> Result<(), String> {
     let mode_owned = mode.to_string();
     let exec = move || match spec.id {
         "dictate" if mode_owned == "cancel" => dictation::cancel(),
-        "dictate" => dictation::toggle(!close_panels),
+        "dictate" => dictation::toggle(),
         "record" if stop_recording() || mode_owned == "stop" => {}
         other => {
             let _ = slint::spawn_local(async move {
@@ -377,13 +362,6 @@ fn handle_ipc(args: &str) -> String {
 }
 
 pub fn start() {
-    let items = ITEMS.with(Rc::clone);
-    windows::publish("tools", move |w| {
-        crate::slint_set!(w.global::<crate::Tools>(),
-            set_items => ModelRc::from(items.clone()), on_new_timer => || crate::clock::timers::create_and_open(""),
-            on_run => |id, mode| { let _ = run(&id, &mode, true); },
-        );
-    });
     dictation::on_change(sync_all);
     dictation::start();
     activity::on_action(|activity_id, action_id| match (activity_id, action_id) {
@@ -391,20 +369,11 @@ pub fn start() {
             let _ = run("record", "stop", false);
         }
         ("dictation", "finish") => dictation::stop(),
-        ("dictation", "type") => dictation::type_out(false),
+        ("dictation", "type") => dictation::type_out(),
         ("dictation", "cancel") => dictation::cancel(),
         _ => {}
     });
     activity::on_refresh(detect_recording);
-    panels::register("tools", |shown| {
-        with(|s| s.panel_open = shown);
-        if shown {
-            detect_recording();
-            publish_panel();
-        } else {
-            sync_panel_timer();
-        }
-    });
     ipc::register("tool", "[list|NAME [MODE]]", handle_ipc);
     detect_recording();
     sync_all();

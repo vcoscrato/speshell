@@ -11,10 +11,9 @@ use std::{
     time::SystemTime,
 };
 
-use super::{basename, focused_output, preview, selection_color, toast_open};
-use crate::core::{self, files, launch, paths, settings};
+use super::{basename, preview, selection_color, toast_open};
+use crate::core::{self, compositor, files, launch, paths, settings};
 use crate::{clipboard, notifications, themes};
-use futures_lite::AsyncWriteExt;
 
 fn program(name: &str) -> Command {
     let mut cmd = Command::new(name);
@@ -75,14 +74,8 @@ async fn destination(kind: &str, folder: &str, stem: &str, extension: &str) -> i
     Ok(dir.join(format!("{stem}_{stamp}.{extension}")))
 }
 
-pub(super) async fn copy(bytes: &[u8], image: bool) -> io::Result<()> {
-    let mime = if image { "image/png" } else { "text/plain;charset=utf-8" };
-    if clipboard::copy_data(bytes, image) {
-        return Ok(());
-    }
-    let mut child = core::command("wl-copy").args(["--type", mime]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
-    child.stdin.take().unwrap().write_all(bytes).await?;
-    if child.status().await?.success() { Ok(()) } else { Err(io::Error::other("Could not copy to the clipboard.")) }
+fn copy(text: &str) -> io::Result<()> {
+    if clipboard::copy_text(text) { Ok(()) } else { Err(io::Error::other("Could not copy to the clipboard.")) }
 }
 
 async fn screenshot(mut grim: Command) -> io::Result<()> {
@@ -94,7 +87,7 @@ async fn screenshot(mut grim: Command) -> io::Result<()> {
     }
     let path = file.display().to_string();
     let png = blocking::unblock(move || files::write_new(&file, &output.stdout).map(|()| output.stdout)).await?;
-    let title = if copy(&png, true).await.is_ok() { "Screenshot copied" } else { "Screenshot saved without copying" };
+    let title = if clipboard::copy_image(&png) { "Screenshot copied" } else { "Screenshot saved without copying" };
     let saved = format!("Saved as {}", basename(&path));
     if launch::has_command("swappy") {
         notifications::toast(
@@ -145,7 +138,7 @@ async fn recognize(mut grim: Command, ocr: bool) -> io::Result<()> {
             if ocr { ("No text found", "Try a larger area or sharper text.") } else { ("No code found", "Drag around the whole QR code or barcode.") };
         notifications::toast(title, body, &[], None);
     } else {
-        copy(text.as_bytes(), false).await?;
+        copy(text)?;
         if !ocr && (text.starts_with("http://") || text.starts_with("https://")) {
             toast_open("Link copied", &preview(text), text);
         } else {
@@ -187,14 +180,14 @@ pub(super) async fn run(id: &str, mode: &str) -> io::Result<()> {
             && value.starts_with('#')
             && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
         {
-            copy(value.as_bytes(), false).await?;
+            copy(&value)?;
             notifications::toast("Color copied", &value, &[], None);
         }
         return Ok(());
     }
     let mut cmd = program(if id == "record" { "wf-recorder" } else { "grim" });
     if mode == "screen" {
-        let output = focused_output();
+        let output = compositor::focused_output();
         if !output.is_empty() {
             cmd.args(["-o", &output]);
         }

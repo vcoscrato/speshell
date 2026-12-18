@@ -11,7 +11,7 @@ use std::{
 use slint::{ComponentHandle, SharedString};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer};
 
-use crate::core::{hyprland, ipc, windows};
+use crate::core::{compositor, ipc, windows};
 use crate::platform::{self, LayerSpec, with_spec};
 use crate::{Osd, OsdWindow};
 
@@ -119,7 +119,7 @@ pub fn changed(key: &str, value: Option<f64>) -> bool {
 
 fn present() {
     let Some(w) = window() else { return };
-    let screen = hyprland::focused_monitor();
+    let screen = compositor::focused_output();
     platform::update_spec(w.window(), |s| s.output = (!screen.is_empty()).then_some(screen));
     with(|s| s.gone.stop());
     if w.window().is_visible() {

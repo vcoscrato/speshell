@@ -52,6 +52,7 @@ sed 's/^position = top$/position = bottom/' /speshell/config.example.ini > "$con
 mv "$config.new" "$config"
 wait_for_reply valid shell msg config status
 grep -q '^clock[[:space:]]' <<< "$(shell panel list)"
+if grep -q '^tools[[:space:]]' <<< "$(shell panel list)"; then exit 1; fi
 shell --no-duplicate --daemonize
 
 # A tiled app must leave room for the bar. Floating popups placed against the
@@ -163,6 +164,42 @@ from pathlib import Path
 file, = (Path.home() / "Pictures/Screenshots").glob("*.png")
 assert file.read_bytes() == sys.stdin.buffer.read()
 '
+
+# The clipboard history keeps each copy and serves an older one back in every text format.
+history() { shell clipboard list | cut -f2,3 | paste -sd'|'; }
+wl-copy 'https://example.org/clip'
+wait_for_reply $'link\thttps://example.org/clip|image\tImage · 1920 × 1080|text\t5' history
+shell launcher open
+sleep 1
+[[ $(shell msg snap launcher /out/launcher-home.png) == *" saved"* ]]
+shell launcher close
+shell clipboard open
+wtype -k Shift_L -s 400 -k Shift_L -s 150 '5' -s 200
+[[ $(shell msg snap launcher /out/launcher-clipboard.png) == *" saved"* ]]
+wtype -k Shift_L -s 400 -k Tab -k Return -s 300
+[[ $(timeout 3 wl-paste --no-newline) == 5 ]]
+[[ $(wl-paste --list-types | sort | paste -sd,) == 'STRING,TEXT,UTF8_STRING,application/x-speshell-self,text/plain,text/plain;charset=utf-8' ]]
+wait_for_reply $'text\t5|link' history
+# When the clipboard empties, as when the app that copied quits, the newest copy returns.
+wl-copy --clear
+wait_for_reply 5 timeout 3 wl-paste --no-newline
+# Enter pastes into the app that had the focus.
+mkdir -p /root/.config/foot
+printf '[key-bindings]\nclipboard-paste=Control+v Control+Shift+v\n' > /root/.config/foot/foot.ini
+foot --app-id=paste sh -c 'cat > /out/pasted.txt' >/out/foot-paste.log 2>&1 &
+focused_app() { swaymsg -t get_tree | jq -r '.. | objects | select(.focused == true) | .app_id'; }
+wait_for_reply paste focused_app
+shell clipboard open
+wtype -k Shift_L -s 400 -k Shift_L -s 150 'example' -s 200
+[[ $(shell msg snap launcher /out/launcher-clipboard-link.png) == *" saved"* ]]
+wtype -k Shift_L -s 400 -k Return -s 600 -k Return
+wait_for_reply https://example.org/clip cat /out/pasted.txt
+swaymsg -q '[app_id=paste] kill'
+# Shift+Delete forgets an entry.
+shell clipboard open
+wtype -k Shift_L -s 400 -k Shift_L -s 150 'example' -s 200 -M shift -k Delete -m shift -s 300
+shell launcher close
+wait_for_reply $'text\t5|image' history
 
 # Enter Tools by keyboard. A theme name there must stay local, even on Enter.
 shell launcher open

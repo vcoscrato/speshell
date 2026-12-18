@@ -66,8 +66,8 @@ export component AudioPanel inherits VerticalLayout {
     preferred-width: Theme.panel-width; spacing: Theme.spacing-small;
     PanelHeader { icon: root.icon; title: root.output ? "Speaker" : "Microphone"; }
     if !Audio.available: EmptyState {
-        icon: root.icon + "-muted"; title: "No sound server";
-        detail: "PipeWire's PulseAudio service, pipewire-pulse, isn't answering.";
+        icon: root.icon + "-muted"; title: "Audio service unavailable";
+        detail: "Check that pipewire-pulse is running.";
     }
     if Audio.available && root.count == 0: EmptyState {
         icon: root.icon + "-muted"; title: root.output ? "No speakers" : "No microphones";

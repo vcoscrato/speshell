@@ -16,7 +16,7 @@ Each theme has its own wallpaper, palette and clock face.
 
 ## Water
 
-![Capture and dictation tools above an icy bay under the northern lights](water.jpg)
+![The launcher’s Tools section showing a screenshot selection above an icy bay under the northern lights](water.jpg)
 
 ## Earth
 

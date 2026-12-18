@@ -1,6 +1,6 @@
 import { Theme } from "../components/theme.slint";
 import { Icon, Label, LabelRole } from "../components/base.slint";
-import { Button, ButtonKind, HeaderButton, Field } from "../components/controls.slint";
+import { Button, ButtonKind, HeaderButton, Field, SegmentedControl } from "../components/controls.slint";
 import { PanelHeader, EmptyState } from "../components/layout.slint";
 
 export struct WeatherHour { time: string, icon: string, temp: string, rain: string, show-rain: bool }
@@ -24,10 +24,8 @@ export global Weather {
     in property <string> current-icon: "weather-cloudy";
     in property <string> condition;
     in property <string> feels-like;
-    in property <string> today-range;
     in property <string> humidity;
     in property <string> wind;
-    in property <string> rain-today;
     in property <string> sun-icon: "weather-sunset";
     in property <string> sun-time: "–";
     in property <string> sun-label: "Sunset";
@@ -38,153 +36,138 @@ export global Weather {
     callback set-location(string);
 }
 
-component WeatherStat inherits VerticalLayout {
-    in property <string> icon;
-    in property <string> value;
-    in property <string> label;
-    horizontal-stretch: 1; spacing: Theme.spacing-micro;
-    HorizontalLayout {
-        alignment: center; spacing: Theme.spacing-tiny;
-        Icon { cross-axis-self-alignment: center; name: root.icon; size: Theme.icon-small; tint: Theme.subtext-bright; }
-        Label { text: root.value; font-weight: 600; }
-    }
-    Label { horizontal-alignment: center; text: root.label; font-size: Theme.font-micro; color: Theme.subtext; }
-}
-
-// Current conditions, the next hours, and the coming 7 days with temperature range bars.
+// Give the next few hours and the week separate space, with current conditions always in view.
 export component WeatherPanel inherits Rectangle {
     preferred-width: Theme.panel-width; min-height: layout.min-height; preferred-height: layout.preferred-height;
+    property <bool> week;
+    property <bool> show-days: Weather.hours.length == 0 || (root.week && Weather.days.length > 0);
     m-day := Label { visible: false; text: "Today"; font-weight: 600; }
     m-rain := Label { visible: false; role: LabelRole.caption; text: "100%"; }
     m-temp := Label { visible: false; text: "-28°"; font-weight: 600; }
     layout := VerticalLayout {
         spacing: Theme.spacing-medium;
-    PanelHeader {
-        icon: "cloud"; title: "Weather";
-        Button {
-            max-width: Theme.panel-width * 0.5; kind: ButtonKind.flat; compact: true; icon: "location";
-            text: Weather.place != "" ? Weather.place : (Weather.location != "" ? Weather.location : "Automatic");
-            checked: Weather.editing-location;
-            clicked => { Weather.editing-location = !Weather.editing-location; }
-        }
-        HeaderButton {
-            icon: "refresh"; label: "Refresh the weather"; busy: Weather.busy; enabled: !Weather.busy; tooltip-below: true;
-            clicked => { Weather.refresh(); }
-        }
-    }
-    if Weather.editing-location: Field {
-        placeholder: "A city, or empty to locate by IP address";
-        init => {
-            self.text = Weather.location;
-            self.focus();
-        }
-        accepted(value) => {
-            Weather.editing-location = false;
-            Weather.set-location(value);
-        }
-        cancelled => { Weather.editing-location = false; }
-    }
-    if !Weather.ready: EmptyState {
-        icon: "weather-cloudy"; busy: Weather.phase == "loading" || Weather.phase == "";
-        title: Weather.phase == "unknown" ? "No place called \u{201C}" + Weather.location + "\u{201D}"
-            : Weather.phase == "offline" ? "The weather is unavailable"
-            : "Looking up the weather";
-        detail: Weather.phase == "unknown" ? "Try the nearest city."
-            : Weather.phase == "offline" ? "Speshell will try again in a few minutes."
-            : "";
-        action-label: Weather.phase == "unknown" ? (Weather.editing-location ? "" : "Change location")
-            : Weather.phase == "offline" ? "Try again"
-            : "";
-        action-icon: Weather.phase == "unknown" ? "location" : "refresh";
-        activated => {
-            if Weather.phase == "unknown" {
-                Weather.editing-location = true;
-            } else { Weather.refresh(); }
-        }
-    }
-    if Weather.ready: VerticalLayout {
-        spacing: Theme.spacing-medium;
-        // ── Now ──
         HorizontalLayout {
-            spacing: Theme.spacing-large;
+            spacing: Theme.spacing-small; cross-axis-alignment: center;
+            Button {
+                max-width: Theme.panel-width - Theme.control-height-small - Theme.spacing-small; kind: ButtonKind.flat; compact: true; icon: "location";
+                text: Weather.place != "" ? Weather.place : (Weather.location != "" ? Weather.location : "Automatic");
+                checked: Weather.editing-location;
+                clicked => { Weather.editing-location = !Weather.editing-location; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            HeaderButton {
+                icon: "refresh"; label: "Refresh the weather"; busy: Weather.busy; enabled: !Weather.busy; tooltip-below: true;
+                clicked => { Weather.refresh(); }
+            }
+        }
+        if Weather.editing-location: Field {
+            placeholder: "A city, or empty to locate by IP address";
+            init => {
+                self.text = Weather.location;
+                self.focus();
+            }
+            accepted(value) => {
+                Weather.editing-location = false;
+                Weather.set-location(value);
+            }
+            cancelled => { Weather.editing-location = false; }
+        }
+        if !Weather.ready: EmptyState {
+            icon: "weather-cloudy"; busy: Weather.phase == "loading" || Weather.phase == "";
+            title: Weather.phase == "unknown" ? "No place called \u{201C}" + Weather.location + "\u{201D}"
+                : Weather.phase == "offline" ? "The weather is unavailable"
+                : "Looking up the weather";
+            detail: Weather.phase == "unknown" ? "Try the nearest city."
+                : Weather.phase == "offline" ? "Speshell will try again in a few minutes."
+                : "";
+            action-label: Weather.phase == "unknown" ? (Weather.editing-location ? "" : "Change location")
+                : Weather.phase == "offline" ? "Try again"
+                : "";
+            action-icon: Weather.phase == "unknown" ? "location" : "refresh";
+            activated => {
+                if Weather.phase == "unknown" {
+                    Weather.editing-location = true;
+                } else { Weather.refresh(); }
+            }
+        }
+        if Weather.ready: VerticalLayout {
+            spacing: Theme.spacing-medium;
             HorizontalLayout {
-                spacing: Theme.spacing-medium; horizontal-stretch: 0;
-                Icon {
-                    cross-axis-self-alignment: center; name: Weather.current-icon; size: round(Theme.font-huge / 1px * 1.1) * 1px;
-                    tint: Theme.accent;
-                }
-                Label { role: LabelRole.display; text: Weather.current-temp; }
-            }
-            VerticalLayout {
-                alignment: center; spacing: Theme.spacing-micro; horizontal-stretch: 1;
-                Label { role: LabelRole.title; text: Weather.condition; }
-                Label { text: Weather.feels-like; color: Theme.subtext-bright; }
-                if Weather.today-range != "": Label { text: Weather.today-range; color: Theme.subtext; }
-            }
-        }
-        HorizontalLayout {
-            WeatherStat { icon: "weather-humidity"; value: Weather.humidity; label: "Humidity"; }
-            WeatherStat { icon: "weather-wind"; value: Weather.wind; label: "Wind"; }
-            WeatherStat { icon: "weather-rain-chance"; value: Weather.rain-today; label: "Rain today"; }
-            WeatherStat { icon: Weather.sun-icon; value: Weather.sun-time; label: Weather.sun-label; }
-        }
-        Rectangle { height: 1px; background: Theme.separator; }
-        // ── The next hours ──
-        HorizontalLayout {
-            for hour in Weather.hours: VerticalLayout {
-                horizontal-stretch: 1; spacing: Theme.spacing-tiny;
-                Label { role: LabelRole.caption; horizontal-alignment: center; text: hour.time; }
-                HorizontalLayout {
-                    alignment: center;
-                    Icon { name: hour.icon; size: Theme.icon-medium; tint: Theme.subtext-bright; }
-                }
-                Label { horizontal-alignment: center; text: hour.temp; font-weight: 600; }
-                Label {
-                    horizontal-alignment: center; opacity: hour.show-rain ? 1 : 0; text: hour.rain; font-size: Theme.font-micro;
-                    color: Theme.sky;
+                alignment: center; spacing: Theme.spacing-medium; cross-axis-alignment: center;
+                padding-top: Theme.spacing-tiny; padding-bottom: Theme.spacing-small;
+                Icon { name: Weather.current-icon; size: Theme.font-huge * 1.25; tint: Theme.accent; }
+                Label { role: LabelRole.display; text: Weather.current-temp; font-size: Theme.font-huge * 1.15; }
+                VerticalLayout {
+                    alignment: center; spacing: Theme.spacing-micro;
+                    Label { role: LabelRole.heading; text: Weather.condition; wrap: word-wrap; }
+                    Label { text: Weather.feels-like; color: Theme.subtext-bright; font-size: Theme.font-normal; }
                 }
             }
-        }
-        Rectangle { height: 1px; background: Theme.separator; }
-        // ── The coming days ──
-        VerticalLayout {
-            for day in Weather.days: HorizontalLayout {
-                min-height: Theme.control-height-small + Theme.spacing-tiny; spacing: Theme.spacing-small;
-                Label {
-                    width: m-day.preferred-width + Theme.spacing-small; horizontal-stretch: 0; text: day.name;
-                    font-weight: day.today ? 600 : 400; color: day.today ? Theme.accent : Theme.text;
+            HorizontalLayout {
+                spacing: Theme.spacing-small; cross-axis-alignment: center;
+                if Weather.hours.length > 0 && Weather.days.length > 0: SegmentedControl {
+                    options: ["Hourly", "Week"]; current: root.week ? 1 : 0;
+                    selected(i) => { root.week = i == 1; }
                 }
-                HorizontalLayout {
-                    spacing: Theme.spacing-tiny; horizontal-stretch: 0;
-                    Icon { cross-axis-self-alignment: center; name: day.icon; size: Theme.icon-medium; tint: Theme.subtext-bright; }
+                Rectangle { horizontal-stretch: 1; }
+                if Weather.sun-time != "–": Icon { name: Weather.sun-icon; size: Theme.icon-medium; tint: Theme.subtext-bright; }
+                if Weather.sun-time != "–": Label {
+                    text: Weather.sun-label + " " + Weather.sun-time; color: Theme.subtext-bright; horizontal-stretch: 0;
+                }
+            }
+            if !root.show-days: HorizontalLayout {
+                for hour in Weather.hours: VerticalLayout {
+                    horizontal-stretch: 1; spacing: Theme.spacing-tiny;
+                    Label { horizontal-alignment: center; color: Theme.subtext; text: hour.time; }
+                    HorizontalLayout {
+                        alignment: center;
+                        Icon { name: hour.icon; size: Theme.icon-large; tint: hour.show-rain ? Theme.sky.brighter(0.22) : Theme.text; }
+                    }
+                    Label { horizontal-alignment: center; text: hour.temp; role: LabelRole.title; font-weight: 600; }
                     Label {
-                        role: LabelRole.caption; width: m-rain.preferred-width; opacity: day.show-rain ? 1 : 0; text: day.rain;
-                        color: Theme.sky;
+                        horizontal-alignment: center; opacity: hour.show-rain ? 1 : 0; text: hour.rain; font-size: Theme.font-caption;
+                        color: Theme.sky.brighter(0.25);
                     }
                 }
-                Label {
-                    width: m-temp.preferred-width; horizontal-stretch: 0; horizontal-alignment: right; text: day.low;
-                    color: Theme.subtext;
-                }
-                Rectangle {
-                    horizontal-stretch: 1;
-                    Rectangle {
-                        y: (parent.height - self.height) / 2; width: 100%; height: Theme.spacing-tiny; border-radius: self.height / 2;
-                        background: Theme.control-fill;
-                        Rectangle {
-                            x: min(max(0px, parent.width - self.height), parent.width * day.range-start);
-                            width: min(parent.width - self.x, max(self.height, parent.width * day.range-width)); height: parent.height;
-                            border-radius: self.height / 2;
-                            background: @linear-gradient(90deg, Theme.accent.with-alpha(0.45) 0%, Theme.accent 100%);
+            }
+            if root.show-days: VerticalLayout {
+                for day in Weather.days: HorizontalLayout {
+                    min-height: max(Theme.control-height-small + Theme.spacing-tiny, Theme.line-title + 4px); spacing: Theme.spacing-small;
+                    Label {
+                        width: m-day.preferred-width + Theme.spacing-small; horizontal-stretch: 0; text: day.name;
+                        font-weight: day.today ? 600 : 400; color: day.today ? Theme.accent : Theme.text;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.spacing-tiny; horizontal-stretch: 0;
+                        Icon { cross-axis-self-alignment: center; name: day.icon; size: Theme.icon-medium; tint: Theme.subtext-bright; }
+                        Label {
+                            role: LabelRole.caption; width: m-rain.preferred-width; opacity: day.show-rain ? 1 : 0; text: day.rain;
+                            color: Theme.sky.brighter(0.25);
                         }
                     }
-                }
-                Label {
-                    width: m-temp.preferred-width; horizontal-stretch: 0; horizontal-alignment: right; text: day.high;
-                    font-weight: 600;
+                    Label {
+                        width: m-temp.preferred-width; horizontal-stretch: 0; horizontal-alignment: right; text: day.low;
+                        color: Theme.subtext;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        Rectangle {
+                            y: (parent.height - self.height) / 2; width: 100%; height: Theme.spacing-tiny; border-radius: self.height / 2;
+                            background: Theme.control-fill;
+                            Rectangle {
+                                x: min(max(0px, parent.width - self.height), parent.width * day.range-start);
+                                width: min(parent.width - self.x, max(self.height, parent.width * day.range-width)); height: parent.height;
+                                border-radius: self.height / 2;
+                                background: @linear-gradient(90deg, Theme.accent.with-alpha(0.45) 0%, Theme.accent 100%);
+                            }
+                        }
+                    }
+                    Label {
+                        width: m-temp.preferred-width; horizontal-stretch: 0; horizontal-alignment: right; text: day.high;
+                        font-weight: 600;
+                    }
                 }
             }
         }
-    }
     }
 }

@@ -6,10 +6,10 @@ use slint::{ComponentHandle, SharedString};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::DictationWindow;
-use crate::core::{Listeners, files, launch, paths, settings, windows};
+use crate::core::{Listeners, files, paths, settings, windows};
 use crate::platform::{self, LayerSpec, with_spec};
 
-use super::{LISTENERS, Phase, ServerState, cancel, copy_text, keep_text, stop, type_now, type_out, with};
+use super::{LISTENERS, Phase, ServerState, cancel, copy_text, stop, type_out, with};
 
 const CARD_WIDTH: i32 = 400;
 const DOCK_SNAP: u32 = 24;
@@ -64,7 +64,7 @@ fn layer_spec_for(screen: &str, spot: Option<(i32, i32)>, keyboard: KeyboardInte
 }
 
 fn wanted_keyboard(phase: Phase, editing: bool) -> KeyboardInteractivity {
-    if phase == Phase::Releasing || (phase == Phase::Ready && editing) { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None }
+    if phase == Phase::Ready && editing { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None }
 }
 
 fn move_window() {
@@ -106,9 +106,7 @@ fn sync_window() {
     } else {
         w.set_shown(true);
     }
-    if phase == Phase::Releasing {
-        w.invoke_focus_key_catcher();
-    } else if editing {
+    if editing {
         w.invoke_focus_editor();
     }
 }
@@ -121,7 +119,7 @@ pub(super) fn publish() {
             (true, ServerState::Starting) => ("loading", 0.0),
             _ => ("", 0.0),
         };
-        let has_text = matches!(s.phase, Phase::Ready | Phase::Releasing | Phase::Typing);
+        let has_text = matches!(s.phase, Phase::Ready | Phase::Typing);
         (
             s.phase.as_str(),
             prep,
@@ -134,7 +132,7 @@ pub(super) fn publish() {
             s.edit_epoch,
         )
     });
-    let can_copy = platform::data_control_supported() || launch::has_command("wl-copy");
+    let can_copy = crate::clipboard::available();
     windows::publish("dictation.state", move |w| {
         crate::slint_set!(w.global::<crate::Dictation>(),
             set_phase => phase.into(), set_preparing => prep.into(), set_download_progress => prog,
@@ -143,6 +141,13 @@ pub(super) fn publish() {
         );
     });
     sync_window();
+    if let Some(draft) = with(|s| match s.phase {
+        Phase::Listening | Phase::Finishing => Some(super::joined(&s.settled, &s.pending)),
+        Phase::Ready => Some(s.text.clone()),
+        _ => None,
+    }) {
+        platform::input_method::draft(&draft);
+    }
     LISTENERS.with(Listeners::notify);
 }
 
@@ -196,11 +201,9 @@ pub(super) fn start() {
     with(|s| s.view.spot = load_spot());
     windows::publish("dictation.actions", |w| {
         crate::slint_set!(w.global::<crate::Dictation>(),
-            on_stop => stop, on_cancel => cancel, on_copy => copy_text, on_type_out => type_out, on_keep_text => keep_text,
+            on_stop => stop, on_cancel => cancel, on_copy => copy_text, on_type_out => type_out,
             on_set_text => |t| with(|s| if s.phase == Phase::Ready { s.text = t.into(); }),
             on_set_editing => |ed| if with(|s| { let n = ed && s.phase == Phase::Ready; std::mem::replace(&mut s.editing, n) != n }) { publish(); },
-            on_keys_down => || with(|s| if s.phase == Phase::Releasing { s.quiet_timer.stop(); }),
-            on_keys_up => || if with(|s| s.phase == Phase::Releasing) { type_now(); },
             on_drag_start => drag_start,
             on_drag_move => drag_move, on_drag_end => drag_end,
         );

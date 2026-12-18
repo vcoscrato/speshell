@@ -1,31 +1,7 @@
 import { Theme } from "../components/theme.slint";
 import { Label, LabelRole, ProgressBar, ScrollView } from "../components/base.slint";
 import { Button, ButtonKind, HeaderButton } from "../components/controls.slint";
-import { PanelHeader, ActionTile } from "../components/layout.slint";
-
-export struct ToolRow {
-    id: string, label: string, primary-label: string, detail: string, icon: string, tone: string, active: bool, busy: bool, secondary-icon: string,
-    secondary-label: string, mode: string, secondary-mode: string,
-}
-
-export global Tools {
-    in property <[ToolRow]> items;
-    callback new-timer();
-    callback run(string, string);
-}
-
-// The Tools panel: a new timer plus each installed capture/input tool and dictation.
-export component ToolsPanel inherits VerticalLayout {
-    width: Theme.panel-width; spacing: Theme.spacing-tiny;
-    PanelHeader { icon: "tools"; title: "Tools"; }
-    ActionTile { icon: "timer"; label: "Timer"; detail: "Count down in the bar"; activated => { Tools.new-timer(); } }
-    for row in Tools.items: ActionTile {
-        icon: row.icon; label: row.label; detail: row.detail; tone: row.tone == "error" ? Theme.error : Theme.accent;
-        active: row.active; busy: row.busy; secondary-icon: row.secondary-icon; secondary-label: row.secondary-label;
-        activated => { Tools.run(row.id, row.mode); }
-        secondary-activated => { Tools.run(row.id, row.secondary-mode); }
-    }
-}
+import { PanelHeader } from "../components/layout.slint";
 
 export global Dictation {
     in property <string> phase: "idle";
@@ -41,12 +17,9 @@ export global Dictation {
     callback stop();
     callback cancel();
     callback copy();
-    callback type-out(bool);
+    callback type-out();
     callback set-text(string);
     callback set-editing(bool);
-    callback keys-down();
-    callback keys-up();
-    callback keep-text();
     callback drag-start();
     callback drag-move(length, length);
     callback drag-end();
@@ -71,42 +44,14 @@ export component DictationWindow inherits Window {
         : Dictation.preparing == "loading" ? "Loading model"
         : Dictation.phase == "listening" ? "Listening"
         : Dictation.phase == "finishing" ? "Transcribing"
-        : Dictation.phase == "releasing" ? "Let go of the keys to type"
+        : Dictation.phase == "typing" ? "Typing"
         : "Ready to type";
     public function focus-editor() {
         editor.text = Dictation.text;
         editor.set-selection-offsets(2147483647, 2147483647);
         editor.focus();
     }
-    public function focus-key-catcher() {
-        key-catcher.focus();
-    }
     background: transparent; default-font-family: Theme.font-family; preferred-width: 400px; preferred-height: body.preferred-height;
-    key-catcher := FocusScope {
-        width: 0; height: 0; focus-on-click: false;
-        key-pressed(event) => {
-            if Dictation.phase != "releasing" {
-                return reject;
-            }
-            if event.text == Key.Escape {
-                Dictation.keep-text();
-            } else { Dictation.keys-down(); }
-            accept
-        }
-        key-released(event) => {
-            if Dictation.phase != "releasing" || event.repeat {
-                return reject;
-            }
-            let ctrl = event.modifiers.control && event.text != Key.Control;
-            let shift = event.modifiers.shift && event.text != Key.Shift;
-            let alt = event.modifiers.alt && event.text != Key.Alt;
-            let meta = event.modifiers.meta && event.text != Key.Meta;
-            if !ctrl && !shift && !alt && !meta {
-                Dictation.keys-up();
-            } else { Dictation.keys-down(); }
-            accept
-        }
-    }
     card := Rectangle {
         opacity: root.shown ? 1 : 0; transform-scale: root.shown ? 1 : 0.96;
         animate opacity { duration: root.shown ? Theme.anim : Theme.anim-exit; easing: root.shown ? ease-out : ease-in; }
@@ -191,7 +136,7 @@ export component DictationWindow inherits Window {
                         }
                         key-pressed(event) => {
                             if event.text == Key.Return {
-                                Dictation.type-out(true);
+                                Dictation.type-out();
                                 return accept;
                             }
                             if event.text == Key.Escape {
@@ -225,7 +170,7 @@ export component DictationWindow inherits Window {
                 }
                 if Dictation.phase != "listening": Button {
                     kind: ButtonKind.primary; compact: true; icon: "keyboard"; text: "Type"; enabled: Dictation.phase == "ready";
-                    clicked => { Dictation.type-out(false); }
+                    clicked => { Dictation.type-out(); }
                 }
             }
         }

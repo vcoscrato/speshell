@@ -227,7 +227,7 @@ export component NetworkPanel inherits VerticalLayout {
         text: Network.connect-error; color: Theme.error; wrap: word-wrap;
     }
     if !Network.has-wifi-device && !Network.wired-connected: EmptyState {
-        icon: "wifi-off"; title: "No network adapter"; detail: "No Wi-Fi or wired network device was found.";
+        icon: "wifi-off"; title: "No network adapter"; detail: "Connect a Wi-Fi or Ethernet adapter to get started.";
     }
     if Network.has-wifi-device && !Network.wifi-enabled: EmptyState {
         icon: "wifi-off"; title: "Wi-Fi is off"; detail: "Turn it on to see networks nearby."; action-label: "Turn on Wi-Fi";
@@ -293,7 +293,7 @@ export component BluetoothPanel inherits VerticalLayout {
     preferred-width: Theme.panel-width; spacing: Theme.spacing-small;
     PanelHeader {
         icon: "bluetooth"; title: "Bluetooth";
-        if Network.bt-enabled: HeaderButton {
+        if Network.bt-enabled && Network.bt-device-count > 0: HeaderButton {
             icon: "refresh"; busy: Network.bt-scanning; tooltip-below: true;
             label: Network.bt-scanning ? "Stop Bluetooth scan" : "Scan for Bluetooth devices";
             clicked => { Network.bt-toggle-discovery(); }
@@ -305,7 +305,7 @@ export component BluetoothPanel inherits VerticalLayout {
         }
     }
     if !Network.bt-available: EmptyState {
-        icon: "bluetooth-off"; title: "No Bluetooth adapter"; detail: "This computer has no Bluetooth adapter Speshell can use.";
+        icon: "bluetooth-off"; title: "No Bluetooth adapter"; detail: "Connect a Bluetooth adapter to pair devices.";
     }
     if Network.bt-available && !Network.bt-enabled: EmptyState {
         icon: "bluetooth-off"; title: "Bluetooth is off"; detail: "Turn it on to connect headphones, controllers, and other devices.";
@@ -318,10 +318,18 @@ export component BluetoothPanel inherits VerticalLayout {
         if Network.bt-paired.length > 0: BtSection { title: "Paired"; devices: Network.bt-paired; }
         if Network.bt-nearby.length > 0: BtSection { title: "Nearby"; devices: Network.bt-nearby; }
     }
-    if Network.bt-enabled && (Network.bt-device-count == 0 || (Network.bt-scanning && Network.bt-nearby.length == 0)): Label {
-        text: Network.bt-scanning
-            ? "Looking for devices. Put the device in pairing mode to find it."
-            : "Put a device in pairing mode, then scan from the header.";
-        color: Theme.subtext; wrap: word-wrap;
+    if Network.bt-enabled && Network.bt-device-count == 0: HorizontalLayout {
+        spacing: Theme.spacing-small;
+        Label {
+            text: Network.bt-scanning ? "Looking for nearby devices…" : "Put your device in pairing mode.";
+            color: Theme.subtext; wrap: word-wrap; horizontal-stretch: 1;
+        }
+        Button {
+            text: Network.bt-scanning ? "Stop" : "Scan"; icon: Network.bt-scanning ? "close" : "refresh";
+            clicked => { Network.bt-toggle-discovery(); }
+        }
+    }
+    if Network.bt-device-count > 0 && Network.bt-enabled && Network.bt-scanning && Network.bt-nearby.length == 0: Label {
+        text: "Looking for nearby devices…"; color: Theme.subtext;
     }
 }

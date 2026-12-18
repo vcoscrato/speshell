@@ -1,7 +1,7 @@
 import { Theme } from "../components/theme.slint";
 import { Icon, Label, LabelRole, ClockDial } from "../components/base.slint";
 import { Field, SelectMenu, IconButton } from "../components/controls.slint";
-import { Hyprland } from "../core/hyprland.slint";
+import { Input } from "../input/input.slint";
 
 export component Shaker inherits HorizontalLayout {
     in property <int> count;
@@ -202,11 +202,11 @@ export component GateWindow inherits Window {
                     }
                 }
             }
-            if Hyprland.layout != "": HorizontalLayout {
+            if Input.layouts.length > 1: HorizontalLayout {
                 alignment: center; spacing: Theme.spacing-tiny; opacity: GateState.leaving ? 0 : 1;
                 animate opacity { duration: root.fade; }
                 Icon { cross-axis-self-alignment: center; name: "keyboard"; size: Theme.icon-small; tint: Theme.subtext-bright; }
-                Label { text: Hyprland.layout; color: Theme.subtext-bright; }
+                Label { text: Input.active-code; color: Theme.subtext-bright; }
             }
         }
     }

@@ -6,7 +6,7 @@ import { PanelHeader, EmptyState } from "../components/layout.slint";
 // One notification as the panel and the toasts show it.
 export struct NotificationItem {
     key: string, app: string, summary: string, body: string, line: string, age: string, picture: image, notice: bool,
-    critical: bool, goes: bool,
+    critical: bool, goes: bool, group: string, group-count: int, group-open: bool,
 }
 
 export struct Toast {
@@ -22,6 +22,7 @@ export global Notifications {
     callback set-dnd(bool);
     callback clear();
     callback remove(string);
+    callback toggle-group(string);
     callback go(string);
     callback activate(string);
     callback action(string, string);
@@ -53,12 +54,16 @@ component NotificationRow inherits Pressable {
     property <bool> cut: summary.preferred-width > summary.width
         || detail.preferred-width > detail.width
         || (root.item.body != "" && root.item.body != root.item.line);
-    property <bool> expandable: root.expanded || root.cut;
-    enabled: root.item.goes || root.expandable; min-height: max(root.compact-height, layout.min-height);
+    property <bool> grouped: root.item.group-count > 1;
+    property <bool> collapsed: root.grouped && !root.item.group-open;
+    property <bool> expandable: !root.collapsed && (root.expanded || root.cut);
+    enabled: root.collapsed || root.item.goes || root.expandable; min-height: max(root.compact-height, layout.min-height);
     preferred-height: max(root.compact-height, layout.preferred-height); accessible-role: button; accessible-label: root.item.summary;
-    accessible-description: root.item.goes ? "Go to " + root.item.app : root.expanded ? "Collapse notification" : "Read full notification";
+    accessible-description: root.collapsed ? "Show " + root.item.group-count + " notifications" : root.item.goes ? "Go to " + root.item.app : root.expanded ? "Collapse notification" : "Read full notification";
     clicked => {
-        if root.item.goes {
+        if root.collapsed {
+            Notifications.toggle-group(root.item.group);
+        } else if root.item.goes {
             Notifications.go(root.item.key);
         } else if root.expandable { root.toggled(); }
     }
@@ -84,6 +89,9 @@ component NotificationRow inherits Pressable {
                     role: LabelRole.title; text: root.item.summary; color: root.hovered && root.item.goes ? Theme.accent : Theme.text;
                     wrap: root.expanded ? word-wrap : no-wrap; horizontal-stretch: 1; accessible-role: none;
                 }
+                if root.grouped: Label {
+                    text: "×" + root.item.group-count; color: Theme.accent; font-weight: 600; horizontal-stretch: 0;
+                }
                 Label {
                     role: LabelRole.caption; text: root.item.age; color: Theme.subtext; horizontal-stretch: 0; vertical-alignment: top;
                 }
@@ -103,14 +111,20 @@ component NotificationRow inherits Pressable {
             alignment: root.expanded ? start : center;
             HorizontalLayout {
                 spacing: Theme.spacing-micro;
-                IconButton {
+                if root.grouped: IconButton {
+                    size: Theme.control-height-small; icon-size: Theme.icon-small;
+                    icon: "chevron-down"; icon-rotation: root.collapsed ? 0deg : 180deg;
+                    label: root.collapsed ? "Show " + root.item.group-count + " notifications" : "Collapse group";
+                    clicked => { Notifications.toggle-group(root.item.group); }
+                }
+                if !root.collapsed: IconButton {
                     visible: root.expandable; enabled: root.expandable; size: Theme.control-height-small; icon-size: Theme.icon-small;
                     icon: "chevron-down"; icon-rotation: root.expanded ? 180deg : 0deg;
                     label: root.expanded ? "Collapse notification" : "Read full notification";
                     tint: self.hovered ? Theme.text : Theme.subtext;
                     clicked => { root.toggled(); }
                 }
-                IconButton {
+                if !root.collapsed: IconButton {
                     size: Theme.control-height-small; icon-size: Theme.icon-small; icon: "close"; label: "Dismiss notification";
                     tint: self.hovered ? Theme.error : Theme.subtext; hover-fill: Theme.error.with-alpha(Theme.tint-strong);
                     clicked => {

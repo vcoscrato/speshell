@@ -1,14 +1,18 @@
 import { Theme } from "../components/theme.slint";
 import { Icon, Label, LabelRole } from "../components/base.slint";
-import { Pressable } from "../components/controls.slint";
-import { Preview, Keycap, Shortcuts, LauncherResult } from "preview.slint";
-import { LauncherScope, Sections, SearchHints } from "navigation.slint";
-export { LauncherResult, LauncherScope }
+import { Pressable, Button } from "../components/controls.slint";
+import { Preview, Keycap, Shortcuts, LauncherResult, ActionButton } from "preview.slint";
+import { LauncherScope, LauncherSection, Sections, SearchHints } from "navigation.slint";
+export { LauncherResult, LauncherScope, LauncherSection }
 
 export global Launcher {
     in property <bool> open;
     in property <string> screen;
+    in property <LauncherScope> scope;
+    in property <bool> has-clipboard;
     callback toggle(string);
+    // Opens a section on a screen, or closes the launcher showing it there.
+    callback toggle-section(LauncherScope, string);
 }
 
 export component LauncherWindow inherits Window {
@@ -17,6 +21,9 @@ export component LauncherWindow inherits Window {
     in property <bool> mixed-kinds;
     in property <length> compact-width: 540px;
     in property <bool> expanded;
+    in property <bool> inline-clipboard;
+    callback search-all(string);
+    property <bool> can-broaden: root.scoped && !root.nested && root.results.length == 0 && field.text != "";
     in property <image> preview;
     private property <bool> alternate;
     property <LauncherResult> current: root.results[root.selected];
@@ -36,13 +43,13 @@ export component LauncherWindow inherits Window {
     callback panel-changed();
     callback activate(int, bool);
     in property <LauncherScope> scope;
-    in property <bool> has-wallpapers;
+    in property <[LauncherSection]> sections;
     in property <bool> nested;
     private property <int> section: -1;
     private property <bool> home: root.scope == LauncherScope.all && field.text == "" && field.preedit-text == "";
     private property <bool> scoped: root.scope != LauncherScope.all;
     private property <string> scope-title: root.scope == LauncherScope.apps ? "Apps"
-        : root.scope == LauncherScope.windows ? "Windows" : root.scope == LauncherScope.tools ? "Tools"
+        : root.scope == LauncherScope.windows ? "Windows" : root.scope == LauncherScope.clipboard ? "Clipboard" : root.scope == LauncherScope.tools ? "Tools"
         : root.scope == LauncherScope.themes ? "Themes" : root.scope == LauncherScope.wallpapers ? "Wallpapers" : "Commands";
     private property <bool> hints: root.home && root.panel-width >= 342px * Theme.text-scale;
     callback browse(LauncherScope);
@@ -53,6 +60,7 @@ export component LauncherWindow inherits Window {
     callback preview-requested(int);
     callback dismiss();
     callback complete(int);
+    callback remove(int);
     public function reset() {
         field.text = "";
         root.section = -1;
@@ -79,9 +87,11 @@ export component LauncherWindow inherits Window {
     property <length> content-height: (root.expanded && root.results.length > 0 ? root.results[root.results.length - 1].sections * root.section-height : 0px)
         + root.results.length * root.row-height + max(0, root.results.length - 1) * root.row-spacing;
     property <length> header-height: 48px;
-    property <bool> wide: root.expanded || root.scope == LauncherScope.tools || root.scope == LauncherScope.themes || root.scope == LauncherScope.wallpapers;
+    property <bool> wide: root.expanded || root.scope == LauncherScope.tools || root.scope == LauncherScope.themes
+        || root.scope == LauncherScope.wallpapers;
     property <length> chrome: Theme.spacing-large * 2 + root.header-height
         + (root.expanded ? Theme.spacing-medium * 4 + Theme.line-body + 14px - (root.scoped ? Theme.spacing-medium + 1px : 0px) : Theme.spacing-medium)
+        + (root.inline-clipboard ? Theme.line-title + 23px + Theme.spacing-medium : 0px)
         + (root.home ? sections.natural-height + Theme.spacing-medium * 2 + 1px : 0px)
         + (root.hints ? Theme.line-body + 6px + Theme.spacing-medium : 0px)
         + (root.scoped ? Theme.line-title + 8px + Theme.spacing-medium : 0px);
@@ -165,7 +175,12 @@ export component LauncherWindow inherits Window {
                 if (event.text == Key.UpArrow) { root.move(-1); return accept; }
                 if (event.text == Key.PageDown) { root.select(root.selected + root.page-rows); return accept; }
                 if (event.text == Key.PageUp) { root.select(root.selected - root.page-rows); return accept; }
+                if root.can-broaden && event.text == Key.Return && event.modifiers.control {
+                    root.search-all(field.text);
+                    return accept;
+                }
                 if (event.text == Key.Return) { root.activate(root.selected, root.alternate); return accept; }
+                if event.text == Key.Delete && event.modifiers.shift && root.current.removable { root.remove(root.selected); return accept; }
                 if (event.text == Key.Tab || event.text == Key.Backtab) {
                     if root.current.secondary != "" { root.alternate = !root.alternate; }
                     else { root.complete(root.selected); }
@@ -220,7 +235,7 @@ export component LauncherWindow inherits Window {
                     }
                     sections := Sections {
                         visible: root.home; y: root.header-height + Theme.spacing-medium; height: self.natural-height;
-                        has-wallpapers: root.has-wallpapers; highlighted: root.section; browse(scope) => { root.browse(scope); }
+                        items: root.sections; highlighted: root.section; browse(scope) => { root.browse(scope); }
                     }
                 }
                 if root.home || (root.expanded && !root.scoped): Rectangle { height: 1px; background: Theme.separator; }
@@ -245,9 +260,9 @@ export component LauncherWindow inherits Window {
                             }
                             if r.icon.width > 0: Rectangle {
                                 x: Theme.spacing-medium; y: (parent.height - self.height) / 2;
-                                width: r.badge == "WALLPAPERS" ? 48px : r.swatches.length > 0 ? 22px : root.icon-size;
-                                height: r.badge == "WALLPAPERS" ? 28px : self.width;
-                                border-radius: r.badge == "WALLPAPERS" ? 4px : 0; clip: r.badge == "WALLPAPERS";
+                                width: r.thumbnail ? 48px : r.swatches.length > 0 ? 22px : root.icon-size;
+                                height: r.thumbnail ? 28px : self.width;
+                                border-radius: r.thumbnail ? 4px : 0; clip: r.thumbnail;
                                 Image { width: 100%; height: 100%; source: r.icon; image-fit: contain; }
                             }
                             if r.icon.width == 0 && r.swatches.length == 0: Icon {
@@ -256,13 +271,13 @@ export component LauncherWindow inherits Window {
                                 tint: r.error ? Theme.error : root.expanded && root.selected == i ? Theme.accent : Theme.subtext-bright;
                             }
                             VerticalLayout {
-                                x: r.badge == "WALLPAPERS" ? 72px : root.expanded ? 46px : Theme.spacing-medium * 2 + root.icon-size;
+                                x: r.thumbnail ? 72px : root.expanded ? 46px : Theme.spacing-medium * 2 + root.icon-size;
                                 width: parent.width - self.x - Theme.spacing-medium - (badge.visible ? badge.width + Theme.spacing-medium : root.expanded ? 20px : 0px);
                                 alignment: center; spacing: Theme.spacing-micro;
                                 Text { text: r.title; font-size: root.expanded ? Theme.font-normal + 1px : Theme.font-normal;
                                     font-weight: r.bold || (root.expanded && root.selected == i) ? 700 : 500; color: Theme.text; overflow: elide; }
                                 if !root.expanded && r.subtitle != "": Text {
-                                    text: root.selected == i && r.secondary != "" ? (root.alternate ? r.secondary : r.primary) + "  ·  Tab to switch" : r.subtitle; font-size: Theme.font-small; color: r.error ? Theme.error : Theme.subtext; overflow: elide; }
+                                    text: !root.inline-clipboard && root.selected == i && r.secondary != "" ? (root.alternate ? r.secondary : r.primary) + "  ·  Tab to switch" : r.subtitle; font-size: Theme.font-small; color: r.error ? Theme.error : Theme.subtext; overflow: elide; }
                             }
                             badge := Text {
                                 visible: root.expanded ? r.in-use : root.mixed-kinds && r.badge != ""; x: parent.width - self.width - Theme.spacing-medium;
@@ -275,18 +290,24 @@ export component LauncherWindow inherits Window {
                             }
                             row-touch := TouchArea {
                                 enabled: r.activatable; mouse-cursor: r.activatable ? pointer : default;
-                                moved => { if !root.expanded { root.section = -1; root.selected = i; } }
+                                moved => { if !root.expanded && !root.inline-clipboard { root.section = -1; root.selected = i; } }
                                 clicked => {
                                     root.selected = i;
-                                    if !root.expanded || r.badge == "APP" || r.badge == "WINDOW" { root.activate(i, root.alternate); }
+                                    if (!root.expanded && !root.inline-clipboard) || r.badge == "APP" || r.badge == "WINDOW" { root.activate(i, root.alternate); }
                                 }
                                 changed has-hover => { root.panel-changed(); }
                             }
                         }
                         if root.results.length == 0: HorizontalLayout {
                             width: list.width; height: root.row-height; alignment: center; spacing: Theme.spacing-small;
-                            Icon { y: (parent.height - self.height) / 2; name: "search"; size: Theme.icon-medium; tint: Theme.overlay; }
-                            Text { vertical-alignment: center; text: root.empty-message; font-size: Theme.font-normal; font-weight: 500; color: Theme.subtext; }
+                            cross-axis-alignment: center;
+                            if !root.can-broaden || list.width > 406px * Theme.text-scale: Label {
+                                text: root.empty-message; role: LabelRole.title; color: Theme.subtext;
+                            }
+                            if root.can-broaden: Button {
+                                icon: "search"; text: "Search everywhere"; focusable: false;
+                                clicked => { root.search-all(field.text); }
+                            }
                         }
                     }
                     if root.expanded: Rectangle {
@@ -300,6 +321,22 @@ export component LauncherWindow inherits Window {
                 }
                 if root.expanded: Rectangle { height: 1px; background: Theme.separator; }
                 if root.hints: SearchHints {}
+                if root.inline-clipboard: HorizontalLayout {
+                    height: Theme.line-title + 23px; spacing: Theme.spacing-small; cross-axis-alignment: center;
+                    if root.panel-width >= 440px * Theme.text-scale: Keycap { name: "Shift Del"; }
+                    if root.panel-width >= 440px * Theme.text-scale: Label { text: "Remove"; color: Theme.subtext; }
+                    Rectangle { horizontal-stretch: 1; }
+                    ActionButton {
+                        width: min(root.panel-width * 0.33, 136px * Theme.text-scale); chosen: !root.alternate;
+                        text: root.current.primary; symbol: root.current.primary-symbol;
+                        clicked => { root.activate(root.selected, false); }
+                    }
+                    if root.current.secondary != "": ActionButton {
+                        width: min(root.panel-width * 0.33, 136px * Theme.text-scale); chosen: root.alternate;
+                        text: root.current.secondary; symbol: root.current.secondary-symbol;
+                        clicked => { root.activate(root.selected, true); }
+                    }
+                }
                 if root.expanded: Shortcuts { item: root.current; alternate: root.alternate; }
             }
         }

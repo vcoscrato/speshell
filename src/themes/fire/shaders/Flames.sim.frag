@@ -21,19 +21,28 @@ void main() {
     float d = sdRoundRect(p - c, u.panel.zw * 0.5, u.radius);
     vec4 here = texture(state, uv);
     float lift = sqrt(u.fieldScale) * (1.0 + 0.7 * u.sparse);
+    // Only the launcher layers flames. The short updraft leaves a lower, quieter rim at rest.
+    float bloom = u.layered * (1.0 - smoothstep(0.46, 1.05, u.time));
+    lift *= 1.0 + 0.16 * u.layered + 0.47 * bloom;
     float rooted = u.emit > 0.0 ? mix(0.3, 1.0, smoothstep(4.0, 50.0, d)) : 1.0;
     vec2 v = vec2(0.0, (-100.0 - 230.0 * here.g) * lift)
            + (curl(p / 190.0, u.time * 0.5) * (60.0 + 90.0 * (1.0 - here.g))
            + curl(p / 70.0, u.time * 1.4) * 60.0 * (1.2 - here.g)) * rooted;
-    vec4 prev = texture(state, uv - v * u.dt / u.resolution);
+    v.x += u.layered * (29.0 + 175.0 * (vnoise(vec2(p.x / 59.0 + 8.0, p.y / 58.0 + u.time * 4.55)) - 0.5)) * rooted;
+    vec2 prevUv = uv - v * u.dt / u.resolution;
+    vec4 prev = texture(state, prevUv);
+    if (u.layered > 0.5 && prev.g > 0.04) {
+        vec2 dv = vec2(0.0, 3.5 / u.resolution.y);
+        prev.rgb = prev.rgb * 0.60 + (texture(state, prevUv - dv).rgb + texture(state, prevUv + dv).rgb) * 0.20;
+    }
     float back = 0.0;
     if (u.layered > 0.5) {
-        vec2 vb = vec2(0.0, -115.0) + curl(p / 120.0 + 9.7, u.time * 0.6) * 75.0 * rooted;
+        vec2 vb = vec2(0.0, -192.0) + curl(p / 120.0 + 9.7, u.time * 0.6) * 75.0 * rooted;
         back = texture(state, uv - vb * u.dt / u.resolution).a;
-        back = max(back * exp(-0.5 * u.dt) - 1.25 * u.dt, 0.0);
+        back = max(back * exp(-0.5 * u.dt) - 0.98 * u.dt, 0.0);
     }
-    float dens = max(prev.r * exp(-0.6 * u.dt) - 1.15 * u.dt, 0.0);
-    float heat = max(prev.g - 2.2 * u.dt, 0.0);
+    float dens = max(prev.r * exp(-0.6 * u.dt) - (1.15 - 0.19 * u.layered) * u.dt, 0.0);
+    float heat = max(prev.g - (2.2 - 0.22 * u.layered) * u.dt, 0.0);
     float bf = burnField(p, u.origin, u.fieldScale);
     float spent = u.trail > 0.0 ? smoothstep(u.trail * 0.4, u.trail, u.burnR - bf) : 0.0;
     dens = max(dens - 5.0 * spent * u.dt, 0.0) * exp(-5.0 * spent * u.dt);
@@ -42,24 +51,29 @@ void main() {
     dens = max(dens - 3.0 * doused, 0.0);
     back = max(back - 3.0 * doused, 0.0);
     float dr = d + (vnoise(p / 13.0 + vec2(0.0, u.time * 0.7)) - 0.5) * 8.0;
-    float rim = (1.0 - smoothstep(3.0, 14.0, d)) * smoothstep(-1.0, 4.0, dr);
+    float rim = (1.0 - smoothstep(3.0 + 4.0 * u.layered, 14.0 + 5.0 * u.layered, d)) * smoothstep(-1.0, 4.0, dr);
     vec2 rel = p - c;
     vec2 q = abs(rel) - u.panel.zw * 0.5 + u.radius;
     float facing = rel.y < 0.0 ? (q.x > 0.0 && q.y > 0.0 ? q.y / length(q) : step(q.x, q.y)) : 0.0;
-    float topBias = smoothstep(0.45, 0.95, facing);
+    float side = smoothstep(0.0, 1.0, -rel.y / (0.5 * u.panel.w));
+    float topBias = max(smoothstep(0.45, 0.95, facing), 0.71 * side * u.layered);
     float s = p.x + (p.y - u.panel.y) * sign(p.x - c.x);
     float base = rim * topBias * mix(1.0, smoothstep(0.0, 40.0, u.burnR - bf), u.kindle);
     float bed = 0.25 + 0.09 * vnoise(vec2(s / 15.0, u.time * 2.2));
     float peaks = vnoise(vec2(s / 17.0, u.time * 1.2)) * 0.7 + vnoise(vec2(s / 7.0, u.time * 2.8)) * 0.3;
     float tongues = smoothstep(0.45, 0.85, peaks) * (0.3 + 0.7 * vnoise(vec2(s / 61.0 + 3.0, u.time * 0.45)));
     tongues *= 0.55 + 0.45 * smoothstep(0.2, 0.75, vnoise(vec2(s / 5.0, u.time * 3.6)));
+    float broad = vnoise(vec2(s / 77.0 + 7.1, u.time * 1.25));
+    float plume = smoothstep(0.24, 0.82, broad * 0.63 + peaks * 0.37);
+    tongues = mix(tongues, min(1.1, tongues * 0.58 + plume * (0.45 + 0.60 * bloom)), u.layered);
+    bed += u.layered * 0.045;
     float src = base * (bed * smoothstep(0.0, 0.5, u.emit) + 0.62 * tongues * u.emit);
     float srcHeat = base * min(1.0, 0.52 + 0.65 * tongues) * min(1.0, 2.0 * u.emit);
     float strength = base * (bed + 0.62 * tongues);
     if (u.layered > 0.5) {
         float far = vnoise(vec2(s / 19.0 + 11.0, u.time * 0.8)) * 0.7 + vnoise(vec2(s / 8.0 + 5.0, u.time * 2.1)) * 0.3;
         float farTongues = smoothstep(0.48, 0.85, far) * (0.45 + 0.55 * vnoise(vec2(s / 47.0 + 8.0, u.time * 0.35)));
-        back = max(back, base * (0.22 + 0.7 * farTongues) * u.emit);
+        back = max(back, base * (0.27 + 0.69 * farTongues + 0.19 * plume) * u.emit);
     }
     float sparse = max(smoothstep(1.5, 4.0, u.fieldScale), u.sparse);
     float ahead = bf - u.burnR + 6.0;

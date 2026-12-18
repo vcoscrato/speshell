@@ -147,6 +147,7 @@ settings_schema! {
         dictation_languages: String => |b: &mut Builder, s| b.value(s, "dictationLanguages", String::new(), languages(|c| (2..=3).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_lowercase()), ",")),
         dictation_vocabulary: String => |b: &mut Builder, s| b.text(s, "dictationVocabulary", ""),
         dictation_model: String => |b: &mut Builder, s| b.text(s, "dictationModel", ""),
+        dictation_api_key: String => |b: &mut Builder, s| b.text(s, "dictationApiKey", ""),
         dictation_idle_minutes: i64 => |b: &mut Builder, s| b.value(s, "dictationIdleMinutes", 5, integer(0, 1440)),
     },
 }

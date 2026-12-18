@@ -39,12 +39,12 @@ export global Power {
 // The power mode, in the Battery panel, or in the Power panel without a battery.
 component PowerModeRow inherits VerticalLayout {
     spacing: Theme.spacing-tiny;
-    Label { text: "Power mode"; }
+    Label { text: Power.profiles ? "Power mode" : "Animation mode"; }
     SegmentedControl {
         horizontal-stretch: 1; options: ["Saver", "Balanced", "Maximum"]; current: Power.mode;
         selected(i) => { Power.pick-mode(i); }
     }
-    Label {
+    if Power.profiles || Power.saving: Label {
         role: LabelRole.caption; wrap: word-wrap;
         text: (Power.profiles ? "Sets the system's power profile and Speshell's animations together." : "Sets how much Speshell animates.")
             + (Power.saving ? " Picked now, it lasts until plugged in." : "");
@@ -119,7 +119,7 @@ export component BatteryPanel inherits VerticalLayout {
     }
 }
 
-// A session action's stacked tile: armed by the first click, drains a 5 s countdown.
+// A session action: armed by the first click, drains a 5 s countdown.
 component PowerTile {
     in property <string> action;
     in property <string> name;
@@ -131,7 +131,7 @@ component PowerTile {
     property <bool> enabled: Power.running == "";
     property <bool> hot: root.armed || (press.hovered && !root.busy);
     property <string> label: root.busy ? "Working…" : root.armed ? root.name + "?" : root.name;
-    min-height: Theme.control-height + Theme.line-title + Theme.spacing-small + Theme.spacing-medium * 2; max-height: self.min-height;
+    min-height: Theme.line-title + Theme.spacing-xl; max-height: self.min-height;
     min-width: Theme.control-height * 2; horizontal-stretch: 1; opacity: root.enabled ? 1 : Theme.disabled-opacity;
     forward-focus: press;
     press := Pressable {
@@ -160,12 +160,9 @@ component PowerTile {
                 ]
             }
         }
-        VerticalLayout {
-            width: 100%; height: 100%; padding: Theme.spacing-medium; spacing: Theme.spacing-small; alignment: center;
-            HorizontalLayout {
-                alignment: center;
-                IconDisc { icon: root.icon; tone: root.tone; lit: root.hot; busy: root.busy; }
-            }
+        HorizontalLayout {
+            width: 100%; height: 100%; spacing: Theme.spacing-small; alignment: center;
+            Icon { cross-axis-self-alignment: center; name: root.icon; tint: root.hot ? root.tone : Theme.subtext-bright; busy: root.busy; }
             Label { role: LabelRole.title; text: root.label; horizontal-alignment: center; accessible-role: none; }
         }
         FocusRing { shown: press.focused; }
@@ -201,7 +198,7 @@ export component PowerPanel inherits VerticalLayout {
     guard := Timer { interval: 400ms; running: false; triggered => { self.stop(); } }
     preferred-width: Theme.panel-width; spacing: Theme.spacing-medium;
     PanelHeader {
-        icon: "power"; title: "Power";
+        icon: "power"; title: root.armed == "" ? "Power" : "Click again to confirm";
         HeaderButton { icon: "config"; label: "Edit config.ini"; tooltip-below: true; clicked => { Power.open-config(); } }
         HeaderButton {
             icon: "relaunch"; label: "Relaunch Speshell " + Power.version; busy: Power.relaunching; enabled: !Power.relaunching;
@@ -237,9 +234,6 @@ export component PowerPanel inherits VerticalLayout {
                 activated => { root.activate(t.action); }
             }
         }
-    }
-    if Power.error == "" && root.armed != "": Label {
-        role: LabelRole.caption; text: "Click again to confirm"; color: Theme.warning; horizontal-alignment: center;
     }
     if Power.error != "": Notice { tone: Theme.error; icon: "alert"; detail: Power.error; }
     if !Power.battery-available: PowerModeRow {}

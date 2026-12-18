@@ -9,12 +9,12 @@ pub mod frames;
 mod gamma;
 pub mod gl;
 mod idle;
+pub mod input_method;
 mod lock;
 pub mod proxy;
 mod seat;
 mod wallpaper;
 
-pub use clipboard::{SELF_MIME as CLIPBOARD_SELF_MIME, SelectionOffer, data_control_supported, set_clipboard, watch_clipboard};
 pub use event_loop::{
     activation_token, caps_lock, gamma_supported, idle_inhibit_supported, idle_inhibited, idle_inhibitor_active, idle_notify_supported, init, lock_session,
     lock_supported, on_caps_lock, on_closed, on_dim_clicked, on_exit, on_gamma_failed, on_lock, on_outputs_changed, on_wallpaper_shown, outputs, scale_of,
@@ -44,14 +44,8 @@ use smithay_client_toolkit::{
     delegate_registry,
     output::{OutputHandler, OutputState},
     reexports::{
-        protocols::wp::{
-            idle_inhibit::zv1::client::{zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1},
-            primary_selection::zv1::client::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
-        },
-        protocols_wlr::{
-            data_control::v1::client::zwlr_data_control_manager_v1::ZwlrDataControlManagerV1,
-            gamma_control::v1::client::zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1,
-        },
+        protocols::wp::idle_inhibit::zv1::client::{zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1},
+        protocols_wlr::gamma_control::v1::client::zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1,
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -65,7 +59,7 @@ use smithay_client_toolkit::{
 use wayland_client::{
     Connection, Proxy, QueueHandle,
     globals::GlobalList,
-    protocol::{wl_buffer::WlBuffer, wl_data_device_manager::WlDataDeviceManager, wl_keyboard, wl_output, wl_seat::WlSeat, wl_shm, wl_surface::WlSurface},
+    protocol::{wl_buffer::WlBuffer, wl_keyboard, wl_output, wl_seat::WlSeat, wl_shm, wl_surface::WlSurface},
 };
 use wayland_protocols::{
     ext::{
@@ -498,10 +492,7 @@ noop!(
     WpViewport,
     WlBuffer,
     WpFractionalScaleManagerV1,
-    WlDataDeviceManager,
-    ZwpPrimarySelectionDeviceManagerV1,
     ExtDataControlManagerV1,
-    ZwlrDataControlManagerV1,
     ExtSessionLockManagerV1,
     ExtIdleNotifierV1,
     ZwpIdleInhibitManagerV1,
@@ -538,6 +529,8 @@ pub struct Shell {
     keyboard: Option<(WlSeat, wl_keyboard::WlKeyboard)>,
     keyboard_focus: Option<WlSurface>,
     modifiers: Modifiers,
+    /// The last input's serial, which the compositor wants with an activation token request.
+    serial: u32,
     loop_handle: calloop::LoopHandle<'static, Shell>,
 }
 
@@ -550,6 +543,7 @@ impl Shell {
         }
         let seat_state = SeatState::new(globals, &qh);
         clipboard::init(&conn, globals, &qh, seat_state.seats().next().as_ref());
+        input_method::init(&conn, globals, &qh, seat_state.seats().next().as_ref());
         let (still_sender, still_channel) = calloop::channel::channel::<Painted>();
         loop_handle
             .insert_source(still_channel, |event, _, shell: &mut Shell| {
@@ -585,6 +579,7 @@ impl Shell {
             keyboard: None,
             keyboard_focus: None,
             modifiers: Modifiers::default(),
+            serial: 0,
             conn,
             qh,
             loop_handle,
@@ -859,6 +854,7 @@ impl Shell {
 impl Drop for Shell {
     fn drop(&mut self) {
         clipboard::clear();
+        input_method::clear();
     }
 }
 

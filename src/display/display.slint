@@ -19,6 +19,7 @@ export global Display {
     in property <bool> night-on;
     in property <string> night-error;
     in property <bool> monitors-shown;
+    in property <string> compositor;
     out property <bool> multiple: tab-names.length > 1;
     in property <[string]> tab-names;
     in property <[string]> tab-icons;
@@ -109,7 +110,7 @@ export component DisplayPanel inherits VerticalLayout {
     }
     if !Display.monitors-shown && !Display.brightness-here: EmptyState {
         icon: "display"; title: "Nothing to set here";
-        detail: "Displays are arranged under Hyprland, and the brightness needs a backlight.";
+        detail: "Displays are arranged under \{Display.compositor}, and the brightness needs a backlight.";
     }
     if Display.multiple || Display.status != "": HorizontalLayout {
         spacing: Theme.spacing-small;

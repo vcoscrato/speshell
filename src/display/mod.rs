@@ -1,11 +1,12 @@
 //! The displays: the screen's brightness and the keyboard's backlight, the night light, and
-//! under Hyprland the monitors, with the Displays panel and the bar's display button.
+//! the monitors as the compositor arranges them, with the Displays panel and the bar's
+//! display button.
 pub mod backlight;
 pub mod monitors;
 mod night;
 
 use crate::bar::panels;
-use crate::core::{hyprland, ipc, windows};
+use crate::core::{compositor, ipc, windows};
 use crate::platform;
 use backlight::Kind;
 
@@ -18,9 +19,10 @@ pub fn start_early() {
     ipc::register("nightlight", "[get|on|off|toggle]", night::command);
 }
 
-/// Whether the panel has anything to show: Hyprland's monitors, a backlight or the night light.
+/// Whether the panel has anything to show: the compositor's monitors, a backlight or the night
+/// light.
 pub(crate) fn available() -> bool {
-    hyprland::running() || backlight::available() || platform::gamma_supported()
+    compositor::available() || backlight::available() || platform::gamma_supported()
 }
 
 pub fn publish_bar() {
@@ -49,8 +51,8 @@ pub fn start() {
     });
     ipc::register("display", "[status|mirror]", |args| match args {
         "" | "status" => format!("{}\nbacklight: {}\nnight light: {}", monitors::describe(), backlight::describe(), night::describe()),
-        "mirror" if hyprland::running() => monitors::toggle_mirror(),
-        "mirror" => "error: mirroring needs Hyprland".into(),
+        "mirror" if compositor::available() => monitors::toggle_mirror(),
+        "mirror" => "error: the compositor can't mirror displays".into(),
         other => format!("error: unknown display command: {other}"),
     });
     publish_bar();

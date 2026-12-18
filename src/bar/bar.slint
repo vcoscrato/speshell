@@ -1,12 +1,12 @@
 import { Theme } from "../components/theme.slint";
 import { Fx } from "../components/fx.slint";
 import { Separator, Well, SpeshellMark, BarButton, Tooltip } from "../components/base.slint";
-import { Hyprland } from "../core/hyprland.slint";
+import { Workspaces } from "../core/compositor.slint";
 import { Clock } from "../clock/clock.slint";
 import { Timers, TimerChip } from "../clock/timer.slint";
 import { Media, NowPlayingButton } from "../audio/media.slint";
 import { AudioButtons } from "../audio/audio.slint";
-import { Launcher } from "../launcher/launcher.slint";
+import { Launcher, LauncherScope } from "../launcher/launcher.slint";
 import { Power } from "../power/power.slint";
 import { Network } from "../network/network.slint";
 import { Panels } from "panels.slint";
@@ -16,7 +16,6 @@ import { Input } from "../input/input.slint";
 import { Activity, ActivityChip } from "activity.slint";
 import { Tray, TrayIcon } from "tray.slint";
 import { Display } from "../display/display.slint";
-import { Clipboard } from "../clipboard/clipboard.slint";
 
 component PanelButton inherits BarButton {
     in property <string> panel;
@@ -53,10 +52,15 @@ export component BarWindow inherits Window {
         + root.chip-count * (Theme.icon-small + Theme.spacing-small * 3) + (root.chip-count + 1) * Theme.spacing-micro;
     property <bool> compact: root.fixed-width + clock-full.preferred-width + Theme.spacing-large * 2
         + root.weather-width + root.chips-width > root.screen-width;
+    // Hide long chip labels before letting the clock slide away from center.
+    property <bool> compact-chips: root.compact || root.edge + right.preferred-width + Theme.spacing-medium
+        + root.weather-width + root.chips-width + clock-full.preferred-width / 2 + Theme.spacing-large
+        > root.screen-width * root.width-share / 2;
     property <length> holds: root.fixed-width + clock.preferred-width + root.after-clock-w;
     property <length> frame-off: root.full-outline ? 0px : Theme.outline-width;
     property <bool> spans: root.width >= root.screen-width;
-    property <string> weather-summary: !Weather.ready ? "" : root.joined(root.joined(Weather.condition, Weather.current-temp), Weather.place);
+    property <string> weather-summary: !Weather.ready ? "" : root.joined(root.joined(Weather.condition, Weather.current-temp), Weather.place)
+        + "\nHumidity " + Weather.humidity + " · Wind " + Weather.wind;
     background: transparent; default-font-family: Theme.font-family; preferred-height: root.bar-height;
     pure function joined(a: string, b: string) -> string {
         a == "" ? b : b == "" ? a : a + " · " + b
@@ -78,8 +82,8 @@ export component BarWindow inherits Window {
                 size: min(29px, root.item-size - Theme.spacing-tiny);
             }
         }
-        if Hyprland.workspaces(root.monitor).length > 0: Separator { }
-        for ws in Hyprland.workspaces(root.monitor): Rectangle {
+        if Workspaces.list(root.monitor).length > 0: Separator { }
+        for ws in Workspaces.list(root.monitor): Rectangle {
             width: max(root.item-size, name.preferred-width + Theme.spacing-medium * 2); horizontal-stretch: 0;
             border-radius: Theme.border-radius;
             background: ws.active ? Theme.selected-fill : (ws-touch.has-hover ? Theme.card-hover : transparent);
@@ -95,7 +99,7 @@ export component BarWindow inherits Window {
                     if !ws.active {
                         Fx.pick(parent.absolute-position.x, parent.absolute-position.y, parent.width, parent.height, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                     }
-                    Hyprland.focus-workspace(ws.id);
+                    Workspaces.focus(ws.id);
                 }
             }
             Tooltip { width: 100%; height: 100%; text: ws.title; shown: ws-touch.has-hover; delay: 0ms; }
@@ -140,12 +144,12 @@ export component BarWindow inherits Window {
             HorizontalLayout {
                 padding: Theme.spacing-micro; spacing: Theme.spacing-micro;
                 for timer in Timers.chips: TimerChip {
-                    chip: timer; monitor: root.monitor; size: root.item-size - Theme.spacing-micro * 2; compact: root.compact;
+                    chip: timer; monitor: root.monitor; size: root.item-size - Theme.spacing-micro * 2; compact: root.compact-chips;
                     open: root.open-panel == "timer" && Timers.open-key == timer.key;
                     positioned(x) => { Panels.align("timer", root.monitor, x); }
                 }
                 for chip in Activity.chips: ActivityChip {
-                    chip: chip; size: root.item-size - Theme.spacing-micro * 2; compact: root.compact;
+                    chip: chip; size: root.item-size - Theme.spacing-micro * 2; compact: root.compact-chips;
                 }
             }
         }
@@ -168,9 +172,10 @@ export component BarWindow inherits Window {
             panel-button: false; text: Input.active-code; label: "Keyboard: " + Input.active-name; font-weight: 600;
             scrolled(dir) => { Input.step-layout(-dir); }
         }
-        PanelButton {
-            size: root.item-size; panel: "clipboard"; monitor: root.monitor; open-panel: root.open-panel; icon: "clipboard";
-            label: Clipboard.total-count == 0 ? "Clipboard" : "Clipboard (" + Clipboard.total-count + (Clipboard.total-count == 1 ? " item)" : " items)");
+        if Launcher.has-clipboard: BarButton {
+            size: root.item-size; icon: "clipboard"; label: "Clipboard";
+            open: Launcher.open && Launcher.screen == root.monitor && Launcher.scope == LauncherScope.clipboard;
+            clicked => { Launcher.toggle-section(LauncherScope.clipboard, root.monitor); }
         }
         PanelButton { size: root.item-size; panel: "notes"; monitor: root.monitor; open-panel: root.open-panel; icon: "notes"; label: "Notes"; }
         Separator { }

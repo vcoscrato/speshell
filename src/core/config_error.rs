@@ -7,7 +7,7 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 
 use crate::ConfigErrorWindow;
 use crate::core::settings::{self, Phase, Tone};
-use crate::core::{hyprland, windows};
+use crate::core::{compositor, windows};
 use crate::platform::{self, LayerSpec, with_spec};
 
 thread_local! {
@@ -20,7 +20,7 @@ fn place(spec: &mut LayerSpec, behind: bool) {
 }
 
 fn make() -> ConfigErrorWindow {
-    let screen = hyprland::focused_monitor();
+    let screen = compositor::focused_output();
     let mut spec = LayerSpec {
         namespace: "speshell-config-error".into(),
         anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,

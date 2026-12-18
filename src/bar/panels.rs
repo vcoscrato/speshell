@@ -11,7 +11,7 @@ use slint::{ComponentHandle, SharedString};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::PanelWindow;
-use crate::core::{hyprland, ipc, windows};
+use crate::core::{compositor, ipc, windows};
 use crate::platform::{self, LayerSpec, with_spec};
 
 /// The room kept between the dropdown and the bar, and the screen's sides.
@@ -66,7 +66,7 @@ fn publish() {
 
 /// Close an existing dropdown on this output or open it at its button.
 fn toggle(name: &str, screen: &str, x: Option<f32>) {
-    let target = if screen.is_empty() { hyprland::focused_monitor() } else { screen.to_string() };
+    let target = if screen.is_empty() { compositor::focused_output() } else { screen.to_string() };
     if showing_on(name, &target) {
         return close();
     }
@@ -80,7 +80,7 @@ pub fn open_at(name: &str, screen: &str, x: Option<f32>) {
     let Some(shown) = hook(name) else { return };
     crate::launcher::close();
     super::tooltip::hide_for(window.window());
-    let screen = if screen.is_empty() { hyprland::focused_monitor() } else { screen.to_string() };
+    let screen = if screen.is_empty() { compositor::focused_output() } else { screen.to_string() };
     let (was, was_screen) = OPEN.with(|o| o.replace((name.to_string(), screen.clone())));
     if was != name
         && let Some(went) = hook(&was)
@@ -177,17 +177,16 @@ pub fn toggle_on_focused(name: &str) {
 }
 
 fn open_on_focused(name: &str) {
-    let screen = hyprland::focused_monitor();
+    let screen = compositor::focused_output();
     if !showing_on(name, &screen) {
         open_at(name, &screen, None);
     }
 }
 
-const LABELS: [(&str, &str); 16] = [
+const LABELS: &[(&str, &str)] = &[
     ("audio", "Speaker"),
     ("battery", "Battery"),
     ("bluetooth", "Bluetooth"),
-    ("clipboard", "Clipboard"),
     ("clock", "Clock"),
     ("display", "Displays"),
     ("keyboard", "Keyboard"),
@@ -198,12 +197,11 @@ const LABELS: [(&str, &str); 16] = [
     ("notifications", "Notifications"),
     ("power", "Power"),
     ("timer", "Timer"),
-    ("tools", "Tools"),
     ("weather", "Weather"),
 ];
 
 pub(crate) fn available() -> impl Iterator<Item = (&'static str, &'static str)> {
-    LABELS.into_iter().filter(|(name, _)| supported(name))
+    LABELS.iter().copied().filter(|(name, _)| supported(name))
 }
 
 /// Check registration and hardware availability before offering a panel.

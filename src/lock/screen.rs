@@ -13,7 +13,7 @@ use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, SharedString}
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::GateWindow;
-use crate::core::{hyprland, windows};
+use crate::core::{compositor, windows};
 use crate::platform::{self, LayerSpec};
 use crate::themes::{self, fx};
 
@@ -198,7 +198,7 @@ fn set_gate(output: &str) {
 fn place_gate() {
     let outputs = screens(|s| (!s.iter().any(|s| s.window.get_gate())).then(|| s.iter().map(|s| s.output.clone()).collect::<Vec<_>>()));
     let Some(outputs) = outputs.filter(|o| !o.is_empty()) else { return };
-    let focused = hyprland::focused_monitor();
+    let focused = compositor::focused_output();
     set_gate(if outputs.contains(&focused) { &focused } else { &outputs[0] });
 }
 

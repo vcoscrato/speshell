@@ -22,7 +22,7 @@ use zbus::{
 
 use crate::TrayItemData;
 use crate::bar::{panels, tray_menu};
-use crate::core::{Task, bus, hyprland, icon_theme, ipc, windows, within};
+use crate::core::{Task, bus, compositor, icon_theme, ipc, windows, within};
 use crate::launcher::apps::{self, App};
 
 const WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
@@ -487,12 +487,10 @@ pub fn strip_status_icon_suffix(id: &str) -> &str {
     id.rsplit_once("_status_icon_").filter(|(_, d)| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())).map_or(id, |(p, _)| p)
 }
 
-fn app_open_in(app: &App, clients: &serde_json::Value) -> bool {
-    clients
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|c| c["class"].as_str())
+fn app_open_in(app: &App, windows: &[compositor::Window]) -> bool {
+    windows
+        .iter()
+        .map(|w| &w.app_id)
         .any(|c| (!app.id.is_empty() && c.eq_ignore_ascii_case(&app.id)) || (!app.wm_class.is_empty() && c.eq_ignore_ascii_case(&app.wm_class)))
 }
 
@@ -501,7 +499,7 @@ fn tray_candidates() -> Vec<(String, String)> {
 }
 
 pub async fn is_hidden_app(app: &App) -> bool {
-    if !hyprland::running() {
+    if !compositor::available() {
         return false;
     }
     let in_tray = tray_candidates().iter().any(|(id, title)| {
@@ -511,15 +509,15 @@ pub async fn is_hidden_app(app: &App) -> bool {
         };
         eq(id) || eq(title)
     });
-    in_tray && !app_open_in(app, &hyprland::json("clients").await)
+    in_tray && !app_open_in(app, &compositor::open_windows().await)
 }
 
-pub fn hidden_apps(apps: &[App], clients: &serde_json::Value) -> Vec<usize> {
+pub fn hidden_apps(apps: &[App], windows: &[compositor::Window]) -> Vec<usize> {
     let mut found = Vec::new();
     for (id, title) in tray_candidates() {
         if let Some(index) = apps::match_entry(apps, &id).or_else(|| apps::match_entry(apps, &title))
             && !found.contains(&index)
-            && !app_open_in(&apps[index], clients)
+            && !app_open_in(&apps[index], windows)
         {
             found.push(index);
         }
@@ -589,7 +587,7 @@ async fn run_service() -> zbus::Result<()> {
 fn handle_ipc(args: &str) -> String {
     let mut p = args.split_whitespace();
     let centered = || {
-        let screen = hyprland::focused_monitor();
+        let screen = compositor::focused_output();
         let x = crate::bar::rect(&screen).2 / 2.0;
         (screen, x)
     };

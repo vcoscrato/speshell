@@ -95,29 +95,40 @@ component Transport inherits HorizontalLayout {
     }
 }
 
-export component MediaPanel inherits VerticalLayout {
-    width: Theme.panel-width; spacing: Theme.spacing-small;
-    if !Media.available: EmptyState { icon: "media"; title: "Nothing playing"; detail: "Music and videos you play show up here."; }
-    if Media.available: TrackInfo { }
-    if Media.available: playback := VerticalLayout {
-        property <float> shown: Media.position;
-        spacing: Theme.spacing-micro;
-        if Media.length > 0: slider := Slider {
-            property <float> playhead: Media.position;
-            changed playhead => {
-                if !self.dragging { self.value = self.playhead; }
-            }
-            value <=> playback.shown;
-            maximum: max(1, Media.length); step: 5; enabled: Media.can-seek; label: "Track position";
-            released(seconds) => { Media.seek(seconds); }
+export component MediaPanel inherits Rectangle {
+    width: Theme.panel-width;
+    min-height: content.min-height; preferred-height: content.preferred-height;
+    measure := Label { visible: false; text: Media.title; role: LabelRole.heading; }
+    property <bool> compact: Media.cover.width == 0 && Media.detail == "" && Media.length <= 0
+        && measure.preferred-width < Theme.panel-width - 196px;
+    content := VerticalLayout {
+        spacing: Theme.spacing-small;
+        if !Media.available: EmptyState { icon: "media"; title: "Nothing playing"; detail: "Music and videos you play show up here."; }
+        if Media.available: HorizontalLayout {
+            spacing: Theme.spacing-medium;
+            TrackInfo { horizontal-stretch: 1; }
+            if root.compact: Transport { horizontal-stretch: 0; }
         }
-        HorizontalLayout {
-            cross-axis-alignment: center;
-            // Equal time columns keep play centered as the elapsed time gains digits.
-            if Media.length > 0: Label { width: Theme.panel-width / 4; text: Media.clock(playback.shown); color: Theme.subtext; }
-            Transport { horizontal-stretch: 1; }
-            if Media.length > 0: Label {
-                width: Theme.panel-width / 4; text: Media.clock(Media.length); color: Theme.subtext; horizontal-alignment: right;
+        if Media.available && !root.compact: playback := VerticalLayout {
+            property <float> shown: Media.position;
+            spacing: Theme.spacing-micro;
+            if Media.length > 0: slider := Slider {
+                property <float> playhead: Media.position;
+                changed playhead => {
+                    if !self.dragging { self.value = self.playhead; }
+                }
+                value <=> playback.shown;
+                maximum: max(1, Media.length); step: 5; enabled: Media.can-seek; label: "Track position";
+                released(seconds) => { Media.seek(seconds); }
+            }
+            HorizontalLayout {
+                cross-axis-alignment: center;
+                // Equal time columns keep play centered as the elapsed time gains digits.
+                if Media.length > 0: Label { width: Theme.panel-width / 4; text: Media.clock(playback.shown); color: Theme.subtext; }
+                Transport { horizontal-stretch: 1; }
+                if Media.length > 0: Label {
+                    width: Theme.panel-width / 4; text: Media.clock(Media.length); color: Theme.subtext; horizontal-alignment: right;
+                }
             }
         }
     }

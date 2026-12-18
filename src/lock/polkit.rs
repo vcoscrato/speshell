@@ -20,7 +20,7 @@ use zbus::zvariant::{OwnedValue, Value};
 
 use super::pam::{self, Secret};
 use crate::PolkitWindow;
-use crate::core::{self, Task, bus, hyprland, windows};
+use crate::core::{self, Task, bus, compositor, windows};
 use crate::platform::{self, LayerSpec, with_spec};
 
 const AUTHORITY: &str = "org.freedesktop.PolicyKit1";
@@ -489,7 +489,7 @@ fn open_window() {
     if with(|a| a.window.is_some()) || crate::lock::locked() {
         return;
     }
-    let focused = hyprland::focused_monitor();
+    let focused = compositor::focused_output();
     let window = with_spec(
         LayerSpec {
             namespace: "speshell-auth".into(),

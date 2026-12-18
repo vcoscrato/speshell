@@ -1,9 +1,9 @@
 //! Dictation service, recording lifecycle and floating editor.
 
+mod gemini;
 mod model;
 mod parakeet;
 mod transcript;
-mod typing;
 mod view;
 mod whisper;
 
@@ -20,10 +20,10 @@ use std::{
 };
 
 use crate::bar::activity::{ActivityAction, ActivityEntry};
-use crate::core::{self, Listeners, Task, settings};
+use crate::core::{self, Listeners, Task, compositor, settings};
 use crate::platform;
 use async_process::Child;
-use futures_lite::{AsyncReadExt, AsyncWriteExt};
+use futures_lite::AsyncReadExt;
 
 const RATE: usize = 16_000;
 const SECOND: usize = RATE * 2;
@@ -53,7 +53,6 @@ enum Phase {
     Listening,
     Finishing,
     Ready,
-    Releasing,
     Typing,
 }
 
@@ -67,7 +66,6 @@ impl Phase {
             Self::Listening => "listening",
             Self::Finishing => "finishing",
             Self::Ready => "ready",
-            Self::Releasing => "releasing",
             Self::Typing => "typing",
         }
     }
@@ -99,6 +97,7 @@ impl Engine {
         match model {
             Model::Whisper(path) => whisper::start(path).await.map(|(c, port)| (c, Self::Whisper(port))),
             Model::Parakeet { dir, vocabulary } => parakeet::Client::start(dir, vocabulary).await.map(|(c, client)| (c, Self::Parakeet(client))),
+            Model::Gemini { .. } => Err("Gemini runs no local engine.".into()),
         }
     }
 
@@ -147,6 +146,8 @@ struct ActiveSession {
     recording: Recording,
     stream: StreamState,
     step_task: Option<Task>,
+    /// Streams to Gemini, when Gemini transcribes.
+    gemini: Option<Task>,
 }
 #[derive(Default)]
 struct State {
@@ -155,16 +156,12 @@ struct State {
     pending: String,
     text: String,
     level: f32,
-    type_request: Option<bool>,
+    type_request: bool,
     editing: bool,
     edit_epoch: i32,
     generation: u64,
     server: Server,
     session: Option<ActiveSession>,
-    type_task: Option<Task>,
-    quiet_timer: slint::Timer,
-    held_timer: slint::Timer,
-    type_timer: slint::Timer,
     view: view::View,
     output: String,
 }
@@ -201,7 +198,7 @@ pub fn activity() -> Option<ActivityEntry> {
             Phase::Listening => Some(entry("active", prep("Listening…"), "audio-input", &[("finish", "Stop"), ("cancel", "Discard")])),
             Phase::Finishing => Some(entry("busy", prep("Transcribing…"), "loader", &[("cancel", "Discard")])),
             Phase::Ready => Some(entry("active", "Ready to type", "keyboard", &[("type", "Type it out"), ("cancel", "Discard")])),
-            Phase::Releasing | Phase::Typing => Some(entry("busy", "Typing…", "loader", &[])),
+            Phase::Typing => Some(entry("busy", "Typing…", "loader", &[])),
         }
     })
 }
@@ -456,7 +453,7 @@ fn run_final_pass(generation: u64) {
         if s.phase != Phase::Finishing || s.generation != generation {
             return None;
         }
-        let ses = s.session.as_mut().filter(|ses| ses.step_task.is_none())?;
+        let ses = s.session.as_mut().filter(|ses| ses.step_task.is_none() && ses.gemini.is_none())?;
         let engine = s.server.state.engine()?.clone();
         let stream = &ses.stream;
         let start = ((stream.offset * RATE as f64) as usize * 2).min(ses.recording.pcm.len());
@@ -491,7 +488,7 @@ fn finish_with_text(generation: u64, text: String) {
             return None;
         }
         s.session = None;
-        Some(s.type_request.take())
+        Some(std::mem::take(&mut s.type_request))
     });
     let Some(request) = request else { return };
     if text.is_empty() {
@@ -500,23 +497,23 @@ fn finish_with_text(generation: u64, text: String) {
     with(|s| (s.editing, s.edit_epoch, s.text, s.phase) = (false, s.edit_epoch.wrapping_add(1), text, Phase::Ready));
     publish();
     schedule_idle_unload();
-    if let Some(wait_for_keys) = request {
-        type_out(wait_for_keys);
+    if request {
+        type_out();
     }
 }
 
 // ── Public actions ───────────────────────────────────────────────────────────
 
-pub fn toggle(wait_for_keys: bool) {
+pub fn toggle() {
     match with(|s| {
         if s.phase == Phase::Finishing {
-            s.type_request = Some(wait_for_keys);
+            s.type_request = true;
         }
         s.phase
     }) {
         Phase::Idle => start_dictation(),
         Phase::Listening => stop(),
-        Phase::Ready => type_out(wait_for_keys),
+        Phase::Ready => type_out(),
         _ => {}
     }
 }
@@ -527,12 +524,15 @@ fn start_dictation() {
     }
     let cfg = settings::get().tools.clone();
     let model = Model::selected();
+    if matches!(&model, Model::Gemini { key, .. } if key.is_empty()) {
+        return fail("Add a Gemini API key as dictationApiKey in config.ini.".into());
+    }
     if matches!(model, Model::Parakeet { .. }) && !cfg.dictation_languages.is_empty() {
         return fail("Parakeet detects the language automatically. Clear dictationLanguages or select whisper.".into());
     }
     let languages: Vec<String> = cfg.dictation_languages.split(',').filter(|c| !c.is_empty()).map(str::to_string).collect();
     let generation = with(|s| {
-        (s.generation, s.output, s.editing) = (s.generation.wrapping_add(1), super::focused_output(), false);
+        (s.generation, s.output, s.editing) = (s.generation.wrapping_add(1), compositor::focused_output(), false);
         s.generation
     });
     let recording = match start_recorder(generation) {
@@ -542,14 +542,19 @@ fn start_dictation() {
     with(|s| {
         [&mut s.settled, &mut s.pending, &mut s.text].into_iter().for_each(String::clear);
         (s.session, s.level, s.type_request, s.phase) = (
-            Some(ActiveSession { generation, recording, stream: StreamState::new(languages, cfg.dictation_vocabulary), step_task: None }),
+            Some(ActiveSession { generation, recording, stream: StreamState::new(languages, cfg.dictation_vocabulary), step_task: None, gemini: None }),
             0.0,
-            None,
+            false,
             Phase::Listening,
         );
     });
     publish();
-    prepare_server(model);
+    if let Model::Gemini { key, vocabulary } = model {
+        let task = gemini::run(generation, key, vocabulary);
+        with(|s| s.session.as_mut().map(|ses| ses.gemini = Some(task)));
+    } else {
+        prepare_server(model);
+    }
 }
 
 pub fn stop() {
@@ -557,7 +562,7 @@ pub fn stop() {
         if s.phase != Phase::Listening {
             return (0, None, false, false);
         }
-        (s.phase, s.type_request) = (Phase::Finishing, None);
+        (s.phase, s.type_request) = (Phase::Finishing, false);
         let (child, eof) = match s.session.as_mut() {
             Some(ses) => {
                 ses.step_task = None;
@@ -597,89 +602,45 @@ pub fn cancel() {
     }
 }
 
-pub fn type_out(wait_for_keys: bool) {
-    if with(|s| s.phase != Phase::Ready || s.text.trim().is_empty()) {
-        return;
-    }
-    if !wait_for_keys {
-        return type_now();
-    }
-    with(|s| {
-        (s.editing, s.phase) = (false, Phase::Releasing);
-        s.quiet_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(500), type_now);
-        s.held_timer.start(slint::TimerMode::SingleShot, Duration::from_secs(10), keep_text);
-    });
-    publish();
-}
-
-fn keep_text() {
-    if with(|s| {
-        if s.phase != Phase::Releasing {
-            return false;
-        }
-        [&s.quiet_timer, &s.held_timer].into_iter().for_each(slint::Timer::stop);
-        s.phase = Phase::Ready;
-        true
-    }) {
-        publish();
-    }
-}
-
-fn type_now() {
-    let text = with(|s| {
-        if !matches!(s.phase, Phase::Ready | Phase::Releasing) {
+/// Puts the text into the focused field, once the card lets go of the keyboard.
+pub fn type_out() {
+    let Some((text, generation)) = with(|s| {
+        if s.phase != Phase::Ready || s.text.trim().is_empty() {
             return None;
         }
-        [&s.quiet_timer, &s.held_timer].into_iter().for_each(slint::Timer::stop);
         (s.editing, s.phase) = (false, Phase::Typing);
-        Some(s.text.clone())
-    });
-    let Some(text) = text else { return };
+        Some((s.text.clone(), s.generation))
+    }) else {
+        return;
+    };
     publish();
-    with(|s| s.type_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(150), move || run_wtype(text.clone())));
-}
-
-fn run_wtype(text: String) {
-    let (runs, generation) = (typing::wtype_runs(&text), with(|s| s.generation));
-    let task = core::spawn(async move {
-        let mut ok = true;
-        for run in runs {
-            let mut cmd = core::command("wtype");
-            cmd.arg("-").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
-            let Ok(mut child) = cmd.spawn() else {
-                ok = false;
-                break;
-            };
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(run.as_bytes()).await;
-            }
-            if !child.status().await.is_ok_and(|s| s.success()) {
-                ok = false;
-                break;
-            }
-        }
-        if !with(|s| {
-            s.type_task = None;
-            s.generation == generation && s.phase == Phase::Typing
-        }) {
+    platform::input_method::insert(text, move |typed| {
+        if !with(|s| s.phase == Phase::Typing && s.generation == generation) {
             return;
         }
-        if ok {
+        if typed {
             return end();
         }
         with(|s| s.phase = Phase::Ready);
-        crate::notifications::notice("dictation", "Dictation failed", "Couldn't type the text; copy it from the card.", false, false);
+        let why = if platform::input_method::supported() {
+            "No text field has focus. Click one, then try again."
+        } else {
+            "This compositor doesn't let Speshell type into apps."
+        };
+        crate::notifications::notice("dictation", "Couldn't type the text", why, false, false);
         publish();
     });
-    with(|s| s.type_task = Some(task));
 }
 
 fn copy_text() {
     let Some(text) = with(|s| (s.phase == Phase::Ready).then(|| s.text.clone())) else { return };
-    let _ = slint::spawn_local(async move {
-        let _ = super::capture::copy(text.as_bytes(), false).await;
-    });
+    crate::clipboard::copy_text(&text);
     end();
+}
+
+/// Settled words followed by those still being heard.
+fn joined(settled: &str, pending: &str) -> String {
+    [settled, pending].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 fn fail(message: String) {
@@ -688,10 +649,10 @@ fn fail(message: String) {
 
 fn end() {
     with(|s| {
-        [&s.quiet_timer, &s.held_timer, &s.type_timer].into_iter().for_each(slint::Timer::stop);
         [&mut s.settled, &mut s.pending, &mut s.text].into_iter().for_each(String::clear);
-        (s.type_task, s.session, s.editing, s.type_request, s.level, s.phase) = (None, None, false, None, 0.0, Phase::Idle);
+        (s.session, s.editing, s.type_request, s.level, s.phase) = (None, false, false, 0.0, Phase::Idle);
     });
+    platform::input_method::release();
     publish();
     schedule_idle_unload();
 }

@@ -7,7 +7,7 @@ use slint::ComponentHandle;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer};
 
 use crate::ToastWindow;
-use crate::core::{hyprland, windows};
+use crate::core::{compositor, windows};
 use crate::platform::{self, LayerSpec, with_spec};
 
 const MARGIN: i32 = 24;
@@ -32,7 +32,7 @@ pub fn place() {
 
 pub fn show() {
     let Some(w) = window() else { return };
-    let screen = hyprland::focused_monitor();
+    let screen = compositor::focused_output();
     platform::update_spec(w.window(), |s| {
         s.output = (!screen.is_empty()).then_some(screen);
         s.anchor = anchor();

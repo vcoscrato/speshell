@@ -19,6 +19,8 @@ pub struct App {
     pub wm_class: String,
     exec: String,
     terminal: bool,
+    /// A terminal emulator, where Ctrl+Shift+V pastes.
+    pub terminal_emulator: bool,
     path: String,
     terms: Terms,
 }
@@ -39,7 +41,7 @@ fn lower(text: &str) -> String {
         .collect()
 }
 
-fn words(text: &str) -> Vec<String> {
+pub(super) fn words(text: &str) -> Vec<String> {
     lower(text).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
 }
 
@@ -124,6 +126,15 @@ impl<T> Extra<T> {
         let searchable = format!("{title} {detail} {keywords}");
         Self { item, id, bonus, terms: Terms::new(title, detail, &searchable) }
     }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Whether its text holds every word, as a search through content wants.
+    pub fn contains(&self, words: &[String]) -> bool {
+        words.iter().all(|w| self.terms.search.contains(w.as_str()))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,10 +159,7 @@ impl App {
 }
 
 fn desktop() -> String {
-    std::env::var("XDG_CURRENT_DESKTOP")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| if crate::core::hyprland::running() { "Hyprland".into() } else { String::new() })
+    std::env::var("XDG_CURRENT_DESKTOP").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| crate::core::compositor::desktop_name().into())
 }
 
 fn scan(dir: &Path, prefix: &str, desktop: &str, depth: u8, visited: &mut HashSet<(u64, u64)>, seen: &mut HashSet<String>, out: &mut Vec<App>) {
@@ -212,6 +220,7 @@ fn parse(path: &Path, id: String, desktop: &str) -> Option<App> {
         wm_class: f.get("StartupWMClass").unwrap_or(&"").to_string(),
         exec,
         terminal: f.get("Terminal") == Some(&"true"),
+        terminal_emulator: f.get("Categories").is_some_and(|c| c.split(';').any(|c| c == "TerminalEmulator")),
         path: f.get("Path").unwrap_or(&"").to_string(),
         terms: Terms::new(&name, &generic, &searchable),
         id,

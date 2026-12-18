@@ -60,7 +60,7 @@ fn main() {
     lock::start();
     power::start();
     network::start_radio();
-    core::hyprland::start();
+    core::compositor::start();
     display::start_early();
     input::start();
     notifications::start();

@@ -16,7 +16,9 @@ void main() {
     vec2 p = u.rect.xy + qt_TexCoord0 * u.rect.zw;
     vec2 c = u.panel.xy + u.panel.zw * 0.5;
     vec2 rel = p - c;
-    float wet = 1.0 - u.settle;
+    // A rippling thaw line carries the ice down and off the reading surface.
+    float level = (p.y - u.panel.y + 9.0 * sin(rel.x / 37.0 + u.time * 7.0)) / u.panel.w;
+    float wet = smoothstep(-0.10, 0.14, level + 0.24 - 1.5 * u.settle);
     float slosh = 14.0 * wet * sin(u.time * 9.0 + rel.x / 60.0) + (vnoise(p / 50.0 + u.time * 2.0) - 0.5) * 22.0 * wet;
     float rectD = sdRoundRect(rel, u.panel.zw * 0.5, u.radius) - slosh;
     float reach = length(u.panel.zw) * 0.5;

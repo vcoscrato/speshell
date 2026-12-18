@@ -21,6 +21,7 @@ depends=(
   'libglvnd'
   'libxkbcommon'
   'networkmanager'
+  'openssl'
   'pam'
   'pipewire'
   'pipewire-pulse'
@@ -36,7 +37,7 @@ makedepends=('cargo' 'git')
 # Cargo strips the release binary, so a debug package would hold nothing.
 options=('!debug')
 optdepends=(
-  'hyprland: workspaces in the bar, the Displays panel, and turning the displays off on idle'
+  'hyprland: workspaces, window switching, the Displays panel, keyboard layouts, and turning the displays off on idle'
   'hyprshutdown: closing apps gracefully on logging out of Hyprland'
   'tailscale: Tailscale in the Network panel'
   'power-profiles-daemon: the system power profile following the power mode'
@@ -53,8 +54,7 @@ optdepends=(
   'wf-recorder: record tool'
   'onnxruntime-cpu: local Parakeet dictation on CPU'
   'whisper-cpp: dictation with Whisper models or a language list'
-  'wl-clipboard: fallback copying on compositors without data control'
-  'wtype: dictation tool, typing the text'
+  'wtype: pasting from the clipboard history'
   'zbar: scan code tool'
 )
 provides=('speshell')

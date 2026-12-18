@@ -5,7 +5,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
 use smithay_client_toolkit::activation::{ActivationHandler, RequestData};
 
-use super::{LayerWindow, Shell, clipboard};
+use super::{LayerWindow, Shell};
 
 type Done = Box<dyn FnOnce(Option<String>)>;
 
@@ -40,7 +40,7 @@ impl Shell {
         let Some(activation) = &self.activation else { return finish(id, None) };
         let surface =
             window.and_then(|w| self.surfaces.iter().find(|s| Rc::ptr_eq(&s.adapter, &w))).and_then(|s| s.role.as_ref()).map(|r| r.wl_surface().clone());
-        let seat_and_serial = self.seat_state.seats().next().zip(clipboard::last_serial());
+        let seat_and_serial = self.seat_state.seats().next().zip((self.serial != 0).then_some(self.serial));
         activation.request_token(&self.qh, RequestData { app_id: None, seat_and_serial, surface, udata: id });
     }
 }

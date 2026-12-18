@@ -1,11 +1,11 @@
-//! What idling does, by `[Idle]`: dim, lock, turn the displays off (under Hyprland) and
+//! What idling does, by `[Idle]`: dim, lock, turn the displays off (where the compositor can) and
 //! sleep (while no media plays), each over an ext-idle-notify-v1 watch, so input undoes it.
 //! Idling runs on battery only; Keep awake, an idle inhibitor for this session, holds it off.
 
 use std::cell::RefCell;
 
 use crate::audio::media;
-use crate::core::{hyprland, settings, windows};
+use crate::core::{compositor, settings, windows};
 use crate::platform::{self, IdleWatchId};
 
 #[derive(Clone, Copy, Debug)]
@@ -63,8 +63,12 @@ pub fn describe() -> String {
 pub fn sync() {
     let idle = settings::get().idle.clone();
     let idling = super::battery::on_battery() && !keep_awake();
-    let minutes =
-        [idle.dim_after, idle.lock_after, if hyprland::running() { idle.screen_off_after } else { 0.0 }, if media::playing() { 0.0 } else { idle.sleep_after }];
+    let minutes = [
+        idle.dim_after,
+        idle.lock_after,
+        if compositor::available() { idle.screen_off_after } else { 0.0 },
+        if media::playing() { 0.0 } else { idle.sleep_after },
+    ];
     for (i, stage) in STAGES.into_iter().enumerate() {
         let want = (idling && minutes[i] > 0.0).then(|| (minutes[i] * 60_000.0).clamp(1.0, u32::MAX as f64) as u32);
         let had = STATE.with(|s| s.borrow().watches[i]);
@@ -93,11 +97,9 @@ fn idled(stage: Stage, idle: bool) {
 }
 
 fn set_screen_off(off: bool) {
-    if STATE.with(|s| std::mem::replace(&mut s.borrow_mut().screen_off, off)) == off || !hyprland::running() {
-        return;
+    if STATE.with(|s| std::mem::replace(&mut s.borrow_mut().screen_off, off)) != off {
+        compositor::set_displays_powered(!off);
     }
-    let action = if off { "off" } else { "on" };
-    hyprland::dispatch_with_fallback(format!("hl.dsp.dpms({{ action = \"{action}\" }})"), format!("dpms {action}"));
 }
 
 /// The displays come back on before the system sleeps, so the lock can draw there.

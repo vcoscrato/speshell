@@ -1,11 +1,11 @@
 //! Shared shell services and event-loop helpers.
 pub mod bus;
 pub mod cli;
+pub mod compositor;
 pub mod config_error;
 pub mod desktop;
 pub mod files;
 pub mod http;
-pub mod hyprland;
 pub mod icon_theme;
 pub mod ipc;
 pub mod launch;

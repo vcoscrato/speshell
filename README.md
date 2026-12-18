@@ -44,8 +44,9 @@ stay in place. Log back in when switching from
 
 ### Start with Hyprland
 
-Speshell needs a Wayland compositor with layer-shell. Hyprland also supports
-workspace and display controls. Add this to `hyprland.lua` for startup,
+Speshell needs a Wayland compositor with layer-shell. Hyprland adds the
+workspaces, window switching, display arrangement, keyboard layouts and
+turning the displays off on idle. Add this to `hyprland.lua` for startup,
 crash recovery and shortcuts.
 
 ```lua
@@ -101,7 +102,16 @@ Enable `greetd` in place of your display manager. Enable and start
   by command use the same position on the focused screen.
 - Click a section or press Tab, move with the arrow keys and press Enter.
   Searches now stay in that section. Esc, the All button or Backspace with an
-  empty query returns to the main search.
+  empty query returns to the main search. If a section has no matches, press
+  Ctrl+Enter or click Search everywhere to keep the query and search all sections.
+- Clipboard keeps your last 100 copies, newest first, with every format the
+  app offered, so pasting an old copy brings back its formatting, files or
+  picture. Type to search what you copied. Enter pastes into the window you
+  came from (install `wtype`), Tab and Enter only copies, and Shift+Delete
+  forgets an entry. Bind `speshell clipboard toggle` to open it directly.
+  When the app you copied from quits, your last copy stays on the clipboard.
+  History lives in memory under `$XDG_RUNTIME_DIR` and is gone after a
+  reboot. Copies marked secret by password managers are never kept.
 - From the main search, calculate with `= sqrt(144)`, browse shortcuts with `!`
   or search the web with `? query`.
 - Commands lists Apply system, Update system and any terminal programs you add
@@ -112,6 +122,10 @@ Enable `greetd` in place of your display manager. Enable and start
   `timer` or `dictate`. Use ↑ and ↓ to choose an action, Tab to switch
   between area and whole screen, and Enter to run it.
 - Click the cover in the bar to open Now Playing. Right-click it to play or pause.
+- Hover over the weather in the bar for wind and humidity. Click for the
+  next six hours, or switch to Week to compare daily highs and lows.
+- Click the count on a group of repeated notifications to see each message
+  and dismiss them individually. Critical alerts always appear separately.
 - Run `speshell panel list` and `speshell panel toggle clock`. Scroll over
   the speaker or display button to change volume or brightness.
 - Use `speshell help` for commands and `speshell msg` for live IPC verbs.
@@ -130,9 +144,6 @@ an external client.
 <summary>Optional tools and their Arch packages</summary>
 
 The launcher shows each tool when its dependencies are installed.
-You can still open the separate panel with `speshell panel open tools`.
-Speshell copies directly through Wayland data control. Install `wl-clipboard`
-for the fallback on other compositors.
 
 | Command | Packages |
 | --- | --- |
@@ -147,17 +158,30 @@ for the fallback on other compositors.
 ## Dictation
 
 Run `speshell tool dictate` or press the shortcut once to record, again to
-review and once more to type. Both engines transcribe locally. Install
-`wtype` and make sure `pw-record` is available.
+review and once more to type. Your words appear as you speak, both in the
+dictation card and as a draft in the focused text field. Fix them in the card,
+then type them in one step. Speshell writes into apps as the input method, so
+the field must support Wayland's text input: GTK, Qt, Firefox, Zed and most
+terminals do. Chromium-based browsers and Electron apps need
+`--enable-wayland-ime --wayland-text-input-version=3`. Make sure `pw-record`
+is available.
 
-| Engine | Arch package | `[Tools]` settings |
+| Engine | Runs | `[Tools]` settings |
 | --- | --- | --- |
-| Parakeet TDT v3 | `onnxruntime-cpu` | `dictationModel = parakeet` and an empty `dictationLanguages` for automatic detection |
-| Whisper large-v3-turbo | `whisper-cpp` | `dictationModel = whisper` or a local model path. Optionally limit languages with `dictationLanguages = en, pt` |
+| Gemini Transcribe Live | Google's servers | `dictationApiKey` from [AI Studio](https://aistudio.google.com/apikey) |
+| Parakeet TDT v3 | locally, with `onnxruntime-cpu` | `dictationModel = parakeet` and an empty `dictationLanguages` for automatic detection |
+| Whisper large-v3-turbo | locally, with `whisper-cpp` | `dictationModel = whisper` or a local model path. Optionally limit languages with `dictationLanguages = en, pt` |
 
-An empty model setting prefers Parakeet (670 MB on first use). A language list
-or a machine with only `whisper-server` selects Whisper. An explicit model wins.
-Use `dictationVocabulary` for names and uncommon words. The model unloads
+Gemini streams your audio while you dictate and sends the words back as you
+say them, cleaned of filler words and false starts once you pause. It also
+follows spoken edits such as "make that a list" or "delete the last sentence".
+Its free tier is enough for one person, but Google may use free-tier audio and
+text to improve its products; a key from a project with billing avoids that.
+
+An empty model setting picks Gemini when a key is set. Otherwise it prefers
+Parakeet (670 MB on first use), and a language list or a machine with only
+`whisper-server` selects Whisper. An explicit model wins. Use
+`dictationVocabulary` for names and uncommon words. A local model unloads
 after `dictationIdleMinutes` of inactivity.
 
 ## Themes

@@ -402,7 +402,7 @@ impl Wind {
 
 // ── Launcher transition ──
 
-const ENTER_TIME: f64 = 0.95;
+const ENTER_TIME: f64 = 0.75;
 const EXIT_TIME: f64 = 0.5;
 const TAIL_TIME: f64 = 0.12;
 
@@ -422,7 +422,7 @@ impl LauncherBody for AirLauncher {
         let (span, ease, t) = (LauncherStage::span, LauncherStage::ease, sim_time as f32);
         let (cx, cy) = (rect.x as f64 + rect.w as f64 / 2.0, rect.y as f64 + rect.h as f64 / 2.0);
         let reach = (rect.w as f64).hypot(rect.h as f64) / 2.0;
-        let wind = (1.0 - ease(span(enter, 0.3, 1.0))).max(ease(span(leave, 0.0, 0.8)));
+        let wind = (1.0 - ease(span(enter, 0.0, 0.65))).max(ease(span(leave, 0.0, 0.8)));
         let (full, center, r_axes) = (Rect::new(0.0, 0.0, frame.size.0, frame.size.1), (cx as f32, cy as f32), (reach as f32, reach as f32));
 
         let arr_op = if leave == 0.0 { span(enter, 0.0, 0.15) * (1.0 - span(enter, 0.7, 1.0)) } else { 0.0 };

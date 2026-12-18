@@ -2,30 +2,22 @@ import { Theme } from "../components/theme.slint";
 import { Icon, Label } from "../components/base.slint";
 import { Pressable } from "../components/controls.slint";
 
-export enum LauncherScope { all, apps, windows, tools, themes, wallpapers, commands }
+export enum LauncherScope { all, apps, windows, clipboard, tools, themes, wallpapers, commands }
+
+export struct LauncherSection { scope: LauncherScope, name: string, icon: string }
 
 export component Sections inherits Rectangle {
-    in property <bool> has-wallpapers;
+    in property <[LauncherSection]> items;
     in property <int> highlighted: -1;
     callback browse(LauncherScope);
-    private property <[{scope: LauncherScope, name: string, icon: string}]> items: [
-        {scope: LauncherScope.apps, name: "Apps", icon: "apps"},
-        {scope: LauncherScope.windows, name: "Windows", icon: "copy"},
-        {scope: LauncherScope.tools, name: "Tools", icon: "tools"},
-        {scope: LauncherScope.themes, name: "Themes", icon: "palette"},
-        {scope: LauncherScope.wallpapers, name: "Wallpapers", icon: "photo"},
-        {scope: LauncherScope.commands, name: "Commands", icon: "command"},
-    ];
-    out property <int> count: root.has-wallpapers ? items.length : items.length - 1;
-    out property <int> columns: self.width < 230px * Theme.text-scale ? 2 : self.width < 82px * self.count * Theme.text-scale ? 3 : self.count;
+    out property <int> count: root.items.length;
+    // As many to a row as fit, in rows of even length.
+    property <int> fit: max(1, floor(self.width / (72px * Theme.text-scale)));
+    out property <int> columns: max(1, ceil(root.count / ceil(root.count / root.fit)));
     out property <length> stride: 42px + Theme.line-body;
     out property <length> natural-height: self.stride * ceil(self.count / self.columns);
-    pure function item-index(index: int) -> int {
-        return !root.has-wallpapers && index == root.count - 1 ? index + 1 : index;
-    }
-    public function choose(index: int) { root.browse(root.items[root.item-index(index)].scope); }
-    for i in root.count: Rectangle {
-        private property <{scope: LauncherScope, name: string, icon: string}> item: root.items[root.item-index(i)];
+    public function choose(index: int) { root.browse(root.items[index].scope); }
+    for item[i] in root.items: Rectangle {
         x: mod(i, root.columns) * self.width; y: floor(i / root.columns) * root.stride;
         width: root.width / root.columns; height: root.stride;
         control := Pressable {

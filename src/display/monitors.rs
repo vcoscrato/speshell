@@ -1,9 +1,8 @@
-//! Hyprland's monitors for the Displays panel: draft of mode, scale, rotation, layout and
+//! The compositor's displays for the Displays panel: draft of mode, scale, rotation, layout and
 //! position, applied on request with 15 s rollback confirmation.
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
     rc::Rc,
     time::Duration,
 };
@@ -13,7 +12,9 @@ use serde_json::Value;
 use slint::{ModelRc, SharedString, VecModel};
 
 use crate::DisplayTile;
-use crate::core::{Coalesce, hyprland, windows};
+pub use crate::core::compositor::Monitor;
+use crate::core::compositor::{self, mode_key, parse_mode};
+use crate::core::{Coalesce, windows};
 use crate::notifications::osd;
 
 const KEEP: i32 = 15;
@@ -21,23 +22,6 @@ const SCALES: [f64; 8] = [1.0, 1.25, 1.5, 1.6, 1.75, 2.0, 2.5, 3.0];
 const ROTATIONS: [&str; 8] = ["Normal", "90°", "180°", "270°", "Flipped", "Flipped 90°", "Flipped 180°", "Flipped 270°"];
 const LAYOUTS: [&str; 3] = ["extend", "mirror", "single"];
 const EDGES: [&str; 4] = ["left", "right", "above", "below"];
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Monitor {
-    pub name: String,
-    model: String,
-    pub on: bool,
-    focused: bool,
-    width: i64,
-    height: i64,
-    mode: String,
-    modes: Vec<String>,
-    scale: f64,
-    transform: i64,
-    x: i64,
-    y: i64,
-    mirror_of: String,
-}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,18 +43,6 @@ struct SavedMonitor {
     mirror_of: String,
 }
 
-fn parse_mode(text: &str) -> Option<(i64, i64, f64)> {
-    let text = text.trim();
-    let (size, rate) = text.strip_suffix("Hz").unwrap_or(text).split_once('@')?;
-    let (w, h) = size.split_once('x')?;
-    let (w, h, r): (i64, i64, f64) = (w.parse().ok()?, h.parse().ok()?, rate.trim().parse().ok()?);
-    (w > 0 && h > 0 && r > 0.0).then_some((w, h, r))
-}
-
-fn mode_key((w, h, r): (i64, i64, f64)) -> String {
-    format!("{w}x{h}@{r:.2}")
-}
-
 fn mode_label(key: &str) -> String {
     let Some((w, h, r)) = parse_mode(key) else { return "Preferred".into() };
     let rate = if (r - r.round()).abs() < 0.01 { format!("{}", r.round()) } else { format!("{r:.2}") };
@@ -78,32 +50,6 @@ fn mode_label(key: &str) -> String {
 }
 
 impl Monitor {
-    pub fn from_hyprland(m: &Value, names: &HashMap<i64, String>) -> Option<Monitor> {
-        let int = |key: &str| m.get(key).and_then(Value::as_i64).unwrap_or(0);
-        let rate = m.get("refreshRate").and_then(Value::as_f64).unwrap_or(0.0);
-        let current = (int("width") > 0 && int("height") > 0 && rate > 0.0).then_some((int("width"), int("height"), rate));
-        let mut modes: Vec<_> =
-            m.get("availableModes").and_then(Value::as_array).into_iter().flatten().filter_map(|v| parse_mode(v.as_str()?)).chain(current).collect();
-        modes.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(b.2.total_cmp(&a.2)));
-        let mut keys: Vec<String> = modes.into_iter().map(mode_key).collect();
-        keys.dedup();
-        Some(Monitor {
-            name: m.get("name")?.as_str()?.to_string(),
-            model: m.get("model").and_then(Value::as_str).unwrap_or_default().to_string(),
-            on: !m.get("disabled").and_then(Value::as_bool).unwrap_or(false),
-            focused: m.get("focused").and_then(Value::as_bool).unwrap_or(false),
-            width: int("width").max(1),
-            height: int("height").max(1),
-            mode: current.map_or_else(|| "preferred".into(), mode_key),
-            modes: keys,
-            scale: m.get("scale").and_then(Value::as_f64).filter(|s| *s > 0.0).unwrap_or(1.0),
-            transform: int("transform").clamp(0, 7),
-            x: int("x"),
-            y: int("y"),
-            mirror_of: m.get("mirrorOf").and_then(|v| v.as_str()?.parse().ok()).and_then(|id: i64| names.get(&id).cloned()).unwrap_or_default(),
-        })
-    }
-
     pub fn from_json(m: &Value) -> Option<Monitor> {
         let s: SavedMonitor = serde_json::from_value(m.clone()).ok()?;
         if s.name.is_empty() {
@@ -161,34 +107,11 @@ impl Monitor {
     pub fn off(&self) -> Monitor {
         Monitor { on: false, ..self.clone() }
     }
-
-    fn rule(&self) -> (String, String) {
-        let q = hyprland::lua_quote;
-        if !self.on {
-            return (format!("hl.monitor({{ output = {}, disabled = true }})", q(&self.name)), format!("{},disable", self.name));
-        }
-        let position = if self.mirror_of.is_empty() { format!("{}x{}", self.x, self.y) } else { "0x0".into() };
-        let lua = format!(
-            "hl.monitor({{ output = {}, mode = {}, position = {}, scale = {}, transform = {}, mirror = {}, disabled = false }})",
-            q(&self.name),
-            q(&self.mode),
-            q(&position),
-            self.scale,
-            self.transform,
-            q(&self.mirror_of)
-        );
-        let mut legacy = format!("{},{},{position},{},transform,{}", self.name, self.mode, self.scale, self.transform);
-        if !self.mirror_of.is_empty() {
-            legacy += &format!(",mirror,{}", self.mirror_of);
-        }
-        (lua, legacy)
-    }
 }
 
-pub fn read(raw: &Value) -> Option<Vec<Monitor>> {
-    let all = raw.as_array()?;
-    let names: HashMap<i64, String> = all.iter().filter_map(|m| Some((m.get("id")?.as_i64()?, m.get("name")?.as_str()?.to_string()))).collect();
-    Some(sorted(all.iter().filter_map(|m| Monitor::from_hyprland(m, &names)).collect()))
+/// Every display, those turned off included, the active ones first.
+pub async fn read() -> Option<Vec<Monitor>> {
+    compositor::monitors().await.map(sorted)
 }
 
 fn sorted(mut monitors: Vec<Monitor>) -> Vec<Monitor> {
@@ -197,11 +120,7 @@ fn sorted(mut monitors: Vec<Monitor>) -> Vec<Monitor> {
 }
 
 pub async fn apply(monitors: &[Monitor]) -> Result<(), String> {
-    for m in monitors {
-        let (lua, legacy) = m.rule();
-        hyprland::configure(&lua, "monitor", &legacy).await.map_err(|e| if e.is_empty() { "Display change failed.".into() } else { e })?;
-    }
-    Ok(())
+    compositor::arrange(monitors).await.map_err(|e| if e.is_empty() { "Display change failed.".into() } else { e })
 }
 
 fn bounds<'a>(monitors: impl Iterator<Item = &'a Monitor> + Clone) -> (i64, i64, i64, i64) {
@@ -378,7 +297,7 @@ fn notice(s: &State) -> String {
         Phase::Applying | Phase::Layout => "Applying display changes.".into(),
         Phase::Idle if s.read_coalesce.busy() && !s.loaded => "Reading display state.".into(),
         Phase::Idle if s.pending() => s.summary.clone(),
-        Phase::Idle if s.loaded && s.monitors.is_empty() => "No displays reported by Hyprland.".into(),
+        Phase::Idle if s.loaded && s.monitors.is_empty() => "No displays reported.".into(),
         Phase::Idle => String::new(),
     }
 }
@@ -425,7 +344,7 @@ fn publish() {
         let icons = s.draft.iter().map(|m| if m.on { "display".into() } else { SharedString::new() }).collect();
         let tile_data = tiles(s);
 
-        let (shown, sel) = (hyprland::running(), s.selected().cloned());
+        let (shown, sel) = (compositor::available(), s.selected().cloned());
         let (on, active, index) = (sel.as_ref().is_some_and(|m| m.on), s.active().count(), |i: Option<usize>| i.map_or(-1, |i| i as i32));
         let (modes, scale_list, rotation_list) = (
             sel.as_ref().filter(|_| on).map(|m| m.modes.clone()).unwrap_or_default(),
@@ -464,7 +383,7 @@ fn publish() {
 
         let apply_state = move |w: &windows::Win| {
             crate::slint_set!(w.global::<crate::Display>(),
-                set_monitors_shown => shown, set_selected_index => selected_index, set_map_width => map_size.0, set_map_height => map_size.1,
+                set_monitors_shown => shown, set_compositor => compositor::NAME.into(), set_selected_index => selected_index, set_map_width => map_size.0, set_map_height => map_size.1,
                 set_layout => layout, set_status => status.as_str().into(), set_status_tone => status_tone, set_pending => pending,
                 set_busy => busy, set_seconds_left => seconds_left, set_restoring => restoring, set_can_retry => can_retry,
                 set_selected_name => selected_name.as_str().into(), set_selected_caption => selected_caption.as_str().into(),
@@ -489,14 +408,14 @@ fn publish() {
 }
 
 pub fn refresh() {
-    if hyprland::running() && with(|s| s.read_coalesce.run_then(read_displays, publish)) {
+    if compositor::available() && with(|s| s.read_coalesce.run_then(read_displays, publish)) {
         publish();
     }
 }
 
 async fn read_displays() {
-    let raw = hyprland::json("monitors all").await;
-    with(|s| match read(&raw) {
+    let monitors = read().await;
+    with(|s| match monitors {
         Some(monitors) => {
             s.monitors = monitors;
             s.loaded = true;
@@ -682,7 +601,7 @@ pub fn mirrored() -> bool {
 pub fn toggle_mirror() -> String {
     let mirrored = with(|s| {
         (!s.busy()).then(|| {
-            s.selected = hyprland::focused_monitor();
+            s.selected = compositor::focused_output();
             s.reset_draft();
             layout_of(&s.monitors) == "mirror"
         })
@@ -847,10 +766,10 @@ pub fn start() {
         );
     });
     publish();
-    if !hyprland::running() {
+    if !compositor::available() {
         return;
     }
-    hyprland::on_monitors_changed(refresh_soon);
+    compositor::on_outputs_changed(refresh_soon);
     refresh();
 }
 
@@ -858,27 +777,39 @@ pub fn start() {
 mod tests {
     use super::*;
 
+    fn monitor(name: &str, mode: &str, scale: f64, transform: i64, x: i64) -> Monitor {
+        let (width, height, _) = parse_mode(mode).unwrap();
+        Monitor {
+            name: name.into(),
+            model: String::new(),
+            on: true,
+            focused: false,
+            width,
+            height,
+            mode: mode.into(),
+            modes: Vec::new(),
+            scale,
+            transform,
+            x,
+            y: 0,
+            mirror_of: String::new(),
+        }
+    }
+
     #[test]
-    fn reads_hyprland_monitors_and_speshell_lid_json() {
-        let raw: Value = serde_json::from_str(
-            r#"[{"id": 0, "name": "eDP-1", "width": 1920, "height": 1200, "refreshRate": 60.00200, "x": 0, "y": 0, "scale": 1.25,
-                 "transform": 1, "disabled": false, "mirrorOf": "none", "availableModes": ["1920x1200@60.00Hz", "1280x800@59.81Hz"]},
-                {"id": 1, "name": "DP-2", "width": 2560, "height": 1440, "refreshRate": 143.99800, "x": 960, "y": 0, "scale": 1.00,
-                 "disabled": false, "mirrorOf": "0"},
-                {"id": 2, "name": "HDMI-A-1", "width": 0, "height": 0, "refreshRate": 0, "x": 0, "y": 0, "scale": 1, "disabled": true}]"#,
-        )
-        .unwrap();
-        let m = read(&raw).unwrap();
+    fn sizes_layouts_and_the_lid_json() {
+        let laptop = monitor("eDP-1", "1920x1200@60.00", 1.25, 1, 0);
+        let external = Monitor { mirror_of: "eDP-1".into(), ..monitor("DP-2", "2560x1440@144.00", 1.0, 0, 960) };
+        let off = Monitor { on: false, ..monitor("HDMI-A-1", "1920x1080@60.00", 1.0, 0, 0) };
+        let m = sorted(vec![off.clone(), external.clone(), laptop.clone()]);
         assert_eq!(
             m.iter().map(|m| (m.name.as_str(), m.on, m.internal())).collect::<Vec<_>>(),
             [("DP-2", true, false), ("eDP-1", true, true), ("HDMI-A-1", false, false)]
         );
-        assert_eq!((m[1].mode.as_str(), m[1].scale, m[0].x, m[2].mode.as_str()), ("1920x1200@60.00", 1.25, 960, "preferred"));
-        assert_eq!((m[1].modes.clone(), m[0].mode.as_str()), (vec!["1920x1200@60.00".to_string(), "1280x800@59.81".into()], "2560x1440@144.00"));
-        assert_eq!((m[1].mirror_of.as_str(), m[0].mirror_of.as_str()), ("", "eDP-1"));
-        assert_eq!(m[1].size(), (960, 1536));
-        assert_eq!(scales(&m[1]), [1.0, 1.25, 1.5, 1.6, 2.0, 2.5, 3.0]);
+        assert_eq!(laptop.size(), (960, 1536));
+        assert_eq!(scales(&laptop), [1.0, 1.25, 1.5, 1.6, 2.0, 2.5, 3.0]);
         assert_eq!(layout_of(&m), "mirror");
+        assert_eq!(layout_of(&[laptop.clone(), Monitor { mirror_of: String::new(), ..external }]), "extend");
 
         let speshell: Value = serde_json::from_str(
             r#"{"name": "eDP-1", "description": "", "disabled": false, "focused": true, "width": 1920, "height": 1200,
@@ -886,7 +817,7 @@ mod tests {
         )
         .unwrap();
         let parked = Monitor::from_json(&speshell).unwrap();
-        assert_eq!(parked, Monitor { transform: 0, focused: false, modes: Vec::new(), ..m[1].clone() });
+        assert_eq!(parked, Monitor { transform: 0, ..laptop });
         assert_eq!(Monitor::from_json(&parked.to_json()), Some(parked));
         assert_eq!(Monitor::from_json(&Value::Null), None);
     }

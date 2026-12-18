@@ -7,13 +7,13 @@ mod idle;
 pub mod lid;
 pub mod session;
 
-use std::{cell::RefCell, process::Stdio};
+use std::cell::RefCell;
 
 use slint::SharedString;
 
 use crate::bar::panels;
 use crate::core::{
-    bus, command, hyprland, ipc, launch,
+    bus, command, compositor, ipc, launch,
     settings::{self, PowerMode as Mode},
     windows,
 };
@@ -170,11 +170,6 @@ fn run(name: &str) -> bool {
         crate::lock::lock();
         return true;
     }
-    // Under Hyprland without hyprshutdown, Hyprland exits.
-    if action == "logout" && hyprland::running() && !launch::has_command("hyprshutdown") {
-        hyprland::dispatch_with_fallback("hl.dsp.exit()".into(), "exit".into());
-        return true;
-    }
     set_phase(Phase::Running(action));
     let _ = slint::spawn_local(async move {
         let done = match action {
@@ -182,8 +177,10 @@ fn run(name: &str) -> bool {
             "hibernate" => session::manager("Hibernate").await,
             "restart" => session::manager("Reboot").await,
             "poweroff" => session::manager("PowerOff").await,
-            _ if hyprland::running() => hyprshutdown().await,
-            _ => session::terminate().await,
+            _ => match compositor::end_session().await {
+                Some(done) => done,
+                None => session::terminate().await,
+            },
         };
         set_phase(match done {
             Ok(()) => Phase::Idle,
@@ -192,11 +189,6 @@ fn run(name: &str) -> bool {
         });
     });
     true
-}
-
-async fn hyprshutdown() -> Result<(), String> {
-    let out = command("hyprshutdown").stdout(Stdio::null()).output().await.map_err(|_| String::new())?;
-    if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("").trim().to_string()) }
 }
 
 async fn find_profiles() {

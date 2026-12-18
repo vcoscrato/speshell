@@ -139,7 +139,7 @@ void main() {
                 continue;
             float h = hash(s * 0.017);
             vec2 away = normalize(s - crackFrom + vec2(0.0, -1.0));
-            vec2 drop = away * 18.0 * age + vec2((h - 0.5) * 10.0 * age, 150.0 * age * age);
+            vec2 drop = away * vec2(38.0, 10.0) * age + vec2((h - 0.5) * 10.0 * age, 150.0 * age * age);
             float sc = 1.0 + 0.12 * age;
             vec2 l = rot(q - s - drop, -(h - 0.5) * 1.8 * age) / sc;
             vec2 qs = s + l;
@@ -177,6 +177,9 @@ void main() {
             }
         }
     }
+    // Early fragments clear the search line. Let the lower stones fall naturally.
+    float top = 1.0 - smoothstep(86.0, 162.0, q.y - u.panel.y);
+    stoneA *= 1.0 - top * smoothstep(0.06, 0.17, u.crumble);
     col = over(col, stoneC, stoneA);
     fragColor = col * aboveGround * u.qt_Opacity;
 }

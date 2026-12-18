@@ -272,15 +272,15 @@ impl Flames {
 
 // ── Launcher transition ──
 
-const IGNITE_TIME: f64 = 0.22;
-const SWEEP_TIME: f64 = 0.8;
-const BURN_TIME: f64 = 0.55;
+const IGNITE_TIME: f64 = 0.065;
+const SWEEP_TIME: f64 = 0.50;
+const BURN_TIME: f64 = 0.40;
 const TAIL_TIME: f64 = 0.35;
-const EMBER_RATE: f64 = 9.0;
-const EMBER_SIZE: f32 = 240.0;
+const EMBER_RATE: f64 = 14.0;
+const EMBER_SIZE: f32 = 390.0;
 
 fn reveal_origin(pr: Rect) -> (f64, f64) {
-    (pr.x as f64 + pr.w as f64 * 0.22, pr.y as f64 + pr.h as f64 * 0.82)
+    (pr.x as f64 + pr.w as f64 * 0.18, pr.y as f64 + pr.h as f64 * 0.012)
 }
 fn burn_origin(pr: Rect) -> (f64, f64) {
     (pr.x as f64 + pr.w as f64 * 0.5, pr.y as f64 + pr.h as f64 * 0.55)
@@ -314,7 +314,7 @@ struct FireLauncher {
 
 impl FireLauncher {
     fn reveal_r(&self, pr: Rect) -> f64 {
-        -30.0 + (1.0 - (1.0 - self.s.sweep).powf(1.5)) * (burn_dist(pr.w as f64, pr.h as f64, 0.78, 0.82, 90.0) + 30.0)
+        -30.0 + (1.0 - (1.0 - self.s.sweep).powf(2.3)) * (burn_dist(pr.w as f64, pr.h as f64, 0.82, 0.99, 90.0) + 30.0)
     }
     fn burn_r(&self, pr: Rect) -> f64 {
         -20.0 + self.s.burn.powf(1.3) * (burn_dist(pr.w as f64, pr.h as f64, 0.5, 0.55, 90.0) + 20.0)
@@ -327,6 +327,24 @@ impl FireLauncher {
     }
     fn flames_burn_r(&self, pr: Rect) -> f64 {
         if self.exiting() { self.burn_r(pr) } else { self.reveal_r(pr) }
+    }
+
+    // The opening throws a single fan of sparks ahead of the slower, rising embers.
+    // Stagger the sources along the rim as the burn reaches them.
+    fn ignite(&mut self, pr: Rect) {
+        let count = (pr.w / 14.0).clamp(18.0, 56.0) as usize;
+        for i in 0..count {
+            let x = (i as f64 + random()) / count as f64;
+            let spread = x - 0.18;
+            let spark = Spawn::at(pr.x as f64 + x * pr.w as f64, pr.y as f64 - 4.0, rnd(0.38, 0.70), rnd(12.0, 22.0))
+                .vel(spread * 310.0 + rnd(-135.0, 100.0), -rnd(235.0, 545.0))
+                .gravity(490.0)
+                .drag(0.65)
+                .delay(spread.abs() * 0.29 + rnd(0.0, 0.11))
+                .orient()
+                .z(2.0);
+            self.bits.emit(SPARK, spark);
+        }
     }
 
     fn simmer_bits(&mut self, dt: f64, pr: Rect, active: bool) {
@@ -387,10 +405,13 @@ impl LauncherBody for FireLauncher {
         }
         self.s.glow += (self.simmering(stage.active) - self.s.glow) * (dt * 5.0).min(1.0);
         let fuel_target = if stage.active && !self.s.refill && self.s.sweep > 0.0 { 1.0 } else { 0.0 };
-        self.s.fuel = if fuel_target > self.s.fuel { (self.s.fuel + dt / 0.4).min(1.0) } else { (self.s.fuel - dt / 0.3).max(0.0) };
+        self.s.fuel = if fuel_target > self.s.fuel { (self.s.fuel + dt / 0.16).min(1.0) } else { (self.s.fuel - dt / 0.3).max(0.0) };
         if stage.active {
             if !(self.s.spark_pending && stage.clock.clock - self.s.phase_start < IGNITE_TIME) {
-                self.s.spark_pending = false;
+                if self.s.spark_pending {
+                    self.ignite(pr);
+                    self.s.spark_pending = false;
+                }
                 self.s.sweep = (self.s.sweep + dt / SWEEP_TIME).min(1.0);
                 self.simmer_bits(dt, pr, stage.active);
                 if self.s.refill && self.s.sweep >= 1.0 {
@@ -416,7 +437,7 @@ impl LauncherBody for FireLauncher {
     }
 
     fn render(&mut self, frame: &mut Frame, stage: &LauncherStage, panel: Option<&Texture>, pr: Rect, radius: f32) {
-        let (inset, reach) = (40.0f32, 70.0f32);
+        let (inset, reach) = (72.0f32, 148.0f32);
         let (gw, gh) = (pr.w + 2.0 * inset, reach + radius);
         self.glow_item.visible = self.s.glow > 0.005;
         fx_set!(self.glow_item.set_rect(pr.x - inset, pr.y - reach, gw, gh),

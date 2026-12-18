@@ -35,6 +35,7 @@ const USAGE: &str = "usage: speshell [--no-duplicate] [--daemonize]
        speshell awake|touchpad|airplane|nightlight [get | on | off | toggle]
        speshell theme [get | list | set ID | shuffle [ID] | rescan | open | close | toggle]
        speshell wallpaper [get | set PATH | open | toggle]
+       speshell clipboard [list | open | close | toggle | clear]
        speshell system [COMMAND...]   (speshell system help)";
 
 pub enum Mode {
@@ -209,10 +210,12 @@ fn parse(args: &[String], cwd: &Path) -> Action {
         ("wallpaper", [] | ["get"]) => call("wallpaper get".into(), true),
         ("wallpaper", ["set", path]) => call(format!("wallpaper set {}", absolute(path, cwd)), false),
         ("wallpaper", [a @ ("open" | "toggle")]) => call(format!("wallpaper {a}"), false),
+        ("clipboard", [] | ["list"]) => call("clipboard list".into(), true),
+        ("clipboard", [a @ ("open" | "close" | "toggle" | "clear")]) => call(format!("clipboard {a}"), false),
         ("system", rest) => Action::System(rest.iter().enumerate().filter(|(i, w)| *i > 0 || !w.is_empty()).map(|(_, w)| (*w).to_string()).collect()),
         (
             "relaunch" | "lock" | "launcher" | "panel" | "timer" | "activity" | "tool" | "brightness" | "awake" | "touchpad" | "airplane" | "nightlight"
-            | "theme" | "wallpaper",
+            | "theme" | "wallpaper" | "clipboard",
             _,
         ) => usage(),
         _ => Action::Usage { command: String::new(), why: Some(format!("unknown command: {command}")) },

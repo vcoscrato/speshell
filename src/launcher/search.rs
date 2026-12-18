@@ -8,12 +8,12 @@ use std::{
     time::SystemTime,
 };
 
-use slint::{Image, Model, VecModel};
+use slint::{Image, Model, ModelRc, VecModel};
 
-use super::{actions, apps, calc};
-use crate::core::{hyprland, icon_theme, settings};
-use crate::themes::{self, library::Library, wallpaper};
-use crate::{LauncherResult, LauncherScope as Scope, LauncherWindow};
+use super::{actions, apps, calc, preview::Picture};
+use crate::core::{compositor, icon_theme, settings};
+use crate::themes::{self, library::Library};
+use crate::{LauncherResult, LauncherScope as Scope, LauncherSection, LauncherWindow};
 
 const ICON_CACHE_MAX: usize = 512;
 
@@ -22,6 +22,7 @@ pub(super) enum Action {
     Tool { id: String, mode: String, secondary: String, busy: bool },
     Theme(String),
     Wallpaper(PathBuf),
+    Clipboard(u64),
     Terminal(String),
     Panel(&'static str),
     App(usize),
@@ -36,7 +37,10 @@ pub(super) enum Action {
 
 #[derive(Clone)]
 pub(super) struct Entry {
-    pub wallpaper: Option<wallpaper::Source>,
+    /// What the preview shows large.
+    pub picture: Option<Picture>,
+    /// The picture of the row's thumbnail.
+    pub thumbnail: Option<PathBuf>,
     pub action: Action,
     pub completion: Option<String>,
     icon_name: String,
@@ -73,7 +77,7 @@ pub(super) type ResultRow = (LauncherResult, Entry);
 #[derive(Default)]
 pub(super) struct Search {
     pub apps: Vec<apps::App>,
-    pub windows: Vec<hyprland::OpenWindow>,
+    pub windows: Vec<compositor::Window>,
     pub usage: HashMap<String, f64>,
     pub shown: Vec<Entry>,
     pub model: Rc<VecModel<LauncherResult>>,
@@ -114,7 +118,7 @@ pub(super) fn row(title: &str, subtitle: &str, symbol: &str, badge: &str, action
         activatable: !matches!(action, Action::NonActivatable),
         ..Default::default()
     };
-    (result, Entry { action, wallpaper: None, completion: None, icon_name: String::new() })
+    (result, Entry { action, picture: None, thumbnail: None, completion: None, icon_name: String::new() })
 }
 
 fn command_row(spec: &CommandSpec) -> ResultRow {
@@ -225,6 +229,15 @@ fn built_in_commands(lib: &Library) -> Vec<CommandSpec> {
     if settings::get().launcher.bangs.iter().any(|(name, _)| name == "tools") {
         cmds.retain(|c| c.bang != "tools");
     }
+    if crate::clipboard::available() {
+        cmds.push(CommandSpec {
+            bang: "clipboard",
+            title: "Clipboard".into(),
+            detail: "Paste what you copied before".into(),
+            icon: "clipboard",
+            keywords: "paste history copied copy",
+        });
+    }
     if settings::get().appearance.draw_wallpaper {
         let active_id = themes::active().id.clone();
 
@@ -238,7 +251,7 @@ fn built_in_commands(lib: &Library) -> Vec<CommandSpec> {
             });
         }
     }
-    if hyprland::running() && crate::display::monitors::can_mirror() {
+    if compositor::available() && crate::display::monitors::can_mirror() {
         let (title, detail) = if crate::display::monitors::mirrored() {
             ("Stop mirroring", "Extend the displays again")
         } else {
@@ -300,8 +313,21 @@ impl Search {
         self.extras.extend(actions::tools());
         self.extras.extend(actions::panels());
         self.extras.extend(actions::themes(&library));
-        let available = self.commands.iter().any(|c| c.bang == "wallpaper");
-        window.set_has_wallpapers(available);
+        self.extras.extend(actions::clipboard());
+        let has = |bang| self.commands.iter().any(|c| c.bang == bang);
+        let available = has("wallpaper");
+        let sections = [
+            (Scope::Apps, "Apps", "apps", true),
+            (Scope::Windows, "Windows", "copy", true),
+            (Scope::Clipboard, "Clipboard", "clipboard", has("clipboard")),
+            (Scope::Tools, "Tools", "tools", true),
+            (Scope::Themes, "Themes", "palette", true),
+            (Scope::Wallpapers, "Wallpapers", "photo", available),
+            (Scope::Commands, "Commands", "command", true),
+        ];
+        let sections: Vec<_> =
+            sections.into_iter().filter(|s| s.3).map(|(scope, name, icon, _)| LauncherSection { scope, name: name.into(), icon: icon.into() }).collect();
+        window.set_sections(ModelRc::from(Rc::new(VecModel::from(sections))));
         window.set_nested(self.parent.is_some());
         if themes::draws_wallpaper() && (available || window.get_scope() == Scope::Wallpapers) {
             let active = themes::active();
@@ -347,23 +373,34 @@ impl Search {
         self.publish(window);
     }
 
-    pub fn update_windows(&mut self, windows: Vec<hyprland::OpenWindow>, clients: &serde_json::Value, window: &LauncherWindow) {
+    pub fn refresh_clipboard(&mut self, window: &LauncherWindow) {
+        self.extras.retain(|e| !e.id().starts_with("clipboard:"));
+        self.extras.extend(actions::clipboard());
+        self.publish(window);
+    }
+
+    /// Whether the window focused before the launcher opened is a terminal.
+    pub fn focused_terminal(&self) -> bool {
+        self.windows.first().and_then(|w| apps::match_entry(&self.apps, &w.app_id)).is_some_and(|i| self.apps[i].terminal_emulator)
+    }
+
+    pub fn update_windows(&mut self, windows: Vec<compositor::Window>, window: &LauncherWindow) {
         self.windows = windows;
         self.extras.retain(|e| e.item.scope() != Scope::Windows);
         for (index, w) in self.windows.iter().enumerate() {
-            let app = apps::match_entry(&self.apps, &w.app_class).map(|i| &self.apps[i]);
-            let name = app.map(|a| a.name.as_str()).unwrap_or(&w.app_class);
-            let workspace = if w.special { "Scratchpad".into() } else { format!("Workspace {}", w.workspace_name) };
-            let id = app.map(|a| a.id.clone()).unwrap_or_else(|| format!("window:{}", w.app_class));
+            let app = apps::match_entry(&self.apps, &w.app_id).map(|i| &self.apps[i]);
+            let name = app.map(|a| a.name.as_str()).unwrap_or(&w.app_id);
+            let workspace = if w.scratchpad { "Scratchpad".into() } else { format!("Workspace {}", w.workspace) };
+            let id = app.map(|a| a.id.clone()).unwrap_or_else(|| format!("window:{}", w.app_id));
             let source = Source::Window {
                 index,
-                icon: app.map(|a| a.icon.clone()).unwrap_or_else(|| w.app_class.clone()),
+                icon: app.map(|a| a.icon.clone()).unwrap_or_else(|| w.app_id.clone()),
                 title: if w.title.is_empty() { name.to_owned() } else { w.title.clone() },
                 subtitle: if w.title.is_empty() { workspace } else { format!("{name}  ·  {workspace}") },
             };
-            self.extras.push(apps::Extra::new(source, id, name, &w.title, &w.app_class, 1.0 + 1.0 / (index as f64 + 1.0)));
+            self.extras.push(apps::Extra::new(source, id, name, &w.title, &w.app_id, 1.0 + 1.0 / (index as f64 + 1.0)));
         }
-        for index in crate::bar::tray::hidden_apps(&self.apps, clients) {
+        for index in crate::bar::tray::hidden_apps(&self.apps, &self.windows) {
             let app = &self.apps[index];
             self.extras.push(apps::Extra::new(Source::Hidden(index), app.id.clone(), &app.name, "", "", 1.0));
         }
@@ -430,15 +467,18 @@ impl Search {
 
     fn matches(&mut self, scope: Scope, query: &str, to_fetch: &mut Vec<String>) -> Vec<ResultRow> {
         let apps = if matches!(scope, Scope::All | Scope::Apps) { self.apps.as_slice() } else { &[] };
-        let hits =
-            if query.is_empty() && !matches!(scope, Scope::All | Scope::Apps) {
-                // Browsing keeps catalog order (including the active theme first).
-                self.extras.iter().enumerate().filter(|(_, e)| e.item.scope() == scope).map(|(i, _)| apps::Hit::Extra(i)).collect()
-            } else {
-                apps::search_with_extras(apps, &self.extras, query, &self.usage, 100, |item| {
-                    if scope == Scope::All { !query.is_empty() } else { item.scope() == scope }
-                })
-            };
+        let hits = if scope == Scope::Clipboard {
+            // Content searches keep the history's order, newest first.
+            let words = apps::words(query);
+            self.extras.iter().enumerate().filter(|(_, e)| e.item.scope() == scope && e.contains(&words)).map(|(i, _)| apps::Hit::Extra(i)).collect()
+        } else if query.is_empty() && !matches!(scope, Scope::All | Scope::Apps) {
+            // Browsing keeps catalog order (including the active theme first).
+            self.extras.iter().enumerate().filter(|(_, e)| e.item.scope() == scope).map(|(i, _)| apps::Hit::Extra(i)).collect()
+        } else {
+            apps::search_with_extras(apps, &self.extras, query, &self.usage, 100, |item| {
+                if scope == Scope::All { !query.is_empty() && item.scope() != Scope::Clipboard } else { item.scope() == scope }
+            })
+        };
         hits.into_iter().map(|hit| self.hit(hit, to_fetch)).collect()
     }
 
@@ -452,6 +492,7 @@ impl Search {
         let (prefix, filter) = trimmed.split_once(char::is_whitespace).unwrap_or((trimmed, ""));
         match prefix.to_ascii_lowercase().as_str() {
             "!theme" => return self.matches(Scope::Themes, filter.trim(), to_fetch),
+            "!clipboard" if self.commands.iter().any(|cmd| cmd.bang == "clipboard") => return self.matches(Scope::Clipboard, filter.trim(), to_fetch),
             "!wallpaper" if self.commands.iter().any(|cmd| cmd.bang == "wallpaper") || !config.bangs.iter().any(|(name, _)| name == "wallpaper") => {
                 return self.matches(Scope::Wallpapers, filter.trim(), to_fetch);
             }
@@ -488,8 +529,12 @@ impl Search {
         let mut to_fetch = Vec::new();
         let scope = window.get_scope();
         let mut pairs = self.results(scope, &settings::get().launcher, &mut to_fetch);
-        // Keep the layout stable while moving between tool and application matches.
-        let expanded = pairs.first().is_some_and(|(r, _)| !r.primary.is_empty());
+        // Choose once per result set so moving the selection never changes the layout.
+        let inline = scope == Scope::Clipboard
+            && !pairs.is_empty()
+            && pairs.iter().all(|(row, _)| row.symbol == "text" && row.title == row.body && row.body.chars().count() <= 36);
+        window.set_inline_clipboard(inline);
+        let expanded = !inline && pairs.first().is_some_and(|(r, _)| !r.primary.is_empty());
         if expanded {
             // Group by first appearance without changing the best match.
             let mut groups = Vec::new();
@@ -515,8 +560,8 @@ impl Search {
                         _ => "Open",
                     }
                     .into();
-                } else if entry.wallpaper.is_none() {
-                    entry.wallpaper = Some(themes::wallpaper_source(&themes::active()));
+                } else if entry.picture.is_none() && !r.palette_only && r.body.is_empty() && !matches!(entry.action, Action::Clipboard(_)) {
+                    entry.picture = Some(Picture::Wallpaper(themes::wallpaper_source(&themes::active())));
                 }
             }
         }
@@ -527,6 +572,7 @@ impl Search {
             match scope {
                 Scope::All => empty_message(&self.query),
                 Scope::Windows if self.query.trim().is_empty() => "No windows available",
+                Scope::Clipboard if self.query.trim().is_empty() => "Nothing copied yet",
                 _ => "No matches in this section",
             }
             .into(),

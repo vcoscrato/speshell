@@ -15,7 +15,7 @@ use wayland_client::{
     protocol::{wl_keyboard, wl_pointer, wl_seat, wl_surface::WlSurface},
 };
 
-use super::{Shell, clipboard, cursor, event_loop};
+use super::{Shell, clipboard, cursor, event_loop, input_method};
 
 impl Shell {
     pub(super) fn apply_focused_cursor(&mut self, force: bool) {
@@ -81,6 +81,7 @@ impl SeatHandler for Shell {
     }
     fn new_seat(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
         clipboard::bind_seat(&seat, qh);
+        input_method::bind_seat(&seat);
         self.idle.on_seat_added(&seat, qh);
     }
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, capability: Capability) {
@@ -129,13 +130,14 @@ impl SeatHandler for Shell {
     fn remove_seat(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
         let replacement = self.seat_state.seats().find(|s| s != &seat);
         clipboard::on_seat_removed(&seat, replacement.as_ref(), qh);
+        input_method::on_seat_removed(&seat, replacement.as_ref());
         self.idle.on_seat_removed(&seat, replacement, qh);
     }
 }
 
 impl KeyboardHandler for Shell {
     fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, surface: &WlSurface, serial: u32, _: &[u32], _: &[Keysym]) {
-        clipboard::input_serial(serial);
+        self.serial = serial;
         self.keyboard_focus = Some(surface.clone());
         if let Some(window) = self.window_for(surface) {
             window.window.dispatch_event(WindowEvent::WindowActiveChanged(true));
@@ -149,14 +151,14 @@ impl KeyboardHandler for Shell {
         self.modifiers = Modifiers::default();
     }
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, serial: u32, event: KeyEvent) {
-        clipboard::input_serial(serial);
+        self.serial = serial;
         self.key(&event, |text| WindowEvent::KeyPressed { text });
     }
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
         self.key(&with_char(event), |text| WindowEvent::KeyPressRepeated { text });
     }
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, serial: u32, event: KeyEvent) {
-        clipboard::input_serial(serial);
+        self.serial = serial;
         self.key(&with_char(event), |text| WindowEvent::KeyReleased { text });
     }
     fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, held: Modifiers, _: RawModifiers, _: u32) {
@@ -187,7 +189,7 @@ impl PointerHandler for Shell {
                 self.applied_cursor = None;
             }
             if let PointerEventKind::Press { serial, .. } | PointerEventKind::Release { serial, .. } = event.kind {
-                clipboard::input_serial(serial);
+                self.serial = serial;
             }
             if let Some(dim) = &self.dim
                 && dim.layer.wl_surface() == &event.surface

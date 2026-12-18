@@ -16,7 +16,7 @@ use std::{
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 
 use crate::core::icon_theme::{self, Decoded};
-use crate::core::{files, hyprland, ipc, paths, settings, windows};
+use crate::core::{compositor, files, ipc, paths, settings, windows};
 use crate::launcher::apps::{self, App};
 use crate::{Action, ButtonKind, NotificationItem, Toast};
 use server::{Incoming, Picture, Reason};
@@ -82,6 +82,7 @@ struct Shown {
 #[derive(Default)]
 struct State {
     history: Vec<Note>,
+    open_group: String,
     toasts: Vec<Shown>,
     dnd: bool,
     held: bool,
@@ -193,6 +194,7 @@ fn item(state: &State, n: &Note) -> NotificationItem {
         notice: n.notice(),
         critical: n.critical,
         goes: entry(state, n).is_some(),
+        ..Default::default()
     }
 }
 
@@ -241,8 +243,40 @@ fn publish_state() {
     });
 }
 
+// Keep individual history records and toasts intact. Only collapse adjacent,
+// non-critical repeats from the same app in a short burst.
+fn same_group(newer: &Note, older: &Note) -> bool {
+    !newer.critical
+        && !older.critical
+        && !newer.app.is_empty()
+        && newer.app == older.app
+        && newer.names == older.names
+        && !newer.summary.is_empty()
+        && newer.summary == older.summary
+        && newer.time.duration_since(older.time).unwrap_or_else(|e| e.duration()) <= Duration::from_secs(300)
+}
+
+fn history_rows(s: &State) -> Vec<NotificationItem> {
+    let mut rows = Vec::new();
+    for group in s.history.chunk_by(same_group) {
+        let mut row = item(s, &group[0]);
+        if group.len() > 1 {
+            // Use the oldest key so a burst can grow without closing an open group.
+            row.group = group[group.len() - 1].key.as_str().into();
+            row.group_count = group.len() as i32;
+            row.group_open = row.group.as_str() == s.open_group;
+        }
+        let open = row.group_open;
+        rows.push(row);
+        if open {
+            rows.extend(group[1..].iter().map(|n| item(s, n)));
+        }
+    }
+    rows
+}
+
 fn sync_history() {
-    let rows: Vec<NotificationItem> = with(|s| s.history.iter().map(|n| item(s, n)).collect());
+    let rows = with(|s| history_rows(s));
     HISTORY_MODEL.with(|m| crate::components::sync_rows(m, rows));
     publish_state();
 }
@@ -251,7 +285,7 @@ fn sync_history() {
 fn refresh(key: &str) {
     let now = Instant::now();
     let (hist, toasts) = with(|s| {
-        let hist = s.history.iter().position(|n| n.key == key).map(|i| (i, item(s, &s.history[i])));
+        let hist = s.history.iter().any(|n| n.key == key);
         let len = s.toasts.len();
         let updated: Vec<_> = (0..len)
             .filter_map(|i| {
@@ -264,8 +298,8 @@ fn refresh(key: &str) {
             .collect();
         (hist, updated)
     });
-    if let Some((i, row)) = hist {
-        HISTORY_MODEL.with(|m| m.set_row_data(i, row));
+    if hist {
+        sync_history();
     }
     TOAST_MODEL.with(|m| toasts.into_iter().for_each(|(i, row)| m.set_row_data(i, row)));
 }
@@ -313,18 +347,9 @@ fn clear_history() {
     sync_history();
 }
 
-fn refresh_ages() {
-    with(|s| {
-        HISTORY_MODEL.with(|m| {
-            for (i, n) in s.history.iter().enumerate() {
-                let age: SharedString = ago(n.time).into();
-                if let Some(mut row) = m.row_data(i).filter(|r| r.age != age) {
-                    row.age = age;
-                    m.set_row_data(i, row);
-                }
-            }
-        });
-    });
+fn toggle_group(key: SharedString) {
+    with(|s| s.open_group = if key.as_str() == s.open_group { String::new() } else { key.into() });
+    sync_history();
 }
 
 // ── Toasts ────────────────────────────────────────────────────
@@ -662,7 +687,7 @@ fn found_entry(name: String, found: Option<App>) {
 fn go_to(app: Rc<App>, after_action: bool) {
     let _ = slint::spawn_local(async move {
         let classes: Vec<String> = [app.id.clone(), app.wm_class.clone()].into_iter().filter(|c| !c.is_empty()).collect();
-        if hyprland::running() && hyprland::focus_class(&classes).await {
+        if compositor::focus_app(&classes).await {
             return;
         }
         if !after_action {
@@ -670,7 +695,7 @@ fn go_to(app: Rc<App>, after_action: bool) {
             return;
         }
         async_io::Timer::after(Duration::from_millis(1500)).await;
-        if hyprland::running() && hyprland::focus_class(&classes).await {
+        if compositor::focus_app(&classes).await {
             return;
         }
         if crate::bar::tray::is_hidden_app(&app).await {
@@ -761,6 +786,7 @@ pub fn start() {
     windows::publish("notifications", move |w| {
         crate::slint_set!(w.global::<crate::Notifications>(),
             set_history => ModelRc::from(history.clone()), set_toasts => ModelRc::from(toasts.clone()),
+            on_toggle_group => toggle_group,
             on_set_dnd => set_dnd, on_clear => clear_history, on_remove => |k| remove_history(&k),
             on_go => |k| go(&k), on_activate => |k| activate(&k), on_hold => hold,
             on_action => |k, id| if let Some(s) = live(&k) { invoke(s, id.into()); },
@@ -774,8 +800,9 @@ pub fn start() {
     crate::bar::panels::register("notifications", |shown| {
         AGES.with(|timer| {
             if shown {
-                refresh_ages();
-                timer.start(slint::TimerMode::Repeated, Duration::from_secs(30), refresh_ages);
+                with(|s| s.open_group.clear());
+                sync_history();
+                timer.start(slint::TimerMode::Repeated, Duration::from_secs(30), sync_history);
             } else {
                 timer.stop();
             }
@@ -795,4 +822,40 @@ pub fn start() {
             notice("config", "Speshell config", &text, false, false);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(key: &str, title: &str) -> Note {
+        Note::internal(key.into(), title, "", "Details", false, Vec::new(), None)
+    }
+
+    #[test]
+    fn groups_only_adjacent_repeats_and_keeps_each_action_target() {
+        let mut state = State { history: vec![note("3", "Saved"), note("2", "Saved"), note("1", "Reminder"), note("0", "Saved")], ..Default::default() };
+        let rows = history_rows(&state);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].group_count, 2);
+        state.open_group = rows[0].group.to_string();
+        state.history.insert(0, note("4", "Saved"));
+        let rows = history_rows(&state);
+        assert!(rows[0].group_open);
+        assert_eq!(rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["4", "3", "2", "1", "0"]);
+    }
+
+    #[test]
+    fn keeps_critical_unrelated_and_old_notifications_visible() {
+        let mut a = note("a", "Saved");
+        let b = note("b", "Saved");
+        a.critical = true;
+        assert!(!same_group(&a, &b));
+        a.critical = false;
+        a.app = "Another app".into();
+        assert!(!same_group(&a, &b));
+        a.app = b.app.clone();
+        a.time = b.time + Duration::from_secs(301);
+        assert!(!same_group(&a, &b));
+    }
 }

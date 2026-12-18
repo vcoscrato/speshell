@@ -17,14 +17,17 @@ void main() {
     vec2 p = u.area.xy + qt_TexCoord0 * u.area.zw;
     vec2 rel = p - u.center;
     float r = length(rel);
-    float a = u.wind * 2.4 * u.spin * exp(-r / (0.6 * u.reach));
+    // Unroll from the top. The sheet can flutter below the stationary text.
+    float depth = clamp((p.y - u.rect.y) / u.rect.w, 0.0, 1.0);
+    float curl = smoothstep(0.36, 0.80, u.wind) + (1.0 - smoothstep(0.36, 0.80, u.wind)) * smoothstep(0.15, 0.9, depth);
+    float a = u.wind * curl * 2.4 * u.spin * exp(-r / (0.6 * u.reach));
     vec2 q = mat2(cos(a), -sin(a), sin(a), cos(a)) * rel;
     vec2 uv = (u.center + q - u.rect.xy) / u.rect.zw;
     vec4 content = texture(source, uv);
     content *= step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
     vec2 dir = rel / max(r, 1.0);
     float wobble = (vnoise(dir * 1.6 + vec2(u.wind * 2.0, 3.0)) - 0.5) * 0.3 * u.reach;
-    float edge = (1.0 - u.wind) * (u.reach * 1.3 + 60.0) - 30.0 + wobble;
+    float edge = (1.0 - u.wind * mix(0.56, 1.0, curl)) * (u.reach * 1.3 + 60.0) - 30.0 + wobble;
     float x = edge - r;
     float aa = fwidth(x) + 1e-3;
     float shown = smoothstep(-aa, aa, x);

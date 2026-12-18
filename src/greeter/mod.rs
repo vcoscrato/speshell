@@ -12,7 +12,7 @@ use std::{
 use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::core::{desktop, files, hyprland, windows};
+use crate::core::{compositor, desktop, files, windows};
 use crate::lock::{
     pam::{self, Secret},
     screen,
@@ -299,10 +299,8 @@ fn launch(serial: u64) {
         format!("XDG_CURRENT_DESKTOP={}", if session.desktop.is_empty() { &session.id } else { &session.desktop }),
     ];
     let mut cmd = session.command;
-    if cmd.first().and_then(|arg| Path::new(arg).file_name()).is_some_and(|name| name == "start-hyprland" || name == "Hyprland")
-        && Path::new("/run/systemd/journal/stdout").exists()
-        && crate::core::launch::has_command("systemd-cat")
-    {
+    // Keep the session's startup logs off the login VT while greetd hands the seat over.
+    if Path::new("/run/systemd/journal/stdout").exists() && crate::core::launch::has_command("systemd-cat") {
         cmd.splice(..0, ["systemd-cat", "-t", "speshell-session", "--"].map(String::from));
     }
     send(Step::Start { serial, cmd, env });
@@ -480,11 +478,11 @@ fn tick() {
 
 pub fn start() {
     crate::components::icons::start();
-    hyprland::start();
+    compositor::start();
     crate::input::start();
     let (users, sessions, (last_user, last_session)) = (read_users(), read_sessions(), remembered());
     let user = users.iter().position(|u| u.name == last_user).unwrap_or(0);
-    let session = sessions.iter().position(|s| s.id == last_session).or_else(|| sessions.iter().position(|s| s.id == "hyprland")).unwrap_or(0);
+    let session = sessions.iter().position(|s| s.id == last_session).or_else(|| sessions.iter().position(|s| s.id == compositor::SESSION)).unwrap_or(0);
     themes::put_on(user_theme(users.get(user).map_or("", |u| u.name.as_str())));
     let user_labels = Rc::new(VecModel::from(users.iter().map(|u| SharedString::from(u.label.as_str())).collect::<Vec<_>>()));
     let session_names = Rc::new(VecModel::from(sessions.iter().map(|s| SharedString::from(s.name.as_str())).collect::<Vec<_>>()));
@@ -517,15 +515,7 @@ pub fn start() {
     platform::on_outputs_changed(|| screen::follow_outputs(true));
     platform::on_closed(screen::closed);
     screen::show();
-    hyprland::on_focus_changed(|| screen::claim(&hyprland::focused_monitor(), ""));
-    if hyprland::running() {
-        let _ = slint::spawn_local(async {
-            let monitors = hyprland::json("monitors").await;
-            if let Some(name) = monitors.as_array().and_then(|ms| ms.iter().find(|m| m["focused"] == true)).and_then(|m| m["name"].as_str()) {
-                screen::claim(name, "");
-            }
-        });
-    }
+    compositor::on_focus_changed(|| screen::claim(&compositor::focused_output(), ""));
     platform::watch_idle(REST_AFTER_MS, |idle| {
         let _ = slint::invoke_from_event_loop(move || screen::rest(idle));
     });

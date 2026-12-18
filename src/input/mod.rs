@@ -1,13 +1,12 @@
-//! Keyboard layouts and touchpad toggle through Hyprland.
+//! Keyboard layouts and the touchpad switch, as the compositor keeps them.
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
-use serde_json::Value;
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{ModelRc, VecModel};
 
 use crate::KeyboardLayout;
 use crate::bar::panels;
-use crate::core::{Coalesce, hyprland, ipc, paths, windows};
+use crate::core::{Coalesce, compositor, ipc, paths, windows};
 use crate::notifications::osd;
 
 #[derive(Default, PartialEq, Debug)]
@@ -57,34 +56,17 @@ fn parse_xkb_names(text: &str) -> HashMap<String, String> {
     names
 }
 
-fn parse_devices(parsed: &Value, xkb: &HashMap<String, String>) -> Devices {
-    let touchpads: Vec<String> = parsed["mice"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|m| m["name"].as_str())
-        .filter(|n| n.to_ascii_lowercase().contains("touchpad"))
-        .map(String::from)
-        .collect();
-    let Some(kb) = parsed["keyboards"].as_array().and_then(|ks| ks.iter().find(|k| k["main"] == true).or(ks.first())) else {
-        return Devices { touchpads, ..Default::default() };
-    };
-    let raw = kb["layout"].as_str().unwrap_or("");
-    if raw.trim().is_empty() {
-        return Devices { touchpads, ..Default::default() };
-    }
-    let variants: Vec<&str> = kb["variant"].as_str().unwrap_or("").split(',').map(str::trim).collect();
-    let active_keymap = kb["active_keymap"].as_str().unwrap_or("").to_string();
-    let active_index = kb["active_layout_index"].as_u64().unwrap_or(0) as usize;
-    let layouts: Vec<(String, String)> = raw
-        .split(',')
-        .map(str::trim)
+/// The layouts by their codes and names: the compositor's name for the active one, else
+/// XKB's for the layout and variant.
+fn named(d: &compositor::Devices, xkb: &HashMap<String, String>) -> Devices {
+    let layouts = d
+        .layouts
+        .iter()
         .enumerate()
-        .map(|(i, layout)| {
+        .map(|(i, (layout, variant))| {
             let code = layout.to_uppercase();
-            let variant = variants.get(i).copied().unwrap_or("");
-            let name = if i == active_index && !active_keymap.is_empty() {
-                active_keymap.clone()
+            let name = if i == d.active && !d.active_name.is_empty() {
+                d.active_name.clone()
             } else if !variant.is_empty()
                 && let Some(n) = xkb.get(&format!("{layout}:{variant}"))
             {
@@ -95,45 +77,38 @@ fn parse_devices(parsed: &Value, xkb: &HashMap<String, String>) -> Devices {
             (code, name)
         })
         .collect();
-    Devices { touchpads, active_index: active_index.min(layouts.len().saturating_sub(1)), layouts }
+    Devices { touchpads: d.touchpads.clone(), layouts, active_index: d.active }
 }
 
 fn publish() {
-    let (rows, active_index, hypr_code) = with(|s| {
+    let (rows, active_index) = with(|s| {
         let rows: Vec<KeyboardLayout> = s.devices.layouts.iter().map(|(c, n)| KeyboardLayout { code: c.as_str().into(), name: n.as_str().into() }).collect();
         let idx = if rows.is_empty() { -1 } else { s.devices.active_index as i32 };
-        let hypr_code: SharedString =
-            (s.devices.layouts.len() > 1).then(|| s.devices.layouts.get(s.devices.active_index).map(|(c, _)| c.as_str())).flatten().unwrap_or("").into();
-        (rows, idx, hypr_code)
+        (rows, idx)
     });
     LAYOUT_MODEL.with(|m| crate::components::sync_rows(m, rows));
-    windows::publish("input.state", move |w| {
-        w.global::<crate::Input>().set_active_index(active_index);
-        w.global::<crate::Hyprland>().set_layout(hypr_code.clone());
-    });
+    windows::publish("input.state", move |w| w.global::<crate::Input>().set_active_index(active_index));
 }
 
 fn refresh_devices() {
-    if hyprland::running() {
+    if compositor::available() {
         with(|s| s.coalesce.run(read_devices));
     }
 }
 
 async fn read_devices() {
-    let raw = hyprland::json("devices").await;
-    if raw.is_object()
-        && with(|s| {
-            let parsed = parse_devices(&raw, &s.xkb_names);
-            std::mem::replace(&mut s.devices, parsed) != s.devices
-        })
-    {
+    let Some(devices) = compositor::devices().await else { return };
+    if with(|s| {
+        let named = named(&devices, &s.xkb_names);
+        std::mem::replace(&mut s.devices, named) != s.devices
+    }) {
         publish();
     }
 }
 
 fn switch_layout(index: i32) {
     if index >= 0 && (index as usize) < layouts() {
-        hyprland::switch_xkb_layout(index as usize);
+        compositor::switch_layout(index as usize);
     }
 }
 
@@ -142,7 +117,7 @@ fn step_layout(delta: i32) {
         let n = s.devices.layouts.len() as i32;
         (n > 1).then(|| (s.devices.active_index as i32 + delta).rem_euclid(n) as usize)
     }) {
-        hyprland::switch_xkb_layout(i);
+        compositor::switch_layout(i);
     }
 }
 
@@ -156,18 +131,18 @@ fn set_touchpad(on: bool) {
         let _ = path.parent().map(std::fs::create_dir_all);
         let _ = std::fs::write(path, if on { "" } else { instance.as_str() });
     }
-    let value = if on { "true" } else { "false" };
     let _ = slint::spawn_local(async move {
         for name in touchpads {
-            let lua = format!("hl.device({{ name = {}, enabled = {value} }})", hyprland::lua_quote(&name));
-            let _ = hyprland::configure(&lua, &format!("device[{name}]:enabled"), value).await;
+            if let Err(e) = compositor::set_touchpad(&name, on).await {
+                eprintln!("speshell: touchpad {name}: {e}");
+            }
         }
     });
     osd::show(if on { "touchpad" } else { "touchpad-off" }, if on { "Touchpad on" } else { "Touchpad off" }, "");
 }
 
 fn handle_touchpad_ipc(args: &str) -> String {
-    let (available, enabled) = with(|s| (hyprland::running() && !s.devices.touchpads.is_empty(), !s.touchpad_disabled));
+    let (available, enabled) = with(|s| (compositor::available() && !s.devices.touchpads.is_empty(), !s.touchpad_disabled));
     match (available, args) {
         (false, "" | "get" | "on" | "off" | "toggle") => "error: no touchpad switch here".into(),
         (true, "" | "get") => if enabled { "on" } else { "off" }.into(),
@@ -188,7 +163,7 @@ fn handle_keyboard_ipc(args: &str) -> String {
             "ok".into()
         }
         "" | "panel" => "error: no keyboard panel here".into(),
-        "status" if !hyprland::running() => "unavailable".into(),
+        "status" if !compositor::available() => "unavailable".into(),
         "status" => with(|s| {
             let list: Vec<String> =
                 s.devices.layouts.iter().enumerate().map(|(i, (c, n))| format!("{}{c} ({n})", if i == s.devices.active_index { "*" } else { "" })).collect();
@@ -228,14 +203,14 @@ pub fn start() {
     ipc::register("touchpad", "[get|on|off|toggle]", handle_touchpad_ipc);
     ipc::register("keyboard", "[panel|status|next|prev|set INDEX]", handle_keyboard_ipc);
 
-    if !hyprland::running() {
+    if !compositor::available() {
         return publish();
     }
-    let instance = hyprland::instance_signature();
+    let instance = compositor::session_id();
     let off_path = paths::own_runtime_dir().join("touchpad-off");
     let disabled = !instance.is_empty() && std::fs::read_to_string(off_path).is_ok_and(|t| t.trim() == instance);
     with(|s| (s.instance, s.touchpad_disabled) = (instance, disabled));
-    hyprland::on_devices_changed(|| with(|s| s.refresh_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(50), refresh_devices)));
+    compositor::on_devices_changed(|| with(|s| s.refresh_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(50), refresh_devices)));
     std::thread::spawn(|| {
         let xkb = std::fs::read_to_string("/usr/share/X11/xkb/rules/evdev.lst").map(|t| parse_xkb_names(&t)).unwrap_or_default();
         let _ = slint::invoke_from_event_loop(move || {
@@ -250,25 +225,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_evdev_lst_and_hyprctl_devices() {
+    fn names_layouts_from_evdev_lst() {
         let xkb = parse_xkb_names("! layout\n  us  English (US)\n  br  Portuguese (Brazil)\n! variant\n  nodeadkeys  br: Portuguese (Brazil, no dead keys)\n");
         assert_eq!(xkb.get("us").map(String::as_str), Some("English (US)"));
         assert_eq!(xkb.get("br:nodeadkeys").map(String::as_str), Some("Portuguese (Brazil, no dead keys)"));
 
-        let raw: Value = serde_json::from_str(r#"{
-            "mice": [{"name":"logitech-mouse"},{"name":"elan0678-Touchpad"}],
-            "keyboards": [
-                {"name":"power-button","main":false,"layout":"us","variant":"","active_keymap":"English (US)","active_layout_index":0},
-                {"name":"at-kb","main":true,"layout":"us,br,de","variant":",nodeadkeys,","active_keymap":"Portuguese (Brazil, no dead keys)","active_layout_index":1}
-            ]
-        }"#).unwrap();
-        let d = parse_devices(&raw, &xkb);
-        assert_eq!(d.touchpads, vec!["elan0678-Touchpad"]);
-        assert_eq!(d.active_index, 1);
+        let layouts = [("us", ""), ("br", "nodeadkeys"), ("de", "")].map(|(l, v)| (l.to_string(), v.to_string())).to_vec();
+        let d = named(&compositor::Devices { layouts, active: 0, active_name: "English (US, intl.)".into(), touchpads: Vec::new() }, &xkb);
         assert_eq!(
             d.layouts,
-            vec![("US".into(), "English (US)".into()), ("BR".into(), "Portuguese (Brazil, no dead keys)".into()), ("DE".into(), "DE".into())]
+            vec![("US".into(), "English (US, intl.)".into()), ("BR".into(), "Portuguese (Brazil, no dead keys)".into()), ("DE".into(), "DE".into())]
         );
-        assert!(parse_devices(&Value::Null, &xkb).layouts.is_empty());
     }
 }
