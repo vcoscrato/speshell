@@ -402,8 +402,8 @@ impl Wind {
 
 // ── Launcher transition ──
 
-const ENTER_TIME: f64 = 0.75;
-const EXIT_TIME: f64 = 0.5;
+const ENTER_TIME: f64 = 1.0;
+const EXIT_TIME: f64 = 0.58;
 const TAIL_TIME: f64 = 0.12;
 
 struct AirLauncher {
@@ -422,16 +422,17 @@ impl LauncherBody for AirLauncher {
         let (span, ease, t) = (LauncherStage::span, LauncherStage::ease, sim_time as f32);
         let (cx, cy) = (rect.x as f64 + rect.w as f64 / 2.0, rect.y as f64 + rect.h as f64 / 2.0);
         let reach = (rect.w as f64).hypot(rect.h as f64) / 2.0;
-        let wind = (1.0 - ease(span(enter, 0.0, 0.65))).max(ease(span(leave, 0.0, 0.8)));
-        let (full, center, r_axes) = (Rect::new(0.0, 0.0, frame.size.0, frame.size.1), (cx as f32, cy as f32), (reach as f32, reach as f32));
-
-        let arr_op = if leave == 0.0 { span(enter, 0.0, 0.15) * (1.0 - span(enter, 0.7, 1.0)) } else { 0.0 };
-        self.wind
-            .draw(frame, &WindParams::whirlpool(full, arr_op as f32, t, center, r_axes, -24.0, (3.0 * ease(enter) + 0.3 * sim_time) as f32, 0.75, 3.2, 0.6));
+        let opening = span(enter, 0.0, 0.73) * (1.0 - span(leave, 0.04, 0.82));
+        let spin = 3.6 * (1.0 - (1.0 - enter).powi(2)) + 2.8 * leave + 0.6 * sim_time;
+        let center = (cx as f32, cy as f32);
+        let r_axes = (rect.w * 0.59, rect.h * 0.64);
+        let full = Rect::new(0.0, 0.0, frame.size.0, frame.size.1);
+        let arr_op = span(enter, 0.0, 0.20) * (1.0 - span(enter, 0.50, 1.0)) * (1.0 - span(leave, 0.0, 0.35));
+        self.wind.draw(frame, &WindParams::whirlpool(full, (arr_op * 0.6) as f32, t, center, r_axes, -12.0, (0.48 * spin) as f32, 0.76, 2.65, 0.64));
 
         let (ax, ay, breeze_outer) = (rect.w as f64 * 0.725, rect.h as f64 * 0.725, 1.8);
         let (ext_w, ext_h) = (ax * breeze_outer + 20.0, ay * breeze_outer + 20.0);
-        let breeze_op = span(enter, 0.7, 1.0) * (1.0 - span(leave, 0.0, 0.3));
+        let breeze_op = span(enter, 0.54, 1.0) * (1.0 - span(leave, 0.0, 0.3));
         self.wind.draw(
             frame,
             &WindParams {
@@ -467,11 +468,11 @@ impl LauncherBody for AirLauncher {
                 opacity: debris_op as f32,
                 time: t,
                 center: (cx, cy),
-                leaves: 7.0,
-                dust: 10.0,
-                r0: reach * 1.1 * (1.0 + 1.6 * (1.0 - ease(span(enter, 0.0, 0.9))) + 2.2 * ease(leave)),
-                head: (sim_time * 0.9 + 2.5 * ease(enter) + 3.0 * ease(leave)) as f32,
-                leaf_size: 15.0,
+                leaves: 10.0,
+                dust: 16.0,
+                r0: reach * 1.1 * (1.0 + 0.65 * (1.0 - ease(enter)) + 1.5 * leave.powi(2)),
+                head: (spin + 0.3 * sim_time) as f32,
+                leaf_size: 18.0,
                 turbulence: 14.0,
                 mask: rect,
             },
@@ -482,21 +483,21 @@ impl LauncherBody for AirLauncher {
             frame,
             &WindParams::whirlpool(
                 full,
-                dep_op as f32,
+                (dep_op * 0.65) as f32,
                 t,
                 center,
                 r_axes,
-                24.0,
-                (3.0 * ease(leave) + 0.3 * sim_time) as f32,
+                12.0,
+                (0.48 * spin) as f32,
                 (0.5 + 1.2 * leave) as f32,
                 3.2,
                 (0.6 * (PI * leave).sin()) as f32,
             ),
         );
 
-        let area = Rect::new((cx - reach) as f32, (cy - reach) as f32, (2.0 * reach) as f32, (2.0 * reach) as f32);
+        let area = Rect::new(rect.x - rect.w * 0.65, rect.y - rect.h * 0.65, rect.w * 2.3, rect.h * 2.3);
         self.wound.visible = stage.capturing() && panel.is_some();
-        fx_set!(self.wound.set_source(panel).set_box(area), "area" => area, "rect" => rect, "center" => center, "wind" => wind as f32, "reach" => reach as f32);
+        fx_set!(self.wound.set_source(panel).set_box(area), "area" => area, "rect" => rect, "center" => center, "opening" => opening as f32, "spin" => (spin * SPIN) as f32);
         frame.draw(&mut [&mut self.wound]);
     }
 }
@@ -509,7 +510,7 @@ pub fn launcher_transition(p: &Palette, rect: Rect, radius: f32, clock: EffectCl
         AirLauncher {
             wind: Wind::new(p),
             debris: Debris::new(p),
-            wound: fx_with!(ShaderItem::new("air/LauncherTransition.frag"), "spin" => SPIN as f32, "cRing" => p.rosewater),
+            wound: fx_with!(ShaderItem::new("air/LauncherTransition.frag"), "cRing" => p.text, "cShade" => p.blue, "cSun" => p.peach),
         },
     )
 }

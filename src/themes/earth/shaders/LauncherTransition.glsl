@@ -5,34 +5,29 @@ layout(std140, binding = 0) uniform buf {
     vec4 rect, panel;
     float radius, ground;
     vec2 offset;
-    float cracks, crumble, rows;
+    float cracks, crumble, rows, columns, count, chunk;
     vec4 cLight, cMid, cDark, cEdge;
 } u;
 #include "../../fx/shaders/common.glsl"
 
-const float CHUNK = 64.0;
-const float JIT = 0.9;
-const float W = 0.8;
+const float JIT = 0.56;
+const float W = 1.05;
 const float CRUMB_COLUMN = 30.0;
-const int CRUMB_COLUMNS = 42;
 
-vec2 chunkSite(vec2 cell) { return (cell + 0.5 + (hash2(cell) - 0.5) * JIT) * CHUNK; }
+vec2 chunkSite(vec2 cell) { return u.panel.xy + (cell + 0.5 + (hash2(cell) - 0.5) * JIT) * u.chunk; }
 
-vec2 impact() { return vec2(u.panel.x + u.panel.z * 0.5, u.panel.y + u.panel.w); }
+vec2 impact() { return u.panel.xy + u.panel.zw * vec2(0.5, 0.38); }
 
-
-// Shed the upper stones first so the shell can show the query while the rest falls.
+// Start on the central fault and propagate out towards the base and corners.
 float chunkStart(vec2 site) {
-    float depth = clamp((site.y - u.panel.y) / u.panel.w, 0.0, 1.0);
-    return 0.74 * depth + 0.26 * hash(site * 0.031);
+    vec2 d = (site - impact()) / u.panel.zw;
+    return min(1.0, length(d * vec2(1.04, 1.08)) + 0.19 * hash(site * 0.031));
 }
-
-float chunkAge(vec2 site) { return clamp((u.crumble * (1.0 + W) - chunkStart(site)) / W, 0.0, 1.0); }
 
 vec4 crumb(float ci, float k, out float fade) {
     vec2 h = hash2(vec2(ci, k + 3.0));
     vec2 start = vec2((ci + h.x) * CRUMB_COLUMN, u.panel.y + 12.0 + h.y * (u.panel.w - 24.0));
-    float age = (u.crumble * (1.0 + W) - chunkStart(start)) * 0.9;
+    float age = (u.crumble * (1.0 + W) - chunkStart(start)) * 0.68;
     bool shows = age > 0.0 && age <= 0.75 && u.crumble < 1.0
         && start.x > u.panel.x + 4.0 && start.x < u.panel.x + u.panel.z - 4.0;
     fade = shows ? 1.0 - smoothstep(0.55, 0.75, age) : 0.0;

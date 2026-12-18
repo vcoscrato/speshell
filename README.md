@@ -158,9 +158,9 @@ The launcher shows each tool when its dependencies are installed.
 ## Dictation
 
 Run `speshell tool dictate` or press the shortcut once to record, again to
-review and once more to type. Your words appear as you speak, both in the
-dictation card and as a draft in the focused text field. Fix them in the card,
-then type them in one step. Speshell writes into apps as the input method, so
+review and once more to type. Your words appear in the dictation card as you
+speak. Fix them there, then type them into the focused field in one step.
+Speshell writes into apps as the input method, so
 the field must support Wayland's text input: GTK, Qt, Firefox, Zed and most
 terminals do. Chromium-based browsers and Electron apps need
 `--enable-wayland-ime --wayland-text-input-version=3`. Make sure `pw-record`

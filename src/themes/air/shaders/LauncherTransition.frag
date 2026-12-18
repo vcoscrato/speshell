@@ -1,5 +1,5 @@
 #version 440
-// Draws the captured panel wound into a vortex.
+// A pair of tapered gusts expose the still panel as they spiral out into the wind.
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {
@@ -7,8 +7,8 @@ layout(std140, binding = 0) uniform buf {
     float qt_Opacity;
     vec4 area, rect;
     vec2 center;
-    float wind, spin, reach;
-    vec4 cRing;
+    float opening, spin;
+    vec4 cRing, cShade, cSun;
 } u;
 layout(binding = 1) uniform sampler2D source;
 #include "../../fx/shaders/common.glsl"
@@ -16,22 +16,32 @@ layout(binding = 1) uniform sampler2D source;
 void main() {
     vec2 p = u.area.xy + qt_TexCoord0 * u.area.zw;
     vec2 rel = p - u.center;
-    float r = length(rel);
-    // Unroll from the top. The sheet can flutter below the stationary text.
-    float depth = clamp((p.y - u.rect.y) / u.rect.w, 0.0, 1.0);
-    float curl = smoothstep(0.36, 0.80, u.wind) + (1.0 - smoothstep(0.36, 0.80, u.wind)) * smoothstep(0.15, 0.9, depth);
-    float a = u.wind * curl * 2.4 * u.spin * exp(-r / (0.6 * u.reach));
-    vec2 q = mat2(cos(a), -sin(a), sin(a), cos(a)) * rel;
-    vec2 uv = (u.center + q - u.rect.xy) / u.rect.zw;
-    vec4 content = texture(source, uv);
-    content *= step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
-    vec2 dir = rel / max(r, 1.0);
-    float wobble = (vnoise(dir * 1.6 + vec2(u.wind * 2.0, 3.0)) - 0.5) * 0.3 * u.reach;
-    float edge = (1.0 - u.wind * mix(0.56, 1.0, curl)) * (u.reach * 1.3 + 60.0) - 30.0 + wobble;
-    float x = edge - r;
-    float aa = fwidth(x) + 1e-3;
-    float shown = smoothstep(-aa, aa, x);
-    float ring = (1.0 - smoothstep(6.0 - aa, 6.0 + aa, x)) * shown;
-    vec4 col = mix(content, u.cRing * content.a, ring * 0.85);
-    fragColor = col * shown * u.qt_Opacity;
+    vec2 uv = rel / u.rect.zw + 0.5;
+    vec4 content = texture(source, clamp(uv, 0.0, 1.0));
+    if (any(greaterThan(abs(uv - 0.5), vec2(0.5)))) content = vec4(0.0);
+
+    // Measure the gust in elliptical coordinates, but keep its ink strokes in pixels.
+    vec2 axes = u.rect.zw * 0.5;
+    vec2 z = rel / axes;
+    float r = length(z);
+    float travel = u.opening * (1.85 - 0.85 * u.opening);
+    vec2 dir = rot(z / max(r, 0.001), -u.spin + 0.86 * r + 0.6);
+    float sweep = 2.0 * dir.x * dir.y;
+    float taper = smoothstep(-0.78, 0.96, dir.x * dir.x - dir.y * dir.y);
+    float edge = travel * (1.83 + 0.25 * sweep + 0.055 * dir.x) - 0.045;
+    float d = (edge - r) / max(length(z / axes) / max(r, 0.001), 0.001);
+    float strength = smoothstep(0.0, 0.34, travel) * (1.0 - smoothstep(0.70, 1.0, travel));
+    float width = (0.5 + 22.0 * taper) * strength;
+    float ink = cover(width - abs(d)) * strength;
+    // A veil of light catches the first sweep before the eye clears.
+    float clear = smoothstep(0.07, 0.64, travel);
+    vec4 col = content * cover(d) * clear;
+    float veil = (1.0 - clear) * smoothstep(0.02, 0.25, travel);
+    col = over(col, mix(u.cShade.rgb, u.cRing.rgb, 0.6), cover(d) * veil * 0.42);
+    col = over(col, u.cShade.rgb, ink * (0.22 + 0.34 * taper));
+    col = over(col, mix(u.cSun.rgb, u.cRing.rgb, taper), cover(width * 0.32 - abs(d - 0.18 * width)) * strength * 0.92);
+    col = over(col, u.cRing.rgb, cover(0.3 + 2.4 * taper - abs(d - 0.83 * width)) * strength * sqrt(taper));
+    float wisp = abs(d + 1.7 * width + 10.0 * sweep);
+    col = over(col, u.cRing.rgb, cover(2.2 * taper - wisp) * taper * strength);
+    fragColor = col * u.qt_Opacity;
 }

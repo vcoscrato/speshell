@@ -209,10 +209,13 @@ impl InteractionEffect for ParticlesOnly<WaterState> {
 
 // ── Launcher transition ──
 
-const ENTER_TIME: f64 = 0.74;
-const EXIT_TIME: f64 = 0.5;
+const ENTER_TIME: f64 = 1.04;
+const EXIT_TIME: f64 = 0.72;
 const TAIL_TIME: f64 = 0.1;
-const PAD: f32 = 40.0;
+const PAD: f32 = 76.0;
+const SPIRAL_PITCH: f64 = 0.37;
+const CORE: f32 = 22.0;
+const START_ANGLE: f64 = 2.65;
 const HELD_MARGIN: f32 = 240.0;
 const STREAM_MARGIN: f32 = 120.0;
 
@@ -246,8 +249,8 @@ struct WaterLauncher {
 pub fn launcher_transition(p: &Palette, rect: Rect, radius: f32, clock: EffectClock) -> impl LauncherEffect + use<> {
     let colors = water_colors(p);
     let body = WaterLauncher {
-        arriving: fx_with!(ShaderItem::new("water/Whip.frag").with_colors(colors), "k" => 0.2_f32, "th0" => 2.4_f32, "spin" => 1.0_f32, "tubeWidth" => 24.0_f32),
-        departing: fx_with!(ShaderItem::new("water/Whip.frag").with_colors(colors), "r0" => 22.0_f32, "k" => -0.2_f32, "th0" => -0.7_f32, "spin" => 1.0_f32, "tubeWidth" => 24.0_f32),
+        arriving: fx_with!(ShaderItem::new("water/Whip.frag").with_colors(colors), "k" => SPIRAL_PITCH as f32, "th0" => START_ANGLE as f32, "spin" => 1.0_f32, "tubeWidth" => 27.0_f32),
+        departing: fx_with!(ShaderItem::new("water/Whip.frag").with_colors(colors), "r0" => CORE, "k" => -SPIRAL_PITCH as f32, "th0" => -0.7_f32, "spin" => 1.0_f32, "tubeWidth" => 27.0_f32),
         sheet: ShaderItem::new("water/LauncherTransition.frag").with_colors(colors),
         motes_pass: ShaderItem::new("water/LauncherTransition.motes.frag").blending(false),
         motes_tex: None,
@@ -266,24 +269,32 @@ impl LauncherBody for WaterLauncher {
             return;
         }
         let ((enter, leave, t), (span, ease)) = ((stage.enter, stage.leave, stage.clock.sim_time as f32), (LauncherStage::span, LauncherStage::ease));
-        let grow = if leave > 0.0 { 1.0 - ease(span(leave, 0.25, 0.75)) } else { ease(span(enter, 0.055, 0.33)) };
-        let flow = if leave > 0.0 { 1.0 - span(leave, 0.0, 0.3) } else { ease(span(enter, 0.42, 1.0)) };
-        let settle = if leave > 0.0 { 1.0 - ease(span(leave, 0.0, 0.35)) } else { span(enter, 0.045, 0.67) };
+        // The spiral gathers into a pool. Its wake runs out to the frame
+        // while the last of the incoming stream curls behind the panel.
+        let grow = smooth_curve(span(enter, 0.19, 0.54)) * (1.0 - smooth_curve(span(leave, 0.12, 0.61)));
+        let settle = span(enter, 0.26, 0.79) * (1.0 - span(leave, 0.0, 0.49));
+        let flow = ease(span(enter, 0.55, 1.0)) * (1.0 - smooth_curve(span(leave, 0.0, 0.37)));
         let (full, center) = (Rect::new(0.0, 0.0, frame.size.0, frame.size.1), pr.center());
+        let start_r = (reach * 1.85).max(CORE as f64);
+        let arc = (start_r / CORE as f64).ln() / SPIRAL_PITCH;
+        let head = arc * span(enter, 0.0, 0.48);
+        let tail = 4.7 * (1.0 - smooth_curve(span(enter, 0.27, 0.58)));
+        self.arriving.visible = tail > 0.0 && leave < 0.2;
+        self.arriving.opacity = (1.0 - span(leave, 0.0, 0.2)) as f32;
+        prepare_whip(&mut self.arriving, full, t, center, Some(start_r as f32), (head as f32, head.min(tail) as f32));
 
-        let start_r = (reach * 3.4).max(22.0);
-        let (arrive, arr_s) = ((start_r / 22.0).ln() / 0.2, span(enter, 0.0, 0.31));
-        self.arriving.visible = leave == 0.0 && enter < 0.48;
-        let arr_span = (((0.5 * arr_s + 0.5 * smooth_curve(arr_s)) * arrive) as f32, (5.0 * (1.0 - smooth_curve(span(enter, 0.23, 0.48)))) as f32);
-        prepare_whip(&mut self.arriving, full, t, center, Some(start_r as f32), arr_span);
+        let dep_head = (arc + 3.6) * span(leave, 0.45, 1.0);
+        self.departing.visible = enter > 0.19 && dep_head > 0.0 && leave < 1.0;
+        self.departing.opacity = (span(enter, 0.19, 0.42) * (1.0 - span(leave, 0.89, 1.0))) as f32;
+        prepare_whip(&mut self.departing, full, t, center, None, (dep_head as f32, dep_head.min(4.7) as f32));
 
-        let dep_head = span(leave, 0.55, 1.0).powf(1.7) * (arrive + 5.0);
-        self.departing.visible = leave > 0.55;
-        prepare_whip(&mut self.departing, full, t, center, None, (dep_head as f32, dep_head.min(5.0) as f32));
-
+        // Keep the first drop attached to the tip, then let it settle at the center.
+        let offset = start_r * (-SPIRAL_PITCH * head).exp() * (1.0 - smooth_curve(span(enter, 0.20, 0.40)));
+        let (sin, cos) = (START_ANGLE + head).sin_cos();
         let sheet_rect = Rect::new(pr.x - PAD, pr.y - PAD, pr.w + 2.0 * PAD, pr.h + 2.0 * PAD);
         self.sheet.visible = stage.capturing() && panel.is_some() && grow > 0.0;
-        fx_set!(self.sheet.set_source(panel).set_box(sheet_rect), "time" => t, "rect" => sheet_rect, "panel" => pr, "radius" => radius, "grow" => grow as f32, "settle" => settle as f32);
+        fx_set!(self.sheet.set_source(panel).set_box(sheet_rect), "time" => t, "rect" => sheet_rect, "panel" => pr,
+            "origin" => ((cos * offset) as f32, (sin * offset) as f32), "radius" => radius, "grow" => grow as f32, "settle" => settle as f32);
 
         let flowing = flow > 0.0;
         (self.held.visible, self.stream.visible) = (flowing, flowing);

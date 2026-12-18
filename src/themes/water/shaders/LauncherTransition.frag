@@ -6,6 +6,7 @@ layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
     float qt_Opacity, time;
     vec4 rect, panel;
+    vec2 origin;
     float radius, grow, settle;
     vec4 cDeep, cMid, cLight, cFoam;
 } u;
@@ -16,19 +17,27 @@ void main() {
     vec2 p = u.rect.xy + qt_TexCoord0 * u.rect.zw;
     vec2 c = u.panel.xy + u.panel.zw * 0.5;
     vec2 rel = p - c;
-    // A rippling thaw line carries the ice down and off the reading surface.
-    float level = (p.y - u.panel.y + 9.0 * sin(rel.x / 37.0 + u.time * 7.0)) / u.panel.w;
-    float wet = smoothstep(-0.10, 0.14, level + 0.24 - 1.5 * u.settle);
-    float slosh = 14.0 * wet * sin(u.time * 9.0 + rel.x / 60.0) + (vnoise(p / 50.0 + u.time * 2.0) - 0.5) * 22.0 * wet;
-    float rectD = sdRoundRect(rel, u.panel.zw * 0.5, u.radius) - slosh;
-    float reach = length(u.panel.zw) * 0.5;
-    float orbD = length(rel * vec2(1.0, 1.3)) - u.grow * (reach * 1.35 + 30.0) + (vnoise(p / 35.0 + u.time * 3.0) - 0.5) * 30.0;
+    // The incoming spiral sends a crest across the pool. Only the moving
+    // crest refracts the panel. The water behind it has already cleared.
+    vec2 h = u.panel.zw * 0.5;
+    float reach = length(h);
+    float rd = length(rel);
+    vec2 dir = rel / max(rd, 1.0);
+    float chop = 9.0 * sin(5.0 * dir.x + u.time * 6.0 + dir.y * 3.0)
+               + 16.0 * (vnoise(rel / 48.0 - u.time) - 0.5);
+    float front = rd + chop * smoothstep(0.0, 65.0, rd);
+    float wake = 1.36 * u.settle * reach - front;
+    float wet = 1.0 - smoothstep(-0.06 * reach, 0.22 * reach, wake);
+    float wave = exp(-abs(wake) / 24.0) * sin(wake / 9.0);
+    float slosh = wet * (chop + 4.0 * sin(rd / 15.0 - u.time * 8.0));
+    float rectD = sdRoundRect(rel, h, u.radius) - slosh;
+    float orbD = length(rel - u.origin) + chop * u.grow - u.grow * (reach + 45.0);
     float d = max(rectD, orbD);
     float aa = clamp(fwidth(d), 1e-3, 1.5);
     float inside = 1.0 - smoothstep(-aa, aa, d);
     float n1 = vnoise(p / 38.0 + vec2(u.time * 1.3, 0.0));
     float n2 = vnoise(p / 38.0 + vec2(0.0, u.time * 1.1) + 9.0);
-    vec2 bend = (vec2(n1, n2) - 0.5) * 18.0 * wet;
+    vec2 bend = ((vec2(n1, n2) - 0.5) * 9.0 + dir * wave * 13.0) * wet;
     vec2 uv = (p + bend - u.panel.xy) / u.panel.zw;
     vec4 content = texture(source, clamp(uv, 0.0, 1.0));
     content *= step(sdRoundRect(p + bend - c, u.panel.zw * 0.5, u.radius), 0.0);
@@ -51,8 +60,27 @@ void main() {
     float line = max(cover(1.0 * near1 - c1.x) * on1 * 0.75, cover(0.8 * near2 - c2.x) * on2 * 0.4);
     water = mix(water, u.cLight.rgb, max(glow, line) * body);
     water = mix(water, u.cFoam.rgb, cover(2.2 - c1.y) * on1 * 0.85 * body);
-    float tint = wet * 0.78;
-    vec3 col = mix(content.rgb, water * max(content.a, 0.85), tint);
-    float a = max(content.a, tint);
-    fragColor = vec4(col, a) * inside * u.qt_Opacity;
+    // A scalloped lip and a finer second ripple follow the spreading current.
+    float lip = wake + (n1 - 0.5) * 9.0;
+    float rim = cover(0.8 + 3.0 * n2 - abs(lip));
+    float echo = cover(1.3 - abs(lip - 14.0 - 3.0 * n2)) * smoothstep(0.28, 0.67, n1);
+    float shine = smoothstep(0.0, 0.13, u.settle) * (1.0 - smoothstep(0.78, 1.0, u.settle));
+    float tint = wet * min(1.0, 0.54 + 0.32 * line + 0.44 * (1.0 - smoothstep(6.0, 32.0, depth)));
+    vec4 col = over(content, water, tint) * inside;
+    float foam = (mix(0.18, 0.96, smoothstep(0.23, 0.74, n1)) * rim + 0.56 * echo) * shine * inside;
+    col = over(col, u.cFoam.rgb, foam);
+
+    // Small beads detach from the rim along the expanding wave.
+    float angle = atan(dir.y, dir.x + 1e-5);
+    float slot = (angle / TAU + 0.5) * 32.0;
+    vec2 seed = hash2(vec2(floor(slot), 13.0));
+    float phase = clamp((u.settle - 0.25 * seed.x) * 1.45, 0.0, 1.0);
+    float spray = sin(phase * 3.14159);
+    vec2 bead = vec2((fract(slot) - 0.5) * rd * TAU / 32.0,
+                     (rd - (reach + 46.0) * phase - seed.y * 25.0) * 0.68);
+    float size = (1.8 + 4.6 * seed.y) * spray;
+    float outside = smoothstep(1.0, 8.0, rectD) * shine;
+    col = over(col, u.cLight.rgb, cover(size - length(bead)) * outside);
+    col = over(col, u.cFoam.rgb, cover(size * 0.46 - length(bead + vec2(0.3, 0.36) * size)) * outside);
+    fragColor = col * u.qt_Opacity;
 }

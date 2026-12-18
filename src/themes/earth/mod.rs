@@ -147,20 +147,21 @@ pub fn interactions(p: &Palette, clock: EffectClock) -> impl InteractionEffect +
 
 // ── Launcher transition ──
 
-const ENTER_TIME: f64 = 0.72;
-const EXIT_TIME: f64 = 0.48;
+const ENTER_TIME: f64 = 1.02;
+const EXIT_TIME: f64 = 0.66;
 const TAIL_TIME: f64 = 0.25;
 const PAD: f64 = 30.0;
 const BURST_AT: f64 = 0.08;
 const BOULDERS_MARGIN: f32 = 240.0;
-const SLAB_ROWS: u32 = 4 * (1 + 2 * 42);
+const CHUNK: f32 = 64.0;
+const CRUMBS: u32 = 2 * 42;
 const GROUND_ROWS: u32 = 4 * (1 + 14);
 const BOULDER_PASSES: [(&str, f32, u32); 3] =
     [("earth/Boulders.frag", 0.0, 2 * (48 + 3) + 4 * 14), ("earth/Boulders.rock.frag", 1.0, 4 * 7), ("earth/Boulders.frag", 2.0, 4 * 26)];
 
 fn back_out(x: f64) -> f64 {
     let xm1 = x - 1.0;
-    1.0 + 2.9 * xm1.powi(3) + 1.9 * xm1.powi(2)
+    1.0 + 2.25 * xm1.powi(3) + 1.25 * xm1.powi(2)
 }
 
 struct EarthLauncher {
@@ -183,24 +184,37 @@ impl LauncherBody for EarthLauncher {
 
     fn render(&mut self, frame: &mut Frame, stage: &LauncherStage, panel: Option<&Texture>, pr: Rect, radius: f32) {
         let ((enter, leave), span) = ((stage.enter, stage.leave), LauncherStage::span);
+        if pr.w <= 0.0 || pr.h <= 0.0 {
+            frame.draw(&mut []);
+            return;
+        }
         let (ground, depth) = (pr.y as f64 + pr.h as f64, pr.h as f64 + 24.0);
-        let rise = if leave > 0.0 { span(leave, 0.22, 0.85).powi(2) * depth } else { (1.0 - back_out(span(enter, 0.025, 0.20))) * depth };
-        let cracks = if leave > 0.0 { 1.0 } else { span(enter, 0.075, 0.22) };
-        let crumble = if leave > 0.0 { 1.0 - span(leave, 0.0, 0.25) } else { span(enter, 0.12, 1.0) };
-        let jolt_s = span(enter, 0.10, 0.24);
-        let jolt = if leave > 0.0 { 0.0 } else { 2.5 * (jolt_s * PI * 4.0).sin() * (1.0 - jolt_s) };
+        // Strike the ground, lift a solid slab, then let the fault travel through it.
+        let lift_s = back_out(span(enter, 0.055, 0.31));
+        let rise = (1.0 - lift_s * (1.0 - span(leave, 0.32, 0.90).powi(2))) * depth;
+        let cracks = span(enter, 0.22, 0.36) * (1.0 - span(leave, 0.38, 0.57));
+        let crumble = span(enter, 0.21, 0.98) * (1.0 - span(leave, 0.0, 0.41));
+        let jolt_s = span(enter, 0.18, 0.32);
+        let jolt = 3.0 * (jolt_s * PI * 3.0).sin() * (1.0 - jolt_s);
         let crack_open =
             if leave > 0.0 { span(leave, 0.15, 0.3).min(1.0 - span(leave, 0.88, 1.0)) } else { span(enter, 0.0, 0.1).min(1.0 - span(enter, 0.48, 0.75)) };
         let crack_len = (pr.w as f64 / 2.0 + 40.0) * if leave > 0.0 { 1.0 } else { span(enter, 0.0, 0.14) };
-        let (lift, fall) = (span(enter, 0.20, 1.0), span(leave, 0.0, 0.55));
+        let (lift, fall) = (span(enter, 0.25, 0.94), span(leave, 0.0, 0.55));
         let dust = if leave > 0.0 { span(leave, 0.22, 1.0) } else { span(enter, 0.08, 1.0) };
 
         let capturing = stage.capturing();
         let slab_y = ground.min(pr.y as f64 + rise - PAD);
         let slab_rect = Rect::new((pr.x as f64 - PAD) as f32, slab_y as f32, (pr.w as f64 + 2.0 * PAD) as f32, (ground + 1.0 - slab_y) as f32);
+        // One strip per stone, plus the panel and the small chips. Include a ring of
+        // cells outside the slab for stones that overlap its edges.
+        let columns = (pr.w / CHUNK).ceil() as u32 + 2;
+        let count = columns * ((pr.h / CHUNK).ceil() as u32 + 2);
+        let rows = 4 * (1 + count + CRUMBS);
+        self.slab.grid(1, rows - 1);
         self.slab.visible = capturing && panel.is_some();
         fx_set!(self.slab.set_source(panel).set_box(slab_rect),
             "rect" => slab_rect, "panel" => pr, "radius" => radius, "ground" => ground as f32,
+            "columns" => columns as f32, "count" => count as f32, "rows" => rows as f32,
             "offset" => (jolt as f32, rise as f32), "cracks" => cracks as f32, "crumble" => crumble as f32);
 
         let g_rect = Rect::new(pr.x - 260.0, ground as f32 - 170.0, pr.w + 520.0, 250.0);
@@ -228,7 +242,7 @@ pub fn launcher_transition(t: &Palette, rect: Rect, radius: f32, clock: EffectCl
     let (slab_light, slab_mid) = (tone(t.subtext_bright, t, 0.2), mix(mix(t.surface2, t.subtext, 0.42), t.peach, 0.12));
     let slab_colors = [("cLight", slab_light), ("cMid", slab_mid), ("cDark", tone(t.card_hover, t, 0.12)), ("cEdge", tone(t.crust, t, 0.1))];
     let ground_colors = [("cDust", mix(slab_mid, slab_light, 0.55)), ("cDustShade", slab_mid), ("cRock", slab_mid), ("cDark", tone(t.bg, t, 0.1))];
-    let slab = ShaderItem::new("earth/LauncherTransition.frag").grid_size(1, SLAB_ROWS - 1).with("rows", SLAB_ROWS as f32).with_colors(slab_colors);
+    let slab = ShaderItem::new("earth/LauncherTransition.frag").with("chunk", CHUNK).with_colors(slab_colors);
     let ground_band =
         ShaderItem::new("earth/LauncherTransition.ground.frag").grid_size(1, GROUND_ROWS - 1).with("rows", GROUND_ROWS as f32).with_colors(ground_colors);
     let boulders = BOULDER_PASSES

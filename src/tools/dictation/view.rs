@@ -141,13 +141,6 @@ pub(super) fn publish() {
         );
     });
     sync_window();
-    if let Some(draft) = with(|s| match s.phase {
-        Phase::Listening | Phase::Finishing => Some(super::joined(&s.settled, &s.pending)),
-        Phase::Ready => Some(s.text.clone()),
-        _ => None,
-    }) {
-        platform::input_method::draft(&draft);
-    }
     LISTENERS.with(Listeners::notify);
 }
 
