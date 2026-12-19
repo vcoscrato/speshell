@@ -34,6 +34,7 @@ export component PanelWindow inherits Window {
     preferred-width: content.preferred-width + Theme.spacing-medium * 2;
     preferred-height: content.preferred-height + Theme.spacing-medium * 2;
     surface := Rectangle {
+        cache-rendering-hint: true;
         opacity: root.entered ? 1 : 0;
         animate opacity { duration: Theme.anim-fast; }
         background: Theme.bg; border-radius: Theme.surface-radius; border-width: Theme.outline-width; border-color: Theme.frame;

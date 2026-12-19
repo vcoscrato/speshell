@@ -124,23 +124,27 @@ export component ClockDial inherits Rectangle {
     in property <image> face;
     in property <bool> has-face;
     border-radius: self.width / 2; background: Theme.mantle; border-width: Theme.outline-width; border-color: Theme.surface2;
-    for i in 12: Rectangle {
-        property <angle> a: i * 30deg;
-        x: parent.width / 2 + sin(self.a) * (parent.width / 2 - 14px) - self.width / 2;
-        y: parent.height / 2 - cos(self.a) * (parent.height / 2 - 14px) - self.height / 2; width: mod(i, 3) == 0 ? 6px : 4px;
-        height: self.width; border-radius: self.width / 2; background: mod(i, 3) == 0 ? Theme.text : Theme.overlay;
+    property <bool> faced: root.has-face && root.face.width > 0;
+    // A themed face covers the whole dial, ticks and hands included.
+    if !root.faced: Rectangle {
+        for i in 12: Rectangle {
+            property <angle> a: i * 30deg;
+            x: parent.width / 2 + sin(self.a) * (parent.width / 2 - 14px) - self.width / 2;
+            y: parent.height / 2 - cos(self.a) * (parent.height / 2 - 14px) - self.height / 2; width: mod(i, 3) == 0 ? 6px : 4px;
+            height: self.width; border-radius: self.width / 2; background: mod(i, 3) == 0 ? Theme.text : Theme.overlay;
+        }
+        Path {
+            width: parent.width; height: parent.height; viewbox-width: 200; viewbox-height: 200;
+            stroke: Theme.text; stroke-width: 4px; stroke-line-cap: round;
+            commands: "M 100 100 L " + (100 + sin(root.hour-turn * 360deg) * 48) + " " + (100 - cos(root.hour-turn * 360deg) * 48);
+        }
+        Path {
+            width: parent.width; height: parent.height; viewbox-width: 200; viewbox-height: 200;
+            stroke: Theme.accent; stroke-width: 3px; stroke-line-cap: round;
+            commands: "M 100 100 L " + (100 + sin(root.minute-turn * 360deg) * 72) + " " + (100 - cos(root.minute-turn * 360deg) * 72);
+        }
     }
-    Path {
-        width: parent.width; height: parent.height; viewbox-width: 200; viewbox-height: 200;
-        stroke: Theme.text; stroke-width: 4px; stroke-line-cap: round;
-        commands: "M 100 100 L " + (100 + sin(root.hour-turn * 360deg) * 48) + " " + (100 - cos(root.hour-turn * 360deg) * 48);
-    }
-    Path {
-        width: parent.width; height: parent.height; viewbox-width: 200; viewbox-height: 200;
-        stroke: Theme.accent; stroke-width: 3px; stroke-line-cap: round;
-        commands: "M 100 100 L " + (100 + sin(root.minute-turn * 360deg) * 72) + " " + (100 - cos(root.minute-turn * 360deg) * 72);
-    }
-    if root.has-face: Image { width: parent.width; height: parent.height; source: root.face; image-fit: fill; }
+    if root.faced: Image { width: parent.width; height: parent.height; source: root.face; image-fit: fill; }
 }
 
 export component PopupFrame inherits Rectangle {

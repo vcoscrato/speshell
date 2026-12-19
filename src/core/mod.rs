@@ -10,6 +10,7 @@ pub mod icon_theme;
 pub mod ipc;
 pub mod launch;
 pub mod paths;
+pub mod pipewire;
 mod process;
 pub mod settings;
 mod tasks;

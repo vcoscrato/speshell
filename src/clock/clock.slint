@@ -45,10 +45,12 @@ export component ClockPanel inherits Rectangle {
                 changed width => { Clock.face-size = self.width; }
             }
             date := Text {
+                cache-rendering-hint: true;
                 horizontal-alignment: center; text: Clock.long-date; font-size: Theme.font-large; font-weight: 600; color: Theme.text;
             }
         }
         calendar := VerticalLayout {
+            cache-rendering-hint: true;
             width: 340px; spacing: Theme.spacing-small;
             HorizontalLayout {
                 height: Theme.control-height-small; spacing: Theme.spacing-tiny;

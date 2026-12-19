@@ -316,7 +316,7 @@ fn on_server_ready() {
 fn start_recorder(generation: u64) -> Result<Recording, String> {
     let err = || "Couldn't record the microphone.".to_string();
     let mut cmd = Command::new("pw-record");
-    cmd.args(["--raw", &format!("--rate={RATE}"), "--channels=1", "--format=s16", "-"]);
+    cmd.args(["--raw", &format!("--rate={RATE}"), "--channels=1", "--format=s16", "-P", r#"{ application.name = "Speshell dictation" }"#, "-"]);
     let mut child = core::with_pdeathsig(cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| err())?;
     let mut stdout = child.stdout.take().ok_or_else(err)?;
     let reader_task = core::spawn(async move {

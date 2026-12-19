@@ -137,6 +137,8 @@ export component LauncherWindow inherits Window {
     if root.stage: TouchArea { clicked => { root.dismiss(); } }
     Rectangle {
         x: root.stage ? root.panel-x : 0; y: root.stage ? root.panel-y : 0; width: root.panel-width; height: root.panel-height;
+        // The theme's effect animates over this, so its own content redraws only when it changes.
+        cache-rendering-hint: true;
         opacity: root.panel-hidden && !root.capture ? 0 : 1;
         TouchArea {}
         Rectangle {

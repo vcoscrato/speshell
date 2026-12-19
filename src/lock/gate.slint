@@ -152,6 +152,7 @@ export component GateWindow inherits Window {
             Shaker {
                 count: GateState.failures;
                 Rectangle {
+                    cache-rendering-hint: true;
                     width: Theme.panel-width; height: card.preferred-height; border-radius: Theme.surface-radius; background: Theme.bg;
                     border-width: Theme.outline-width; border-color: Theme.frame; opacity: GateState.leaving ? 0 : 1;
                     animate opacity { duration: root.fade; }

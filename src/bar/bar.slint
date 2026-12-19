@@ -14,6 +14,7 @@ import { Notifications } from "../notifications/notifications.slint";
 import { Weather } from "../weather/weather.slint";
 import { Input } from "../input/input.slint";
 import { Activity, ActivityChip } from "activity.slint";
+import { Privacy, PrivacyItem } from "privacy.slint";
 import { Tray, TrayIcon } from "tray.slint";
 import { Display } from "../display/display.slint";
 
@@ -158,6 +159,10 @@ export component BarWindow inherits Window {
     right := HorizontalLayout {
         x: root.width - self.preferred-width - root.edge; y: (root.height - root.item-size) / 2; width: self.preferred-width;
         height: root.item-size; spacing: Theme.spacing-tiny; alignment: start;
+        if Privacy.active: PrivacyItem {
+            size: root.item-size;
+            clicked => { Panels.toggle("microphone", root.monitor, self.center-x); }
+        }
         if Tray.items.length > 0: Well {
             HorizontalLayout {
                 padding-left: Theme.spacing-tiny; padding-right: Theme.spacing-tiny; spacing: Theme.spacing-small;

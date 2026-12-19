@@ -127,6 +127,8 @@ Enable `greetd` in place of your display manager. Enable and start
   next six hours, or switch to Week to compare daily highs and lows.
 - Click the count on a group of repeated notifications to see each message
   and dismiss them individually. Critical alerts always appear separately.
+- While apps use the microphone or camera or share the screen, an item in the
+  bar shows it. Hover over it to see which.
 - Run `speshell panel list` and `speshell panel toggle clock`. Scroll over
   the speaker or display button to change volume or brightness.
 - Use `speshell help` for commands and `speshell msg` for live IPC verbs.

@@ -4,6 +4,7 @@
 //! holds, and keeping `gap` more from the windows.
 pub mod activity;
 pub mod panels;
+pub mod privacy;
 pub mod tooltip;
 pub mod tray;
 mod tray_menu;
@@ -173,6 +174,7 @@ pub fn start() {
     panels::start();
     tooltip::start();
     activity::start();
+    privacy::start();
     tray::start();
     platform::on_outputs_changed(follow_outputs);
     follow_outputs();
