@@ -160,14 +160,14 @@ pub(super) fn wallpapers(library: &Library, id: &str) -> Vec<Extra<Source>> {
         .collect()
 }
 
-/// The clipboard history, newest first, and a command that clears it.
+/// The clipboard history, newest first.
 pub(super) fn clipboard() -> Vec<Extra<Source>> {
     if !clipboard::available() {
         return Vec::new();
     }
     let paste = clipboard::can_paste();
     clipboard::with_entries(|entries| {
-        let mut extras: Vec<_> = entries
+        entries
             .iter()
             .map(|e| {
                 let symbol = match e.kind {
@@ -193,14 +193,7 @@ pub(super) fn clipboard() -> Vec<Extra<Source>> {
                 }
                 Extra::new(Source::Row(Scope::Clipboard, Box::new((result, entry))), format!("clipboard:{}", e.id), &e.title, "", &e.search, 0.0)
             })
-            .collect();
-        if !entries.is_empty() {
-            let detail = if entries.len() == 1 { "Forget the copied item".into() } else { format!("Forget all {} copied items", entries.len()) };
-            let pair = row("Clear clipboard history", &detail, "trash", "COMMAND", Action::Command("clear-clipboard"));
-            let terms = "delete erase forget wipe copied";
-            extras.push(Extra::new(Source::Row(Scope::Commands, Box::new(pair)), "clipboard:clear".into(), "Clear clipboard history", "", terms, 0.0));
-        }
-        extras
+            .collect()
     })
 }
 

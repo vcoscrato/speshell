@@ -200,6 +200,16 @@ shell clipboard open
 wtype -k Shift_L -s 400 -k Shift_L -s 150 'example' -s 200 -M shift -k Delete -m shift -s 300
 shell launcher close
 wait_for_reply $'text\t5|image' history
+# Clearing the history takes a second press.
+shell clipboard open
+wtype -k Shift_L -s 400 -k Shift_L -s 150 -M ctrl -M shift -k Delete -m shift -m ctrl -s 300
+[[ $(shell msg snap launcher /out/launcher-clear.png) == *" saved"* ]]
+[[ $(history) == $'text\t5|image'* ]]
+wtype -k Shift_L -s 400 -k Shift_L -s 150 -M ctrl -M shift -k Delete -m shift -m ctrl -s 300
+cleared() { [[ -z $(history) ]] && echo yes; }
+wait_for_reply yes cleared
+[[ $(shell msg snap launcher /out/launcher-cleared.png) == *" saved"* ]]
+shell launcher close
 
 # Enter Tools by keyboard. A theme name there must stay local, even on Enter.
 shell launcher open

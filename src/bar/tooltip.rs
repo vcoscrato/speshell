@@ -1,5 +1,6 @@
-//! The tooltips of the bar and the dropdown, on a surface of their own: the bar is too short to
-//! hold one, and the dropdown's overhang it. Their Tooltips ask here through `Tips`; the
+//! The tooltips of the bar, the dropdown and the launcher, on a surface of their own: the bar is
+//! too short to hold one, the dropdown's overhang it, and the launcher's would take its clicks
+//! as a popup. Their Tooltips ask here through `Tips`; the
 //! tooltip shows under what it names or over it, kept on the screen, and the bar's on the side
 //! away from the screen's edge. The surface is made when first needed and unmapped between
 //! tooltips.
@@ -95,7 +96,7 @@ pub fn hide_for(window: &slint::Window) {
     }
 }
 
-/// Where a window's tooltips show, from a window of the bar's: its screen, its top-left there,
+/// Where a window's tooltips show, from the bar's, the dropdown's or the launcher's: its screen, its top-left there,
 /// and whether its tooltips go under what they name, else over it, or as they ask (None).
 type Origin = Box<dyn Fn() -> Option<(String, (f32, f32), Option<bool>)>>;
 
@@ -110,6 +111,7 @@ fn origin(win: &Win) -> Option<Origin> {
             }))
         }
         Win::Panel(_) => Some(Box::new(|| super::panels::placed().map(|(screen, at)| (screen, at, None)))),
+        Win::Launcher(_) => Some(Box::new(|| crate::launcher::placed().map(|(screen, at)| (screen, at, None)))),
         _ => None,
     }
 }

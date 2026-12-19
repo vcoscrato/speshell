@@ -97,28 +97,34 @@ fn browse(scope: LauncherScope) {
     let Some(l) = launcher() else { return };
     l.search.borrow_mut().navigate(&l.window, scope, None, "");
     l.need_capture.set(true);
-    l.publish();
 }
 
-/// Opens a section, on `screen` or the focused one, or closes the launcher showing it (or,
-/// for Themes and Wallpapers, either).
-pub(crate) fn picker(scope: LauncherScope, verb: &str, screen: &str) -> String {
+/// Opens a section on the focused screen, or closes the launcher showing it (or, for Themes
+/// and Wallpapers, either).
+pub(crate) fn picker(scope: LauncherScope, verb: &str) -> String {
     let Some(l) = launcher() else { return String::new() };
-    let here = screen.is_empty() || l.screen.borrow().as_deref() == Some(screen);
-    let current = (l.shown.get() && here).then(|| l.window.get_scope());
+    let current = l.shown.get().then(|| l.window.get_scope());
     let family = |s| if s == LauncherScope::Wallpapers { LauncherScope::Themes } else { s };
     if verb == "close" || (verb == "toggle" && current == Some(scope)) {
         if current.is_some_and(|c| family(c) == family(scope)) {
             close();
         }
     } else {
-        if !here {
-            close();
-        }
-        open(screen);
+        open("");
         browse(scope);
     }
     String::new()
+}
+
+/// Where the launcher's surface is: its screen, and its top-left there.
+pub(crate) fn placed() -> Option<(String, (f32, f32))> {
+    let l = launcher().filter(|l| l.shown.get())?;
+    let screen = l.screen.borrow().clone()?;
+    if l.stage.get() {
+        return Some((screen, (0.0, 0.0)));
+    }
+    let width = platform::screen_size(Some(&screen)).0 as f32;
+    Some((screen, (((width - l.window.get_panel_width()) / 2.0).round(), l.window.get_panel_y())))
 }
 
 /// Searches, or opens the section a main search names, as `!theme ` does.
@@ -126,7 +132,6 @@ fn edited(l: &Launcher, text: &str) {
     let section = (l.window.get_scope() == LauncherScope::All).then(|| l.search.borrow().section(text)).flatten();
     if let Some((scope, filter)) = section {
         l.search.borrow_mut().navigate(&l.window, scope, None, &filter);
-        l.publish();
     } else {
         l.search.borrow_mut().run(text, &l.window);
     }
@@ -149,10 +154,10 @@ pub(super) fn icons_ready(decoded: Vec<(String, Option<icon_theme::Decoded>)>) {
 
 impl Launcher {
     fn publish(&self) {
-        let (open, scope) = (self.shown.get(), self.window.get_scope());
+        let open = self.shown.get();
         let screen = SharedString::from(self.screen.borrow().clone().unwrap_or_default());
         windows::publish("launcher", move |w| {
-            crate::slint_set!(w.global::<crate::Launcher>(), set_open => open, set_screen => screen.clone(), set_scope => scope);
+            crate::slint_set!(w.global::<crate::Launcher>(), set_open => open, set_screen => screen.clone());
         });
     }
 
@@ -225,6 +230,7 @@ impl Launcher {
                 platform::set_dim(Some((dim, screen, None)));
             }
         } else {
+            crate::bar::tooltip::hide_for(window.window());
             window.set_dimmed(false);
             match self.fx.as_ref().map(|(p, ..)| p.borrow_mut()) {
                 Some(mut p) if p.effect.is_some() => {
@@ -391,7 +397,7 @@ fn activate(i: i32, secondary: bool) {
             if secondary {
                 l.search.borrow_mut().navigate(&l.window, LauncherScope::Wallpapers, Some(id), "");
                 l.need_capture.set(true);
-                return l.publish();
+                return;
             } else if let Err(error) = themes::set_theme(&id, false) {
                 crate::notifications::toast("Couldn’t apply theme", &error, &[], None);
             }
@@ -399,7 +405,7 @@ fn activate(i: i32, secondary: bool) {
         Action::ShowTheme(id) => {
             l.search.borrow_mut().show_theme(&l.window, &id);
             l.need_capture.set(true);
-            return l.publish();
+            return;
         }
         Action::App(index) => {
             let mut s = l.search.borrow_mut();
@@ -420,7 +426,6 @@ fn activate(i: i32, secondary: bool) {
                 slint::Timer::single_shot(std::time::Duration::from_millis(180), move || crate::clipboard::paste_into_focused(terminal));
             }
         }
-        Action::Command("clear-clipboard") => crate::clipboard::clear(),
         Action::Window(index) => compositor::focus_window(&l.search.borrow().windows[index]),
         Action::CalcCopy(text) => {
             crate::clipboard::copy_text(&text);
@@ -507,18 +512,14 @@ pub fn start() {
             if let Some(t) = text { complete_to(&l, &t); }
         },
         on_browse => browse,
-        on_search_all => |query| {
-            if let Some(l) = launcher() {
-                complete_to(&l, &query);
-                l.publish();
-            }
-        },
+        on_search_all => |query| { if let Some(l) = launcher() { complete_to(&l, &query); } },
         on_preview_requested => |i| {
             if let Some(l) = launcher() && let Ok(s) = l.search.try_borrow() {
                 preview_selected(&s, i);
             }
         },
         on_dismiss => close,
+        on_clear_history => crate::clipboard::clear,
         on_remove => |i| {
             let Some(l) = launcher() else { return };
             let action = l.search.borrow().shown.get(i as usize).map(|e| e.action.clone());
@@ -528,11 +529,7 @@ pub fn start() {
     window.on_activate(activate);
     windows::publish("launcher.actions", |w| {
         let launcher = w.global::<crate::Launcher>();
-        launcher.set_has_clipboard(crate::clipboard::available());
         launcher.on_toggle(|screen| toggle(&screen));
-        launcher.on_toggle_section(|scope, screen| {
-            picker(scope, "toggle", &screen);
-        });
     });
     platform::on_closed(|closed| {
         let Some(l) = launcher().filter(|l| std::ptr::eq(l.window.window(), closed)) else { return };

@@ -266,7 +266,7 @@ fn theme_verb(args: &str) -> String {
             rescan();
             String::new()
         }
-        "open" | "close" | "toggle" => crate::launcher::picker(crate::LauncherScope::Themes, verb, ""),
+        "open" | "close" | "toggle" => crate::launcher::picker(crate::LauncherScope::Themes, verb),
         name => ask(name),
     }
 }
@@ -278,7 +278,7 @@ fn wallpaper_verb(args: &str) -> String {
         "set" if !draws_wallpaper() => NO_WALLPAPER.into(),
         "set" => set_wallpaper(Path::new(rest), false).err().map_or(String::new(), |e| format!("error: {e}")),
         "open" | "toggle" if !draws_wallpaper() => NO_WALLPAPER.into(),
-        "open" | "toggle" => crate::launcher::picker(crate::LauncherScope::Wallpapers, verb, ""),
+        "open" | "toggle" => crate::launcher::picker(crate::LauncherScope::Wallpapers, verb),
         _ => "usage: wallpaper [get | set PATH | open | toggle]".into(),
     }
 }

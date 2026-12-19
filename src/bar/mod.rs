@@ -4,7 +4,7 @@
 //! holds, and keeping `gap` more from the windows.
 pub mod activity;
 pub mod panels;
-mod tooltip;
+pub mod tooltip;
 pub mod tray;
 mod tray_menu;
 

@@ -108,7 +108,8 @@ Enable `greetd` in place of your display manager. Enable and start
   app offered, so pasting an old copy brings back its formatting, files or
   picture. Type to search what you copied. Enter pastes into the window you
   came from (install `wtype`), Tab and Enter only copies, and Shift+Delete
-  forgets an entry. Bind `speshell clipboard toggle` to open it directly.
+  forgets an entry. The trash button or Ctrl+Shift+Delete, pressed twice, clears
+  the whole history. Bind `speshell clipboard toggle` to open it directly.
   When the app you copied from quits, your last copy stays on the clipboard.
   History lives in memory under `$XDG_RUNTIME_DIR` and is gone after a
   reboot. Copies marked secret by password managers are never kept.

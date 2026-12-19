@@ -127,10 +127,6 @@ impl<T> Extra<T> {
         Self { item, id, bonus, terms: Terms::new(title, detail, &searchable) }
     }
 
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-
     /// Whether its text holds every word, as a search through content wants.
     pub fn contains(&self, words: &[String]) -> bool {
         words.iter().all(|w| self.terms.search.contains(w.as_str()))

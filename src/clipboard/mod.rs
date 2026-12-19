@@ -444,8 +444,8 @@ fn command(args: &str) -> String {
     let id = rest.parse::<u64>().ok();
     let done = |ok: bool, error: &str| if ok { "ok".to_string() } else { format!("error: {error}") };
     match verb {
-        "" => crate::launcher::picker(LauncherScope::Clipboard, "toggle", ""),
-        "open" | "close" | "toggle" => crate::launcher::picker(LauncherScope::Clipboard, verb, ""),
+        "" => crate::launcher::picker(LauncherScope::Clipboard, "toggle"),
+        "open" | "close" | "toggle" => crate::launcher::picker(LauncherScope::Clipboard, verb),
         "list" => with_entries(|entries| {
             let kind = |k| match k {
                 Kind::Text => "text",

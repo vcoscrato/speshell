@@ -6,7 +6,7 @@ import { Clock } from "../clock/clock.slint";
 import { Timers, TimerChip } from "../clock/timer.slint";
 import { Media, NowPlayingButton } from "../audio/media.slint";
 import { AudioButtons } from "../audio/audio.slint";
-import { Launcher, LauncherScope } from "../launcher/launcher.slint";
+import { Launcher } from "../launcher/launcher.slint";
 import { Power } from "../power/power.slint";
 import { Network } from "../network/network.slint";
 import { Panels } from "panels.slint";
@@ -171,11 +171,6 @@ export component BarWindow inherits Window {
             size: root.item-size; panel: "keyboard"; monitor: root.monitor; open-panel: root.open-panel;
             panel-button: false; text: Input.active-code; label: "Keyboard: " + Input.active-name; font-weight: 600;
             scrolled(dir) => { Input.step-layout(-dir); }
-        }
-        if Launcher.has-clipboard: BarButton {
-            size: root.item-size; icon: "clipboard"; label: "Clipboard";
-            open: Launcher.open && Launcher.screen == root.monitor && Launcher.scope == LauncherScope.clipboard;
-            clicked => { Launcher.toggle-section(LauncherScope.clipboard, root.monitor); }
         }
         PanelButton { size: root.item-size; panel: "notes"; monitor: root.monitor; open-panel: root.open-panel; icon: "notes"; label: "Notes"; }
         Separator { }

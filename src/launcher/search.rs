@@ -314,7 +314,7 @@ impl Search {
         self.extras.extend(actions::tools());
         self.extras.extend(actions::panels());
         self.extras.extend(actions::themes(&library));
-        self.extras.extend(actions::clipboard());
+        self.add_clipboard(window);
         let has = |bang| self.commands.iter().any(|c| c.bang == bang);
         let available = has("wallpaper");
         let sections = [
@@ -399,9 +399,15 @@ impl Search {
     }
 
     pub fn refresh_clipboard(&mut self, window: &LauncherWindow) {
-        self.extras.retain(|e| !e.id().starts_with("clipboard:"));
-        self.extras.extend(actions::clipboard());
+        self.extras.retain(|e| e.item.scope() != Scope::Clipboard);
+        self.add_clipboard(window);
         self.publish(window);
+    }
+
+    fn add_clipboard(&mut self, window: &LauncherWindow) {
+        let history = actions::clipboard();
+        window.set_can_clear(!history.is_empty());
+        self.extras.extend(history);
     }
 
     /// Whether the window focused before the launcher opened is a terminal.
