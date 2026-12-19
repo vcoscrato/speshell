@@ -30,7 +30,6 @@ const USAGE: &str = "usage: speshell [--no-duplicate] [--daemonize]
        speshell lock
        speshell panel [list | open NAME | toggle NAME | close]
        speshell timer [get | start LENGTH [NAME] | add LENGTH [NAME] | pause|resume|toggle|stop [NAME]]
-       speshell activity [list | set ID STATE LABEL [DETAIL] [ICON] [TONE] | clear ID | refresh]
        speshell tool [list | NAME [MODE]]
        speshell brightness [get | up | down | set PERCENT | keyboard]
        speshell awake|touchpad|airplane|nightlight [get | on | off | toggle]
@@ -54,7 +53,6 @@ enum Action {
     Msg(Vec<String>),
     System(Vec<String>),
     Relaunch,
-    Refresh,
     Call { target: String, line: String, print: bool },
 }
 
@@ -100,10 +98,6 @@ pub fn dispatch(args: &[String]) -> Mode {
             1
         }
         Action::Relaunch => relaunch(),
-        Action::Refresh => {
-            let _ = ask("activity refresh");
-            0
-        }
         Action::Call { target, line, print } => call(&target, &line, print),
     })
 }
@@ -120,22 +114,6 @@ fn usage(command: &str) -> String {
         .map(|l| format!("usage: {l}"))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn quote(word: &str) -> String {
-    let mut out = String::from('"');
-    for c in word.chars() {
-        match c {
-            '"' | '\\' => {
-                out.push('\\');
-                out.push(c);
-            }
-            '\n' | '\r' => out.push(' '),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 fn absolute(path: &str, cwd: &Path) -> String {
@@ -189,14 +167,6 @@ fn parse(args: &[String], cwd: &Path) -> Action {
         ("timer", [a @ ("pause" | "resume" | "toggle" | "stop"), tail @ ..]) => {
             call(if tail.is_empty() { format!("timer {a}") } else { format!("timer {a} {}", tail.join(" ")) }, false)
         }
-        ("activity", [] | ["list"]) => call("activity list".into(), true),
-        ("activity", ["refresh"]) => Action::Refresh,
-        ("activity", ["clear", id]) => call(format!("activity clear {}", quote(id)), false),
-        ("activity", ["set", id, state, label, opt @ ..]) if opt.len() <= 3 => {
-            let word = |i: usize, default: &'static str| opt.get(i).copied().filter(|w| !w.is_empty()).unwrap_or(default);
-            let parts = [*id, *state, *label, word(0, ""), word(1, "info"), word(2, "neutral")];
-            call(format!("activity set {}", parts.map(quote).join(" ")), false)
-        }
         ("tool", [] | ["list"]) => call("tool list".into(), true),
         ("tool", [tool]) | ("tool", [tool, _]) if *tool == "list" || tool.is_empty() => usage(),
         ("tool", [tool]) => call(format!("tool {tool}"), false),
@@ -217,8 +187,8 @@ fn parse(args: &[String], cwd: &Path) -> Action {
         ("clipboard", [a @ ("open" | "close" | "toggle" | "clear")]) => call(format!("clipboard {a}"), false),
         ("system", rest) => Action::System(rest.iter().enumerate().filter(|(i, w)| *i > 0 || !w.is_empty()).map(|(_, w)| (*w).to_string()).collect()),
         (
-            "relaunch" | "lock" | "launcher" | "notes" | "panel" | "timer" | "activity" | "tool" | "brightness" | "awake" | "touchpad" | "airplane"
-            | "nightlight" | "theme" | "wallpaper" | "clipboard",
+            "relaunch" | "lock" | "launcher" | "notes" | "panel" | "timer" | "tool" | "brightness" | "awake" | "touchpad" | "airplane" | "nightlight" | "theme"
+            | "wallpaper" | "clipboard",
             _,
         ) => usage(),
         _ => Action::Usage { command: String::new(), why: Some(format!("unknown command: {command}")) },
@@ -435,9 +405,6 @@ mod tests {
             ("timer start 10 pasta", sends("timer", "timer start 10 pasta", false)),
             ("timer start", invalid("timer")),
             ("timer pause", sends("timer", "timer pause", false)),
-            ("activity set bk busy Backing", sends("activity", r#"activity set "bk" "busy" "Backing" "" "info" "neutral""#, false)),
-            ("activity set bk", invalid("activity")),
-            ("activity refresh", Action::Refresh),
             ("tool", sends("tool", "tool list", true)),
             ("tool record screen", sends("tool", "tool record screen", false)),
             ("tool list all", invalid("tool")),
@@ -461,9 +428,5 @@ mod tests {
         assert_eq!(parse(&["panel".into(), "".into()], cwd), invalid("panel"));
         assert_eq!(usage("awake"), "usage: speshell awake|touchpad|airplane|nightlight [get | on | off | toggle]");
         assert_eq!(usage("lock"), "usage: speshell lock");
-        for label in ["", "a b", "it's fine", "#42", r#"say "hi"\"#] {
-            assert_eq!(shlex::split(&quote(label)).unwrap(), [label]);
-        }
-        assert_eq!(quote("say \"hi\"\\"), r#""say \"hi\"\\""#);
     }
 }

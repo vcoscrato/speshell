@@ -20,7 +20,7 @@ fn tool(t: ToolRow) -> Extra<Source> {
         "qr" => ("Scan code", "Select a QR code or barcode to copy its contents.", "Select area", "qr barcode scan"),
         "dictate" if t.active => ("Dictation", t.label.as_str(), if t.busy { "Working…" } else { t.primary_label.as_str() }, "dictate voice speech stop"),
         "dictate" => ("Dictation", "Speak, then type the transcript into the focused app.", "Start dictation", "dictate voice speech"),
-        _ => (t.label.as_str(), t.detail, t.label.as_str(), ""),
+        _ => (t.label.as_str(), "", t.label.as_str(), ""),
     };
     let screen = t.secondary_mode == "screen";
     let action = Action::Tool { id: t.id.to_string(), mode: t.mode.to_string(), secondary: t.secondary_mode.to_string(), busy: t.busy };

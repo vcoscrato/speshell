@@ -1,4 +1,4 @@
-//! Following files through inotify on the shell's loop.
+//! Following a file through inotify on the shell's loop.
 
 use std::{
     ffi::{CString, OsStr, OsString},
@@ -35,12 +35,23 @@ pub fn file(dir: &Path, name: OsString, changed: impl Fn() + 'static) {
 
 fn watch_task(dir: &Path, pred: impl Fn(&OsStr) -> bool + 'static, changed: impl Fn() + 'static) -> Option<super::Task> {
     let dir: PathBuf = dir.to_path_buf();
-    let fd = inotify().filter(|fd| add(fd, &dir, MASK))?;
+    let fd = open_watch(&dir)?;
     let changed = Rc::new(changed);
     let settle = Rc::new(slint::Timer::default());
     Some(super::spawn(async move {
         let mut buf = vec![0u8; 4096];
-        while let Some(n) = read(&fd, &mut buf).await {
+        loop {
+            let n = match fd
+                .read_with(|fd| {
+                    let n = unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+                    if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
+                })
+                .await
+            {
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return,
+            };
             let (mut hit, mut ignored) = (false, false);
             for (mask, name) in events(&buf[..n]) {
                 if mask & libc::IN_Q_OVERFLOW != 0 || name.is_some_and(&pred) {
@@ -54,50 +65,27 @@ fn watch_task(dir: &Path, pred: impl Fn(&OsStr) -> bool + 'static, changed: impl
                 let changed = changed.clone();
                 settle.start(slint::TimerMode::SingleShot, Duration::from_millis(100), move || changed());
             }
-            if ignored && !add(&fd, &dir, MASK) {
+            if ignored && !add_watch(fd.as_raw_fd(), &dir) {
                 return;
             }
         }
     }))
 }
 
-/// Asks an inotify instance for `mask` events on `path`.
-pub fn add(fd: &Async<OwnedFd>, path: &Path, mask: u32) -> bool {
-    CString::new(path.as_os_str().as_bytes()).ok().is_some_and(|path| unsafe { libc::inotify_add_watch(fd.as_raw_fd(), path.as_ptr(), mask) } >= 0)
+fn add_watch(fd: i32, dir: &Path) -> bool {
+    CString::new(dir.as_os_str().as_bytes()).ok().is_some_and(|path| unsafe { libc::inotify_add_watch(fd, path.as_ptr(), MASK) } >= 0)
 }
 
-/// A new inotify instance on the shell's loop, watching nothing yet.
-pub fn inotify() -> Option<Async<OwnedFd>> {
+fn open_watch(dir: &Path) -> Option<Async<OwnedFd>> {
     let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
     if fd < 0 {
         return None;
     }
-    Async::new(unsafe { OwnedFd::from_raw_fd(fd) }).ok()
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    add_watch(fd.as_raw_fd(), dir).then(|| Async::new(fd).ok()).flatten()
 }
 
-/// Waits for the next batch of events into `buf`, giving its length; None once the instance fails.
-pub async fn read(fd: &Async<OwnedFd>, buf: &mut [u8]) -> Option<usize> {
-    loop {
-        match fd.read_with(|fd| take(fd, buf)).await {
-            Ok(n) => return Some(n),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return None,
-        }
-    }
-}
-
-/// The events already queued, into `buf` without waiting: their length, zero when there are none.
-pub fn queued(fd: &Async<OwnedFd>, buf: &mut [u8]) -> usize {
-    take(fd.get_ref(), buf).unwrap_or(0)
-}
-
-fn take(fd: &OwnedFd, buf: &mut [u8]) -> io::Result<usize> {
-    let n = unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
-    if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
-}
-
-/// A batch's events: each one's mask and, for an entry of a watched directory, its name.
-pub fn events(buf: &[u8]) -> impl Iterator<Item = (u32, Option<&OsStr>)> {
+fn events(buf: &[u8]) -> impl Iterator<Item = (u32, Option<&OsStr>)> {
     const HEADER: usize = std::mem::size_of::<libc::inotify_event>();
     let mut at = 0;
     std::iter::from_fn(move || {

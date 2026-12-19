@@ -2,9 +2,7 @@
 //! opens. [Bar] places it: along the top or the bottom of the screen, `margin` off that edge
 //! (0 docks it there), its share of the screen's width and centred, growing to fit what it
 //! holds, and keeping `gap` more from the windows.
-pub mod activity;
 pub mod panels;
-pub mod privacy;
 pub mod tooltip;
 pub mod tray;
 mod tray_menu;
@@ -173,8 +171,6 @@ fn rearrange() {
 pub fn start() {
     panels::start();
     tooltip::start();
-    activity::start();
-    privacy::start();
     tray::start();
     platform::on_outputs_changed(follow_outputs);
     follow_outputs();

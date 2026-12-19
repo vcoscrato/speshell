@@ -98,9 +98,6 @@ shell timer pause Tea
 grep -q '^paused .* Tea$' <<< "$(shell timer get)"
 shell timer stop Tea
 expect idle timer get
-shell activity set backup busy 'Saving "my files"' '50% complete'
-shell msg activity list | jq -e 'any(.[]; .id == "backup" and .label == "Saving \"my files\"" and .detail == "50% complete")' >/dev/null
-shell activity clear backup
 
 for theme in cosmos fire; do
     shell theme set "$theme"

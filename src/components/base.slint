@@ -228,6 +228,7 @@ export component BarButton inherits Rectangle {
     in property <length> size: Theme.control-height;
     in property <bool> open;
     in property <string> icon;
+    in property <bool> busy;
     in property <color> tone: transparent;
     in property <string> text;
     in property <string> detail;
@@ -251,7 +252,7 @@ export component BarButton inherits Rectangle {
     content := HorizontalLayout {
         alignment: center; spacing: Theme.spacing-small;
         if root.icon != "": Icon {
-            y: (parent.height - self.height) / 2; name: root.icon; size: root.icon-size;
+            y: (parent.height - self.height) / 2; name: root.icon; busy: root.busy; size: root.icon-size;
             tint: root.tone.alpha > 0 ? root.tone : root.open ? Theme.accent : touch.has-hover ? Theme.text : Theme.subtext-bright;
         }
         if root.shown-text != "": Text {

@@ -16,10 +16,9 @@ use std::{
     cell::RefCell,
     io,
     process::{Command, Stdio},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
-use crate::bar::activity::{ActivityAction, ActivityEntry};
 use crate::core::{self, Listeners, Task, compositor, settings};
 use crate::platform;
 use async_process::Child;
@@ -174,40 +173,31 @@ fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
 
-// ── Activity chip & Tools panel integration ──────────────────────────────────
+// ── Bar chip & launcher row ────────────────────────────────────────────────
 
-pub fn activity() -> Option<ActivityEntry> {
-    let entry = |state: &str, detail: &str, icon: &str, actions: &[(&str, &str)]| ActivityEntry {
-        id: "dictation".into(),
-        state: state.into(),
-        label: "Dictation".into(),
-        detail: detail.into(),
-        icon_name: icon.into(),
-        tone: "accent".into(),
-        started_at: SystemTime::now(),
-        actions: actions.iter().map(|(id, l)| ActivityAction { id: (*id).into(), label: (*l).into() }).collect(),
-    };
+/// While dictation runs: what it's doing, its glyph, whether it's busy, and what its key does next.
+pub struct Status {
+    pub doing: &'static str,
+    pub icon: &'static str,
+    pub busy: bool,
+    pub next: &'static str,
+}
+
+pub fn status() -> Option<Status> {
     with(|s| {
-        let prep = |idle: &'static str| match s.server.state {
+        let prep = |idle| match s.server.state {
             ServerState::Downloading(_) => "Downloading the speech model…",
             ServerState::Starting => "Loading the speech model…",
             _ => idle,
         };
-        match s.phase {
-            Phase::Idle => None,
-            Phase::Listening => Some(entry("active", prep("Listening…"), "audio-input", &[("finish", "Stop"), ("cancel", "Discard")])),
-            Phase::Finishing => Some(entry("busy", prep("Transcribing…"), "loader", &[("cancel", "Discard")])),
-            Phase::Ready => Some(entry("active", "Ready to type", "keyboard", &[("type", "Type it out"), ("cancel", "Discard")])),
-            Phase::Typing => Some(entry("busy", "Typing…", "loader", &[])),
-        }
-    })
-}
-
-pub fn panel_detail() -> &'static str {
-    with(|s| match s.phase {
-        Phase::Listening => "Click to stop",
-        Phase::Ready => "Click to type it out",
-        _ => "",
+        let (doing, icon, busy, next) = match s.phase {
+            Phase::Idle => return None,
+            Phase::Listening => (prep("Listening…"), "audio-input", false, "Stop"),
+            Phase::Finishing => (prep("Transcribing…"), "loader", true, "Type it out when ready"),
+            Phase::Ready => ("Ready to type", "keyboard", false, "Type it out"),
+            Phase::Typing => ("Typing…", "loader", true, ""),
+        };
+        Some(Status { doing, icon, busy, next })
     })
 }
 

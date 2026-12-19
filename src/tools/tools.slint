@@ -3,6 +3,18 @@ import { Label, LabelRole, ProgressBar, ScrollView } from "../components/base.sl
 import { Button, ButtonKind, HeaderButton } from "../components/controls.slint";
 import { PanelHeader } from "../components/layout.slint";
 
+// A chip beside the clock while a tool works: dictation, a screen recording or a shared screen.
+export struct ActivityChipData { id: string, label: string, elapsed: string, icon: string, tone: string, busy: bool, tooltip: string }
+
+export global Activity {
+    in property <[ActivityChipData]> chips;
+    // A click, or a right click, on a chip.
+    callback act(string, bool);
+    public pure function tint(tone: string) -> color {
+        tone == "warning" ? Theme.warning : tone == "error" ? Theme.error : Theme.accent
+    }
+}
+
 export global Dictation {
     in property <string> phase: "idle";
     in property <string> preparing;

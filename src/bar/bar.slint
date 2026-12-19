@@ -13,8 +13,7 @@ import { Panels } from "panels.slint";
 import { Notifications } from "../notifications/notifications.slint";
 import { Weather } from "../weather/weather.slint";
 import { Input } from "../input/input.slint";
-import { Activity, ActivityChip } from "activity.slint";
-import { Privacy, PrivacyItem } from "privacy.slint";
+import { Activity } from "../tools/tools.slint";
 import { Tray, TrayIcon } from "tray.slint";
 import { Display } from "../display/display.slint";
 
@@ -149,8 +148,11 @@ export component BarWindow inherits Window {
                     open: root.open-panel == "timer" && Timers.open-key == timer.key;
                     positioned(x) => { Panels.align("timer", root.monitor, x); }
                 }
-                for chip in Activity.chips: ActivityChip {
-                    chip: chip; size: root.item-size - Theme.spacing-micro * 2; compact: root.compact-chips;
+                for chip in Activity.chips: BarButton {
+                    size: root.item-size - Theme.spacing-micro * 2; compact: root.compact-chips; panel-button: false;
+                    icon: chip.icon; busy: chip.busy; tone: Activity.tint(chip.tone); detail: chip.label + "  "; text: chip.elapsed; label: chip.tooltip;
+                    clicked => { Activity.act(chip.id, false); }
+                    right-clicked => { Activity.act(chip.id, true); }
                 }
             }
         }
@@ -159,10 +161,6 @@ export component BarWindow inherits Window {
     right := HorizontalLayout {
         x: root.width - self.preferred-width - root.edge; y: (root.height - root.item-size) / 2; width: self.preferred-width;
         height: root.item-size; spacing: Theme.spacing-tiny; alignment: start;
-        if Privacy.active: PrivacyItem {
-            size: root.item-size;
-            clicked => { Panels.toggle("microphone", root.monitor, self.center-x); }
-        }
         if Tray.items.length > 0: Well {
             HorizontalLayout {
                 padding-left: Theme.spacing-tiny; padding-right: Theme.spacing-tiny; spacing: Theme.spacing-small;

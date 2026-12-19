@@ -1,6 +1,5 @@
 //! Default speaker and microphone volume/mute and device switching over pipewire-pulse's
-//! native Unix socket, driven by PulseAudio subscribe events, and the apps recording from a
-//! microphone for the bar's privacy item.
+//! native Unix socket, driven by PulseAudio subscribe events.
 
 use std::{
     cell::{Cell, RefCell},
@@ -223,7 +222,7 @@ async fn connect() -> Result<Rc<Conn>, String> {
     props.set(pa::Prop::ApplicationName, c"Speshell");
     props.set(pa::Prop::ApplicationId, c"speshell");
     let _: pa::SetClientNameReply = conn.request(Command::SetClientName(props)).await?;
-    conn.call(Command::Subscribe(SubscriptionMask::SINK | SubscriptionMask::SOURCE | SubscriptionMask::SOURCE_OUTPUT | SubscriptionMask::SERVER)).await?;
+    conn.call(Command::Subscribe(SubscriptionMask::SINK | SubscriptionMask::SOURCE | SubscriptionMask::SERVER)).await?;
     Ok(conn)
 }
 
@@ -238,15 +237,12 @@ enum Phase {
 const SERVER: u8 = 1;
 const SINKS: u8 = 2;
 const SOURCES: u8 = 4;
-const CAPTURES: u8 = 8;
 
 #[derive(Default)]
 struct Sound {
     phase: Phase,
     devices: [Vec<Device>; 2],
     defaults: [String; 2],
-    /// Running capture streams: the source each reads and the app's binary and name.
-    captures: Vec<(u32, [String; 2])>,
     seen_device: [String; 2],
     due: u8,
     reading: bool,
@@ -330,7 +326,7 @@ fn osd_level(kind: Kind) -> Option<osd::Level> {
 
 fn publish() {
     let audio = settings::get().audio.clone();
-    let (available, levels, outside, recording) = with(|s| {
+    let (available, levels, outside) = with(|s| {
         for kind in [Kind::Output, Kind::Input] {
             let names = if kind == Kind::Output { &audio.device_names } else { &audio.input_device_names };
             let default = &s.defaults[kind.index()];
@@ -351,11 +347,8 @@ fn publish() {
         };
         let levels = [level(Kind::Output), level(Kind::Input)];
         let outside: Vec<Kind> = [Kind::Output, Kind::Input].into_iter().filter(|&k| s.observe(k)).collect();
-        // Monitor sources aren't among the inputs: capturing one records what plays, not a microphone.
-        let recording = s.captures.iter().filter(|(source, _)| s.devices[1].iter().any(|d| d.index == *source)).map(|(_, app)| app.clone()).collect();
-        (matches!(s.phase, Phase::Ready(_)), levels, outside, recording)
+        (matches!(s.phase, Phase::Ready(_)), levels, outside)
     });
-    crate::bar::privacy::set_microphone(recording);
     let step = audio.scroll_step as i32;
     let [output, input] = levels;
     windows::publish("audio", move |w| {
@@ -415,22 +408,6 @@ fn fetch(what: u8) {
                     Err(e) => eprintln!("speshell: sound: sources: {e}"),
                 }
             }
-            if what & CAPTURES != 0 {
-                match conn.request::<pa::SourceOutputInfoList>(Command::GetSourceOutputInfoList).await {
-                    Ok(outputs) => {
-                        let prop = |o: &pa::SourceOutputInfo, p| {
-                            o.props.get(p).map(|v| String::from_utf8_lossy(v).trim_end_matches('\0').to_string()).unwrap_or_default()
-                        };
-                        let captures = outputs
-                            .iter()
-                            .filter(|o| !o.corked)
-                            .map(|o| (o.source_index, [prop(o, pa::Prop::ApplicationProcessBinary), prop(o, pa::Prop::ApplicationName)]))
-                            .collect();
-                        with(|s| s.captures = captures);
-                    }
-                    Err(e) => eprintln!("speshell: sound: capture streams: {e}"),
-                }
-            }
             publish();
         }
         with(|s| s.reading = false);
@@ -441,7 +418,6 @@ fn heard(facility: SubscriptionEventFacility) {
     match facility {
         SubscriptionEventFacility::Sink => fetch(SINKS),
         SubscriptionEventFacility::Source => fetch(SOURCES),
-        SubscriptionEventFacility::SourceOutput => fetch(CAPTURES),
         SubscriptionEventFacility::Server => fetch(SERVER),
         _ => {}
     }
@@ -455,7 +431,7 @@ fn reconnect() {
         match connect().await {
             Ok(conn) => {
                 with(|s| (s.phase, s.failures, s.retry) = (Phase::Ready(conn), 0, None));
-                fetch(SERVER | SINKS | SOURCES | CAPTURES);
+                fetch(SERVER | SINKS | SOURCES);
             }
             Err(e) => {
                 let failures = with(|s| {
@@ -476,7 +452,7 @@ fn lost(closed: &Rc<Conn>) {
     if with(|s| {
         let is_current = matches!(&s.phase, Phase::Ready(cur) if Rc::ptr_eq(cur, closed));
         if is_current {
-            (s.phase, s.devices, s.defaults, s.captures) = (Phase::Gone, Default::default(), Default::default(), Vec::new());
+            (s.phase, s.devices, s.defaults) = (Phase::Gone, Default::default(), Default::default());
         }
         is_current
     }) {
