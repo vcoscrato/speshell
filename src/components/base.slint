@@ -283,6 +283,46 @@ export component BarButton inherits Rectangle {
     Tooltip { width: 100%; height: 100%; text: root.label; shown: touch.has-hover && !root.open; delay: 0ms; }
 }
 
+// The thumb of a Flickable whose content overflows: it shows where the view is and drags it.
+export component ScrollHandle {
+    in-out property <length> content-y;
+    in property <length> viewport-height;
+    in property <length> content-height;
+    property <length> overflow: root.content-height - root.viewport-height;
+    width: Theme.spacing-tiny;
+    handle := Rectangle {
+        property <length> track: root.height - Theme.spacing-micro * 2;
+        visible: root.overflow > 0;
+        y: Theme.spacing-micro + (self.track - self.height) * (root.overflow > 0 ? -root.content-y / root.overflow : 0);
+        height: max(Theme.control-height, self.track * root.viewport-height / max(1px, root.content-height));
+        border-radius: self.width / 2; background: drag.pressed ? Theme.subtext : Theme.overlay;
+        opacity: drag.pressed || drag.has-hover ? 0.85 : 0.5;
+        animate opacity { duration: Theme.anim; }
+        drag := TouchArea {
+            x: -Theme.spacing-tiny; width: parent.width + Theme.spacing-tiny * 2;
+            property <length> grab-y;
+            property <length> grab-content;
+            property <bool> dragging;
+            pointer-event(event) => {
+                if event.button != PointerEventButton.left {
+                    return;
+                }
+                if event.kind == PointerEventKind.down {
+                    self.dragging = true;
+                    self.grab-y = handle.y + self.mouse-y;
+                    self.grab-content = root.content-y;
+                } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { self.dragging = false; }
+            }
+            moved => {
+                if self.dragging && handle.track > handle.height {
+                    let delta = (handle.y + self.mouse-y) - self.grab-y;
+                    root.content-y = clamp(self.grab-content - delta * root.overflow / (handle.track - handle.height), -root.overflow, 0px);
+                }
+            }
+        }
+    }
+}
+
 export component ScrollView {
     in property <length> spacing: Theme.spacing-small;
     in-out property <length> content-y <=> flick.content-y;
@@ -302,35 +342,8 @@ export component ScrollView {
             @children
         }
     }
-    handle := Rectangle {
-        property <length> track: flick.height - Theme.spacing-micro * 2;
-        visible: root.overflow > 0; x: parent.width - self.width - Theme.spacing-micro;
-        y: Theme.spacing-micro + (self.track - self.height) * (root.overflow > 0 ? -flick.content-y / root.overflow : 0);
-        width: Theme.spacing-tiny; height: max(Theme.control-height, self.track * flick.height / max(1px, flick.content-height));
-        border-radius: self.width / 2; background: drag.pressed ? Theme.subtext : Theme.overlay;
-        opacity: drag.pressed || drag.has-hover ? 0.85 : 0.5;
-        animate opacity { duration: Theme.anim; }
-        drag := TouchArea {
-            x: -Theme.spacing-tiny; width: parent.width + Theme.spacing-tiny * 2;
-            property <length> grab-y;
-            property <length> grab-content;
-            property <bool> dragging;
-            pointer-event(event) => {
-                if event.button != PointerEventButton.left {
-                    return;
-                }
-                if event.kind == PointerEventKind.down {
-                    self.dragging = true;
-                    self.grab-y = handle.y + self.mouse-y;
-                    self.grab-content = flick.content-y;
-                } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { self.dragging = false; }
-            }
-            moved => {
-                if self.dragging && handle.track > handle.height {
-                    let delta = (handle.y + self.mouse-y) - self.grab-y;
-                    flick.content-y = clamp(self.grab-content - delta * root.overflow / (handle.track - handle.height), -root.overflow, 0px);
-                }
-            }
-        }
+    ScrollHandle {
+        x: parent.width - self.width - Theme.spacing-micro; height: flick.height;
+        content-y <=> flick.content-y; viewport-height: flick.height; content-height: flick.content-height;
     }
 }

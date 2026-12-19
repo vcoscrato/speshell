@@ -1,5 +1,5 @@
 import { Theme } from "../components/theme.slint";
-import { Icon, Label, LabelRole } from "../components/base.slint";
+import { Icon, Label, LabelRole, ScrollHandle } from "../components/base.slint";
 import { Pressable, Button, HeaderButton } from "../components/controls.slint";
 import { Preview, Keycap, Shortcuts, LauncherResult } from "preview.slint";
 import { LauncherScope, LauncherSection, Sections, SearchHints } from "navigation.slint";
@@ -92,7 +92,11 @@ export component LauncherWindow inherits Window {
         + (root.hints ? Theme.line-body + 6px + Theme.spacing-medium : 0px)
         + (root.scoped ? Theme.line-title + 8px + Theme.spacing-medium : 0px);
     property <length> max-list: max(100px, root.stage-height - root.panel-y - root.chrome - 16px);
-    property <length> list-height: root.expanded ? min(root.max-list, 320px * max(1, Theme.text-scale)) : root.results.length == 0 ? root.row-height : min(root.content-height, root.viewport-height, root.max-list);
+    // Windows, commands and tools are short collections picked from at a look, so they show
+    // every entry the screen has room for; longer lists stop at visible-rows.
+    property <bool> whole: root.scope == LauncherScope.windows || root.scope == LauncherScope.commands || root.scope == LauncherScope.tools;
+    property <length> list-height: root.expanded ? min(root.max-list, 320px * max(1, Theme.text-scale))
+        : root.results.length == 0 ? root.row-height : min(root.content-height, root.max-list, root.whole ? root.max-list : root.viewport-height);
     property <int> page-rows: max(1, floor(root.list-height / (root.row-height + root.row-spacing)));
     property <int> result-count: root.results.length;
     changed result-count => {
@@ -339,6 +343,11 @@ export component LauncherWindow inherits Window {
                                 clicked => { root.search-all(field.text); }
                             }
                         }
+                    }
+                    // In the gap beside the rows: the panel's padding, or the space before the preview's divider.
+                    ScrollHandle {
+                        x: list.width + ((root.expanded ? 18px : Theme.spacing-large) - self.width) / 2; height: list.height;
+                        content-y <=> list.content-y; viewport-height: list.height; content-height: list.content-height;
                     }
                     if root.expanded && root.results.length > 0: Rectangle {
                         x: list.width + 18px; width: 1px; background: Theme.separator;
