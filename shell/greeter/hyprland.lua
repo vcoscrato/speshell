@@ -1,30 +1,16 @@
--- Speshell's login screen: a bare Hyprland that runs `speshell --greeter` and exits
--- with it, once it has started the session. speshell-greeter starts it for greetd.
+-- Speshell's login screen on Hyprland, which `speshell-greeter --host hyprland` starts:
+-- only the greeter runs, and Hyprland exits with it, however it ends.
 --
--- The keyboard follows localectl's X11 layout, so passwords type as in the session.
+-- The keyboard is the system's, which the launcher reads from localectl's X11 settings.
 -- /etc/speshell/greeter.lua, when present, runs last: monitors, input, or any other
 -- Hyprland setting for the login screen.
 
-local keyboard = {}
-local file = io.open("/etc/X11/xorg.conf.d/00-keyboard.conf")
-if file then
-    for line in file:lines() do
-        if not line:match("^%s*#") then
-            local key, value = line:match('Option%s+"Xkb(%a+)"%s+"([^"]*)"')
-            if key then
-                keyboard[key] = value
-            end
-        end
-    end
-    file:close()
-end
-
 hl.config({
     input = {
-        kb_layout = keyboard.Layout or "us",
-        kb_variant = keyboard.Variant or "",
-        kb_model = keyboard.Model or "",
-        kb_options = keyboard.Options or "",
+        kb_layout = os.getenv("XKB_DEFAULT_LAYOUT") or "us",
+        kb_variant = os.getenv("XKB_DEFAULT_VARIANT") or "",
+        kb_model = os.getenv("XKB_DEFAULT_MODEL") or "",
+        kb_options = os.getenv("XKB_DEFAULT_OPTIONS") or "",
     },
     animations = {
         enabled = false,

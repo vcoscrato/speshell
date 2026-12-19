@@ -91,6 +91,7 @@ thread_local! {
     static EXIT_LISTENERS: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
     static OUTPUTS: RefCell<Vec<(String, (i32, i32))>> = const { RefCell::new(Vec::new()) };
     static SCALES: RefCell<Vec<(String, f64)>> = const { RefCell::new(Vec::new()) };
+    static LOOP: RefCell<Option<EventLoop>> = const { RefCell::new(None) };
 }
 
 fn ask(f: impl FnOnce(&mut Asked)) {
@@ -161,13 +162,15 @@ pub fn on_exit(f: impl FnOnce() + 'static) {
     EXIT_LISTENERS.with(|l| l.borrow_mut().push(Box::new(f)));
 }
 
-pub struct EventLoop {
+struct EventLoop {
     inner: calloop::EventLoop<'static, Shell>,
     shell: Shell,
     proxy: Proxy,
 }
 
-pub fn init() -> EventLoop {
+/// Connects to the compositor and sets up the loop that `slint::run_event_loop_until_quit`
+/// then runs.
+pub fn init() {
     let (proxy, posted) = SlintPlatform::install();
     let conn = Connection::connect_to_env().expect("Wayland");
     let (globals, queue) = registry_queue_init(&conn).expect("Wayland registry");
@@ -186,7 +189,11 @@ pub fn init() -> EventLoop {
     IDLE_INHIBIT_SUPPORTED.set(shell.idle.inhibit_supported());
     LOCK_SUPPORTED.set(shell.lock.supported());
     GAMMA_SUPPORTED.set(shell.gamma.supported());
-    EventLoop { inner, shell, proxy }
+    LOOP.set(Some(EventLoop { inner, shell, proxy }));
+}
+
+pub(super) fn run() -> ! {
+    LOOP.take().expect("platform::init comes first").run()
 }
 
 fn drain_asked(shell: &mut Shell) {
@@ -230,7 +237,7 @@ fn drain_asked(shell: &mut Shell) {
 }
 
 impl EventLoop {
-    pub fn run(mut self) {
+    fn run(mut self) -> ! {
         let shell = &mut self.shell;
         loop {
             slint::platform::update_timers_and_animations();
@@ -275,6 +282,10 @@ impl EventLoop {
         for f in EXIT_LISTENERS.with(|l| std::mem::take(&mut *l.borrow_mut())) {
             f();
         }
-        super::forget_windows();
+        // The process ends here: thread-local teardown would drop windows and their GL
+        // contexts in no set order, after the Wayland state they draw through, and can hang
+        // or abort. The compositor and the kernel reclaim all of it.
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        unsafe { libc::_exit(0) }
     }
 }

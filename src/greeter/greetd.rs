@@ -7,7 +7,7 @@ use async_io::Async;
 use futures_lite::{AsyncReadExt, AsyncWriteExt};
 use serde_json::{Value, json};
 
-use crate::lock::pam::Secret;
+use crate::gate::Secret;
 
 /// The longest message taken from greetd.
 const MAX: usize = 1 << 20;

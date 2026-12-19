@@ -1,7 +1,11 @@
 //! Use a private libalpm database and scratch XDG directories, including for state
 //! records from installations that still use the Python manager.
 use super::*;
-use crate::{config::split_comment, machine::Machine};
+use crate::{
+    config::split_comment,
+    machine::Machine,
+    plan::{Change, FileAction},
+};
 use std::{os::unix::fs::symlink, path::Path};
 use tempfile::TempDir;
 

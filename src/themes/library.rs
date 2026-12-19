@@ -141,23 +141,17 @@ struct SavedFile<'a> {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct Snapshot<'a> {
-    id: &'a str,
-    name: &'a str,
     effects: &'a str,
-    effects_dir: String,
     colors: &'a BTreeMap<String, String>,
-    errors: [&'static str; 0],
 }
 
 pub fn save(saved: &Saved, theme: &Theme) -> std::io::Result<bool> {
-    let effects_dir = theme.fx().map(|fx| paths::shell_dir().join("themes").join(fx.id()).display().to_string()).unwrap_or_default();
     let file = SavedFile {
         theme: &saved.theme,
         wallpaper: &saved.wallpaper,
         wallpapers: &saved.chosen,
-        snapshot: Snapshot { id: &theme.id, name: &theme.name, effects: &theme.effects, effects_dir, colors: &theme.colors, errors: [] },
+        snapshot: Snapshot { effects: &theme.effects, colors: &theme.colors },
     };
     let text = serde_json::to_string(&file).map_err(std::io::Error::other)?;
     if std::fs::read_to_string(state_path()).is_ok_and(|old| old == text) {

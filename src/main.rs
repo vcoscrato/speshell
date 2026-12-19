@@ -8,6 +8,7 @@ mod clock;
 mod components;
 mod core;
 mod display;
+mod gate;
 mod greeter;
 mod input;
 mod launcher;
@@ -44,11 +45,17 @@ fn main() {
     unsafe {
         libc::mallopt(libc::M_MMAP_THRESHOLD, 256 * 1024);
     }
-    let event_loop = platform::init();
+    platform::init();
     if greeter {
         greeter::start();
-        return event_loop.run();
+    } else {
+        start_shell();
     }
+    // Runs until something quits it, with or without windows, and ends the process then.
+    slint::run_event_loop_until_quit().expect("event loop");
+}
+
+fn start_shell() {
     core::ipc::start();
     core::settings::start();
     // What works with an invalid config.ini too: the theme, the lock and the polkit agent,
@@ -78,5 +85,4 @@ fn main() {
         tools::start();
         weather::start();
     });
-    event_loop.run();
 }

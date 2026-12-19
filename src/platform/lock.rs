@@ -32,8 +32,6 @@ pub enum LockError {
 pub enum LockEvent {
     Locked,
     Finished { was_locked: bool },
-    OutputAdded(String),
-    OutputRemoved(String),
     Unlocked,
 }
 
@@ -102,10 +100,6 @@ impl SessionLock {
 
     pub(super) fn has_lock(&self) -> bool {
         !matches!(self.phase, LockPhase::Unlocked)
-    }
-
-    pub(super) fn can_create_surfaces(&self) -> bool {
-        self.active_lock().is_some()
     }
 
     pub(super) fn create_surface(&self, lock: &ExtSessionLockV1, surface: WlSurface, output: wl_output::WlOutput, qh: &QueueHandle<Shell>) -> LockSurface {

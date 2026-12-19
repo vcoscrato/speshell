@@ -16,7 +16,7 @@ use std::{
 };
 
 pub use config::Config;
-pub use plan::{Change, FileAction, Plan};
+pub use plan::Plan;
 
 /// The existing XDG paths are shared with installations of the original manager.
 #[derive(Clone, Debug)]

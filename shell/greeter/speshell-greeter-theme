@@ -44,7 +44,7 @@ case "$ext" in
         ;;
 esac
 jq --arg wallpaper "$shown" \
-    '{ theme: .theme, effects: (if (.snapshot | type) == "object" and (.snapshot | has("effects")) then .snapshot.effects else .theme end), colors: (.snapshot.colors // null), wallpaper: $wallpaper }' \
+    '{ theme: .theme, effects: .snapshot.effects, colors: .snapshot.colors, wallpaper: $wallpaper }' \
     <<<"$state" > "$tmp/theme.json"
 chmod 0644 "$tmp"/*
 

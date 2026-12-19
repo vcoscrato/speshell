@@ -18,9 +18,10 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use zbus::zvariant::{OwnedValue, Value};
 
-use super::pam::{self, Secret};
+use super::pam;
 use crate::PolkitWindow;
 use crate::core::{self, Task, bus, compositor, windows};
+use crate::gate::{self, Secret};
 use crate::platform::{self, LayerSpec, with_spec};
 
 const AUTHORITY: &str = "org.freedesktop.PolicyKit1";
@@ -211,7 +212,7 @@ fn take(request: Request) {
 }
 
 fn next() {
-    if crate::lock::locked() {
+    if crate::lock::engaged() {
         return close_window();
     }
     loop {
@@ -373,12 +374,12 @@ fn heard(serial: u64, line: Line) {
     match line {
         Line::Asks(prompt, visible) => with(|a| {
             if let Some(flow) = a.flow.as_mut() {
-                (flow.step, flow.prompt, flow.prompt_visible) = (Step::Asking, pam::clean_prompt(&prompt), visible);
+                (flow.step, flow.prompt, flow.prompt_visible) = (Step::Asking, gate::clean_prompt(&prompt), visible);
             }
         }),
         Line::Said(text, error) => with(|a| {
             if let Some(flow) = a.flow.as_mut() {
-                pam::append_line(&mut flow.note, &text);
+                gate::append_line(&mut flow.note, &text);
                 flow.note_is_error |= error;
             }
         }),
@@ -486,7 +487,7 @@ fn cancelled(cookie: &str) {
 }
 
 fn open_window() {
-    if with(|a| a.window.is_some()) || crate::lock::locked() {
+    if with(|a| a.window.is_some()) || crate::lock::engaged() {
         return;
     }
     let focused = compositor::focused_output();
@@ -552,7 +553,7 @@ pub fn describe() -> String {
                 Step::Checking => "checking",
                 Step::Failed => "failed",
             };
-            format!("{} as {} ({step})", f.request.message, f.identities[f.identity].1)
+            format!("a request as {} ({step})", f.identities[f.identity].1)
         });
         format!("{registration}; showing {flow}; {} waiting; {} wrong", a.queue.len(), a.failures)
     })
@@ -628,6 +629,15 @@ pub fn start() {
             );
         }
     });
+    let caps = |on: bool| {
+        windows::publish("polkit.caps", move |w| {
+            if let windows::Win::Polkit(w) = w {
+                w.global::<crate::Polkit>().set_caps_lock(on);
+            }
+        })
+    };
+    caps(platform::caps_lock());
+    platform::on_caps_lock(caps);
     // Re-home the prompt if its output is unplugged while active.
     platform::on_closed(|closed| {
         if with(|a| a.window.as_ref().is_some_and(|w| std::ptr::eq(w.window(), closed))) {

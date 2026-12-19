@@ -1,4 +1,6 @@
-//! The greetd login screen running in a private Wayland session.
+//! The greetd login: picks the account and session, wears the account's theme snapshot, talks
+//! to greetd and starts the session. It runs alone in a private Wayland host (`speshell-greeter
+//! --host NAME`), which ends as it exits, and needs nothing of the desktop it starts.
 
 mod greetd;
 
@@ -6,24 +8,18 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     rc::Rc,
-    time::Duration,
 };
 
 use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::core::{compositor, desktop, files, windows};
-use crate::lock::{
-    pam::{self, Secret},
-    screen,
-};
-use crate::platform;
+use crate::core::{compositor, desktop, files, launch, windows};
+use crate::gate::{self, Secret};
 use crate::themes::{self, fx, palette};
 use greetd::{Client, Request, Response};
 
 const STATE_DIR: &str = "/var/lib/speshell";
 const SESSIONS: &str = "/usr/share/wayland-sessions";
-const REST_AFTER_MS: u32 = 30_000;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 enum Phase {
@@ -31,7 +27,9 @@ enum Phase {
     Idle,
     Checking,
     Prompt,
+    /// Authenticated, fading out.
     Starting,
+    /// The session's start asked of greetd.
     Launching,
 }
 
@@ -52,7 +50,7 @@ enum Step {
     Begin { serial: u64, user: String, password: Option<Secret> },
     Answer { serial: u64, answer: Secret },
     Cancel,
-    Start { serial: u64, cmd: Vec<String>, env: Vec<String> },
+    Start { serial: u64, cmd: Vec<String>, env: Vec<String>, picked: (String, String) },
 }
 
 #[derive(Default)]
@@ -69,8 +67,6 @@ struct State {
     message_is_error: bool,
     failures: i32,
     steps: Option<async_channel::Sender<Step>>,
-    leave: slint::Timer,
-    minute: slint::Timer,
 }
 
 thread_local! {
@@ -107,6 +103,11 @@ fn read_sessions() -> Vec<Session> {
             let text = std::fs::read_to_string(&path).ok()?;
             let f = desktop::fields(&text);
             if f.get("NoDisplay") == Some(&"true") || f.get("Hidden") == Some(&"true") {
+                return None;
+            }
+            if let Some(probe) = f.get("TryExec").map(|t| t.trim()).filter(|t| !t.is_empty())
+                && !launch::has_command(probe)
+            {
                 return None;
             }
             let command = desktop::exec_argv(f.get("Exec").copied()?);
@@ -177,9 +178,9 @@ fn current(serial: u64) -> bool {
 
 fn unavailable(s: &State) -> &'static str {
     if s.users.is_empty() {
-        "No account here can log in."
+        "No account can log in here. Add one with a UID from 1000 and a login shell."
     } else if s.sessions.is_empty() {
-        "No Wayland session is installed."
+        "No desktop session is installed. Install one that adds an entry to /usr/share/wayland-sessions."
     } else {
         ""
     }
@@ -204,15 +205,16 @@ fn submit(output: &str, text: SharedString) {
     });
     drop(text);
     if let Some(step) = step {
-        screen::clear_draft(output);
+        gate::clear_draft(output);
         publish();
         send(step);
     }
 }
 
+/// Ends the conversation under way, invalidating its replies, and clears every draft.
 fn reset() {
+    gate::clear_drafts();
     let open = with(|s| {
-        s.leave.stop();
         s.prompt.clear();
         s.message.clear();
         (s.serial, s.message_is_error) = (s.serial + 1, false);
@@ -224,8 +226,8 @@ fn reset() {
     publish();
 }
 
-fn cancel(output: &str) {
-    screen::clear_draft(output);
+/// Escape on an empty field cancels the question under way.
+fn cancel() {
     if matches!(with(|s| s.phase), Phase::Checking | Phase::Prompt) {
         reset();
     }
@@ -236,7 +238,7 @@ fn said(serial: u64, text: &str, error: bool) {
         return;
     }
     with(|s| {
-        pam::append_line(&mut s.message, text);
+        gate::append_line(&mut s.message, text);
         s.message_is_error |= error;
     });
     publish();
@@ -246,9 +248,9 @@ fn asks(serial: u64, prompt: &str, visible: bool) {
     if !current(serial) {
         return;
     }
-    with(|s| (s.phase, s.prompt, s.prompt_visible) = (Phase::Prompt, pam::clean_prompt(prompt), visible));
+    with(|s| (s.phase, s.prompt, s.prompt_visible) = (Phase::Prompt, gate::clean_prompt(prompt), visible));
     publish();
-    screen::focus_card();
+    gate::focus_prompt();
 }
 
 fn refused(serial: u64, auth: bool, description: &str) {
@@ -264,8 +266,9 @@ fn refused(serial: u64, auth: bool, description: &str) {
             s.message = "Wrong password".to_string();
         }
     });
-    screen::clear_draft("");
+    gate::clear_drafts();
     publish();
+    gate::stay();
 }
 
 fn ready(serial: u64) {
@@ -278,11 +281,11 @@ fn ready(serial: u64) {
         (s.phase, s.message_is_error) = (Phase::Starting, false);
     });
     publish();
-    let fade = if fx::host::frame_rate().is_some() { Duration::from_millis(320) } else { Duration::ZERO };
-    with(|s| s.leave.start(slint::TimerMode::SingleShot, fade, move || launch(serial)));
+    gate::leave(move || start_session(serial));
 }
 
-fn launch(serial: u64) {
+/// Asks greetd to start the picked session, as its entry gives the command and desktop.
+fn start_session(serial: u64) {
     let picked = with(|s| {
         if s.serial != serial || s.phase != Phase::Starting {
             return None;
@@ -292,7 +295,6 @@ fn launch(serial: u64) {
     });
     let Some((user, session)) = picked else { return };
     publish();
-    remember(&user, &session.id);
     let env = vec![
         "XDG_SESSION_TYPE=wayland".to_string(),
         format!("XDG_SESSION_DESKTOP={}", session.id),
@@ -300,10 +302,10 @@ fn launch(serial: u64) {
     ];
     let mut cmd = session.command;
     // Keep the session's startup logs off the login VT while greetd hands the seat over.
-    if Path::new("/run/systemd/journal/stdout").exists() && crate::core::launch::has_command("systemd-cat") {
+    if Path::new("/run/systemd/journal/stdout").exists() && launch::has_command("systemd-cat") {
         cmd.splice(..0, ["systemd-cat", "-t", "speshell-session", "--"].map(String::from));
     }
-    send(Step::Start { serial, cmd, env });
+    send(Step::Start { serial, cmd, env, picked: (user, session.id) });
 }
 
 async fn converse(steps: async_channel::Receiver<Step>) {
@@ -330,9 +332,12 @@ async fn converse(steps: async_channel::Receiver<Step>) {
                 let _ = greetd.send(Request::CancelSession).await;
                 open = false;
             }
-            Step::Start { serial, cmd, env } if open && current(serial) => match greetd.send(Request::StartSession { cmd, env }).await {
+            Step::Start { serial, cmd, env, picked: (user, session) } if open && current(serial) => match greetd.send(Request::StartSession { cmd, env }).await
+            {
+                // greetd starts the session once the greeter exits. The screens stay up until
+                // then, so the host never shows an empty frame first.
                 Ok(Response::Success) => {
-                    screen::release_all();
+                    remember(&user, &session);
                     let _ = slint::quit_event_loop();
                     return;
                 }
@@ -436,7 +441,7 @@ fn power(action: &str) {
 }
 
 fn publish() {
-    let (user, session, phase, prompt, visible, message, error, failures, leaving) = with(|s| {
+    let (user, session, phase, prompt, visible, message, error, failures) = with(|s| {
         let why = unavailable(s);
         (
             if s.users.is_empty() { -1 } else { s.user as i32 },
@@ -452,7 +457,6 @@ fn publish() {
             SharedString::from(if why.is_empty() { s.message.as_str() } else { why }),
             !why.is_empty() || s.message_is_error,
             s.failures,
-            matches!(s.phase, Phase::Starting | Phase::Launching),
         )
     });
     windows::publish("greeter", move |w| {
@@ -460,63 +464,41 @@ fn publish() {
             crate::slint_set!(w.global::<crate::GateState>(),
                 set_user => user, set_session => session, set_phase => phase.clone(), set_prompt => prompt.clone(),
                 set_prompt_visible => visible, set_message => message.clone(), set_message_is_error => error,
-                set_failures => failures, set_leaving => leaving,
+                set_failures => failures,
             );
         }
     });
 }
 
-fn tick() {
-    let (hour_turn, minute_turn, date, next) = screen::clock();
-    windows::publish("greeter.time", move |w| {
-        if let windows::Win::Gate(w) = w {
-            crate::slint_set!(w.global::<crate::GateState>(), set_hour_turn => hour_turn, set_minute_turn => minute_turn, set_date => date.clone());
-        }
-    });
-    with(|s| s.minute.start(slint::TimerMode::SingleShot, next, tick));
-}
-
 pub fn start() {
     crate::components::icons::start();
-    compositor::start();
+    compositor::follow();
     crate::input::start();
     let (users, sessions, (last_user, last_session)) = (read_users(), read_sessions(), remembered());
     let user = users.iter().position(|u| u.name == last_user).unwrap_or(0);
-    let session = sessions.iter().position(|s| s.id == last_session).or_else(|| sessions.iter().position(|s| s.id == compositor::SESSION)).unwrap_or(0);
+    let session = sessions.iter().position(|s| s.id == last_session).unwrap_or(0);
     themes::put_on(user_theme(users.get(user).map_or("", |u| u.name.as_str())));
     let user_labels = Rc::new(VecModel::from(users.iter().map(|u| SharedString::from(u.label.as_str())).collect::<Vec<_>>()));
     let session_names = Rc::new(VecModel::from(sessions.iter().map(|s| SharedString::from(s.name.as_str())).collect::<Vec<_>>()));
     let (steps, heard) = async_channel::unbounded();
     with(|s| (s.users, s.sessions, s.user, s.session, s.steps) = (users, sessions, user, session, Some(steps)));
     let _ = slint::spawn_local(converse(heard));
-    windows::publish("greeter.actions", move |w| {
+    gate::start(gate::Role::Login);
+    windows::publish("greeter.choices", move |w| {
         if let windows::Win::Gate(w) = w {
             crate::slint_set!(w.global::<crate::GateState>(),
-                set_login => true, set_users => ModelRc::from(user_labels.clone()), set_sessions => ModelRc::from(session_names.clone()),
-                on_submit => |o, t| submit(&o, t), on_cancel => |o| cancel(&o),
-                on_claim => |o, t| { let _ = slint::invoke_from_event_loop(move || screen::claim(&o, &t)); },
+                set_users => ModelRc::from(user_labels.clone()), set_sessions => ModelRc::from(session_names.clone()),
+            );
+        }
+    });
+    windows::publish("greeter.actions", |w| {
+        if let windows::Win::Gate(w) = w {
+            crate::slint_set!(w.global::<crate::GateState>(),
+                on_submit => |o, t| submit(&o, t), on_cancel => |_| cancel(),
                 on_pick_user => pick_user, on_pick_session => pick_session, on_power => |a| power(&a),
             );
         }
     });
-    let caps = |on: bool| {
-        windows::publish("greeter.caps", move |w| {
-            if let windows::Win::Gate(w) = w {
-                w.global::<crate::GateState>().set_caps_lock(on);
-            }
-        })
-    };
-    caps(platform::caps_lock());
-    platform::on_caps_lock(caps);
-    tick();
     publish();
-    screen::use_kind(screen::Kind::Login);
-    themes::on_change(screen::retheme);
-    platform::on_outputs_changed(|| screen::follow_outputs(true));
-    platform::on_closed(screen::closed);
-    screen::show();
-    compositor::on_focus_changed(|| screen::claim(&compositor::focused_output(), ""));
-    platform::watch_idle(REST_AFTER_MS, |idle| {
-        let _ = slint::invoke_from_event_loop(move || screen::rest(idle));
-    });
+    gate::show();
 }

@@ -1,9 +1,10 @@
 use crate::{
-    Change, FileAction, Host, Plan, Record,
+    Host, Plan, Record,
     config::Placement,
     files,
     machine::{Machine, command, packages, run},
     plan::effective_mode,
+    plan::{Change, FileAction},
 };
 use anyhow::{Context, Result, ensure};
 use std::{

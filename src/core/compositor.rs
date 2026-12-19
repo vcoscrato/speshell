@@ -45,9 +45,6 @@ pub fn session_id() -> String {
 /// The compositor this module speaks to, as people know it.
 pub const NAME: &str = "Hyprland";
 
-/// Its login session, which the greeter picks when nobody has picked one yet.
-pub const SESSION: &str = "hyprland";
-
 /// The desktop's name for OnlyShowIn and NotShowIn when the session doesn't set one.
 pub fn desktop_name() -> &'static str {
     if available() { NAME } else { "" }
@@ -65,33 +62,20 @@ async fn json(what: &str) -> Value {
     request(&format!("j/{what}")).await.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
 }
 
-/// Runs a dispatcher in Lua syntax, falling back to legacy `dispatcher args`.
-async fn dispatch_one(lua: &str, legacy: &str) -> bool {
+/// Runs a dispatcher, written in Lua as Hyprland's Lua config takes it.
+async fn dispatch_one(lua: &str) -> bool {
     request(&format!("/dispatch {lua}")).await.is_some_and(|r| r.trim() == "ok")
-        || request(&format!("/dispatch {legacy}")).await.is_some_and(|r| r.trim() == "ok")
 }
 
-fn dispatch(lua: String, legacy: String) {
+fn dispatch(lua: String) {
     let _ = slint::spawn_local(async move {
-        dispatch_one(&lua, &legacy).await;
+        dispatch_one(&lua).await;
     });
 }
 
-async fn lua_config() -> bool {
-    if let Some(lua) = LUA.get() {
-        return lua;
-    }
-    let status = json("status").await;
-    let lua = status["configProvider"] == "lua";
-    if !status.is_null() {
-        LUA.set(Some(lua));
-    }
-    lua
-}
-
-async fn configure(lua: &str, keyword: &str, value: &str) -> Result<(), String> {
-    let asked = if lua_config().await { format!("/eval {lua}") } else { format!("/keyword {keyword} {value}") };
-    let answer = request(&asked).await.ok_or_else(|| "Hyprland did not answer.".to_string())?;
+/// Changes a setting with a line of Lua, as the Lua config would.
+async fn configure(lua: &str) -> Result<(), String> {
+    let answer = request(&format!("/eval {lua}")).await.ok_or_else(|| "Hyprland did not answer.".to_string())?;
     match answer.trim() {
         "ok" => Ok(()),
         error => Err(error.strip_prefix("error:").unwrap_or(error).trim().to_string()),
@@ -121,7 +105,7 @@ thread_local! {
     static OUTPUT_LISTENERS: Listeners = const { Listeners::new() };
     static FOCUS_LISTENERS: Listeners = const { Listeners::new() };
     static DEVICE_LISTENERS: Listeners = const { Listeners::new() };
-    static LUA: Cell<Option<bool>> = const { Cell::new(None) };
+    static TRACKS_WORKSPACES: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Displays came or went.
@@ -186,7 +170,9 @@ fn workspaces(monitors: &Value, workspaces: &Value) -> HashMap<String, Vec<Works
 }
 
 fn workspaces_changed() {
-    WORKSPACES_SYNC.with(|c| c.run(read_workspaces));
+    if TRACKS_WORKSPACES.get() {
+        WORKSPACES_SYNC.with(|c| c.run(read_workspaces));
+    }
 }
 
 async fn read_workspaces() {
@@ -281,9 +267,9 @@ pub fn focus_window(window: &Window) {
     let special = (window.scratchpad && !window.shown).then(|| window.workspace.strip_prefix("special:").unwrap_or("").to_string());
     let _ = slint::spawn_local(async move {
         if let Some(name) = special {
-            dispatch_one(&format!("hl.dsp.workspace.toggle_special({})", lua_quote(&name)), &format!("togglespecialworkspace {name}")).await;
+            dispatch_one(&format!("hl.dsp.workspace.toggle_special({})", lua_quote(&name))).await;
         }
-        dispatch_one(&format!("hl.dsp.focus({{ window = {} }})", lua_quote(&addr)), &format!("focuswindow {addr}")).await;
+        dispatch_one(&format!("hl.dsp.focus({{ window = {} }})", lua_quote(&addr))).await;
     });
 }
 
@@ -301,7 +287,7 @@ pub async fn focus_app(app_ids: &[String]) -> bool {
         .min_by_key(|c| c["focusHistoryID"].as_i64().unwrap_or(i64::MAX));
     let Some(address) = window.and_then(|c| c["address"].as_str()) else { return false };
     let addr = format!("address:{address}");
-    dispatch_one(&format!("hl.dsp.focus({{ window = {} }})", lua_quote(&addr)), &format!("focuswindow {addr}")).await
+    dispatch_one(&format!("hl.dsp.focus({{ window = {} }})", lua_quote(&addr))).await
 }
 
 // ── Displays ──
@@ -374,13 +360,13 @@ pub async fn monitors() -> Option<Vec<Monitor>> {
     parse_monitors(&json("monitors all").await)
 }
 
-fn monitor_rule(m: &Monitor) -> (String, String) {
+fn monitor_rule(m: &Monitor) -> String {
     let q = lua_quote;
     if !m.on {
-        return (format!("hl.monitor({{ output = {}, disabled = true }})", q(&m.name)), format!("{},disable", m.name));
+        return format!("hl.monitor({{ output = {}, disabled = true }})", q(&m.name));
     }
     let position = if m.mirror_of.is_empty() { format!("{}x{}", m.x, m.y) } else { "0x0".into() };
-    let lua = format!(
+    format!(
         "hl.monitor({{ output = {}, mode = {}, position = {}, scale = {}, transform = {}, mirror = {}, disabled = false }})",
         q(&m.name),
         q(&m.mode),
@@ -388,19 +374,13 @@ fn monitor_rule(m: &Monitor) -> (String, String) {
         m.scale,
         m.transform,
         q(&m.mirror_of)
-    );
-    let mut legacy = format!("{},{},{position},{},transform,{}", m.name, m.mode, m.scale, m.transform);
-    if !m.mirror_of.is_empty() {
-        legacy += &format!(",mirror,{}", m.mirror_of);
-    }
-    (lua, legacy)
+    )
 }
 
 /// Sets these displays as given, one by one; the others keep theirs.
 pub async fn arrange(monitors: &[Monitor]) -> Result<(), String> {
     for m in monitors {
-        let (lua, legacy) = monitor_rule(m);
-        configure(&lua, "monitor", &legacy).await?;
+        configure(&monitor_rule(m)).await?;
     }
     Ok(())
 }
@@ -409,7 +389,7 @@ pub async fn arrange(monitors: &[Monitor]) -> Result<(), String> {
 pub fn set_displays_powered(on: bool) {
     if available() {
         let action = if on { "on" } else { "off" };
-        dispatch(format!("hl.dsp.dpms({{ action = \"{action}\" }})"), format!("dpms {action}"));
+        dispatch(format!("hl.dsp.dpms({{ action = \"{action}\" }})"));
     }
 }
 
@@ -464,8 +444,7 @@ pub fn switch_layout(index: usize) {
 }
 
 pub async fn set_touchpad(name: &str, on: bool) -> Result<(), String> {
-    let lua = format!("hl.device({{ name = {}, enabled = {on} }})", lua_quote(name));
-    configure(&lua, &format!("device[{name}]:enabled"), &on.to_string()).await
+    configure(&format!("hl.device({{ name = {}, enabled = {on} }})", lua_quote(name))).await
 }
 
 // ── Session ──
@@ -477,23 +456,43 @@ pub async fn end_session() -> Option<Result<(), String>> {
         return None;
     }
     if !launch::has_command("hyprshutdown") {
-        return Some(if dispatch_one("hl.dsp.exit()", "exit").await { Ok(()) } else { Err(String::new()) });
+        return Some(if dispatch_one("hl.dsp.exit()").await { Ok(()) } else { Err(String::new()) });
     }
     let Ok(out) = command("hyprshutdown").stdout(Stdio::null()).output().await else { return Some(Err(String::new())) };
     Some(if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("").trim().to_string()) })
 }
 
+/// Follows the compositor for the shell: workspaces, and what `follow` follows.
 pub fn start() {
     windows::publish("workspaces", |w| {
         crate::slint_set!(w.global::<crate::Workspaces>(),
             on_list => |m| ModelRc::from(model(&m)),
-            on_focus => |id| dispatch(format!("hl.dsp.focus({{ workspace = {id} }})"), format!("workspace {id}")),
+            on_focus => |id| dispatch(format!("hl.dsp.focus({{ workspace = {id} }})")),
         );
     });
     if !available() {
         return;
     }
+    TRACKS_WORKSPACES.set(true);
     workspaces_changed();
+    listen();
+}
+
+/// Follows only the focused screen, displays and keyboard layouts, as a login prompt needs.
+pub fn follow() {
+    if !available() {
+        return;
+    }
+    let _ = slint::spawn_local(async {
+        let monitors = json("monitors").await;
+        if let Some(name) = monitors.as_array().and_then(|ms| ms.iter().find(|m| m["focused"] == true)).and_then(|m| m["name"].as_str()) {
+            set_focused(name);
+        }
+    });
+    listen();
+}
+
+fn listen() {
     let Some(path) = socket(".socket2.sock") else { return };
     let _ = slint::spawn_local(async move {
         let stream = match Async::<UnixStream>::connect(path).await {

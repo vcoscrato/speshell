@@ -48,7 +48,7 @@ fn inline(path: &Path) -> String {
         if let Some(rest) = line.trim_start().strip_prefix("#include") {
             let file = rest.trim().trim_matches('"');
             out.push_str(&inline(&path.parent().unwrap().join(file)));
-        } else if !line.contains("GL_GOOGLE_include_directive") {
+        } else {
             out.push_str(line);
             out.push('\n');
         }

@@ -1,33 +1,82 @@
 #!/bin/sh
-# greetd runs the login screen as a separate account before starting the user session.
+# speshell-greeter --host hyprland|sway: greetd's greeter. It runs the login screen,
+# `speshell --greeter`, alone in a private Wayland host, and the host exits with it.
 set -eu
+usage='usage: speshell-greeter --host hyprland|sway'
+
+# greetd gives the greeter the login VT for output, so failures go to the journal too.
+fail() {
+    printf 'speshell-greeter: %s\n' "$1" >&2
+    if command -v logger >/dev/null 2>&1; then logger -t speshell-greeter -p user.err -- "$1" || true; fi
+    exit "${2:-1}"
+}
+
+[ $# -eq 2 ] && [ "$1" = --host ] || fail "$usage" 2
+host=$2
+case $host in
+    hyprland | sway) ;;
+    *) fail "no host named '$host'; $usage" 2 ;;
+esac
+
 state=/var/lib/speshell/greeter
 export XDG_CACHE_HOME="$state/cache" XDG_STATE_HOME="$state/state" \
     XDG_DATA_HOME="$state/data" XDG_CONFIG_HOME="$state/config"
 export SPESHELL_DIR="${SPESHELL_DIR:-$(dirname -- "$(dirname -- "$(readlink -f -- "$0")")")}"
+command -v speshell >/dev/null 2>&1 || fail 'speshell is not on PATH'
 
-# Keep existing Lua monitor and keyboard overrides until the owner migrates them.
-if command -v sway >/dev/null && { [ -f /etc/speshell/greeter.sway ] || [ ! -f /etc/speshell/greeter.lua ]; }; then
-    config="$XDG_RUNTIME_DIR/speshell-greeter.conf"
-    {
-        echo 'xwayland disable'
-        keyboard=/etc/X11/xorg.conf.d/00-keyboard.conf
-        if [ -r "$keyboard" ]; then
-            awk -F'"' '!/^[[:space:]]*#/ && $1 ~ /^[[:space:]]*Option[[:space:]]+$/ && $2 ~ /^Xkb(Layout|Variant|Model|Options)$/ {
-                print "input type:keyboard xkb_" tolower(substr($2, 4)) " \"" $4 "\""
-            }' "$keyboard"
-        fi
-        if [ -f /etc/speshell/greeter.sway ]; then echo 'include /etc/speshell/greeter.sway'; fi
-        echo 'exec "speshell --greeter; swaymsg -q exit"'
-    } >"$config"
-    set -- sway -c "$config"
-else
-    systemctl --user --runtime --quiet mask xdg-desktop-portal.service xdg-desktop-portal-hyprland.service \
-        >/dev/null 2>&1 || true
-    set -- start-hyprland -- --config "$SPESHELL_DIR/greeter/hyprland.lua"
+# The system locale, for dead keys and compose sequences, when greetd passes none.
+if [ -z "${LANG:-}" ] && [ -r /etc/locale.conf ]; then
+    while IFS='=' read -r key value; do
+        value=${value#\"}
+        [ "$key" != LANG ] || export LANG="${value%\"}"
+    done </etc/locale.conf
 fi
 
-if [ -S /run/systemd/journal/stdout ]; then
+# The system keyboard, as localectl set-x11-keymap writes it, so passwords type as in the
+# session. Each host's overrides in /etc/speshell come after it.
+keyboard=/etc/X11/xorg.conf.d/00-keyboard.conf
+if [ -r "$keyboard" ]; then
+    while IFS='"' read -r lead key _ value _; do
+        lead=${lead#"${lead%%[![:space:]]*}"}
+        [ "${lead%%[[:space:]]*}" = Option ] || continue
+        case $key in
+            XkbLayout) export XKB_DEFAULT_LAYOUT="$value" ;;
+            XkbVariant) export XKB_DEFAULT_VARIANT="$value" ;;
+            XkbModel) export XKB_DEFAULT_MODEL="$value" ;;
+            XkbOptions) export XKB_DEFAULT_OPTIONS="$value" ;;
+        esac
+    done <"$keyboard"
+fi
+
+case $host in
+    hyprland)
+        command -v start-hyprland >/dev/null 2>&1 || fail 'Hyprland is not installed (no start-hyprland)'
+        # D-Bus would start the desktop portals for Hyprland; the login needs none.
+        systemctl --user --runtime --quiet mask xdg-desktop-portal.service xdg-desktop-portal-hyprland.service \
+            >/dev/null 2>&1 || true
+        set -- start-hyprland -- --config "$SPESHELL_DIR/greeter/hyprland.lua"
+        ;;
+    sway)
+        command -v sway >/dev/null 2>&1 || fail 'Sway is not installed'
+        config="${XDG_RUNTIME_DIR:?}/speshell-greeter.sway"
+        {
+            for field in layout variant model options; do
+                case $field in
+                    layout) value=${XKB_DEFAULT_LAYOUT:-} ;;
+                    variant) value=${XKB_DEFAULT_VARIANT:-} ;;
+                    model) value=${XKB_DEFAULT_MODEL:-} ;;
+                    options) value=${XKB_DEFAULT_OPTIONS:-} ;;
+                esac
+                [ -z "$value" ] || printf 'input type:keyboard xkb_%s "%s"\n' "$field" "$value"
+            done
+            printf 'include "%s"\n' "$SPESHELL_DIR/greeter/sway.conf"
+            if [ -f /etc/speshell/greeter.sway ]; then echo 'include /etc/speshell/greeter.sway'; fi
+        } >"$config"
+        set -- sway --config "$config"
+        ;;
+esac
+
+if [ -S /run/systemd/journal/stdout ] && command -v systemd-cat >/dev/null 2>&1; then
     exec systemd-cat -t speshell-greeter -- "$@"
 fi
 exec "$@"

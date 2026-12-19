@@ -27,19 +27,11 @@ const EDGES: [&str; 4] = ["left", "right", "above", "below"];
 #[serde(rename_all = "camelCase")]
 struct SavedMonitor {
     name: String,
-    #[serde(default)]
-    disabled: bool,
-    #[serde(default)]
     mode: String,
-    #[serde(default)]
     x: f64,
-    #[serde(default)]
     y: f64,
-    #[serde(default)]
     scale: f64,
-    #[serde(default)]
     transform: f64,
-    #[serde(default)]
     mirror_of: String,
 }
 
@@ -77,7 +69,6 @@ impl Monitor {
     pub fn to_json(&self) -> Value {
         serde_json::to_value(SavedMonitor {
             name: self.name.clone(),
-            disabled: false,
             mode: self.mode.clone(),
             x: self.x as f64,
             y: self.y as f64,
@@ -811,14 +802,7 @@ mod tests {
         assert_eq!(layout_of(&m), "mirror");
         assert_eq!(layout_of(&[laptop.clone(), Monitor { mirror_of: String::new(), ..external }]), "extend");
 
-        let speshell: Value = serde_json::from_str(
-            r#"{"name": "eDP-1", "description": "", "disabled": false, "focused": true, "width": 1920, "height": 1200,
-                "mode": "1920x1200@60.00", "scale": 1.25, "x": 0, "y": 0, "mirrorOf": "", "modes": []}"#,
-        )
-        .unwrap();
-        let parked = Monitor::from_json(&speshell).unwrap();
-        assert_eq!(parked, Monitor { transform: 0, ..laptop });
-        assert_eq!(Monitor::from_json(&parked.to_json()), Some(parked));
+        assert_eq!(Monitor::from_json(&laptop.to_json()), Some(laptop));
         assert_eq!(Monitor::from_json(&Value::Null), None);
     }
 }

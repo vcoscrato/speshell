@@ -173,8 +173,8 @@ fn run(name: &str) -> bool {
     set_phase(Phase::Running(action));
     let _ = slint::spawn_local(async move {
         let done = match action {
-            "sleep" => session::manager("Suspend").await,
-            "hibernate" => session::manager("Hibernate").await,
+            "sleep" => sleep("Suspend").await,
+            "hibernate" => sleep("Hibernate").await,
             "restart" => session::manager("Reboot").await,
             "poweroff" => session::manager("PowerOff").await,
             _ => match compositor::end_session().await {
@@ -189,6 +189,18 @@ fn run(name: &str) -> bool {
         });
     });
     true
+}
+
+/// Sleeps once the compositor confirmed the session lock, waking turned-off displays first so
+/// the lock can draw there. A refused, cancelled or late lock keeps the system awake.
+async fn sleep(method: &str) -> Result<(), String> {
+    idle::about_to_sleep();
+    if let Err(why) = crate::lock::locked_for_sleep().await {
+        eprintln!("speshell: {method}: {why}");
+        crate::notifications::notice("sleep", "The system stays awake", &why, true, false);
+        return Err(why);
+    }
+    session::manager(method).await
 }
 
 async fn find_profiles() {

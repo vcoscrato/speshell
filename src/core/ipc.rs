@@ -83,7 +83,6 @@ pub fn start() {
     register("frames", "", |_| crate::platform::frames::report());
     register("snap", "WINDOW PATH", |args| {
         let (name, path) = args.split_once(' ').unwrap_or((args, "/dev/null"));
-        let name = if name == "clock" { "panel" } else { name };
         windows::named(name).map_or_else(|| format!("no such window; windows: {}", windows::names().join(", ")), |w| windows::snap(&w, path))
     });
     register("quit", "", |_| {

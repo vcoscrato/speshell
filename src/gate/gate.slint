@@ -50,9 +50,12 @@ export component GatePassword inherits VerticalLayout {
     }
 }
 
-// Shared state for both the session lock (`login: false`) and greetd login screen (`login: true`).
+export enum GateRole { lock, login }
+
+// The state of the session lock's or the greetd login's gate. The account, session and power
+// controls belong to the login.
 export global GateState {
-    in property <bool> login;
+    in property <GateRole> role;
     in property <[string]> users;
     in property <int> user: -1;
     in property <[string]> sessions;
@@ -87,11 +90,18 @@ export component GateWindow inherits Window {
     in-out property <string> draft;
     in property <bool> resting;
     property <duration> fade: Theme.anim * 1.5;
+    property <bool> login: GateState.role == GateRole.login;
     property <bool> interactive: root.gate && GateState.phase != "unlocking";
     public function take-keys() {
         if root.gate && !root.resting {
             password.focus-field();
         } else { keys.focus(); }
+    }
+    // Escape clears what was typed, or else cancels the question under way.
+    function escape() {
+        if root.draft != "" {
+            root.draft = "";
+        } else { GateState.cancel(root.output); }
     }
     background: Theme.crust; default-font-family: Theme.font-family; forward-focus: keys;
     changed resting => {
@@ -104,7 +114,7 @@ export component GateWindow inherits Window {
         focus-gained(reason) => {
             if root.gate && !root.resting {
                 password.focus-field();
-            } else if !root.gate && !GateState.login && reason == FocusReason.window-activation { GateState.claim(root.output, ""); }
+            } else if !root.gate && reason == FocusReason.window-activation { GateState.claim(root.output, ""); }
         }
         key-pressed(event) => {
             if root.gate && !root.resting {
@@ -118,7 +128,7 @@ export component GateWindow inherits Window {
                 }
                 if event.text == Key.Escape {
                     GateState.claim(root.output, "");
-                    GateState.cancel(root.output);
+                    root.escape();
                     return accept;
                 }
                 if event.text == Key.Tab {
@@ -158,7 +168,7 @@ export component GateWindow inherits Window {
                     animate opacity { duration: root.fade; }
                     card := VerticalLayout {
                         padding: Theme.spacing-large; spacing: Theme.spacing-small;
-                        if GateState.login && GateState.users.length > 1: HorizontalLayout {
+                        if root.login && GateState.users.length > 1: HorizontalLayout {
                             alignment: center;
                             SelectMenu {
                                 options: GateState.users; current: GateState.user; enabled: root.interactive;
@@ -169,19 +179,19 @@ export component GateWindow inherits Window {
                                 }
                             }
                         }
-                        if !GateState.login || GateState.users.length <= 1: Label {
+                        if !root.login || GateState.users.length <= 1: Label {
                             role: LabelRole.title; horizontal-alignment: center;
                             text: GateState.user >= 0 && GateState.user < GateState.users.length ? GateState.users[GateState.user] : "";
                         }
                         password := GatePassword {
                             draft <=> root.draft;
                             phase: GateState.phase; prompt: GateState.prompt; prompt-visible: GateState.prompt-visible;
-                            checking-text: GateState.login ? "Logging in…" : "Checking…"; message: GateState.message;
+                            checking-text: root.login ? "Logging in…" : "Checking…"; message: GateState.message;
                             message-is-error: GateState.message-is-error; caps-lock: GateState.caps-lock;
                             accepted => { GateState.submit(root.output, root.draft); }
-                            cancelled => { GateState.cancel(root.output); }
+                            cancelled => { root.escape(); }
                         }
-                        if GateState.login: HorizontalLayout {
+                        if root.login: HorizontalLayout {
                             spacing: Theme.spacing-tiny;
                             if GateState.sessions.length > 1: SelectMenu {
                                 options: GateState.sessions; current: GateState.session; enabled: root.interactive;
@@ -197,7 +207,10 @@ export component GateWindow inherits Window {
                                 { id: "poweroff", icon: "power", label: "Power off" },
                             ]: IconButton {
                                 enabled: root.interactive; icon: act.icon; label: act.label;
-                                clicked => { GateState.power(act.id); }
+                                clicked => {
+                                    GateState.power(act.id);
+                                    password.focus-field();
+                                }
                             }
                         }
                     }

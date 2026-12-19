@@ -32,11 +32,10 @@ export global Notifications {
 
 component NotificationPicture {
     in property <NotificationItem> item;
-    in property <length> size: Theme.icon-medium;
-    min-width: root.size; max-width: root.size; min-height: root.size; max-height: root.size;
-    if root.item.picture.width > 0: Image { width: root.size; height: root.size; source: root.item.picture; image-fit: contain; }
+    min-width: Theme.icon-medium; max-width: Theme.icon-medium; min-height: Theme.icon-medium; max-height: Theme.icon-medium;
+    if root.item.picture.width > 0: Image { width: Theme.icon-medium; height: Theme.icon-medium; source: root.item.picture; image-fit: contain; }
     if root.item.picture.width == 0 && root.item.notice: SpeshellMark {
-        x: (root.width - self.width) / 2; y: (root.height - self.height) / 2; size: root.size - Theme.spacing-micro;
+        x: (root.width - self.width) / 2; y: (root.height - self.height) / 2; size: Theme.icon-medium - Theme.spacing-micro;
     }
     if root.item.picture.width == 0 && !root.item.notice: Icon {
         x: (root.width - self.width) / 2; y: (root.height - self.height) / 2; name: "bell"; size: Theme.icon-small;

@@ -141,10 +141,6 @@ pub fn update_spec(window: &Window, change: impl FnOnce(&mut LayerSpec)) {
     }
 }
 
-pub fn forget_windows() {
-    ADAPTERS.with(|a| a.borrow_mut().clear());
-}
-
 pub fn release(window: &Window) {
     ADAPTERS.with(|a| {
         a.borrow_mut().retain(|w| {
@@ -330,6 +326,9 @@ impl Platform for SlintPlatform {
     }
     fn duration_since_start(&self) -> Duration {
         self.start.elapsed()
+    }
+    fn run_event_loop(&self) -> Result<(), PlatformError> {
+        event_loop::run()
     }
     fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
         Some(Box::new(self.proxy.clone()))
@@ -902,11 +901,6 @@ impl OutputHandler for Shell {
         self.add_still(output.clone());
         self.gamma.add_output(&output, qh);
         self.outputs_changed = true;
-        if self.lock.can_create_surfaces()
-            && let Some(name) = self.output_state.info(&output).and_then(|i| i.name)
-        {
-            event_loop::emit_lock(&LockEvent::OutputAdded(name));
-        }
     }
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
         self.sync_stills();
@@ -919,22 +913,13 @@ impl OutputHandler for Shell {
         self.stills.retain(|s| s.output != output);
         self.gamma.remove_output(&output);
         self.outputs_changed = true;
-        let mut removed_name = self.output_state.info(&output).and_then(|i| i.name);
         for i in 0..self.surfaces.len() {
             if self.surfaces[i].role.as_ref().and_then(Role::as_lock).is_some_and(|l| l.output == output) {
-                if removed_name.is_none() {
-                    removed_name = self.surfaces[i].output.clone();
-                }
                 self.unmap_surf(i);
                 let _ = self.surfaces[i].adapter.window.hide();
             }
         }
         self.sync_idle_inhibitor();
-        if self.lock.can_create_surfaces()
-            && let Some(name) = removed_name
-        {
-            event_loop::emit_lock(&LockEvent::OutputRemoved(name));
-        }
     }
 }
 

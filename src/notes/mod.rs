@@ -452,8 +452,8 @@ fn undo_delete() -> bool {
 fn handle_ipc(args: &str) -> String {
     let (cmd, rest) = args.trim().split_once(char::is_whitespace).map_or((args.trim(), ""), |(c, r)| (c, r.trim()));
     match cmd {
-        "" | "panel" | "toggle" | "open" | "close" | "new" if rest.is_empty() => {
-            if cmd == "close" || (matches!(cmd, "" | "panel" | "toggle") && drawer::shown()) {
+        "" | "toggle" | "open" | "close" | "new" if rest.is_empty() => {
+            if cmd == "close" || (matches!(cmd, "" | "toggle") && drawer::shown()) {
                 close();
                 return "closed".into();
             }
@@ -498,7 +498,7 @@ fn handle_ipc(args: &str) -> String {
     }
 }
 
-const USAGE: &str = "[open|close|toggle|new|panel|list|get [NAME]|set TEXT|select NAME|create NAME|rename NAME|delete NAME|undo]";
+const USAGE: &str = "[open|close|toggle|new|list|get [NAME]|set TEXT|select NAME|create NAME|rename NAME|delete NAME|undo]";
 
 pub fn start() {
     drawer::start();

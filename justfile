@@ -61,6 +61,10 @@ smoke out=(dev / "smoke") *command: build
         -v "{{absolute_path(bin)}}:/usr/local/bin/speshell:ro" -v "$PWD/shell:/speshell:ro" \
         -v {{quote(absolute_path(out) + ":/out")}} speshell-smoke "$@"
 
+# Test the login and lock gate in the same container. Pass an output directory to keep logs and screenshots there.
+gate out=(dev / "gate"):
+    just smoke {{quote(out)}} --bare /gate.sh
+
 # Compare with Quickshell. Use desktop, laptop or laptop-battery to record this run in benchmarks/.
 bench machine="": build
     python benchmarks/bench.py "{{bin}}" {{quote(machine)}}

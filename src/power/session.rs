@@ -1,7 +1,7 @@
-//! systemd-logind on the system bus: sleep delay inhibitor, lock/unlock signals,
+//! systemd-logind on the system bus: the sleep delay inhibitor, lock/unlock signals,
 //! LockedHint, hibernate capability, lid state, resume notifications, and session actions.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, time::Duration};
 
 use zbus::{
     Connection,
@@ -21,6 +21,8 @@ struct State {
     can_hibernate: bool,
     lid_closed: Option<bool>,
     inhibitor: Option<OwnedFd>,
+    /// How long logind waits on a delay inhibitor (`InhibitDelayMaxUSec`).
+    sleep_delay: Option<Duration>,
 }
 
 thread_local! {
@@ -36,8 +38,20 @@ pub fn lid_closed() -> Option<bool> {
     STATE.with(|s| s.borrow().lid_closed)
 }
 
+/// Lets logind go on to sleep, closing the delay inhibitor.
 pub fn release_sleep() {
     STATE.with(|s| s.borrow_mut().inhibitor = None);
+}
+
+/// Whether sleep waits on the delay inhibitor.
+pub fn holds_sleep() -> bool {
+    STATE.with(|s| s.borrow().inhibitor.is_some())
+}
+
+/// How long the lock may hold sleep: logind's delay, less a margin to report failure in.
+fn sleep_budget() -> Duration {
+    let delay = STATE.with(|s| s.borrow().sleep_delay).unwrap_or(Duration::from_secs(5));
+    delay.saturating_sub(Duration::from_millis(500)).max(Duration::from_millis(500))
 }
 
 /// Runs `f` after the system resumes from suspend or hibernate (`PrepareForSleep(false)`).
@@ -48,7 +62,14 @@ pub fn on_resume(f: impl Fn() + 'static) {
 pub fn describe() -> String {
     STATE.with(|s| {
         let s = s.borrow();
-        format!("session={:?}, can_hibernate={}, lid_closed={:?}, inhibitor={}", s.session, s.can_hibernate, s.lid_closed, s.inhibitor.is_some())
+        format!(
+            "session={:?}, can_hibernate={}, lid_closed={:?}, inhibitor={}, sleep_delay={:?}",
+            s.session,
+            s.can_hibernate,
+            s.lid_closed,
+            s.inhibitor.is_some(),
+            s.sleep_delay
+        )
     })
 }
 
@@ -124,9 +145,12 @@ async fn sync(conn: &Connection) {
     let session = session_path(conn).await.unwrap_or_default();
     let can_hibernate = bus::call::<String>(conn, LOGIN, LOGIN_PATH, MANAGER, "CanHibernate", &()).await.is_ok_and(|s| s == "yes");
     let lid_closed = bus::property::<bool>(conn, LOGIN, LOGIN_PATH, MANAGER, "LidClosed").await.ok();
+    let sleep_delay = bus::property::<u64>(conn, LOGIN, LOGIN_PATH, MANAGER, "InhibitDelayMaxUSec").await.ok().map(Duration::from_micros);
     let inhibitor = inhibit(conn).await;
-    STATE.with(|s| *s.borrow_mut() = State { session, can_hibernate, lid_closed, inhibitor });
+    STATE.with(|s| *s.borrow_mut() = State { session, can_hibernate, lid_closed, inhibitor, sleep_delay });
     windows::publish("power.hibernate", move |w| w.global::<crate::Power>().set_can_hibernate(can_hibernate));
+    // logind may have restarted without the hint.
+    set_locked_hint(crate::lock::confirmed());
     super::lid::follow();
 }
 
@@ -152,7 +176,7 @@ async fn follow() -> zbus::Result<()> {
             "PrepareForSleep" => match msg.body().deserialize::<bool>() {
                 Ok(true) => {
                     super::idle::about_to_sleep();
-                    crate::lock::lock_before_sleep();
+                    crate::lock::before_sleep(sleep_budget());
                 }
                 Ok(false) => {
                     crate::lock::resumed();

@@ -142,23 +142,16 @@ export component Field {
     in-out property <string> text;
     in property <string> placeholder;
     in property <string> icon;
-    in property <bool> clearable;
     in property <bool> password;
-    in property <bool> compact;
     in property <bool> enabled: true;
     out property <bool> has-focus: input.has-focus;
     callback accepted(string);
     callback edited(string);
     callback cancelled();
-    public function clear() {
-        root.text = "";
-        root.edited("");
-    }
     public function cursor-to-end() {
         input.set-selection-offsets(2147483647, 2147483647);
     }
-    property <bool> clear-shown: root.clearable && root.text != "";
-    min-height: root.compact ? Theme.control-height-small : Theme.control-height; max-height: self.min-height;
+    min-height: Theme.control-height; max-height: self.min-height;
     min-width: Theme.control-height * 3; preferred-width: Theme.panel-width; horizontal-stretch: 1;
     opacity: root.enabled ? 1 : Theme.disabled-opacity; forward-focus: input;
     Rectangle {
@@ -170,7 +163,7 @@ export component Field {
         enabled: root.enabled; mouse-cursor: MouseCursor.text;
         clicked => { input.focus(); }
         HorizontalLayout {
-            padding-left: Theme.spacing-small; padding-right: root.clear-shown ? Theme.spacing-tiny : Theme.spacing-small;
+            padding-left: Theme.spacing-small; padding-right: Theme.spacing-small;
             spacing: Theme.spacing-small;
             if root.icon != "": Icon {
                 cross-axis-self-alignment: center; name: root.icon; size: Theme.icon-small;
@@ -190,26 +183,13 @@ export component Field {
                     edited => { root.edited(self.text); }
                     key-pressed(event) => {
                         if event.text != Key.Escape { return reject; }
-                        if !root.clearable {
-                            root.cancelled();
-                            return accept;
-                        }
-                        if self.text == "" { return reject; }
-                        root.clear();
+                        root.cancelled();
                         accept
                     }
                 }
                 Label {
                     width: 100%; height: 100%; visible: root.text == "" && input.preedit-text == ""; text: root.placeholder;
                     color: Theme.subtext;
-                }
-            }
-            if root.clear-shown: IconButton {
-                cross-axis-self-alignment: center; icon: "close"; label: "Clear"; size: Theme.control-height-small;
-                icon-size: Theme.icon-tiny; tint: self.hovered ? Theme.text : Theme.subtext;
-                clicked => {
-                    root.clear();
-                    input.focus();
                 }
             }
         }

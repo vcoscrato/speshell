@@ -289,7 +289,7 @@ pub fn start() {
     windows::add("panel", windows::Win::Panel(window.clone_strong()));
     WINDOW.set(Some(window));
     windows::publish("panels.actions", |w| {
-        crate::slint_set!(w.global::<crate::Panels>(), on_toggle => |n, s, x| toggle(&n, &s, Some(x)), on_align => |n, s, x| align(&n, &s, x), on_close => close);
+        crate::slint_set!(w.global::<crate::Panels>(), on_toggle => |n, s, x| toggle(&n, &s, Some(x)), on_align => |n, s, x| align(&n, &s, x));
     });
     publish();
     platform::on_dim_clicked(close);

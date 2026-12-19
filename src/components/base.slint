@@ -80,17 +80,16 @@ export component FocusRing inherits Rectangle {
 
 export component IconDisc inherits Rectangle {
     in property <string> icon;
-    in property <color> tone: Theme.accent;
     in property <bool> lit;
     in property <bool> busy;
     in property <length> size: Theme.control-height;
     min-width: root.size; max-width: root.size; min-height: root.size; max-height: root.size; border-radius: root.size / 2;
-    background: root.lit ? root.tone.with-alpha(Theme.tint-strong) : Theme.overlay.with-alpha(Theme.tint-subtle);
+    background: root.lit ? Theme.accent.with-alpha(Theme.tint-strong) : Theme.overlay.with-alpha(Theme.tint-subtle);
     animate background { duration: Theme.anim-fast; }
     Icon {
         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; name: root.icon; busy: root.busy;
         size: root.size >= Theme.control-height * 1.5 ? Theme.icon-large : Theme.icon-medium;
-        tint: root.lit || root.busy ? root.tone : Theme.subtext-bright;
+        tint: root.lit || root.busy ? Theme.accent : Theme.subtext-bright;
         animate tint { duration: Theme.anim-fast; }
     }
 }

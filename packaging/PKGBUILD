@@ -37,12 +37,12 @@ makedepends=('cargo' 'git')
 # Cargo strips the release binary, so a debug package would hold nothing.
 options=('!debug')
 optdepends=(
-  'hyprland: workspaces, window switching, the Displays panel, keyboard layouts, and turning the displays off on idle'
+  'hyprland: workspaces, window switching, the Displays panel, keyboard layouts, turning the displays off on idle, and hosting the login screen'
   'hyprshutdown: closing apps gracefully on logging out of Hyprland'
   'tailscale: Tailscale in the Network panel'
   'power-profiles-daemon: the system power profile following the power mode'
   'greetd: the login screen'
-  'sway: minimal compositor for the login screen'
+  'sway: hosting the login screen'
   'matugen: theming other apps from the Speshell palette'
   'openconnect: OpenConnect VPN logins'
   'libsecret: remembering VPN passwords in the keyring'

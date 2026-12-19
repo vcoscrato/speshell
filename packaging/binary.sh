@@ -56,6 +56,8 @@ verify() (
         "${runner[@]}" bash -s -- "$bin" < "$root/tests/system.sh"
     else
         test -x pkg/speshell-bin/usr/bin/speshell-greeter
+        test -f pkg/speshell-bin/usr/share/speshell/greeter/hyprland.lua
+        test -f pkg/speshell-bin/usr/share/speshell/greeter/sway.conf
     fi
     rm -r src pkg
 )

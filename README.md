@@ -19,29 +19,6 @@ The x86_64 package includes `speshell-system-bin` as a dependency. Both follow
 `main` through [GitHub Releases](https://github.com/vcoscrato/speshell/releases).
 After upgrading, run `speshell relaunch` to load the new binary and assets.
 
-Moving from `speshell-git`? Change the `-git` package names in your machine
-modules to `-bin`. Older builds of `speshell-git` require `speshell-system-git`
-by name. If Paru tries to replace the manager first, install both archives in
-one pacman transaction. From an empty directory, fetch and review the recipes,
-then build the two packages locally.
-
-```sh
-paru -G speshell-system-bin speshell-bin
-less speshell-system-bin/PKGBUILD speshell-bin/PKGBUILD
-(cd speshell-system-bin && makepkg)
-(cd speshell-bin && makepkg --nodeps)
-sudo pacman -U speshell-system-bin/*.pkg.tar.zst speshell-bin/*.pkg.tar.zst
-```
-
-`makepkg --nodeps` skips dependency checks while repackaging the prebuilt
-shell. Pacman checks all dependencies when installing the pair. Confirm
-the two replacements, then
-run `speshell-system apply` if you manage the machine with modules.
-
-Config and data under `~/.config/speshell` and `~/.local/share/speshell`
-stay in place. Log back in when switching from
-[Quickshell](https://github.com/vcoscrato/speshell/tree/quickshell).
-
 ### Start with Hyprland
 
 Speshell needs a Wayland compositor with layer-shell. Hyprland adds the
@@ -67,6 +44,14 @@ The user service needs `graphical-session.target`, `WAYLAND_DISPLAY` and
 `XDG_SESSION_ID`. The fallback starts an unsupervised shell. Lock restore
 allows a restarted shell to resume a locked session.
 
+`speshell lock` asks the compositor for a session lock and returns at once.
+It fails when the compositor has no session lock. `speshell msg lock get`
+answers `locked` only once the compositor confirms the lock, and
+`speshell msg lock status` adds the phase, retries and any sleep it holds.
+Suspend and hibernate from Speshell wait for that confirmation and keep the
+system awake if it fails. For a sleep logind starts, Speshell delays it up to
+logind's inhibitor limit and reports a lock that is still unconfirmed then.
+
 Speshell supplies the notification server, polkit agent and locker. Disable
 duplicates. If another tool handles idle time, set the `[Idle]` steps to zero.
 Night light needs exclusive control of gamma.
@@ -74,19 +59,28 @@ Night light needs exclusive control of gamma.
 <details>
 <summary>Optional greetd login screen</summary>
 
-Install `greetd` and `sway` for a minimal login desktop. Set the default
-session in `/etc/greetd/config.toml`.
+Install `greetd` and a compositor to host the login screen, Hyprland or Sway.
+Name the host in `/etc/greetd/config.toml`.
 
 ```toml
 [default_session]
-command = "speshell-greeter"
+command = "speshell-greeter --host hyprland"
 user = "greeter"
 ```
 
-Sway runs only the login screen. The session you select starts after it exits.
-Add monitor or input overrides in `/etc/speshell/greeter.sway`. An existing
-`/etc/speshell/greeter.lua` keeps the Hyprland greeter until you provide a Sway
-config. Hyprland also serves as the fallback if Sway is absent.
+For Sway, use `command = "speshell-greeter --host sway"`. The launcher never
+switches hosts: an unknown or missing one stops it with an error
+in the journal. The host runs only the login screen and exits with it, and the
+session you select starts after that. Both hosts use the system keyboard from
+`localectl set-x11-keymap` and the locale from `/etc/locale.conf`. Overrides
+in `/etc/speshell/greeter.lua` for Hyprland or `/etc/speshell/greeter.sway`
+for Sway come after them.
+
+To host the login screen in another compositor, run `speshell --greeter` as
+its only client, as the `greeter` user with greetd's `GREETD_SOCK`, and exit
+the compositor when it ends. The compositor needs layer shell. Set
+`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME`
+under `/var/lib/speshell/greeter`, as `speshell-greeter` does.
 
 Enable `greetd` in place of your display manager. Enable and start
 `speshell-greeter-theme@$USER.path` to copy your wallpaper and palette to
@@ -317,6 +311,12 @@ The manager links against pacman’s libalpm. Output goes to `target/release/` o
 under `~/.cache/speshell-dev/smoke/`. Run `just smoke /path/to/output bash -i`
 for an interactive desktop and start `speshell &` inside it. `just run` previews
 on your own display with private config and D-Bus.
+
+`just gate` tests the login and lock screens in the same container, with a
+mock greetd, a fake logind and synthetic accounts. It covers the launcher with
+stub hosts, the greeter on two outputs, the greeter hosted in Sway, and the
+locker. The logs, screenshots and the host's startup times go under
+`~/.cache/speshell-dev/gate/gate/`. Hyprland as host needs a real session.
 
 Run `just --set features diagnostics smoke` to exercise the animated effects
 in the isolated session. The captures go under `smoke/fx/`. For interactive

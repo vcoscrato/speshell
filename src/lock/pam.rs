@@ -10,36 +10,7 @@ use std::{
     sync::mpsc,
 };
 
-/// A password, or another answer, in memory the shell zeroes when it lets go of it. The text
-/// field it was typed in is Slint's, which frees its copy without zeroing it.
-pub struct Secret(Vec<u8>);
-
-impl Secret {
-    pub fn new(text: &str) -> Secret {
-        let mut bytes = Vec::with_capacity(text.len());
-        bytes.extend_from_slice(text.as_bytes());
-        Secret(bytes)
-    }
-
-    /// Takes bytes to zero when they go, as a message holding a password.
-    pub fn from_bytes(bytes: Vec<u8>) -> Secret {
-        Secret(bytes)
-    }
-
-    pub fn bytes(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl Drop for Secret {
-    fn drop(&mut self) {
-        for b in self.0.iter_mut() {
-            // SAFETY: a valid, aligned byte of our own buffer; volatile so it isn't elided.
-            unsafe { ptr::write_volatile(b, 0) };
-        }
-        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-    }
-}
+use crate::gate::Secret;
 
 /// What a check tells the screen.
 pub enum Event {
@@ -272,21 +243,6 @@ pub fn user_by_uid(uid: u32) -> Option<(String, String)> {
         };
         Some((name.clone(), if full.is_empty() { name } else { full }))
     }
-}
-
-pub fn clean_prompt(prompt: &str) -> String {
-    prompt.trim().trim_end_matches(':').trim().to_string()
-}
-
-pub fn append_line(buf: &mut String, text: &str) {
-    let text = text.trim();
-    if text.is_empty() {
-        return;
-    }
-    if !buf.is_empty() {
-        buf.push('\n');
-    }
-    buf.push_str(text);
 }
 
 /// The uids of a group's members (both supplementary `gr_mem` and primary `pw_gid` in /etc/passwd).
