@@ -57,6 +57,7 @@ end)
 
 hl.config({ misc = { allow_session_lock_restore = true } })
 hl.bind("SUPER + SPACE", hl.dsp.exec_cmd("speshell launcher toggle"))
+hl.bind("SUPER + N", hl.dsp.exec_cmd("speshell notes toggle"))
 hl.bind("SUPER + L", hl.dsp.exec_cmd("speshell lock"))
 hl.bind("SUPER + D", hl.dsp.exec_cmd("speshell tool dictate"))
 hl.device({ name = "hl-virtual-keyboard-wtype", keybinds = false, share_states = 0 })
@@ -97,13 +98,15 @@ Enable `greetd` in place of your display manager. Enable and start
 ## Everyday use
 
 - The launcher opens with frequently used apps. Start typing to search across
-  apps, open windows, tools, themes, panels and commands.
+  apps, open windows, tools, themes, notes by title, panels and commands.
   Try `volume` or `calendar` to open a panel at its bar button. Panels opened
   by command use the same position on the focused screen.
 - Click a section or press Tab, move with the arrow keys and press Enter.
   Searches now stay in that section. Esc, the All button or Backspace with an
   empty query returns to the main search. If a section has no matches, press
   Ctrl+Enter or click Search everywhere to keep the query and search all sections.
+- Press Super+N with the binding above to write in [Notes](#notes). The drawer
+  opens on the right of the focused screen, over your apps.
 - Clipboard keeps your last 100 copies, newest first, with every format the
   app offered, so pasting an old copy brings back its formatting, files or
   picture. Type to search what you copied. Enter pastes into the window you
@@ -157,6 +160,33 @@ The launcher shows each tool when its dependencies are installed.
 | `speshell tool color` | `hyprpicker` |
 
 </details>
+
+### Notes
+
+`speshell notes toggle` opens the last note ready to type. You can also use
+`speshell notes open`, `speshell notes close` or `speshell notes new`. The
+drawer takes 20% of the screen by default. Set `width` in `[Notes]` to change
+the percentage. It keeps at least 320 logical pixels when space permits and
+leaves tiled windows in place.
+
+| Shortcut | Action |
+| --- | --- |
+| Tab / Shift+Tab | Next / previous note |
+| Ctrl+1 through Ctrl+9 | Jump to a tab |
+| Ctrl+P | Filter titles, then use ↑ or ↓ and Enter |
+| Ctrl+N / F2 | Create a note / rename the current note |
+| Ctrl+F | Find text, then Enter or Shift+Enter for the next or previous match |
+| Ctrl+E | Toggle Markdown preview |
+| Ctrl+. | Open note actions, including Delete |
+| Ctrl+Tab | Insert four spaces |
+| Ctrl+C / Ctrl+Shift+C | Copy the selection / copy the entire note and close |
+| Esc | Dismiss a search, rename or menu, otherwise close the drawer |
+| Ctrl+W | Close the drawer |
+
+Notes autosave to `~/.local/share/speshell/notes/*.txt` or
+`$XDG_DATA_HOME/speshell/notes`. Each tab remembers your cursor and scroll
+position for the session. Use the **…** menu to delete a note. For five seconds you
+can click Undo or press Ctrl+Z before typing again.
 
 ## Dictation
 

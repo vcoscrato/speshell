@@ -280,6 +280,7 @@ fn anchor(stage: bool) -> Anchor {
 pub fn open(screen: &str) {
     if let Some(l) = launcher() {
         crate::bar::panels::close();
+        crate::notes::close();
         l.set_open(true, screen);
     }
 }
@@ -434,6 +435,7 @@ fn activate(i: i32, secondary: bool) {
             let engine = paths::system_manager().display().to_string();
             launch::in_terminal("speshell-system", &[engine, cmd.into(), "--hold".into()], None);
         }
+        Action::Note(name) => crate::notes::open(&screen(), &name),
         Action::Command("timer") => crate::clock::timers::create_and_open(&screen()),
         Action::Panel(id) => crate::bar::panels::open_at(id, &screen(), None),
         Action::Command("wallpaper") => return browse(LauncherScope::Wallpapers),

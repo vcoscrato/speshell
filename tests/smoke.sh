@@ -211,6 +211,45 @@ wait_for_reply yes cleared
 [[ $(shell msg snap launcher /out/launcher-cleared.png) == *" saved"* ]]
 shell launcher close
 
+# Notes takes the keyboard, but no space from the tiled terminal. Check a
+# complete round trip, including typing in the terminal after copy and close.
+foot --app-id=writer sh -c 'cat > /out/after-notes.txt' >/out/foot-notes.log 2>&1 &
+writer_size() { swaymsg -t get_tree | jq -r '.. | objects | select(.app_id == "writer") | "\(.rect.width)x\(.rect.height)"'; }
+wait_for_reply 1920x1040 writer_size
+shell notes open
+sleep 0.5
+[[ $(shell msg snap notes /out/notes.png) == "384x1024 saved"* ]]
+[[ $(writer_size) == 1920x1040 ]]
+notes_keys() { wtype -k Shift_L -s 400 -k Shift_L -s 100 "$@" -s 200; }
+notes_keys 'ab' -k Left -k Tab -M shift -k Tab -m shift 'X'
+expect aXb msg notes get
+notes_keys -M ctrl -k n -m ctrl 'first' -k Return -M ctrl -k Tab -m ctrl 'second' -k F2 'Roadmap' -k Return
+expect $'first\n    second' msg notes get Roadmap
+notes_keys -M ctrl -k 2 -m ctrl
+expect 'Olá, world!' msg notes get
+notes_keys -M ctrl -k 1 -m ctrl
+expect $'first\n    second' msg notes get
+notes_keys -M ctrl -k p -m ctrl 'scratch' -k Down -k Return
+expect aXb msg notes get
+notes_keys -M ctrl -k p -m ctrl 'road' -k Return -M ctrl -k f -m ctrl 'SECOND' -k Escape -M ctrl -k c -m ctrl
+wait_for_reply second timeout 3 wl-paste --no-newline
+notes_keys -M ctrl -k e -m ctrl
+[[ $(shell msg snap notes /out/notes-preview.png) == *" saved"* ]]
+notes_keys -M ctrl -M shift -k c -m shift -m ctrl -s 400 'returned' -k Return
+wait_for_reply $'first\n    second' timeout 3 wl-paste --no-newline
+wait_for_reply returned cat /out/after-notes.txt
+shell launcher open
+notes_keys 'scratchpad' -s 200 -k Return -s 500 '!'
+expect 'aX!b' msg notes get
+shell notes close
+shell notes new
+notes_keys 'undo this' -M ctrl -k period -m ctrl -k Up -k Return
+[[ $(shell msg notes list) != *Note* ]]
+notes_keys -M ctrl -k z -m ctrl
+expect 'undo this' msg notes get Note
+shell notes toggle
+swaymsg -q '[app_id=writer] kill'
+
 # Enter Tools by keyboard. A theme name there must stay local, even on Enter.
 shell launcher open
 wtype -k Shift_L -s 400 -k Shift_L -s 150 -k Tab -k Right -k Right -k Right -k Return -s 150 'fire' -s 200 -k Return -s 150

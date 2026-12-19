@@ -40,6 +40,15 @@ pub(super) fn tools() -> Vec<Extra<Source>> {
     extras
 }
 
+pub(super) fn notes() -> impl Iterator<Item = Extra<Source>> {
+    let pair = row("Notes", "Resume writing", "notes", "NOTES", Action::Note(String::new()));
+    let drawer = Extra::new(Source::Row(Scope::All, Box::new(pair)), "notes".into(), "Notes", "", "notepad scratchpad", 0.0);
+    std::iter::once(drawer).chain(crate::notes::titles().into_iter().map(|name| {
+        let pair = row(&name, "Open in Notes", "notes", "NOTES", Action::Note(name.clone()));
+        Extra::new(Source::Row(Scope::All, Box::new(pair)), format!("note:{name}"), &name, "", "", -5.0)
+    }))
+}
+
 pub(super) fn panels() -> impl Iterator<Item = Extra<Source>> {
     crate::bar::panels::available().filter_map(|(id, label)| {
         let (icon, description, terms) = match id {
@@ -52,7 +61,6 @@ pub(super) fn panels() -> impl Iterator<Item = Extra<Source>> {
             "media" => ("media", "Playback and track controls", "media music video playback"),
             "microphone" => ("audio-input", "Volume and input devices", "input sound mic volume"),
             "network" => ("wifi", "Wi-Fi and VPN connections", "wifi wi-fi vpn ethernet internet"),
-            "notes" => ("notes", "Read and edit notes", "notepad scratchpad"),
             "notifications" => ("bell", "History and Do Not Disturb", "alerts history do not disturb dnd"),
             "power" => ("power", "Lock, sign out or shut down", "lock logout restart sleep shutdown session"),
             "timer" => ("timer", "Manage running timers", "active countdown"),

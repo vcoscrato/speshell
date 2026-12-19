@@ -1,7 +1,6 @@
 import { Theme } from "../components/theme.slint";
 import { ClockPanel } from "../clock/clock.slint";
 import { TimerPanel } from "../clock/timer.slint";
-import { NotesPanel } from "../notes/notes.slint";
 import { PowerPanel, BatteryPanel } from "../power/power.slint";
 import { AudioPanel } from "../audio/audio.slint";
 import { MediaPanel } from "../audio/media.slint";
@@ -51,7 +50,6 @@ export component PanelWindow inherits Window {
             width: self.preferred-width; height: self.preferred-height; opacity: surface.opacity;
             if root.panel == "clock": ClockPanel { }
             if root.panel == "timer": TimerPanel { }
-            if root.panel == "notes": NotesPanel { }
             if root.panel == "power": PowerPanel { }
             if root.panel == "battery": BatteryPanel { }
             if root.panel == "audio": AudioPanel { output: true; }

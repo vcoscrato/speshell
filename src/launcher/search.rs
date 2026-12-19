@@ -25,6 +25,7 @@ pub(super) enum Action {
     Wallpaper(PathBuf),
     Clipboard(u64),
     Terminal(String),
+    Note(String),
     Panel(&'static str),
     App(usize),
     Hidden(usize),
@@ -313,6 +314,7 @@ impl Search {
         self.extras.retain(|e| e.item.scope() == Scope::Windows);
         self.extras.extend(actions::tools());
         self.extras.extend(actions::panels());
+        self.extras.extend(actions::notes());
         self.extras.extend(actions::themes(&library));
         self.add_clipboard(window);
         let has = |bang| self.commands.iter().any(|c| c.bang == bang);

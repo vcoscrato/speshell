@@ -111,6 +111,7 @@ fn origin(win: &Win) -> Option<Origin> {
             }))
         }
         Win::Panel(_) => Some(Box::new(|| super::panels::placed().map(|(screen, at)| (screen, at, None)))),
+        Win::Notes(_) => Some(Box::new(|| crate::notes::placed().map(|(screen, at)| (screen, at, None)))),
         Win::Launcher(_) => Some(Box::new(|| crate::launcher::placed().map(|(screen, at)| (screen, at, None)))),
         _ => None,
     }

@@ -49,6 +49,7 @@ fn with_char(mut event: KeyEvent) -> KeyEvent {
 
 fn key_text(event: &KeyEvent) -> Option<SharedString> {
     let special = match event.keysym {
+        Keysym::F2 => Some(Key::F2),
         Keysym::Escape => Some(Key::Escape),
         Keysym::Return | Keysym::KP_Enter => Some(Key::Return),
         Keysym::BackSpace => Some(Key::Backspace),

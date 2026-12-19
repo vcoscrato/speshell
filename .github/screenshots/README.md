@@ -20,7 +20,7 @@ Each theme has its own wallpaper, palette and clock face.
 
 ## Earth
 
-![A garden checklist in the Markdown notes panel above a terraced valley](earth.jpg)
+![A balcony garden note in the Notes drawer beside a terraced valley](earth.jpg)
 
 ## Relâmpago
 

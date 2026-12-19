@@ -106,6 +106,7 @@ pub fn lock() {
     }
     crate::bar::panels::close();
     crate::launcher::close();
+    crate::notes::close();
     polkit::pause();
     with(|s| {
         s.message.clear();

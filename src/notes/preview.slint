@@ -1,0 +1,65 @@
+import { Theme } from "../components/theme.slint";
+import { Icon, Label, ScrollView } from "../components/base.slint";
+
+export struct NoteBlock { kind: string, level: int, prefix: string, text: string, url: string, bold: bool }
+
+export component NotePreview inherits ScrollView {
+    in property <[NoteBlock]> blocks;
+    in property <length> body-size;
+    callback open-link(string);
+    callback edit();
+    public function scroll(delta: length) {
+        root.content-y = clamp(root.content-y + delta, min(0px, root.height - root.preferred-height), 0px);
+    }
+    Rectangle {
+        preferred-height: max(root.visible-height, content.preferred-height);
+        TouchArea { mouse-cursor: MouseCursor.text; clicked => { root.edit(); } }
+        content := VerticalLayout {
+            spacing: Theme.spacing-small; alignment: start;
+            if root.blocks.length == 0: Label {
+                text: "Empty note"; color: Theme.subtext; font-size: root.body-size;
+            }
+            for b[i] in root.blocks: VerticalLayout {
+                if i > 0 && b.kind == "heading": Rectangle { height: Theme.spacing-small; }
+                if b.kind == "heading": Label {
+                    text: b.text; font-weight: 700; color: Theme.text; wrap: word-wrap;
+                    font-size: b.level == 1 ? Theme.font-large * 1.35 : b.level == 2 ? Theme.font-large : root.body-size;
+                }
+                if b.kind == "paragraph": Label { font-size: root.body-size; text: b.text; font-weight: b.bold ? 700 : 400; color: Theme.text; wrap: word-wrap; }
+                if b.kind == "bullet" || b.kind == "ordered": HorizontalLayout {
+                    spacing: Theme.spacing-small;
+                    Label { font-size: root.body-size; text: b.prefix; color: Theme.accent; horizontal-stretch: 0; vertical-alignment: top; }
+                    Label { font-size: root.body-size; horizontal-stretch: 1; text: b.text; color: Theme.text; wrap: word-wrap; }
+                }
+                if b.kind == "quote": HorizontalLayout {
+                    spacing: Theme.spacing-small;
+                    Rectangle { width: Theme.outline-width; horizontal-stretch: 0; background: Theme.overlay; border-radius: 1px; }
+                    Label { font-size: root.body-size; horizontal-stretch: 1; text: b.text; color: Theme.subtext; wrap: word-wrap; }
+                }
+                if b.kind == "code": Rectangle {
+                    border-radius: Theme.border-radius; background: Theme.mantle;
+                    border-width: Theme.border-width; border-color: Theme.control-border;
+                    preferred-height: code-text.preferred-height + Theme.spacing-small;
+                    code-text := Text {
+                        x: Theme.spacing-small; y: Theme.spacing-tiny; width: parent.width - Theme.spacing-small * 2;
+                        text: b.text; font-family: "monospace"; font-size: Theme.font-small;
+                        color: Theme.subtext-bright; wrap: word-wrap;
+                    }
+                }
+                if b.kind == "rule": Rectangle {
+                    height: Theme.spacing-small;
+                    Rectangle { y: (parent.height - 1px) / 2; height: 1px; background: Theme.separator; }
+                }
+                if b.kind == "link": Rectangle {
+                    preferred-height: link-row.preferred-height;
+                    link-row := HorizontalLayout {
+                        spacing: Theme.spacing-tiny;
+                        Icon { cross-axis-self-alignment: center; name: "web-search"; size: Theme.icon-tiny; tint: Theme.accent; }
+                        Label { font-size: root.body-size; horizontal-stretch: 1; text: b.text; color: Theme.accent; wrap: word-wrap; }
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.open-link(b.url); } }
+                }
+            }
+        }
+    }
+}

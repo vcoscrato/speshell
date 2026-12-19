@@ -47,6 +47,7 @@ windows! {
     Bar(BarWindow),
     Launcher(LauncherWindow),
     Panel(PanelWindow),
+    Notes(NotesWindow),
     ConfigError(ConfigErrorWindow),
     Toasts(ToastWindow),
     Osd(OsdWindow),

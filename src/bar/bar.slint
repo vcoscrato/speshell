@@ -177,7 +177,6 @@ export component BarWindow inherits Window {
             panel-button: false; text: Input.active-code; label: "Keyboard: " + Input.active-name; font-weight: 600;
             scrolled(dir) => { Input.step-layout(-dir); }
         }
-        PanelButton { size: root.item-size; panel: "notes"; monitor: root.monitor; open-panel: root.open-panel; icon: "notes"; label: "Notes"; }
         Separator { }
         AudioButtons {
             size: root.item-size; open-panel: root.open-panel;

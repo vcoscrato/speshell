@@ -98,6 +98,9 @@ settings_schema! {
         device_names: Vec<(String, String)> => |b: &mut Builder, _| b.map("Audio.DeviceNames"),
         input_device_names: Vec<(String, String)> => |b: &mut Builder, _| b.map("Audio.InputDeviceNames"),
     },
+    notes: Notes ("Notes") {
+        width: i64 => |b: &mut Builder, s| b.value(s, "width", 20, integer(1, 100)),
+    },
     launcher: Launcher ("Launcher") {
         width: i64 => |b: &mut Builder, s| b.value(s, "width", 540, integer(280, 1200)),
         visible_rows: i64 => |b: &mut Builder, s| b.value(s, "visibleRows", 5, integer(1, 20)),

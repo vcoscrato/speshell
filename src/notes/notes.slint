@@ -1,217 +1,478 @@
 import { Theme } from "../components/theme.slint";
-import { Icon, Label, FocusRing, ScrollView } from "../components/base.slint";
-import { Field, ButtonKind, HeaderButton, IconButton } from "../components/controls.slint";
-import { PanelHeader, Notice } from "../components/layout.slint";
+import { Icon, Label, LabelRole, ScrollView, PopupFrame, Tooltip } from "../components/base.slint";
+import { Button, ButtonKind, IconButton, HeaderButton, Pressable } from "../components/controls.slint";
+import { Notice } from "../components/layout.slint";
+import { NoteBlock, NotePreview } from "preview.slint";
 
-export struct NoteBlock { kind: string, level: int, prefix: string, text: string, url: string, bold: bool }
+export struct NotePosition { caret: int, scroll: length }
+export struct NoteMatch { start: int, end: int }
+enum Mode { edit, preview, picker, find, rename, menu }
 
-export global Notes {
-    in property <bool> loaded;
-    in property <bool> management-enabled;
-    in property <bool> can-delete;
-    in property <[string]> tabs;
-    in property <string> current;
-    in property <string> text;
-    in property <[NoteBlock]> blocks;
-    in property <string> error;
-    in property <string> pending-delete;
-    in property <int> edit-epoch;
-    in property <int> open-epoch;
-    callback select(string);
-    callback create(string);
-    callback delete(string);
-    callback undo-delete();
-    callback set-text(string);
-    callback flush();
-    callback copy-current();
-    callback open-link(string);
+component Tabs inherits Rectangle {
+    in property <[string]> names;
+    in property <int> selected;
+    callback choose(string);
+    height: 36px;
+    property <length> left;
+    property <length> span;
+    function reveal(x: length, w: length) {
+        root.left = x;
+        root.span = w;
+        strip.content-x = clamp(strip.content-x, -x, max(-x, strip.width - x - w));
+    }
+    changed width => { root.reveal(root.left, root.span); }
+    Rectangle { height: 1px; y: parent.height - 1px; background: Theme.separator; }
+    strip := Flickable {
+        content-width: max(self.width, row.preferred-width); content-height: root.height;
+        mouse-drag-pan-enabled: false;
+        row := HorizontalLayout {
+            x: 0px; width: self.preferred-width; height: root.height; spacing: Theme.spacing-small;
+            for name[i] in root.names: tab := Pressable {
+                property <bool> active: root.selected == i;
+                property <length> marker: self.active ? self.x : -1px;
+                function reveal() { if self.active { root.reveal(self.x, self.width); } }
+                init => { self.reveal(); }
+                changed marker => { self.reveal(); }
+                changed width => { self.reveal(); }
+                width: min(168px, title.preferred-width + Theme.spacing-large);
+                height: root.height; focusable: false;
+                accessible-role: button; accessible-label: name; accessible-checked: self.active;
+                clicked => { root.choose(name); }
+                title := Label {
+                    x: Theme.spacing-small; width: parent.width - 2 * self.x; height: parent.height - 2px;
+                    font-size: Theme.font-normal; font-weight: 600; text: name;
+                    color: tab.active ? Theme.accent : tab.hovered ? Theme.text : Theme.subtext;
+                    horizontal-alignment: center;
+                }
+                Tooltip { text: name; shown: tab.hovered && title.preferred-width > title.width; below: true; }
+            }
+        }
+        Rectangle {
+            x: root.left; width: root.span; height: 2px; y: root.height - self.height;
+            border-radius: 1px; background: Theme.accent;
+            animate x, width { duration: Theme.anim-fast; easing: ease-out; }
+        }
+    }
+    if strip.content-x < -1px: Rectangle {
+        x: 0; width: Theme.spacing-medium; height: parent.height - 2px;
+        background: @linear-gradient(90deg, Theme.bg, Theme.bg.with-alpha(0));
+    }
+    if strip.content-width + strip.content-x > root.width + 1px: Rectangle {
+        x: parent.width - self.width; width: Theme.spacing-medium; height: parent.height - 2px;
+        background: @linear-gradient(90deg, Theme.bg.with-alpha(0), Theme.bg);
+    }
 }
 
-export component NotesPanel inherits VerticalLayout {
-    property <bool> preview-mode: true;
-    property <bool> creating-note: false;
-    property <int> open-sync: Notes.open-epoch;
-    property <int> edit-sync: Notes.edit-epoch;
-    property <string> note: Notes.current;
-    changed note => { preview-scroll.content-y = 0; edit-scroll.content-y = 0; }
-    width: Theme.panel-width; spacing: Theme.spacing-small;
-    function exit-edit() {
-        if !root.preview-mode { root.preview-mode = true; Notes.flush(); }
-    }
-    function enter-edit() {
-        if Notes.loaded && Notes.management-enabled {
-            root.creating-note = false;
-            root.preview-mode = false;
-            editor.text = Notes.text;
-            editor.set-selection-offsets(2147483647, 2147483647);
-            editor.focus();
-        }
-    }
-    init => { root.preview-mode = true; root.creating-note = false; editor.text = Notes.text; }
-    changed open-sync => { root.preview-mode = true; root.creating-note = false; editor.text = Notes.text; }
-    changed edit-sync => { if editor.text != Notes.text { editor.text = Notes.text; } }
-    PanelHeader {
-        icon: "notes"; title: "Notes";
-        HeaderButton { icon: "copy"; label: "Copy notes"; enabled: Notes.loaded && Notes.text != ""; clicked => { Notes.copy-current(); } }
-    }
-    if Notes.error != "": Label { text: Notes.error; color: Theme.error; wrap: word-wrap; }
-    Flickable {
-        height: Theme.control-height-small; content-width: tabs-row.preferred-width; content-height: Theme.control-height-small;
-        mouse-drag-pan-enabled: false;
-        tabs-row := HorizontalLayout {
-            spacing: Theme.spacing-tiny; height: Theme.control-height-small;
-            for tab-name in Notes.tabs: tab-box := Rectangle {
-                property <bool> current: tab-name == Notes.current;
-                property <bool> del-hovered;
-                property <bool> hovered: tab-touch.has-hover || self.del-hovered;
-                height: Theme.control-height-small; preferred-width: tab-inner.preferred-width; border-radius: Theme.border-radius;
-                background: self.current ? Theme.accent.with-alpha(Theme.tint-strong)
-                    : tab-touch.pressed ? Theme.pressed-fill : self.hovered ? Theme.card-hover : Theme.control-fill;
-                border-width: Theme.border-width;
-                border-color: self.current ? Theme.selected-border : Theme.selected-border.with-alpha(0);
-                animate background, border-color { duration: Theme.anim-fast; }
-                tab-touch := TouchArea {
-                    enabled: Notes.management-enabled; mouse-cursor: pointer;
-                    clicked => { root.exit-edit(); Notes.select(tab-name); }
-                }
-                tab-inner := HorizontalLayout {
-                    padding-left: Theme.spacing-small; padding-right: Notes.can-delete ? Theme.spacing-micro : Theme.spacing-small;
-                    spacing: Theme.spacing-micro;
-                    Label { text: tab-name; color: tab-box.current || tab-box.hovered ? Theme.text : Theme.subtext; }
-                    if Notes.can-delete: IconButton {
-                        cross-axis-self-alignment: center; size: Theme.control-height-small - Theme.spacing-tiny * 2;
-                        icon: "trash"; icon-size: Theme.icon-tiny; label: "Delete " + tab-name;
-                        tint: self.hovered ? Theme.error : Theme.subtext; hover-fill: Theme.error.with-alpha(Theme.tint-strong);
-                        opacity: tab-box.hovered || self.focused ? 1 : 0;
-                        animate opacity { duration: Theme.anim-fast; }
-                        changed hovered => { tab-box.del-hovered = self.hovered; }
-                        clicked => { root.exit-edit(); Notes.delete(tab-name); }
-                    }
-                }
-            }
-            if !root.creating-note: IconButton {
-                size: Theme.control-height-small; icon: "plus"; icon-size: Theme.icon-small;
-                label: "Create note"; enabled: Notes.management-enabled; tint: self.hovered ? Theme.text : Theme.subtext;
-                clicked => { root.exit-edit(); root.creating-note = true; }
-            }
-            if root.creating-note: Field {
-                width: Theme.font-small * 11; compact: true; placeholder: "Note name";
-                init => { self.focus(); }
-                accepted(name) => { if name != "" { Notes.create(name); } root.creating-note = false; }
-                cancelled => { root.creating-note = false; }
-            }
-        }
-    }
-    if Notes.pending-delete != "": Rectangle {
-        property <float> undo-left: 1;
-        height: undo-notice.preferred-height;
-        states [ counting when Notes.pending-delete != "": { undo-left: 0; in { animate undo-left { duration: 5000ms; } } } ]
-        undo-notice := Notice {
-            width: 100%; icon: "trash"; detail: Notes.pending-delete + " deleted"; progress: parent.undo-left;
-            actions: [{ id: "undo", text: "Undo", icon: "back", kind: ButtonKind.secondary }];
-            action(_) => { Notes.undo-delete(); }
-        }
-    }
+component MenuItem inherits Pressable {
+    in property <string> icon;
+    in property <string> text;
+    in property <string> key;
+    in property <bool> selected;
+    height: max(32px, Theme.line-title + Theme.spacing-small);
+    accessible-role: button; accessible-label: root.text; focusable: false;
+    opacity: root.enabled ? 1 : Theme.disabled-opacity;
     Rectangle {
-        property <length> min-h: 160px;
-        property <length> max-h: 420px;
-        min-height: self.min-h;
-        preferred-height: clamp(root.preview-mode ? preview-scroll.preferred-height + Theme.spacing-small * 2
-            : editor.preferred-height + Theme.spacing-small * 2, self.min-h, self.max-h);
-        max-height: self.max-h; border-radius: Theme.border-radius; background: root.preview-mode ? transparent : Theme.control-fill;
-        border-width: Theme.border-width;
-        border-color: editor.has-focus && !root.preview-mode ? Theme.accent : transparent;
-        animate border-color { duration: Theme.anim-fast; }
-        preview-focus := FocusScope {
-            visible: root.preview-mode; enabled: root.preview-mode; width: 100%; height: 100%; focus-on-click: false;
-            key-pressed(e) => { if e.text == Key.Return || e.text == Key.Space { root.enter-edit(); return accept; } reject }
-            preview-scroll := ScrollView {
-                x: Theme.spacing-small; y: Theme.spacing-small; width: parent.width - Theme.spacing-small * 2;
-                height: parent.height - Theme.spacing-small * 2; spacing: 0px;
-                Rectangle {
-                    min-height: 140px; preferred-height: max(140px, preview-col.preferred-height);
-                    TouchArea { mouse-cursor: MouseCursor.text; clicked => { root.enter-edit(); } }
-                    preview-col := VerticalLayout {
-                        spacing: Theme.spacing-tiny; alignment: start;
-                        if Notes.blocks.length == 0: Label {
-                            text: "Click to start writing.";
-                            color: Theme.subtext; wrap: word-wrap;
-                        }
-                        for b[i] in Notes.blocks: VerticalLayout {
-                            if b.kind == "heading" && !(i == 0 && Notes.blocks.length > 1 && b.text == Notes.current): Label {
-                                text: b.text; font-weight: 700; color: Theme.text; wrap: word-wrap;
-                                font-size: b.level == 1 ? Theme.font-large : b.level == 2 ? Theme.font-normal : Theme.font-small;
-                            }
-                            if b.kind == "paragraph": Label { text: b.text; font-weight: b.bold ? 700 : 400; color: Theme.text; wrap: word-wrap; }
-                            if b.kind == "bullet" || b.kind == "ordered": HorizontalLayout {
-                                spacing: Theme.spacing-small;
-                                Label { text: b.prefix; color: Theme.accent; horizontal-stretch: 0; vertical-alignment: top; }
-                                Label { horizontal-stretch: 1; text: b.text; color: Theme.text; wrap: word-wrap; }
-                            }
-                            if b.kind == "quote": HorizontalLayout {
-                                spacing: Theme.spacing-small;
-                                Rectangle { width: Theme.outline-width; horizontal-stretch: 0; background: Theme.overlay; border-radius: 1px; }
-                                Label { horizontal-stretch: 1; text: b.text; color: Theme.subtext; wrap: word-wrap; }
-                            }
-                            if b.kind == "code": Rectangle {
-                                border-radius: Theme.border-radius; background: Theme.mantle;
-                                border-width: Theme.border-width; border-color: Theme.control-border;
-                                preferred-height: code-text.preferred-height + Theme.spacing-small;
-                                code-text := Text {
-                                    x: Theme.spacing-small; y: Theme.spacing-tiny; width: parent.width - Theme.spacing-small * 2;
-                                    text: b.text; font-family: "monospace"; font-size: Theme.font-caption;
-                                    color: Theme.subtext-bright; wrap: word-wrap;
-                                }
-                            }
-                            if b.kind == "rule": Rectangle {
-                                height: Theme.spacing-small;
-                                Rectangle { y: (parent.height - 1px) / 2; height: 1px; background: Theme.separator; }
-                            }
-                            if b.kind == "link": Rectangle {
-                                preferred-height: link-row.preferred-height;
-                                link-row := HorizontalLayout {
-                                    spacing: Theme.spacing-tiny;
-                                    Icon { cross-axis-self-alignment: center; name: "web-search"; size: Theme.icon-tiny; tint: Theme.accent; }
-                                    Label { horizontal-stretch: 1; text: b.text; color: Theme.accent; wrap: word-wrap; }
-                                }
-                                TouchArea { mouse-cursor: pointer; clicked => { Notes.open-link(b.url); } }
-                            }
-                        }
-                    }
+        background: root.hovered ? Theme.card-hover : root.selected ? Theme.selected-fill : transparent;
+        border-radius: Theme.border-radius;
+    }
+    HorizontalLayout {
+        padding-left: Theme.spacing-small; padding-right: Theme.spacing-small; spacing: Theme.spacing-small;
+        Icon { cross-axis-self-alignment: center; name: root.icon; size: Theme.icon-small; tint: root.icon == "trash" ? Theme.error : Theme.subtext-bright; }
+        Label { horizontal-stretch: 1; text: root.text; font-size: Theme.font-normal; }
+        Label { text: root.key; color: Theme.subtext; }
+    }
+}
+
+export component NotesWindow inherits Window {
+    in property <string> screen;
+    in property <length> screen-x;
+    in property <length> screen-y;
+    in property <bool> loaded;
+    in property <[string]> tabs;
+    in property <int> index;
+    in property <string> current;
+    in property <string> error;
+    in property <string> pending-delete;
+    in property <bool> dirty;
+    out property <bool> entered;
+    // Animate a fraction so the first frame can start before Wayland sends the size.
+    property <float> reveal: 0;
+    animate reveal { duration: root.entered ? Theme.anim : Theme.anim-exit; easing: ease-out; }
+    callback dismiss();
+    callback exited();
+    callback select(string);
+    callback create();
+    callback rename(string) -> string;
+    callback delete(string);
+    callback undo-delete();
+    callback edited(string);
+    callback copy-current() -> bool;
+    callback open-link(string);
+    callback indent();
+    callback preview() -> [NoteBlock];
+    callback filter(string) -> [string];
+    callback find(string) -> [NoteMatch];
+
+    property <Mode> mode;
+    property <bool> searching: root.mode == Mode.picker || root.mode == Mode.find || root.mode == Mode.rename;
+    property <bool> can-delete: root.tabs.length > 1 && root.loaded;
+    property <bool> can-copy: root.loaded && editor.text != "";
+    property <[string]> results;
+    property <[NoteMatch]> hits;
+    property <int> choice;
+    property <string> status;
+    property <string> rename-error;
+    property <bool> undo-deletion;
+    property <length> body-size: Theme.font-normal + 1px;
+    property <length> pad: Theme.spacing-large + Theme.spacing-tiny;
+    background: transparent;
+    default-font-family: Theme.font-family;
+
+    public function position() -> NotePosition {
+        { caret: editor.cursor-position-byte-offset, scroll: edit-scroll.content-y }
+    }
+    public function paste() { editor.paste(); }
+    public function load(text: string, pos: NotePosition) {
+        root.undo-deletion = false;
+        editor.text = text;
+        editor.set-selection-offsets(pos.caret, pos.caret);
+        if pos.caret != 2147483647 { edit-scroll.content-y = clamp(pos.scroll, min(0px, edit-scroll.height - editor.preferred-height), 0px); }
+        root.status = "";
+        if root.mode == Mode.preview { preview-pane.blocks = root.preview(); preview-pane.content-y = 0; }
+        else if root.entered { root.edit(); }
+    }
+    public function enter() {
+        exiting.stop();
+        root.entered = true;
+        root.reveal = 1;
+        root.edit();
+    }
+    public function leave() {
+        root.entered = false;
+        root.reveal = 0;
+        editor.clear-selection();
+        if Theme.motion { exiting.restart(); } else { root.exited(); }
+    }
+    function edit() {
+        root.mode = Mode.edit;
+        if root.loaded { editor.focus(); } else { keys.focus(); }
+    }
+    function choose(name: string) {
+        root.edit();
+        if name != root.current || !root.loaded { root.select(name); }
+    }
+    function new-note() {
+        root.edit();
+        root.create();
+    }
+    function accept-name() {
+        root.rename-error = root.rename(query.text);
+        if root.rename-error == "" { root.edit(); }
+    }
+    function show(mode: Mode) {
+        if root.mode == mode { root.edit(); return; }
+        root.mode = mode;
+        root.rename-error = "";
+        root.choice = 0;
+        if mode == Mode.preview {
+            preview-pane.blocks = root.preview();
+            preview-pane.content-y = 0;
+            keys.focus();
+        } else if mode == Mode.menu {
+            keys.focus();
+        } else {
+            query.x = 0px;
+            query.text = mode == Mode.rename ? root.current : "";
+            root.search();
+            query.focus();
+            query.select-all();
+        }
+    }
+    function search() {
+        root.rename-error = "";
+        root.choice = 0;
+        if root.mode == Mode.picker {
+            root.results = root.filter(query.text);
+            picker.content-y = 0;
+        } else if root.mode == Mode.find {
+            root.hits = root.find(query.text);
+            if root.hits.length == 0 { editor.clear-selection(); }
+            else { root.move(0); }
+        }
+    }
+    function move(delta: int) {
+        let n = root.mode == Mode.find ? root.hits.length : root.mode == Mode.menu ? (root.can-delete ? 4 : 3) : root.results.length;
+        if n <= 0 { return; }
+        root.choice = mod(root.choice + delta + n, n);
+        if root.mode == Mode.find {
+            let hit = root.hits[root.choice];
+            editor.set-selection-offsets(hit.start, hit.end);
+        } else if root.mode == Mode.picker {
+            let y = root.choice * picker.row-height;
+            picker.content-y = clamp(picker.content-y, -y, max(-y, picker.height - y - picker.row-height));
+        }
+    }
+    function action(i: int) {
+        if i == 0 { root.show(Mode.rename); }
+        else if i == 1 { root.show(Mode.find); }
+        else if i == 2 { root.show(Mode.preview); }
+        else if i == 3 && root.can-delete { root.edit(); root.delete(root.current); root.undo-deletion = true; }
+    }
+    function notify(message: string) {
+        root.status = message;
+        feedback.restart();
+    }
+    function copy(close: bool) {
+        if !root.can-copy { return; }
+        if !root.copy-current() { root.notify("Copy failed"); }
+        else if close { root.dismiss(); }
+        else { root.notify("Copied"); }
+    }
+    // The compositor configures the surface after the first note loads.
+    changed width => {
+        if root.entered && editor.has-focus {
+            editor.set-selection-offsets(editor.anchor-position-byte-offset, editor.cursor-position-byte-offset);
+        }
+    }
+    changed mode => {
+        if root.mode != Mode.preview { preview-pane.blocks = []; }
+        if root.mode != Mode.picker { root.results = []; }
+        if root.mode != Mode.find { root.hits = []; }
+    }
+    changed dirty => {
+        if !root.dirty && root.entered { root.notify("Saved"); }
+    }
+    feedback := Timer { interval: 1500ms; running: false; triggered => { root.status = ""; self.stop(); } }
+    exiting := Timer { interval: Theme.anim-exit; running: false; triggered => { self.stop(); root.exited(); } }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        capture-key-pressed(e) => {
+            if !root.entered { return accept; }
+            let key = e.text.to-lowercase();
+            let ctrl = e.modifiers.control;
+            let tab = e.text == Key.Tab || e.text == Key.Backtab;
+            let back = e.modifiers.shift || e.text == Key.Backtab;
+            if e.text == Key.Escape {
+                if root.searching || root.mode == Mode.menu { root.edit(); }
+                else { root.dismiss(); }
+                return accept;
+            }
+            if ctrl && key == "w" { root.dismiss(); return accept; }
+            if ctrl && key == "n" { if !e.repeat { root.new-note(); } return accept; }
+            if ctrl && key == "." { root.show(Mode.menu); return accept; }
+            if ctrl && key == "p" { root.show(Mode.picker); return accept; }
+            if ctrl && key == "f" && root.loaded { root.show(Mode.find); return accept; }
+            if ctrl && key == "e" && root.loaded { root.show(Mode.preview); return accept; }
+            if ctrl && key == "c" && back { root.copy(true); return accept; }
+            if ctrl && key == "z" && root.pending-delete != "" && root.mode == Mode.edit && root.undo-deletion {
+                root.undo-delete(); return accept;
+            }
+            if e.text == Key.F2 && root.current != "" { root.show(Mode.rename); return accept; }
+            if ctrl && key.is-float() && key.to-float() >= 1 && key.to-float() <= 9 {
+                let i = round(key.to-float()) - 1;
+                if i < root.tabs.length { root.choose(root.tabs[i]); }
+                return accept;
+            }
+            if root.mode == Mode.picker || root.mode == Mode.find || root.mode == Mode.menu {
+                if tab || e.text == Key.UpArrow || e.text == Key.DownArrow {
+                    root.move(e.text == Key.UpArrow || (tab && back) ? -1 : 1);
+                    return accept;
+                }
+                if e.text == Key.Return {
+                    if root.mode == Mode.menu { root.action(root.choice); }
+                    else if root.mode == Mode.find { root.move(back ? -1 : 1); }
+                    else if root.choice < root.results.length { root.choose(root.results[root.choice]); }
+                    return accept;
                 }
             }
-            FocusRing { shown: preview-focus.has-focus; }
+            if tab {
+                if ctrl && root.mode == Mode.edit && root.loaded { root.indent(); }
+                else if root.tabs.length > 0 {
+                    let n = root.tabs.length;
+                    root.choose(root.tabs[mod(root.index + (back ? -1 : 1) + n, n)]);
+                }
+                return accept;
+            }
+            if root.mode == Mode.preview {
+                if e.text == Key.Return { root.edit(); return accept; }
+                if e.text == Key.UpArrow || e.text == Key.DownArrow {
+                    preview-pane.scroll(e.text == Key.UpArrow ? 36px : -36px); return accept;
+                }
+                if e.text == Key.PageUp || e.text == Key.PageDown || e.text == Key.Space {
+                    preview-pane.scroll((e.text == Key.PageUp ? 0.9 : -0.9) * preview-pane.height); return accept;
+                }
+            }
+            reject
         }
-        edit-scroll := ScrollView {
-            visible: !root.preview-mode; x: Theme.spacing-small; y: Theme.spacing-small; width: parent.width - Theme.spacing-small * 2;
-            height: parent.height - Theme.spacing-small * 2;
-            Rectangle {
-                min-height: 140px; preferred-height: max(140px, editor.preferred-height);
-                editor := TextInput {
-                    width: 100%; height: 100%; single-line: false; wrap: word-wrap;
-                    enabled: !root.preview-mode && Notes.loaded && Notes.management-enabled;
-                    font-family: Theme.font-family; font-size: Theme.font-small; color: Theme.text;
-                    selection-background-color: Theme.accent; selection-foreground-color: Theme.text-on-accent;
-                    edited => { Notes.set-text(self.text); }
-                    cursor-position-changed(pos) => {
-                        if !root.preview-mode {
-                            let bottom = pos.y + Theme.line-body;
-                            if pos.y + edit-scroll.content-y < 0px {
-                                edit-scroll.content-y = -pos.y;
-                            } else if bottom + edit-scroll.content-y > edit-scroll.visible-height {
-                                edit-scroll.content-y = edit-scroll.visible-height - bottom;
+        sheet := Rectangle {
+            x: (1 - root.reveal) * root.width;
+            width: root.width; height: root.height; border-radius: Theme.surface-radius;
+            border-color: Theme.frame; border-width: Theme.outline-width; background: Theme.bg;
+            VerticalLayout {
+                padding: root.pad; padding-top: Theme.spacing-large; padding-bottom: Theme.spacing-medium;
+                spacing: Theme.spacing-small;
+                HorizontalLayout {
+                    spacing: Theme.spacing-tiny; height: Theme.control-height;
+                    Icon { cross-axis-self-alignment: center; name: "notes"; size: 21px; tint: Theme.accent; }
+                    Rectangle { width: Theme.spacing-tiny; }
+                    Label { text: "Notes"; role: LabelRole.heading; horizontal-stretch: 1; }
+                    IconButton { icon: "search"; label: "Switch notes  ·  Ctrl+P"; checked: root.mode == Mode.picker; clicked => { root.show(Mode.picker); } }
+                    IconButton { icon: "plus"; label: "New note  ·  Ctrl+N"; clicked => { root.new-note(); } }
+                    IconButton { icon: "more"; label: "Note actions  ·  Ctrl+."; checked: root.mode == Mode.menu; clicked => { root.show(Mode.menu); } }
+                    IconButton { icon: "close"; label: "Close  ·  Esc"; clicked => { root.dismiss(); } }
+                }
+                Rectangle {
+                    height: 36px;
+                    Tabs {
+                        visible: !root.searching;
+                        names: root.tabs; selected: root.index;
+                        choose(name) => { root.choose(name); }
+                    }
+                    Rectangle {
+                        visible: root.searching;
+                        background: Theme.control-fill; border-width: 1px; border-color: Theme.selected-border;
+                        border-radius: Theme.border-radius;
+                        HorizontalLayout {
+                            padding-left: Theme.spacing-small; padding-right: Theme.spacing-tiny; spacing: Theme.spacing-tiny;
+                            Icon { cross-axis-self-alignment: center; name: root.mode == Mode.rename ? "notes" : "search"; tint: Theme.accent; size: Theme.icon-small; }
+                            Rectangle {
+                                horizontal-stretch: 1; min-width: 24px; clip: true;
+                                if query.text == "" && query.preedit-text == "": Label {
+                                    x: 0; width: 100%;
+                                    text: root.mode == Mode.picker ? "Find a note" : root.mode == Mode.find ? "Find in note" : "Note name";
+                                    font-size: Theme.font-normal; color: Theme.subtext;
+                                }
+                                query := TextInput {
+                                    x: 0px; width: parent.width - self.x; height: 100%; vertical-alignment: center;
+                                    font-size: Theme.font-normal; color: Theme.text;
+                                    selection-background-color: Theme.accent; selection-foreground-color: Theme.text-on-accent;
+                                    accessible-label: root.mode == Mode.picker ? "Find a note" : root.mode == Mode.find ? "Find in note" : "Note name";
+                                    cursor-position-changed(pos) => {
+                                        self.x = clamp(self.x, -pos.x, min(0px, parent.width - pos.x - 2px));
+                                    }
+                                    edited => { root.search(); }
+                                    accepted => { if root.mode == Mode.rename { root.accept-name(); } }
+                                }
+                            }
+                            if root.mode == Mode.find && query.text != "": Label {
+                                text: root.hits.length == 0 ? "No matches" : (root.choice + 1) + "/" + root.hits.length; color: Theme.subtext;
+                            }
+                            if root.mode == Mode.find: HeaderButton {
+                                cross-axis-self-alignment: center; icon: "chevron-left"; label: "Previous  ·  Shift+Enter"; clicked => { root.move(-1); }
+                            }
+                            if root.mode == Mode.find: HeaderButton {
+                                cross-axis-self-alignment: center; icon: "chevron-right"; label: "Next  ·  Enter"; clicked => { root.move(1); }
+                            }
+                            if root.mode == Mode.rename: HeaderButton {
+                                cross-axis-self-alignment: center; icon: "check"; label: "Rename  ·  Enter"; clicked => { root.accept-name(); }
+                            }
+                            HeaderButton {
+                                cross-axis-self-alignment: center; icon: "close"; label: "Cancel  ·  Esc"; clicked => { root.edit(); }
                             }
                         }
                     }
-                    changed has-focus => { if !self.has-focus && !root.preview-mode { root.exit-edit(); } }
-                    key-pressed(e) => {
-                        if e.text == Key.Escape || (e.text == Key.Return && !e.modifiers.shift) { root.exit-edit(); return accept; }
-                        reject
+                }
+                if root.mode == Mode.rename && root.rename-error != "": Label { text: root.rename-error; color: Theme.error; wrap: word-wrap; }
+                if root.error != "": Label { text: root.error; color: Theme.error; wrap: word-wrap; }
+                if root.pending-delete != "": Rectangle {
+                    property <float> undo-left: 1;
+                    height: undo-notice.preferred-height;
+                    states [ counting when root.pending-delete != "": { undo-left: 0; in { animate undo-left { duration: 5000ms; } } } ]
+                    undo-notice := Notice {
+                        width: 100%; icon: "trash"; detail: root.pending-delete + " deleted"; progress: parent.undo-left;
+                        actions: [{ id: "undo", text: "Undo", icon: "back", kind: ButtonKind.secondary }];
+                        action(_) => { root.undo-delete(); }
                     }
                 }
-                if editor.text == "" && editor.preedit-text == "": Label {
-                    width: 100%; vertical-alignment: top; color: Theme.subtext; wrap: word-wrap;
-                    text: "Enter to finish · Shift+Enter for a new line";
+                Rectangle {
+                    vertical-stretch: 1;
+                    edit-scroll := ScrollView {
+                        width: 100%; y: Theme.spacing-small; height: parent.height - self.y;
+                        visible: root.mode != Mode.preview && root.mode != Mode.picker;
+                        Rectangle {
+                            preferred-height: max(edit-scroll.visible-height, editor.preferred-height);
+                            editor := TextInput {
+                                width: 100%; height: 100%; single-line: false; wrap: word-wrap;
+                                vertical-alignment: top; page-height: edit-scroll.visible-height;
+                                enabled: root.loaded; font-size: root.body-size; line-height-factor: 1.25;
+                                color: Theme.text; selection-background-color: Theme.accent; selection-foreground-color: Theme.text-on-accent;
+                                accessible-label: root.current;
+                                edited => { root.undo-deletion = false; root.edited(self.text); }
+                                cursor-position-changed(pos) => {
+                                    let bottom = pos.y + root.body-size * 1.8;
+                                    if pos.y + edit-scroll.content-y < 0px { edit-scroll.content-y = -pos.y; }
+                                    else if bottom + edit-scroll.content-y > edit-scroll.visible-height {
+                                        edit-scroll.content-y = edit-scroll.visible-height - bottom;
+                                    }
+                                }
+                                changed has-focus => {
+                                    if self.has-focus && root.searching { root.mode = Mode.edit; }
+                                }
+                            }
+                            if editor.text == "" && editor.preedit-text == "" && root.loaded: Label {
+                                x: 2px; y: Theme.spacing-micro; width: parent.width - 2px;
+                                vertical-alignment: top; color: Theme.subtext; font-size: root.body-size; text: "Start writing…";
+                            }
+                        }
+                    }
+                    preview-pane := NotePreview {
+                        width: 100%; y: Theme.spacing-small; height: parent.height - self.y;
+                        body-size: root.body-size; visible: root.mode == Mode.preview; edit => { root.edit(); }
+                        open-link(url) => { root.open-link(url); }
+                    }
+                    picker := ScrollView {
+                        property <length> row-height: max(38px, Theme.line-title + Theme.spacing-medium);
+                        width: 100%; height: 100%; visible: root.mode == Mode.picker; spacing: 0px;
+                        if root.results.length == 0: Label { text: "No matching notes"; color: Theme.subtext; font-size: Theme.font-normal; }
+                        for name[i] in root.results: item := Pressable {
+                            height: picker.row-height; focusable: false; accessible-role: button; accessible-label: name;
+                            clicked => { root.choose(name); }
+                            Rectangle {
+                                border-radius: Theme.border-radius;
+                                background: root.choice == i ? Theme.selected-fill : item.hovered ? Theme.card-hover : transparent;
+                            }
+                            Tooltip { text: name; shown: item.hovered; below: true; }
+                            HorizontalLayout {
+                                padding-left: Theme.spacing-small; padding-right: Theme.spacing-small; spacing: Theme.spacing-small;
+                                Icon { cross-axis-self-alignment: center; name: "text"; size: Theme.icon-small; tint: root.choice == i ? Theme.accent : Theme.subtext; }
+                                Label { text: name; font-size: Theme.font-normal; horizontal-stretch: 1; }
+                                if query.text == "" && i < 9: Label { text: "Ctrl+" + (i + 1); color: Theme.subtext; }
+                                if name == root.current: Icon { cross-axis-self-alignment: center; name: "check"; size: Theme.icon-small; tint: Theme.accent; }
+                            }
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.separator; }
+                HorizontalLayout {
+                    height: Theme.control-height; spacing: Theme.spacing-small;
+                    Button {
+                        kind: ButtonKind.flat; icon: root.mode == Mode.preview ? "notes" : "preview";
+                        text: root.mode == Mode.preview ? "Edit" : "Preview";
+                        enabled: root.loaded;
+                        clicked => { root.show(Mode.preview); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Label {
+                        text: root.dirty ? "•" : root.status;
+                        color: root.dirty ? Theme.accent : root.status == "Copy failed" ? Theme.error : Theme.subtext;
+                        opacity: root.dirty || root.status != "" ? 1 : 0;
+                        animate opacity { duration: Theme.anim-fast; }
+                    }
+                    Label { text: (root.index + 1) + " / " + root.tabs.length; color: Theme.subtext; }
+                    IconButton { icon: "copy"; label: "Copy note  ·  Ctrl+Shift+C to copy and close"; enabled: root.can-copy; clicked => { root.copy(false); } }
+                }
+            }
+            if root.mode == Mode.menu: TouchArea { clicked => { root.edit(); } }
+            if root.mode == Mode.menu: menu := PopupFrame {
+                x: parent.width - root.pad - self.width; y: 52px;
+                width: min(parent.width - root.pad * 2, max(200px, rows.preferred-width)); height: rows.preferred-height;
+                rows := VerticalLayout {
+                    padding: Theme.spacing-tiny;
+                    MenuItem { icon: "notes"; text: "Rename"; key: "F2"; selected: root.choice == 0; clicked => { root.action(0); } }
+                    MenuItem { icon: "search"; text: "Find in note"; key: "Ctrl+F"; selected: root.choice == 1; enabled: root.loaded; clicked => { root.action(1); } }
+                    MenuItem { icon: "preview"; text: "Preview"; key: "Ctrl+E"; selected: root.choice == 2; enabled: root.loaded; clicked => { root.action(2); } }
+                    MenuItem { icon: "trash"; text: "Delete note"; selected: root.choice == 3; enabled: root.can-delete; clicked => { root.action(3); } }
                 }
             }
         }

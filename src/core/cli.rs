@@ -26,6 +26,7 @@ const USAGE: &str = "usage: speshell [--no-duplicate] [--daemonize]
        speshell msg [COMMAND...]
        speshell relaunch
        speshell launcher [open | close | toggle]
+       speshell notes [open | close | toggle | new]
        speshell lock
        speshell panel [list | open NAME | toggle NAME | close]
        speshell timer [get | start LENGTH [NAME] | add LENGTH [NAME] | pause|resume|toggle|stop [NAME]]
@@ -176,6 +177,8 @@ fn parse(args: &[String], cwd: &Path) -> Action {
         }
         ("relaunch", []) => Action::Relaunch,
         ("lock", []) => call("lock".into(), false),
+        ("notes", []) => call("notes open".into(), false),
+        ("notes", [a @ ("open" | "close" | "toggle" | "new")]) => call(format!("notes {a}"), false),
         ("launcher", []) => call("launcher open".into(), false),
         ("launcher", [a @ ("open" | "close" | "toggle")]) => call(format!("launcher {a}"), false),
         ("panel", [] | ["list"]) => call("panel list".into(), true),
@@ -214,8 +217,8 @@ fn parse(args: &[String], cwd: &Path) -> Action {
         ("clipboard", [a @ ("open" | "close" | "toggle" | "clear")]) => call(format!("clipboard {a}"), false),
         ("system", rest) => Action::System(rest.iter().enumerate().filter(|(i, w)| *i > 0 || !w.is_empty()).map(|(_, w)| (*w).to_string()).collect()),
         (
-            "relaunch" | "lock" | "launcher" | "panel" | "timer" | "activity" | "tool" | "brightness" | "awake" | "touchpad" | "airplane" | "nightlight"
-            | "theme" | "wallpaper" | "clipboard",
+            "relaunch" | "lock" | "launcher" | "notes" | "panel" | "timer" | "activity" | "tool" | "brightness" | "awake" | "touchpad" | "airplane"
+            | "nightlight" | "theme" | "wallpaper" | "clipboard",
             _,
         ) => usage(),
         _ => Action::Usage { command: String::new(), why: Some(format!("unknown command: {command}")) },
@@ -420,6 +423,10 @@ mod tests {
             ("launcher", sends("launcher", "launcher open", false)),
             ("launcher toggle", sends("launcher", "launcher toggle", false)),
             ("launcher open now", invalid("launcher")),
+            ("notes", sends("notes", "notes open", false)),
+            ("notes toggle", sends("notes", "notes toggle", false)),
+            ("notes new", sends("notes", "notes new", false)),
+            ("notes delete", invalid("notes")),
             ("lock", sends("lock", "lock", false)),
             ("panel", sends("panel", "panel list", true)),
             ("panel open clock", sends("panel", "panel open clock", false)),

@@ -255,8 +255,22 @@ pub(super) fn copy(text: &str, kind: Kind) {
     }
 }
 
+thread_local! {
+    static LOCAL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// Insert through TextInput's native undo stack without changing the system clipboard.
+pub fn paste_local(text: &'static str, paste: impl FnOnce()) {
+    let previous = LOCAL.replace(Some(text));
+    paste();
+    LOCAL.set(previous);
+}
+
 /// Slint's paste: the selection's text.
 pub(super) fn paste(kind: Kind) -> Option<String> {
+    if let Some(text) = LOCAL.take() {
+        return Some(text.into());
+    }
     let held = with(|c| Some(c.held[slot(kind)?].clone()))?;
     let bytes = match held {
         Selection::Ours(formats) => formats.iter().find(|(mime, _)| TEXT.contains(&mime.as_str()))?.1.to_vec(),

@@ -79,6 +79,7 @@ pub fn open_at(name: &str, screen: &str, x: Option<f32>) {
     let Some(window) = window() else { return };
     let Some(shown) = hook(name) else { return };
     crate::launcher::close();
+    crate::notes::close();
     super::tooltip::hide_for(window.window());
     let screen = if screen.is_empty() { compositor::focused_output() } else { screen.to_string() };
     let (was, was_screen) = OPEN.with(|o| o.replace((name.to_string(), screen.clone())));
@@ -193,7 +194,6 @@ const LABELS: &[(&str, &str)] = &[
     ("media", "Now playing"),
     ("microphone", "Microphone"),
     ("network", "Network"),
-    ("notes", "Notes"),
     ("notifications", "Notifications"),
     ("power", "Power"),
     ("timer", "Timer"),
