@@ -1,5 +1,5 @@
 //! One right-anchored surface. Keep the editor alive between visits, and only
-//! keep a caret and scroll offset for each of the other open files.
+//! keep a caret and scroll offsets for each of the other open files.
 use std::{
     cell::{OnceCell, RefCell},
     collections::HashMap,
@@ -51,6 +51,14 @@ fn make() -> NotesWindow {
         on_delete => |name| { super::delete_note(&name); },
         on_undo_delete => || { super::undo_delete(); },
         on_edited => |text| super::set_text(text.into()),
+        on_remember_preview => |preview| super::with(|st| {
+            if preview {
+                st.previews.insert(st.current.clone());
+            } else {
+                st.previews.remove(&st.current);
+            }
+            st.save_previews();
+        }),
         on_preview => || super::with(|st| ModelRc::new(VecModel::from(super::markdown::render_blocks(&st.text)))),
         on_filter => |query| {
             let query = query.trim().to_lowercase();
@@ -125,11 +133,11 @@ pub(super) fn update(reload: bool) {
             set_pending_delete => st.pending_delete.as_ref().map_or("", |d| &d.name).into(),
             set_index => st.tabs.iter().position(|n| *n == st.current).unwrap_or(0) as i32,
         );
-        (reload.then(|| SharedString::from(st.text.as_str())), saved)
+        (reload.then(|| (SharedString::from(st.text.as_str()), st.phase == super::Phase::Ready && st.previews.contains(&st.current))), saved)
     });
-    if let Some(text) = text {
-        let pos = if old == w.get_current() { position } else { saved.unwrap_or(NotePosition { caret: i32::MAX, scroll: 0. }) };
-        w.invoke_load(text, pos);
+    if let Some((text, preview)) = text {
+        let pos = if old == w.get_current() { position } else { saved.unwrap_or(NotePosition { caret: i32::MAX, ..Default::default() }) };
+        w.invoke_load(text, pos, preview);
     }
 }
 

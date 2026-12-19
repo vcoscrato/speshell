@@ -235,6 +235,19 @@ notes_keys -M ctrl -k p -m ctrl 'road' -k Return -M ctrl -k f -m ctrl 'SECOND' -
 wait_for_reply second timeout 3 wl-paste --no-newline
 notes_keys -M ctrl -k e -m ctrl
 [[ $(shell msg snap notes /out/notes-preview.png) == *" saved"* ]]
+# Only Roadmap is in preview. Typing there must leave its text alone.
+notes_keys -k Tab -M ctrl -k End -m ctrl '!' -M shift -k Tab -m shift 'ignored'
+expect 'Olá, world!!' msg notes get Scratch
+expect $'first\n    second' msg notes get
+shell notes close
+shell notes open
+notes_keys -M ctrl -k p -m ctrl -k Escape -k F2 'Plan' -k Return 'ignored'
+expect $'first\n    second' msg notes get Plan
+expect ok msg notes delete Plan
+expect ok msg notes undo
+expect ok msg notes select Plan
+notes_keys 'ignored'
+expect $'first\n    second' msg notes get
 notes_keys -M ctrl -M shift -k c -m shift -m ctrl -s 400 'returned' -k Return
 wait_for_reply $'first\n    second' timeout 3 wl-paste --no-newline
 wait_for_reply returned cat /out/after-notes.txt
@@ -356,5 +369,12 @@ python /fixtures.py Third >> /out/services.log 2>&1 &
 wait_for_reply First,Second,Third tray_ids second
 notify-send -a Test 'After handover'
 grep -q 'After handover' <<< "$(second msg notifications list)"
+# A fresh shell restores preview. Enter explicitly switches back to editing.
+if ! grep -Fxq '*Plan' <<< "$(second msg notes list)"; then
+    [[ $(second msg notes select Plan) == ok ]]
+fi
+second notes open
+notes_keys 'ignored' -k Return '!'
+[[ $(second msg notes get) == $'first\n    second!' ]]
 [[ $(second msg quit) == bye ]]
 echo 'Speshell smoke test passed'

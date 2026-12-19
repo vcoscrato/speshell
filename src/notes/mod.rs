@@ -6,7 +6,7 @@ mod drawer;
 mod markdown;
 
 pub(crate) use drawer::{close, open, placed};
-use std::{cell::RefCell, fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
+use std::{cell::RefCell, collections::BTreeSet, fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 
 use crate::core::{files, ipc, paths, watch};
 use crate::platform;
@@ -26,6 +26,7 @@ enum Phase {
 struct PendingDelete {
     name: String,
     content: String,
+    preview: bool,
     idx: usize,
 }
 
@@ -33,6 +34,7 @@ struct PendingDelete {
 struct State {
     phase: Phase,
     tabs: Vec<String>,
+    previews: BTreeSet<String>,
     current: String,
     text: String,
     saved_text: String,
@@ -48,6 +50,21 @@ impl State {
     }
     fn management_enabled(&self) -> bool {
         matches!(self.phase, Phase::Ready | Phase::Unreadable)
+    }
+
+    fn save_previews(&self) {
+        let data = serde_json::to_vec(&self.previews).expect("note names serialize");
+        if let Err(e) = files::write_atomic(&notes_dir().join(".preview.json"), data) {
+            eprintln!("speshell: could not remember note views: {e}");
+        }
+    }
+
+    fn prune_previews(&mut self) {
+        let count = self.previews.len();
+        self.previews.retain(|name| self.tabs.contains(name));
+        if count != self.previews.len() {
+            self.save_previews();
+        }
     }
 }
 
@@ -153,7 +170,11 @@ fn ensure_loaded() {
         Ok(list) => {
             let rem = fs::read_to_string(notes_dir().join(".active")).unwrap_or_default().trim().to_string();
             let pref = if list.iter().any(|n| n == &rem) { rem.clone() } else { list[0].clone() };
-            with(|st| st.tabs = list);
+            with(|st| {
+                st.tabs = list;
+                st.previews = fs::read(notes_dir().join(".preview.json")).ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default();
+                st.prune_previews();
+            });
             load_note(&pref, pref != rem);
             watch::matching(&notes_dir(), |n| n.as_encoded_bytes().ends_with(b".txt"), on_fs_change);
         }
@@ -178,6 +199,9 @@ fn on_fs_change() {
         }
         let tabs_diff = st.tabs != disk_list;
         st.tabs = disk_list;
+        if tabs_diff {
+            st.prune_previews();
+        }
         if !st.tabs.contains(&st.current) {
             if st.dirty() {
                 let current = st.current.clone();
@@ -339,6 +363,10 @@ fn rename(raw: &str) -> Result<(), String> {
     let _ = files::write_atomic(&notes_dir().join(".active"), name);
     with(|st| {
         st.tabs.retain(|n| n != &old);
+        if st.previews.remove(&old) {
+            st.previews.insert(name.into());
+            st.save_previews();
+        }
         st.current = name.into();
         st.tabs.push(name.into());
         st.tabs.sort_by_key(|n| n.to_lowercase());
@@ -378,7 +406,11 @@ fn delete_note(name: &str) -> bool {
     }
     let next = with(|st| {
         st.tabs.retain(|t| t != name);
-        st.pending_delete = Some(PendingDelete { name: name.into(), content, idx });
+        let preview = st.previews.remove(name);
+        if preview {
+            st.save_previews();
+        }
+        st.pending_delete = Some(PendingDelete { name: name.into(), content, preview, idx });
         st.error.clear();
         st.undo_timer.start(slint::TimerMode::SingleShot, UNDO_DELAY, purge_pending);
         is_cur.then(|| st.tabs[idx.min(st.tabs.len() - 1)].clone())
@@ -405,6 +437,10 @@ fn undo_delete() -> bool {
     }
     with(|st| {
         st.tabs.retain(|t| t != &del.name);
+        if del.preview {
+            st.previews.insert(del.name.clone());
+            st.save_previews();
+        }
         let at = del.idx.min(st.tabs.len());
         st.tabs.insert(at, del.name);
         st.error.clear();

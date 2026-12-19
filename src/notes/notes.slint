@@ -4,9 +4,9 @@ import { Button, ButtonKind, IconButton, HeaderButton, Pressable } from "../comp
 import { Notice } from "../components/layout.slint";
 import { NoteBlock, NotePreview } from "preview.slint";
 
-export struct NotePosition { caret: int, scroll: length }
+export struct NotePosition { caret: int, scroll: length, preview-scroll: length }
 export struct NoteMatch { start: int, end: int }
-enum Mode { edit, preview, picker, find, rename, menu }
+enum Mode { normal, picker, find, rename, menu }
 
 component Tabs inherits Rectangle {
     in property <[string]> names;
@@ -113,6 +113,9 @@ export component NotesWindow inherits Window {
     callback filter(string) -> [string];
     callback find(string) -> [NoteMatch];
 
+    // Searches, renames and menus are temporary. Only an explicit toggle changes the note's view.
+    callback remember-preview(bool);
+    property <bool> previewing;
     property <Mode> mode;
     property <bool> searching: root.mode == Mode.picker || root.mode == Mode.find || root.mode == Mode.rename;
     property <bool> can-delete: root.tabs.length > 1 && root.loaded;
@@ -129,23 +132,25 @@ export component NotesWindow inherits Window {
     default-font-family: Theme.font-family;
 
     public function position() -> NotePosition {
-        { caret: editor.cursor-position-byte-offset, scroll: edit-scroll.content-y }
+        { caret: editor.cursor-position-byte-offset, scroll: edit-scroll.content-y, preview-scroll: preview-pane.content-y }
     }
     public function paste() { editor.paste(); }
-    public function load(text: string, pos: NotePosition) {
+    public function load(text: string, pos: NotePosition, preview: bool) {
         root.undo-deletion = false;
         editor.text = text;
         editor.set-selection-offsets(pos.caret, pos.caret);
         if pos.caret != 2147483647 { edit-scroll.content-y = clamp(pos.scroll, min(0px, edit-scroll.height - editor.preferred-height), 0px); }
         root.status = "";
-        if root.mode == Mode.preview { preview-pane.blocks = root.preview(); preview-pane.content-y = 0; }
-        else if root.entered { root.edit(); }
+        root.previewing = preview;
+        preview-pane.blocks = preview ? root.preview() : [];
+        preview-pane.content-y = pos.preview-scroll;
+        root.resume-view();
     }
     public function enter() {
         exiting.stop();
         root.entered = true;
         root.reveal = 1;
-        root.edit();
+        root.resume-view();
     }
     public function leave() {
         root.entered = false;
@@ -153,32 +158,36 @@ export component NotesWindow inherits Window {
         editor.clear-selection();
         if Theme.motion { exiting.restart(); } else { root.exited(); }
     }
-    function edit() {
-        root.mode = Mode.edit;
-        if root.loaded { editor.focus(); } else { keys.focus(); }
+    function resume-view() {
+        root.mode = Mode.normal;
+        if !root.entered { return; }
+        if root.previewing || !root.loaded { keys.focus(); } else { editor.focus(); }
+    }
+    function toggle-preview() {
+        root.previewing = !root.previewing;
+        root.remember-preview(root.previewing);
+        preview-pane.blocks = root.previewing ? root.preview() : [];
+        preview-pane.content-y = 0;
+        root.resume-view();
     }
     function choose(name: string) {
-        root.edit();
+        root.resume-view();
         if name != root.current || !root.loaded { root.select(name); }
     }
     function new-note() {
-        root.edit();
+        root.resume-view();
         root.create();
     }
     function accept-name() {
         root.rename-error = root.rename(query.text);
-        if root.rename-error == "" { root.edit(); }
+        if root.rename-error == "" { root.resume-view(); }
     }
     function show(mode: Mode) {
-        if root.mode == mode { root.edit(); return; }
+        if root.mode == mode { root.resume-view(); return; }
         root.mode = mode;
         root.rename-error = "";
         root.choice = 0;
-        if mode == Mode.preview {
-            preview-pane.blocks = root.preview();
-            preview-pane.content-y = 0;
-            keys.focus();
-        } else if mode == Mode.menu {
+        if mode == Mode.menu {
             keys.focus();
         } else {
             query.x = 0px;
@@ -215,8 +224,8 @@ export component NotesWindow inherits Window {
     function action(i: int) {
         if i == 0 { root.show(Mode.rename); }
         else if i == 1 { root.show(Mode.find); }
-        else if i == 2 { root.show(Mode.preview); }
-        else if i == 3 && root.can-delete { root.edit(); root.delete(root.current); root.undo-deletion = true; }
+        else if i == 2 { root.toggle-preview(); }
+        else if i == 3 && root.can-delete { root.resume-view(); root.delete(root.current); root.undo-deletion = true; }
     }
     function notify(message: string) {
         root.status = message;
@@ -235,7 +244,6 @@ export component NotesWindow inherits Window {
         }
     }
     changed mode => {
-        if root.mode != Mode.preview { preview-pane.blocks = []; }
         if root.mode != Mode.picker { root.results = []; }
         if root.mode != Mode.find { root.hits = []; }
     }
@@ -254,7 +262,7 @@ export component NotesWindow inherits Window {
             let tab = e.text == Key.Tab || e.text == Key.Backtab;
             let back = e.modifiers.shift || e.text == Key.Backtab;
             if e.text == Key.Escape {
-                if root.searching || root.mode == Mode.menu { root.edit(); }
+                if root.searching || root.mode == Mode.menu { root.resume-view(); }
                 else { root.dismiss(); }
                 return accept;
             }
@@ -263,9 +271,9 @@ export component NotesWindow inherits Window {
             if ctrl && key == "." { root.show(Mode.menu); return accept; }
             if ctrl && key == "p" { root.show(Mode.picker); return accept; }
             if ctrl && key == "f" && root.loaded { root.show(Mode.find); return accept; }
-            if ctrl && key == "e" && root.loaded { root.show(Mode.preview); return accept; }
+            if ctrl && key == "e" && root.loaded { root.toggle-preview(); return accept; }
             if ctrl && key == "c" && back { root.copy(true); return accept; }
-            if ctrl && key == "z" && root.pending-delete != "" && root.mode == Mode.edit && root.undo-deletion {
+            if ctrl && key == "z" && root.pending-delete != "" && root.mode == Mode.normal && root.undo-deletion {
                 root.undo-delete(); return accept;
             }
             if e.text == Key.F2 && root.current != "" { root.show(Mode.rename); return accept; }
@@ -287,15 +295,15 @@ export component NotesWindow inherits Window {
                 }
             }
             if tab {
-                if ctrl && root.mode == Mode.edit && root.loaded { root.indent(); }
+                if ctrl && root.mode == Mode.normal && !root.previewing && root.loaded { root.indent(); }
                 else if root.tabs.length > 0 {
                     let n = root.tabs.length;
                     root.choose(root.tabs[mod(root.index + (back ? -1 : 1) + n, n)]);
                 }
                 return accept;
             }
-            if root.mode == Mode.preview {
-                if e.text == Key.Return { root.edit(); return accept; }
+            if root.mode == Mode.normal && root.previewing {
+                if e.text == Key.Return { root.toggle-preview(); return accept; }
                 if e.text == Key.UpArrow || e.text == Key.DownArrow {
                     preview-pane.scroll(e.text == Key.UpArrow ? 36px : -36px); return accept;
                 }
@@ -368,7 +376,7 @@ export component NotesWindow inherits Window {
                                 cross-axis-self-alignment: center; icon: "check"; label: "Rename  ·  Enter"; clicked => { root.accept-name(); }
                             }
                             HeaderButton {
-                                cross-axis-self-alignment: center; icon: "close"; label: "Cancel  ·  Esc"; clicked => { root.edit(); }
+                                cross-axis-self-alignment: center; icon: "close"; label: "Cancel  ·  Esc"; clicked => { root.resume-view(); }
                             }
                         }
                     }
@@ -389,7 +397,7 @@ export component NotesWindow inherits Window {
                     vertical-stretch: 1;
                     edit-scroll := ScrollView {
                         width: 100%; y: Theme.spacing-small; height: parent.height - self.y;
-                        visible: root.mode != Mode.preview && root.mode != Mode.picker;
+                        visible: !preview-pane.visible && root.mode != Mode.picker;
                         Rectangle {
                             preferred-height: max(edit-scroll.visible-height, editor.preferred-height);
                             editor := TextInput {
@@ -407,7 +415,9 @@ export component NotesWindow inherits Window {
                                     }
                                 }
                                 changed has-focus => {
-                                    if self.has-focus && root.searching { root.mode = Mode.edit; }
+                                    if self.has-focus && root.searching {
+                                        if root.previewing { root.toggle-preview(); } else { root.resume-view(); }
+                                    }
                                 }
                             }
                             if editor.text == "" && editor.preedit-text == "" && root.loaded: Label {
@@ -418,7 +428,8 @@ export component NotesWindow inherits Window {
                     }
                     preview-pane := NotePreview {
                         width: 100%; y: Theme.spacing-small; height: parent.height - self.y;
-                        body-size: root.body-size; visible: root.mode == Mode.preview; edit => { root.edit(); }
+                        body-size: root.body-size; visible: root.previewing && root.mode != Mode.picker && root.mode != Mode.find;
+                        edit => { root.toggle-preview(); }
                         open-link(url) => { root.open-link(url); }
                     }
                     picker := ScrollView {
@@ -447,10 +458,10 @@ export component NotesWindow inherits Window {
                 HorizontalLayout {
                     height: Theme.control-height; spacing: Theme.spacing-small;
                     Button {
-                        kind: ButtonKind.flat; icon: root.mode == Mode.preview ? "notes" : "preview";
-                        text: root.mode == Mode.preview ? "Edit" : "Preview";
+                        kind: ButtonKind.flat; icon: root.previewing ? "notes" : "preview";
+                        text: root.previewing ? "Edit" : "Preview";
                         enabled: root.loaded;
-                        clicked => { root.show(Mode.preview); }
+                        clicked => { root.toggle-preview(); }
                     }
                     Rectangle { horizontal-stretch: 1; }
                     Label {
@@ -463,7 +474,7 @@ export component NotesWindow inherits Window {
                     IconButton { icon: "copy"; label: "Copy note  ·  Ctrl+Shift+C to copy and close"; enabled: root.can-copy; clicked => { root.copy(false); } }
                 }
             }
-            if root.mode == Mode.menu: TouchArea { clicked => { root.edit(); } }
+            if root.mode == Mode.menu: TouchArea { clicked => { root.resume-view(); } }
             if root.mode == Mode.menu: menu := PopupFrame {
                 x: parent.width - root.pad - self.width; y: 52px;
                 width: min(parent.width - root.pad * 2, max(200px, rows.preferred-width)); height: rows.preferred-height;
@@ -471,7 +482,7 @@ export component NotesWindow inherits Window {
                     padding: Theme.spacing-tiny;
                     MenuItem { icon: "notes"; text: "Rename"; key: "F2"; selected: root.choice == 0; clicked => { root.action(0); } }
                     MenuItem { icon: "search"; text: "Find in note"; key: "Ctrl+F"; selected: root.choice == 1; enabled: root.loaded; clicked => { root.action(1); } }
-                    MenuItem { icon: "preview"; text: "Preview"; key: "Ctrl+E"; selected: root.choice == 2; enabled: root.loaded; clicked => { root.action(2); } }
+                    MenuItem { icon: root.previewing ? "notes" : "preview"; text: root.previewing ? "Edit" : "Preview"; key: "Ctrl+E"; selected: root.choice == 2; enabled: root.loaded; clicked => { root.action(2); } }
                     MenuItem { icon: "trash"; text: "Delete note"; selected: root.choice == 3; enabled: root.can-delete; clicked => { root.action(3); } }
                 }
             }

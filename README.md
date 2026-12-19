@@ -163,7 +163,9 @@ The launcher shows each tool when its dependencies are installed.
 
 ### Notes
 
-`speshell notes toggle` opens the last note ready to type. You can also use
+`speshell notes toggle` reopens the last note. Each note remembers whether
+you left it in edit or preview mode, even after a restart. New notes open
+in edit mode. Press Enter in preview to start editing. You can also use
 `speshell notes open`, `speshell notes close` or `speshell notes new`. The
 drawer takes 20% of the screen by default. Set `width` in `[Notes]` to change
 the percentage. It keeps at least 320 logical pixels when space permits and
