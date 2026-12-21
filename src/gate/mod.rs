@@ -1,8 +1,8 @@
 //! The gate: the screens of the session lock and of the greetd login, one `GateWindow` per
 //! output. One of them holds the prompt; what was typed moves with it, by click, by keyboard
 //! focus or as its output goes. The gate draws the wallpaper (decoded off-thread), the themed
-//! clock, Caps Lock and the fade on leaving, and rests after a while without input. What the
-//! prompt asks and what an answer does belong to the lock and the greeter.
+//! clock, Caps Lock and the fade on leaving, and its field rests after a while without input.
+//! What the prompt asks and what an answer does belong to the lock and the greeter.
 
 mod secret;
 
@@ -24,8 +24,8 @@ use crate::platform::{self, IdleWatchId, LayerSpec};
 use crate::themes::{self, fx};
 use crate::{GateRole, GateWindow};
 
-/// How long the gate waits without input before it rests: its clock face stops and the
-/// field gives up the keyboard, so nothing redraws.
+/// How long the gate waits without input before its field rests: it gives up the keyboard, so
+/// no cursor blinks. The clock runs on, as the power mode lets it.
 const REST_AFTER_MS: u32 = 30_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -125,6 +125,12 @@ pub fn start(role: Role) {
     compositor::on_focus_changed(|| claim(&compositor::focused_output(), ""));
     themes::on_change(retheme);
     themes::on_worn(follow_wallpaper);
+    // The minute timer doesn't count the time asleep.
+    crate::power::session::on_resume(|| {
+        if SHOWN.get() {
+            tick();
+        }
+    });
 }
 
 /// Covers every output, newly attached ones too, until `release_all`.
@@ -365,9 +371,6 @@ fn rest(resting: bool) {
         screens(|s| {
             for screen in s.iter() {
                 screen.window.set_resting(resting);
-                if screen.window.get_gate() {
-                    screen.window.window().request_redraw();
-                }
             }
         });
     }
@@ -385,6 +388,8 @@ fn tick() {
             crate::slint_set!(w.global::<crate::GateState>(), set_hour_turn => hour_turn, set_minute_turn => minutes / 60.0, set_date => date.clone());
         }
     });
+    // Slint doesn't see the themed face's hands, which only move as it's drawn.
+    screens(|s| s.iter().filter(|s| s.window.get_gate()).for_each(|s| s.window.window().request_redraw()));
     timers(|t| t.minute.start(slint::TimerMode::SingleShot, next, tick));
 }
 
@@ -430,7 +435,7 @@ fn attach_face(window: &GateWindow) -> (Rc<RefCell<fx::host::ClockFace>>, fx::ho
         |w, img| w.set_face(img),
         |w| {
             let a = themes::active();
-            Some((a.effects?, a.fx_palette, w.get_face_size(), !RESTING.get()))
+            Some((a.effects?, a.fx_palette, w.get_face_size()))
         },
         |w| w.get_gate(),
     )

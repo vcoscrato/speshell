@@ -59,6 +59,7 @@ export component Button inherits Pressable {
     in property <ButtonKind> kind: secondary;
     in property <bool> checked;
     in property <bool> compact;
+    in property <bool> quiet;
     property <bool> primary: root.kind == ButtonKind.primary;
     property <bool> danger: root.kind == ButtonKind.danger;
     property <bool> flat: root.kind == ButtonKind.flat;
@@ -67,11 +68,11 @@ export component Button inherits Pressable {
         : root.checked || root.hovered ? Theme.accent
         : Theme.text;
     picks: true; min-height: root.compact ? Theme.control-height-small : Theme.control-height; max-height: self.min-height;
-    min-width: self.min-height; preferred-width: max(self.min-height, content.preferred-width); horizontal-stretch: 0;
+    min-width: root.quiet ? Theme.control-height * 2.5 : self.min-height; preferred-width: max(self.min-width, content.preferred-width); horizontal-stretch: 0;
     opacity: root.enabled ? 1 : Theme.disabled-opacity; accessible-role: button; accessible-label: root.text;
     accessible-checked: root.checked;
     Rectangle {
-        border-radius: Theme.border-radius;
+        border-radius: root.quiet ? 8px : Theme.border-radius;
         background: root.primary ? Theme.primary-fill(root.pressed, root.hovered)
             : root.danger ? Theme.error.with-alpha(root.pressed ? Theme.tint-outline : root.hovered ? Theme.tint-strong : Theme.tint-subtle)
             : root.pressed ? Theme.pressed-fill
@@ -79,7 +80,7 @@ export component Button inherits Pressable {
             : root.hovered ? Theme.card-hover
             : root.flat ? Theme.card-hover.with-alpha(0)
             : Theme.control-fill;
-        border-width: Theme.border-width;
+        border-width: root.quiet ? 0px : Theme.border-width;
         border-color: root.primary ? Theme.crust.with-alpha(Theme.tint-outline)
             : root.danger ? Theme.error.with-alpha(root.hovered ? Theme.tint-outline-strong : Theme.tint-outline)
             : root.checked ? Theme.selected-border
@@ -92,7 +93,10 @@ export component Button inherits Pressable {
         padding-left: root.compact ? Theme.spacing-small : Theme.spacing-medium; padding-right: self.padding-left;
         spacing: Theme.spacing-tiny; alignment: center;
         if root.icon != "": Icon { cross-axis-self-alignment: center; name: root.icon; size: Theme.icon-small; tint: root.ink; }
-        if root.text != "": Label { text: root.text; font-weight: 600; color: root.ink; }
+        if root.text != "": Label {
+            text: root.text; font-size: root.quiet ? Theme.font-normal - 1px : Theme.font-small;
+            font-weight: root.quiet ? 500 : 600; color: root.ink;
+        }
     }
     FocusRing { shown: root.focused; }
 }
@@ -197,6 +201,8 @@ export component Field {
 }
 
 export component ToggleSwitch inherits Pressable {
+    // For system radios, wait for the service to report the new state.
+    in property <bool> controlled;
     in-out property <bool> checked;
     in property <string> label;
     callback toggled(bool);
@@ -208,9 +214,10 @@ export component ToggleSwitch inherits Pressable {
     opacity: root.enabled ? 1 : Theme.disabled-opacity; accessible-role: switch; accessible-label: root.label;
     accessible-checkable: true; accessible-checked: root.checked;
     clicked => {
-        root.checked = !root.checked;
-        root.toggled(root.checked);
-        Fx.toggle(root.absolute-position.x, root.absolute-position.y, root.width, root.height, root.checked);
+        let next = !root.checked;
+        if !root.controlled { root.checked = next; }
+        root.toggled(next);
+        Fx.toggle(root.absolute-position.x, root.absolute-position.y, root.width, root.height, next);
     }
     Rectangle {
         border-radius: self.height / 2;

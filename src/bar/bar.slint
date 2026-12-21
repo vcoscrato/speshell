@@ -79,15 +79,18 @@ export component BarWindow inherits Window {
             clicked => { Launcher.toggle(root.monitor); }
             SpeshellMark {
                 x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-                size: min(29px, root.item-size - Theme.spacing-tiny);
+                size: min(29px, root.item-size - Theme.spacing-micro); emblem: Theme.emblem;
             }
         }
         if Workspaces.list(root.monitor).length > 0: Separator { }
         for ws in Workspaces.list(root.monitor): Rectangle {
             width: max(root.item-size, name.preferred-width + Theme.spacing-medium * 2); horizontal-stretch: 0;
             border-radius: Theme.border-radius;
-            background: ws.active ? Theme.selected-fill : (ws-touch.has-hover ? Theme.card-hover : transparent);
-            border-width: ws.active ? Theme.border-width : 0; border-color: Theme.selected-border;
+            background: ws-touch.has-hover ? Theme.card-hover : transparent;
+            if ws.active: Rectangle {
+                y: parent.height - self.height; width: parent.width - Theme.spacing-medium;
+                height: Theme.outline-width; background: Theme.accent;
+            }
             name := Text {
                 text: ws.name; font-size: Theme.font-small; font-weight: ws.active ? 600 : 400;
                 color: ws.active ? Theme.accent : (ws.occupied ? Theme.text : Theme.subtext); horizontal-alignment: center;
@@ -160,14 +163,13 @@ export component BarWindow inherits Window {
     // ── Tray and panel buttons ──
     right := HorizontalLayout {
         x: root.width - self.preferred-width - root.edge; y: (root.height - root.item-size) / 2; width: self.preferred-width;
-        height: root.item-size; spacing: Theme.spacing-tiny; alignment: start;
-        if Tray.items.length > 0: Well {
-            HorizontalLayout {
-                padding-left: Theme.spacing-tiny; padding-right: Theme.spacing-tiny; spacing: Theme.spacing-small;
-                for item in Tray.items: TrayIcon {
-                    y: (parent.height - self.height) / 2; item: item; monitor: root.monitor; size: root.item-size - Theme.spacing-tiny;
-                    menu-open: root.open-panel == "tray-menu" && Tray.menu-item-key == item.key;
-                }
+        height: root.item-size; alignment: start;
+        spacing: clamp((root.screen-width - left.preferred-width - 540px) / 16, 0px, Theme.icon-small);
+        if Tray.items.length > 0: HorizontalLayout {
+            spacing: Theme.spacing-small;
+            for item in Tray.items: TrayIcon {
+                y: (parent.height - self.height) / 2; item: item; monitor: root.monitor; size: root.item-size - Theme.spacing-tiny;
+                menu-open: root.open-panel == "tray-menu" && Tray.menu-item-key == item.key;
             }
         }
         if Input.layouts.length > 1: PanelButton {
@@ -175,7 +177,6 @@ export component BarWindow inherits Window {
             panel-button: false; text: Input.active-code; label: "Keyboard: " + Input.active-name; font-weight: 600;
             scrolled(dir) => { Input.step-layout(-dir); }
         }
-        Separator { }
         AudioButtons {
             size: root.item-size; open-panel: root.open-panel;
             toggle(panel, x) => { Panels.toggle(panel, root.monitor, x); }
@@ -185,6 +186,20 @@ export component BarWindow inherits Window {
             size: root.item-size; panel: "display"; monitor: root.monitor; open-panel: root.open-panel;
             label: Display.backlight ? "Brightness: " + round(Display.brightness) + "%" : "Displays"; icon: Display.bar-icon;
             scrolled(direction) => { Display.step-brightness(direction); }
+        }
+        HorizontalLayout {
+            PanelButton {
+                size: root.item-size; panel: "network"; monitor: root.monitor; open-panel: root.open-panel;
+                label: Network.airplane-mode ? "Airplane mode"
+                    : Network.wired-connected ? "Ethernet"
+                    : Network.connected-wifi-name != "" ? "Wi-Fi: " + Network.connected-wifi-name
+                    : Network.wifi-enabled ? "Disconnected" : "Wi-Fi off";
+                icon: Network.network-bar-icon;
+            }
+            if Network.bt-available: PanelButton {
+                size: root.item-size; panel: "bluetooth"; monitor: root.monitor; open-panel: root.open-panel;
+                label: Network.bt-enabled ? "Bluetooth on" : "Bluetooth off"; icon: Network.bt-bar-icon;
+            }
         }
         PanelButton {
             size: root.item-size; panel: "notifications"; monitor: root.monitor; open-panel: root.open-panel;
@@ -198,30 +213,19 @@ export component BarWindow inherits Window {
                 border-radius: self.width / 2; background: Theme.accent;
             }
         }
-        PanelButton {
-            size: root.item-size; panel: "network"; monitor: root.monitor; open-panel: root.open-panel;
-            label: Network.airplane-mode ? "Airplane mode"
-                : Network.wired-connected ? "Ethernet"
-                : Network.connected-wifi-name != "" ? "Wi-Fi: " + Network.connected-wifi-name
-                : Network.wifi-enabled ? "Disconnected" : "Wi-Fi off";
-            icon: Network.network-bar-icon;
+        HorizontalLayout {
+            if Power.on-battery || Power.keep-awake: BarButton {
+                size: root.item-size; icon: "awake"; label: Power.keep-awake ? "Keep awake: on" : "Keep awake: off";
+                tone: Power.keep-awake ? Theme.accent : transparent;
+                clicked => { Power.toggle-keep-awake(); }
+            }
+            if Power.battery-available: PanelButton {
+                size: root.item-size; panel: "battery"; monitor: root.monitor; open-panel: root.open-panel;
+                label: Power.detail != "" ? "Battery: " + Power.percent + "% · " + Power.detail : "Battery: " + Power.percent + "%";
+                icon: Power.battery-icon; text: Power.battery-bar-text;
+                tone: Power.battery-alert-tone == "error" ? Theme.error : Power.battery-alert-tone == "warning" ? Theme.warning : transparent;
+            }
+            PanelButton { size: root.item-size; panel: "power"; monitor: root.monitor; open-panel: root.open-panel; icon: "power"; label: "Power"; }
         }
-        if Network.bt-available: PanelButton {
-            size: root.item-size; panel: "bluetooth"; monitor: root.monitor; open-panel: root.open-panel;
-            label: Network.bt-enabled ? "Bluetooth on" : "Bluetooth off"; icon: Network.bt-bar-icon;
-        }
-        if Power.on-battery || Power.keep-awake: BarButton {
-            size: root.item-size; icon: "awake"; label: Power.keep-awake ? "Keep awake: on" : "Keep awake: off";
-            tone: Power.keep-awake ? Theme.accent : transparent;
-            clicked => { Power.toggle-keep-awake(); }
-        }
-        if Power.battery-available: PanelButton {
-            size: root.item-size; panel: "battery"; monitor: root.monitor; open-panel: root.open-panel;
-            label: Power.detail != "" ? "Battery: " + Power.percent + "% · " + Power.detail : "Battery: " + Power.percent + "%";
-            icon: Power.battery-icon; text: Power.battery-bar-text;
-            tone: Power.battery-alert-tone == "error" ? Theme.error : Power.battery-alert-tone == "warning" ? Theme.warning : transparent;
-        }
-        Separator { }
-        PanelButton { size: root.item-size; panel: "power"; monitor: root.monitor; open-panel: root.open-panel; icon: "power"; label: "Power"; }
     }
 }

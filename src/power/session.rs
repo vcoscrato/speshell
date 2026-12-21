@@ -202,6 +202,31 @@ async fn follow() -> zbus::Result<()> {
     Ok(())
 }
 
+async fn follow_resume() -> zbus::Result<()> {
+    let conn = bus::system().await?;
+    let sleep = bus::signals(&conn, |r| r.sender(LOGIN)?.path(LOGIN_PATH)?.interface(MANAGER)?.member("PrepareForSleep")).await?;
+    let (mut login, mut owner) = bus::Owner::follow(&conn, LOGIN).await?;
+    let mut streams = [sleep];
+    while let Some(msg) = bus::next_owned(&mut owner, &mut streams).await {
+        if login.heard(&msg) && matches!(msg.body().deserialize::<bool>(), Ok(false)) {
+            RESUME.with(|r| r.notify());
+        }
+    }
+    Ok(())
+}
+
+/// For the login: only `on_resume`, as there is no session to lock before sleep.
+pub fn start_login() {
+    if !bus::system_enabled() {
+        return;
+    }
+    let _ = slint::spawn_local(async {
+        if let Err(e) = follow_resume().await {
+            eprintln!("speshell: logind: {e}");
+        }
+    });
+}
+
 pub fn start() {
     if !bus::system_enabled() {
         return;

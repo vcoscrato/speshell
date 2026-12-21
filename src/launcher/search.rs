@@ -41,6 +41,7 @@ pub(super) enum Action {
 pub(super) struct Entry {
     /// What the preview shows large.
     pub picture: Option<Picture>,
+    pub face: Option<Rc<super::preview::Face>>,
     /// The picture of the row's thumbnail.
     pub thumbnail: Option<PathBuf>,
     pub action: Action,
@@ -120,7 +121,28 @@ pub(super) fn row(title: &str, subtitle: &str, symbol: &str, badge: &str, action
         activatable: !matches!(action, Action::NonActivatable),
         ..Default::default()
     };
-    (result, Entry { action, picture: None, thumbnail: None, completion: None, icon_name: String::new() })
+    (result, Entry { action, face: None, picture: None, thumbnail: None, completion: None, icon_name: String::new() })
+}
+
+// Keep context for duplicates, commands, failures and results with a destination.
+fn simplify_rows(rows: &mut [LauncherResult]) {
+    let mut titles = HashSet::new();
+    let mut duplicates = HashSet::new();
+    for row in rows.iter() {
+        if !titles.insert(row.title.clone()) {
+            duplicates.insert(row.title.clone());
+        }
+    }
+    for row in rows {
+        if row.activatable
+            && !row.busy
+            && !row.error
+            && !duplicates.contains(&row.title)
+            && matches!(row.badge.as_str(), "APP" | "TOOLS" | "PANELS" | "NOTES" | "THEMES")
+        {
+            row.subtitle = Default::default();
+        }
+    }
 }
 
 fn command_row(spec: &CommandSpec) -> ResultRow {
@@ -318,14 +340,12 @@ impl Search {
         self.extras.extend(actions::themes(&library));
         self.add_clipboard(window);
         let has = |bang| self.commands.iter().any(|c| c.bang == bang);
-        let available = has("wallpaper");
         let sections = [
             (Scope::Apps, "Apps", "apps", true),
             (Scope::Windows, "Windows", "copy", true),
             (Scope::Clipboard, "Clipboard", "clipboard", has("clipboard")),
             (Scope::Tools, "Tools", "tools", true),
             (Scope::Themes, "Themes", "palette", true),
-            (Scope::Wallpapers, "Wallpapers", "photo", available),
             (Scope::Commands, "Commands", "command", true),
         ];
         let sections: Vec<_> =
@@ -554,8 +574,10 @@ impl Search {
     fn publish(&mut self, window: &LauncherWindow) {
         let mut to_fetch = Vec::new();
         let scope = window.get_scope();
-        let (rows, shown): (Vec<_>, Vec<_>) = self.results(scope, &settings::get().launcher, &mut to_fetch).into_iter().unzip();
-        window.set_mixed_kinds(rows.first().is_some_and(|first| rows.iter().any(|r| r.badge != first.badge)));
+        let (mut rows, shown): (Vec<_>, Vec<_>) = self.results(scope, &settings::get().launcher, &mut to_fetch).into_iter().unzip();
+        if !matches!(scope, Scope::Themes | Scope::Wallpapers | Scope::Clipboard) {
+            simplify_rows(&mut rows);
+        }
         window.set_empty_message(
             match scope {
                 Scope::All => empty_message(&self.query),
@@ -575,6 +597,19 @@ impl Search {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_results_keep_disambiguation_and_errors() {
+        let mut rows = [
+            row("Files", "Browse files", "folder", "APP", Action::App(0)).0,
+            row("Editor", "Text", "apps", "APP", Action::App(1)).0,
+            row("Editor", "Code", "apps", "APP", Action::App(2)).0,
+            row("Unavailable", "Missing executable", "alert", "TOOLS", Action::NonActivatable).0,
+            row("Run", "echo 42", "command", "COMMAND", Action::Terminal("echo 42".into())).0,
+        ];
+        simplify_rows(&mut rows);
+        assert_eq!(rows.map(|r| r.subtitle.to_string()), ["", "Text", "Code", "Missing executable", "echo 42"]);
+    }
 
     fn cfg() -> settings::Launcher {
         settings::Launcher {

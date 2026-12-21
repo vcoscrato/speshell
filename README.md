@@ -76,6 +76,9 @@ session you select starts after that. Both hosts use the system keyboard from
 in `/etc/speshell/greeter.lua` for Hyprland or `/etc/speshell/greeter.sway`
 for Sway come after them.
 
+On battery, the login screen turns the displays off after 2 minutes without
+input, on Hyprland, and sleeps after 10.
+
 To host the login screen in another compositor, run `speshell --greeter` as
 its only client, as the `greeter` user with greetd's `GREETD_SOCK`, and exit
 the compositor when it ends. The compositor needs layer shell. Set

@@ -16,6 +16,7 @@ pub mod relampago;
 pub mod sugar;
 pub mod water;
 
+use slint::Image;
 use std::{
     cell::{Cell, RefCell},
     path::{Path, PathBuf},
@@ -27,6 +28,22 @@ use crate::core::{Listeners, launch, paths, settings, watch, windows};
 use crate::platform::gl;
 use library::{Library, Saved};
 use wallpaper::Source;
+
+pub(crate) fn emblem(id: &str) -> Image {
+    thread_local! {
+        static EMBLEMS: [(&'static str, Image); 8] = [
+            ("air", Image::load_from_svg_data(include_bytes!("air/emblem.svg")).expect("built-in emblem")),
+            ("christmas", Image::load_from_svg_data(include_bytes!("christmas/emblem.svg")).expect("built-in emblem")),
+            ("cosmos", Image::load_from_svg_data(include_bytes!("cosmos/emblem.svg")).expect("built-in emblem")),
+            ("earth", Image::load_from_svg_data(include_bytes!("earth/emblem.svg")).expect("built-in emblem")),
+            ("fire", Image::load_from_svg_data(include_bytes!("fire/emblem.svg")).expect("built-in emblem")),
+            ("relampago", Image::load_from_svg_data(include_bytes!("relampago/emblem.svg")).expect("built-in emblem")),
+            ("sugar", Image::load_from_svg_data(include_bytes!("sugar/emblem.svg")).expect("built-in emblem")),
+            ("water", Image::load_from_svg_data(include_bytes!("water/emblem.svg")).expect("built-in emblem")),
+        ];
+    }
+    EMBLEMS.with(|icons| icons.iter().find(|(name, _)| *name == id).map(|(_, image)| image.clone()).unwrap_or_default())
+}
 
 pub struct Active {
     pub id: String,
@@ -153,6 +170,8 @@ fn wear(instant: bool, again: bool) {
     let fx_palette = fx::palette::Palette::from(&palette);
     let effects = theme.fx().filter(|_| effects_can_draw());
     wear_palette(&palette);
+    let mark = emblem(&id);
+    windows::publish("theme.emblem", move |w| w.global::<crate::Theme>().set_emblem(mark.clone()));
     let switched = worn.as_ref().is_some_and(|w| w.0 != id) || again;
     let first = worn.is_none();
     ACTIVE.set(Some(Rc::new(Active { id, palette, fx_palette, effects, wallpaper })));
@@ -326,7 +345,7 @@ fn show_text_scale(s: &settings::Settings) {
     windows::publish("theme.scale", move |w| w.global::<crate::Theme>().set_text_scale(scale));
 }
 
-fn wallpaper_source(active: &Active) -> Source {
+pub(crate) fn wallpaper_source(active: &Active) -> Source {
     active.wallpaper.clone().map_or_else(|| Source::default_for(&active.palette), Source::File)
 }
 

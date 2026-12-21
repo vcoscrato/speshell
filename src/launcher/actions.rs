@@ -1,5 +1,5 @@
 //! Contextual results for installed tools, panels, themes and clipboard history.
-use slint::{Image, ModelRc, VecModel};
+use slint::{ModelRc, VecModel};
 use std::rc::Rc;
 
 use super::apps::Extra;
@@ -77,22 +77,6 @@ pub(super) fn panels() -> impl Iterator<Item = Extra<Source>> {
     })
 }
 
-fn emblem(id: &str) -> Image {
-    thread_local! {
-        static EMBLEMS: [(&'static str, Image); 8] = [
-            ("air", Image::load_from_svg_data(include_bytes!("../themes/air/emblem.svg")).expect("built-in emblem")),
-            ("christmas", Image::load_from_svg_data(include_bytes!("../themes/christmas/emblem.svg")).expect("built-in emblem")),
-            ("cosmos", Image::load_from_svg_data(include_bytes!("../themes/cosmos/emblem.svg")).expect("built-in emblem")),
-            ("earth", Image::load_from_svg_data(include_bytes!("../themes/earth/emblem.svg")).expect("built-in emblem")),
-            ("fire", Image::load_from_svg_data(include_bytes!("../themes/fire/emblem.svg")).expect("built-in emblem")),
-            ("relampago", Image::load_from_svg_data(include_bytes!("../themes/relampago/emblem.svg")).expect("built-in emblem")),
-            ("sugar", Image::load_from_svg_data(include_bytes!("../themes/sugar/emblem.svg")).expect("built-in emblem")),
-            ("water", Image::load_from_svg_data(include_bytes!("../themes/water/emblem.svg")).expect("built-in emblem")),
-        ];
-    }
-    EMBLEMS.with(|icons| icons.iter().find(|(name, _)| *name == id).map(|(_, image)| image.clone()).unwrap_or_default())
-}
-
 /// Each theme twice: to apply in Themes, and to find from the main search, where Enter opens
 /// it in Themes first. The main search ranks them after apps and windows that match as well.
 pub(super) fn themes(library: &Library) -> Vec<Extra<Source>> {
@@ -117,7 +101,7 @@ pub(super) fn themes(library: &Library) -> Vec<Extra<Source>> {
             result.in_use = t.id == active.id;
             result.palette_only = !themes::draws_wallpaper();
             result.primary = if result.palette_only { "Apply colors and effects".into() } else { format!("Apply {}", t.name).into() };
-            result.icon = emblem(&t.id);
+            result.icon = themes::emblem(&t.id);
             if themes::draws_wallpaper() && library.wallpapers_of(&t.id).nth(1).is_some() {
                 result.secondary = "Choose wallpaper".into();
                 result.secondary_symbol = "photo".into();
@@ -126,6 +110,7 @@ pub(super) fn themes(library: &Library) -> Vec<Extra<Source>> {
             let colors = ["surface2", "accent", "peach", "yellow", "text"].map(|key| t.palette.get(key));
             result.swatches = ModelRc::from(Rc::new(VecModel::from(colors.to_vec())));
             if !result.palette_only {
+                entry.face = t.fx().map(|fx| Rc::new((fx, themes::fx::palette::Palette::from(&t.palette))));
                 entry.picture = Some(Picture::Wallpaper(path.map_or_else(|| wallpaper::Source::default_for(&t.palette), wallpaper::Source::File)));
             }
             let about = summary.map_or_else(|| "Theme".to_string(), |s| format!("Theme  ·  {s}"));
@@ -212,9 +197,9 @@ mod tests {
     #[test]
     fn bundled_themes_have_emblems_and_other_ids_use_palette_swatches() {
         for id in ["air", "christmas", "cosmos", "earth", "fire", "relampago", "sugar", "water"] {
-            assert_eq!(emblem(id).size().width, 24);
+            assert_eq!(themes::emblem(id).size().width, 24);
         }
-        assert_eq!(emblem("custom").size().width, 0);
+        assert_eq!(themes::emblem("custom").size().width, 0);
     }
 
     #[test]

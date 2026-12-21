@@ -16,14 +16,14 @@ pub type ClockFace = Picture<Option<Face>>;
 
 impl ClockFace {
     /// Theme changes clear the old face. Resizing only needs a new face when the logical dial size changes.
-    pub fn update_clock(&mut self, theme: Theme, palette: &Palette, size: f32, scale: f32, awake: bool) {
+    pub fn update_clock(&mut self, theme: Theme, palette: &Palette, size: f32, scale: f32) {
         if self.effect.as_ref().is_some_and(|face| face.size != size) {
             self.effect = None;
         }
         let face = self.effect.get_or_insert_with(|| theme.clock_face(palette, 0.0, 0.0, size));
         let now = chrono::Local::now();
         face.time.set_time(now.hour() as i32, now.minute() as i32, now.second() as i32);
-        face.time.set_running(awake && frame_rate().is_some());
+        face.time.set_running(frame_rate().is_some());
         self.fit(size, size, scale);
     }
 }
@@ -32,7 +32,7 @@ impl ClockFace {
 pub fn attach_clock_face<W: slint::ComponentHandle + 'static>(
     window: &W,
     set_face: impl Fn(&W, slint::Image) + 'static,
-    mut want: impl FnMut(&W) -> Option<(Theme, Palette, f32, bool)> + 'static,
+    mut want: impl FnMut(&W) -> Option<(Theme, Palette, f32)> + 'static,
     showing: impl Fn(&W) -> bool + 'static,
 ) -> (Rc<RefCell<ClockFace>>, HostHandle) {
     let (w1, w2, w3, showing) = (window.as_weak(), window.as_weak(), window.as_weak(), Rc::new(showing));
@@ -47,14 +47,14 @@ pub fn attach_clock_face<W: slint::ComponentHandle + 'static>(
         picture.clone(),
         move |p| {
             let Some(w) = w2.upgrade().filter(|w| show_cb(w)) else { return };
-            let Some((theme, palette, size, awake)) = want(&w).filter(|(_, _, s, _)| *s > 0.0) else {
+            let Some((theme, palette, size)) = want(&w).filter(|(_, _, s)| *s > 0.0) else {
                 (p.effect, made) = (None, None);
                 return;
             };
             if made != Some((theme, palette)) {
                 (made, p.effect) = (Some((theme, palette)), None);
             }
-            p.update_clock(theme, &palette, size, w.window().scale_factor(), awake);
+            p.update_clock(theme, &palette, size, w.window().scale_factor());
         },
         |_| {},
         move || {

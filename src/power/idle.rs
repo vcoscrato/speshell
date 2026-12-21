@@ -1,11 +1,16 @@
 //! What idling does, by `[Idle]`: dim, lock, turn the displays off (where the compositor can) and
 //! sleep (while no media plays), each over an ext-idle-notify-v1 watch, so input undoes it.
 //! Idling runs on battery only; Keep awake, an idle inhibitor for this session, holds it off.
+//! The login only turns the displays off and sleeps.
 
 use std::cell::RefCell;
 
 use crate::audio::media;
-use crate::core::{compositor, settings, windows};
+use crate::core::{
+    compositor,
+    settings::{self, Idle},
+    windows,
+};
 use crate::platform::{self, IdleWatchId};
 
 #[derive(Clone, Copy, Debug)]
@@ -18,8 +23,13 @@ enum Stage {
 
 const STAGES: [Stage; 4] = [Stage::Dim, Stage::Lock, Stage::ScreenOff, Stage::Sleep];
 
+/// The login's minutes: sooner than a session's, as nothing is open there, with sleep well
+/// after the displays, as it takes longer to undo.
+const LOGIN: Idle = Idle { dim_after: 0.0, lock_after: 0.0, screen_off_after: 2.0, sleep_after: 10.0 };
+
 #[derive(Default)]
 struct State {
+    login: bool,
     keep_awake: bool,
     screen_off: bool,
     /// Each stage's watch while it runs, with its timeout in ms.
@@ -32,6 +42,11 @@ thread_local! {
 
 pub fn keep_awake() -> bool {
     STATE.with(|s| s.borrow().keep_awake)
+}
+
+/// Whether idling turned the displays off.
+pub fn screen_off() -> bool {
+    STATE.with(|s| s.borrow().screen_off)
 }
 
 pub fn set_keep_awake(on: bool) {
@@ -58,10 +73,14 @@ pub fn describe() -> String {
     })
 }
 
+fn login() -> bool {
+    STATE.with(|s| s.borrow().login)
+}
+
 /// Watches each stage `[Idle]` sets while idling runs; a watch whose timeout stays the same
 /// keeps running.
 pub fn sync() {
-    let idle = settings::get().idle.clone();
+    let idle = if login() { LOGIN } else { settings::get().idle.clone() };
     let idling = super::battery::on_battery() && !keep_awake();
     let minutes = [
         idle.dim_after,
@@ -75,13 +94,26 @@ pub fn sync() {
         if had.map(|(ms, _)| ms) == want {
             continue;
         }
-        if let Some((_, id)) = had {
-            platform::unwatch_idle(id);
-            idled(stage, false);
-        }
+        unwatch(i, stage);
         let watch = want.and_then(|ms| Some((ms, platform::watch_idle(ms, move |idle| idled(stage, idle))?)));
         STATE.with(|s| s.borrow_mut().watches[i] = watch);
     }
+}
+
+fn unwatch(i: usize, stage: Stage) {
+    if let Some((_, id)) = STATE.with(|s| s.borrow_mut().watches[i].take()) {
+        platform::unwatch_idle(id);
+        idled(stage, false);
+    }
+}
+
+/// Counts from now after a sleep: resuming isn't input, so watches that fired before it
+/// would leave the displays on for good.
+fn restart() {
+    for (i, stage) in STAGES.into_iter().enumerate() {
+        unwatch(i, stage);
+    }
+    sync();
 }
 
 fn idled(stage: Stage, idle: bool) {
@@ -89,6 +121,14 @@ fn idled(stage: Stage, idle: bool) {
         Stage::Dim => crate::display::backlight::dim(idle),
         Stage::Lock if idle => crate::lock::lock(),
         Stage::ScreenOff => set_screen_off(idle),
+        // With no session to lock, the displays stay off, also when logind refuses.
+        Stage::Sleep if idle && login() => {
+            let _ = slint::spawn_local(async {
+                if let Err(e) = super::session::manager("Suspend").await {
+                    eprintln!("speshell: Suspend: {e}");
+                }
+            });
+        }
         Stage::Sleep if idle => {
             super::run("sleep");
         }
@@ -99,6 +139,7 @@ fn idled(stage: Stage, idle: bool) {
 fn set_screen_off(off: bool) {
     if STATE.with(|s| std::mem::replace(&mut s.borrow_mut().screen_off, off)) != off {
         compositor::set_displays_powered(!off);
+        super::apply();
     }
 }
 
@@ -107,8 +148,15 @@ pub fn about_to_sleep() {
     set_screen_off(false);
 }
 
+pub fn start_login() {
+    STATE.with(|s| s.borrow_mut().login = true);
+    super::session::on_resume(restart);
+    sync();
+}
+
 pub fn start() {
     sync();
+    super::session::on_resume(restart);
     settings::on_change(|_| sync());
     media::on_playing_changed(|_| sync());
 }

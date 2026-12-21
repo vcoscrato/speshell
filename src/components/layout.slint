@@ -3,6 +3,16 @@ import { Theme } from "theme.slint";
 import { Icon, Label, LabelRole, FocusRing, IconDisc, Pill } from "base.slint";
 import { Pressable, Button, Action } from "controls.slint";
 
+export component PanelTitle inherits HorizontalLayout {
+    in property <string> title;
+    height: max(Theme.control-height, Theme.line-title + Theme.spacing-small) + Theme.spacing-small;
+    padding-bottom: Theme.spacing-small;
+    spacing: Theme.spacing-small; cross-axis-alignment: center;
+    padding-left: Theme.spacing-small; padding-right: Theme.spacing-small;
+    Label { text: root.title; role: heading; font-size: Theme.font-large + 1px; font-weight: 700; horizontal-stretch: 1; }
+    @children
+}
+
 export component PanelHeader {
     in property <string> icon;
     in property <string> title;
@@ -69,38 +79,62 @@ export component DeviceRow inherits Pressable {
     in property <color> detail-color: Theme.subtext;
     in property <string> icon;
     in property <bool> current;
+    in property <bool> simple;
+    in property <bool> show-actions;
+    in property <bool> show-detail: true;
+    in property <bool> secured;
+    in property <int> battery: -1;
     in property <bool> busy;
     in property <[Action]> actions;
     callback action(string);
     property <int> focused-action: -1;
-    property <bool> revealed: root.hovered || root.focused || root.focused-action >= 0;
+    property <bool> revealed: root.show-actions || root.hovered || root.focused || root.focused-action >= 0;
     changed actions => { root.focused-action = -1; }
     picks: !root.current; pick-x: disc.absolute-position.x; pick-y: disc.absolute-position.y; pick-width: disc.width;
     pick-height: disc.height; min-height: layout.min-height; preferred-height: layout.preferred-height; accessible-role: button;
     accessible-label: root.title; accessible-description: root.detail; accessible-checkable: true; accessible-checked: root.current;
+    if root.simple && (root.current || root.hovered): Rectangle {
+        background: root.current ? Theme.selected-fill : Theme.control-fill; border-radius: 10px;
+    }
     layout := VerticalLayout {
+        padding-left: root.simple ? Theme.spacing-medium : 0px; padding-right: self.padding-left;
         padding-top: Theme.spacing-tiny; padding-bottom: Theme.spacing-tiny;
         HorizontalLayout {
             spacing: Theme.spacing-medium;
-            min-height: max(Theme.control-height, Theme.line-title + Theme.spacing-micro + Theme.line-caption);
-            disc := IconDisc { cross-axis-self-alignment: center; icon: root.icon; busy: root.busy; lit: root.current; }
+            min-height: root.simple ? max(root.current ? 40px : 34px, Theme.line-title + Theme.spacing-small)
+                : max(Theme.control-height, Theme.line-title + Theme.spacing-micro + Theme.line-caption);
+            disc := Rectangle {
+                cross-axis-self-alignment: center; width: root.simple ? Theme.icon-medium : Theme.control-height; height: self.width;
+                if root.simple: Icon { name: root.icon; busy: root.busy; tint: root.current || root.busy ? Theme.accent : Theme.subtext-bright; }
+                if !root.simple: IconDisc { icon: root.icon; busy: root.busy; lit: root.current; }
+            }
             VerticalLayout {
                 alignment: center; spacing: Theme.spacing-micro; horizontal-stretch: 1;
                 Label {
-                    role: LabelRole.title; text: root.title; color: root.hovered ? Theme.accent : Theme.text; accessible-role: none;
+                    role: LabelRole.title; text: root.title;
+                    font-size: root.simple ? Theme.font-normal + 1px : Theme.font-normal;
+                    font-weight: root.simple && root.current ? 700 : 500; color: root.hovered ? Theme.accent : Theme.text; accessible-role: none;
                 }
-                if root.detail != "": Label {
+                if root.show-detail && root.detail != "": Label {
                     role: LabelRole.caption; text: root.detail; color: root.detail-color; accessible-role: none;
                 }
             }
+            if root.secured: Icon { cross-axis-self-alignment: center; name: "lock"; size: Theme.icon-small; tint: Theme.subtext; }
+            if root.battery >= 0 && (!root.revealed || root.show-actions): HorizontalLayout {
+                cross-axis-self-alignment: center; cross-axis-alignment: center; spacing: Theme.spacing-tiny; horizontal-stretch: 0;
+                Icon { name: root.battery > 70 ? "battery-full" : root.battery > 30 ? "battery-medium" : "battery-low"; size: Theme.icon-small; tint: Theme.subtext; }
+                Label { text: root.battery + "%"; color: Theme.subtext; }
+            }
             if root.actions.length > 0: Rectangle {
-                horizontal-stretch: 0; min-width: trailing.min-width; preferred-width: trailing.preferred-width;
+                horizontal-stretch: 0; min-width: root.revealed ? trailing.min-width : 0px;
+                preferred-width: root.revealed ? trailing.preferred-width : 0px; clip: true;
                 opacity: root.revealed ? 1 : 0;
                 animate opacity { duration: Theme.anim-fast; }
                 trailing := HorizontalLayout {
                     spacing: Theme.spacing-tiny; alignment: end;
                     for action[index] in root.actions: Button {
-                        cross-axis-self-alignment: center; compact: true; text: action.text; icon: action.icon; kind: action.kind;
+                        cross-axis-self-alignment: center; compact: !root.simple; quiet: root.simple;
+                        text: action.text; icon: action.icon; kind: action.kind;
                         enabled: !action.disabled;
                         clicked => { root.action(action.id); }
                         changed focused => {
@@ -115,7 +149,7 @@ export component DeviceRow inherits Pressable {
             }
         }
         HorizontalLayout {
-            padding-left: Theme.control-height + Theme.spacing-medium;
+            padding-left: disc.width + Theme.spacing-medium;
             VerticalLayout {
                 spacing: Theme.spacing-small;
                 Rectangle { max-height: 0px; }

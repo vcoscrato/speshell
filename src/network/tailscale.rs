@@ -249,11 +249,10 @@ fn publish() {
             if switch.up { "Connecting…" } else { "Disconnecting…" }
         } else {
             match state {
-                RUNNING => "Connected",
                 NEEDS_LOGIN => "Signed out",
                 NEEDS_MACHINE_AUTH => "Waiting for admin approval",
                 STARTING => "Connecting…",
-                _ => "Off",
+                _ => "",
             }
         };
         (s.phase != Phase::Absent, state == RUNNING, s.switch.is_some() || state == STARTING, detail, s.auth_url.clone(), s.error.clone())

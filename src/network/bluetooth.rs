@@ -251,6 +251,7 @@ fn publish() {
                 name: if d.name.is_empty() { d.address.as_str() } else { d.name.as_str() }.into(),
                 detail: detail.into(),
                 icon: device_icon(&d.icon).into(),
+                battery: d.battery.map_or(-1, i32::from),
                 connected: d.connected,
                 paired: d.paired,
                 pairing,

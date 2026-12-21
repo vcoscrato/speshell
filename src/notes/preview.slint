@@ -20,19 +20,19 @@ export component NotePreview inherits ScrollView {
                 text: "Empty note"; color: Theme.subtext; font-size: root.body-size;
             }
             for b[i] in root.blocks: VerticalLayout {
-                if i > 0 && b.kind == "heading": Rectangle { height: Theme.spacing-small; }
+                if i > 0 && b.kind == "heading": Rectangle { height: Theme.spacing-medium; }
                 if b.kind == "heading": Label {
                     text: b.text; font-weight: 700; color: Theme.text; wrap: word-wrap;
                     font-size: b.level == 1 ? Theme.font-large * 1.35 : b.level == 2 ? Theme.font-large : root.body-size;
                 }
                 if b.kind == "paragraph": Label { font-size: root.body-size; text: b.text; font-weight: b.bold ? 700 : 400; color: Theme.text; wrap: word-wrap; }
                 if b.kind == "bullet" || b.kind == "ordered": HorizontalLayout {
-                    spacing: Theme.spacing-small;
+                    spacing: Theme.spacing-medium; padding-left: Theme.spacing-tiny; padding-top: Theme.spacing-micro; padding-bottom: Theme.spacing-micro;
                     Label { font-size: root.body-size; text: b.prefix; color: Theme.accent; horizontal-stretch: 0; vertical-alignment: top; }
                     Label { font-size: root.body-size; horizontal-stretch: 1; text: b.text; color: Theme.text; wrap: word-wrap; }
                 }
                 if b.kind == "quote": HorizontalLayout {
-                    spacing: Theme.spacing-small;
+                    spacing: Theme.spacing-medium; padding-left: Theme.spacing-tiny; padding-top: Theme.spacing-micro; padding-bottom: Theme.spacing-micro;
                     Rectangle { width: Theme.outline-width; horizontal-stretch: 0; background: Theme.overlay; border-radius: 1px; }
                     Label { font-size: root.body-size; horizontal-stretch: 1; text: b.text; color: Theme.subtext; wrap: word-wrap; }
                 }

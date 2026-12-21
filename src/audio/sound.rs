@@ -333,10 +333,11 @@ fn publish() {
             let rows: Vec<AudioDevice> = s
                 .offered(kind, &audio)
                 .into_iter()
+                .filter(|d| d.name != *default)
                 .map(|d| {
                     let label = d.label(names);
                     let detail = if label != d.raw_label() { d.raw_label().into() } else { SharedString::new() };
-                    AudioDevice { name: d.name.as_str().into(), label: label.into(), detail, current: d.name == *default }
+                    AudioDevice { name: d.name.as_str().into(), label: label.into(), detail }
                 })
                 .collect();
             crate::components::sync_rows(&s.lists[kind.index()], rows);

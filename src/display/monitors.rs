@@ -38,7 +38,7 @@ struct SavedMonitor {
 fn mode_label(key: &str) -> String {
     let Some((w, h, r)) = parse_mode(key) else { return "Preferred".into() };
     let rate = if (r - r.round()).abs() < 0.01 { format!("{}", r.round()) } else { format!("{r:.2}") };
-    format!("{w}x{h}@{rate}Hz")
+    format!("{w} × {h} · {rate} Hz")
 }
 
 impl Monitor {
@@ -343,10 +343,7 @@ fn publish() {
             sel.as_ref().map(rotations).unwrap_or_default(),
         );
         let layout = index(LAYOUTS.iter().position(|l| *l == layout_of(&s.draft))).max(0);
-        let status = match notice(s) {
-            n if n.is_empty() && s.draft.len() > 1 => format!("{active} active / {} detected", s.draft.len()),
-            n => n,
-        };
+        let status = notice(s);
         let (status_tone, pending, busy) = (if !s.change_error.is_empty() || !s.read_error.is_empty() { 2 } else { s.pending() as i32 }, s.pending(), s.busy());
         let (seconds_left, restoring, can_retry) =
             (if let Phase::Confirming(n) = s.phase { n } else { -1 }, s.phase == Phase::Reverting, s.phase == Phase::Idle && !s.rollback.is_empty());

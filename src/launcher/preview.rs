@@ -1,10 +1,14 @@
 //! Decode one picture at a time. The selected preview takes priority over visible
 //! thumbnails. Match completions by source so filtering can't swap pictures.
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, path::PathBuf, rc::Rc};
 
 use slint::{Image, Model, Rgba8Pixel, SharedPixelBuffer};
 
-use crate::themes::wallpaper::{self, Source};
+use crate::LauncherWindow;
+use crate::themes::{
+    fx,
+    wallpaper::{self, Source},
+};
 
 use super::{Launcher, Search, launcher};
 
@@ -37,8 +41,26 @@ impl Job {
     }
 }
 
+pub(super) type Face = (fx::Theme, fx::palette::Palette);
+
+// The picker has its own clock texture. It never changes the desktop's palette or face.
+pub(super) fn attach_face(window: &LauncherWindow) -> fx::host::HostHandle {
+    let (_, handle) = fx::host::attach_clock_face(
+        window,
+        |w, image| w.set_preview_face(image),
+        |_| {
+            let l = launcher()?;
+            let (theme, palette) = *l.preview.borrow().face.as_deref()?;
+            Some((theme, palette, 96.0))
+        },
+        |_| true,
+    );
+    handle
+}
+
 #[derive(Default)]
 pub(super) struct Preview {
+    face: Option<Rc<Face>>,
     wanted: Option<Picture>,
     pending: bool,
     loading: bool,
@@ -47,8 +69,11 @@ pub(super) struct Preview {
 
 pub(super) fn preview_selected(search: &Search, index: i32) {
     let Some(l) = launcher().filter(|l| l.shown.get()) else { return };
-    let wanted = search.shown.get(index as usize).and_then(|e| e.picture.clone());
+    let entry = search.shown.get(index as usize);
+    let wanted = entry.and_then(|e| e.picture.clone());
     let mut p = l.preview.borrow_mut();
+    p.face = entry.and_then(|e| e.face.clone());
+    l.window.set_has_preview_face(p.face.is_some());
     if p.wanted != wanted {
         p.pending = wanted.is_some();
         p.wanted = wanted;
@@ -112,6 +137,7 @@ impl Preview {
     }
 
     pub fn clear(&mut self, l: &Launcher) {
+        self.face = None;
         self.wanted = None;
         self.pending = false;
         self.thumbnails.clear();

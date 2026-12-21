@@ -190,31 +190,40 @@ fn warn() {
     }
 }
 
-fn changed(change: impl FnOnce(&mut State)) {
-    let (was, on_battery, available) = with(|s| {
-        let was = (s.on_battery, s.display.laptop_battery(), s.known);
+/// What a reading changed: the power source, and whether there is a battery.
+struct Changed {
+    source: bool,
+    available: bool,
+}
+
+fn update(change: impl FnOnce(&mut State)) -> Changed {
+    with(|s| {
+        let (on_battery, available, known) = (s.on_battery, s.display.laptop_battery(), s.known);
         change(s);
         s.known = true;
-        (was, s.on_battery, s.display.laptop_battery())
-    });
+        Changed { source: !known || s.on_battery != on_battery, available: s.display.laptop_battery() != available }
+    })
+}
+
+fn react(changed: Changed) {
     warn();
     publish();
-    if was.0 != on_battery || !was.2 {
+    if changed.source {
         super::on_battery_changed();
     }
-    if was.1 != available {
+    if changed.available {
         super::lid::follow();
     }
 }
 
-async fn read(conn: &Connection) {
+async fn read(conn: &Connection) -> Changed {
     let on_battery = bus::property::<bool>(conn, UPOWER, UPOWER_PATH, UPOWER, "OnBattery").await.unwrap_or(false);
     let props = bus::properties(conn, UPOWER, DISPLAY, DEVICE).await.unwrap_or_default();
-    changed(|s| {
+    update(|s| {
         s.on_battery = on_battery;
         s.display = Device::default();
         s.display.update(&props);
-    });
+    })
 }
 
 fn properties(msg: &Message) -> Option<(String, bus::Props)> {
@@ -222,24 +231,24 @@ fn properties(msg: &Message) -> Option<(String, bus::Props)> {
     Some((msg.header().path()?.to_string(), props))
 }
 
-async fn follow() -> zbus::Result<()> {
+async fn follow(react: fn(Changed)) -> zbus::Result<()> {
     let conn = bus::system().await?;
     let upower = bus::signals(&conn, |r| bus::changes(r.sender(UPOWER)?.path(UPOWER_PATH)?)).await?;
     let display = bus::signals(&conn, |r| bus::changes(r.sender(UPOWER)?.path(DISPLAY)?)).await?;
     let (mut owner, mut owner_changes) = bus::Owner::follow(&conn, UPOWER).await?;
-    read(&conn).await;
+    react(read(&conn).await);
     let mut streams = [upower, display];
     while let Some(msg) = bus::next_owned(&mut owner_changes, &mut streams).await {
         if !owner.heard(&msg) {
             continue;
         }
         if bus::owner_changed(&msg) {
-            read(&conn).await;
+            react(read(&conn).await);
         } else if let Some((path, props)) = properties(&msg) {
-            changed(|s| match path.as_str() {
+            react(update(|s| match path.as_str() {
                 DISPLAY => s.display.update(&props),
                 _ => s.on_battery = bus::get(&props, "OnBattery").unwrap_or(s.on_battery),
-            });
+            }));
         }
     }
     Ok(())
@@ -337,6 +346,29 @@ pub fn describe() -> String {
     })
 }
 
+/// Follows UPower, or takes the system as plugged in without it.
+fn run(react: fn(Changed)) {
+    if !bus::system_enabled() {
+        return react(update(|_| {}));
+    }
+    let _ = slint::spawn_local(async move {
+        if let Err(e) = follow(react).await {
+            eprintln!("speshell: UPower: {e}");
+            react(update(|_| {}));
+        }
+    });
+}
+
+/// For the login: no notices, panel or lid, only the power source.
+pub fn start_login() {
+    run(|changed| {
+        if changed.source {
+            super::apply();
+            super::idle::sync();
+        }
+    });
+}
+
 pub fn start() {
     let model = PERIPHERALS.with(Rc::clone);
     windows::publish("power.devices.model", move |w| w.global::<crate::Power>().set_peripherals(ModelRc::from(model.clone())));
@@ -345,14 +377,5 @@ pub fn start() {
         publish();
     });
     crate::bar::panels::register("battery", panel_shown);
-    if !bus::system_enabled() {
-        changed(|_| {});
-        return;
-    }
-    let _ = slint::spawn_local(async {
-        if let Err(e) = follow().await {
-            eprintln!("speshell: UPower: {e}");
-            changed(|_| {});
-        }
-    });
+    run(react);
 }

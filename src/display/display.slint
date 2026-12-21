@@ -1,7 +1,7 @@
 import { Theme } from "../components/theme.slint";
-import { Label, LabelRole, IconDisc, Pill } from "../components/base.slint";
-import { Button, HeaderButton, ButtonKind, ToggleSwitch, SegmentedControl, SelectMenu, LevelRow } from "../components/controls.slint";
-import { PanelHeader, SettingRow, Notice, EmptyState } from "../components/layout.slint";
+import { Label, LabelRole, FocusRing } from "../components/base.slint";
+import { Pressable, Button, HeaderButton, ButtonKind, ToggleSwitch, SegmentedControl, SelectMenu, LevelRow } from "../components/controls.slint";
+import { PanelTitle, SettingRow, Notice, EmptyState } from "../components/layout.slint";
 
 export struct DisplayTile { index: int, name: string, x: float, y: float, w: float, h: float, selected: bool }
 
@@ -25,10 +25,11 @@ export global Display {
     in property <[string]> tab-icons;
     in-out property <int> selected-index;
     in property <[DisplayTile]> tiles;
+    in property <image> wallpaper;
+    callback load-wallpaper();
     in property <float> map-width: 1;
     in property <float> map-height: 1;
     in-out property <int> layout;
-    out property <string> layout-label: layout == 1 ? "Mirror" : layout == 2 ? "Single" : "Extend";
     in property <string> status;
     in property <int> status-tone;
     in property <bool> pending;
@@ -67,12 +68,18 @@ export global Display {
     callback revert();
 }
 
-component MenuRow inherits SettingRow {
+component MenuRow inherits VerticalLayout {
+    in property <string> label;
+    in property <bool> enabled;
+    spacing: Theme.spacing-tiny; horizontal-stretch: 1;
+    Label { text: root.label; color: Theme.subtext; font-size: Theme.font-normal - 1px; }
     in property <[string]> options;
     in-out property <int> current: -1;
     in property <string> placeholder;
     callback selected(int);
     SelectMenu {
+        max-width: Theme.panel-width; horizontal-stretch: 1; preferred-width: Theme.panel-width / 2;
+        min-height: Theme.control-height;
         options: root.options; current <=> root.current; placeholder: root.placeholder;
         enabled: root.enabled; selected(i) => { root.selected(i); }
     }
@@ -84,9 +91,9 @@ export component DisplayPanel inherits VerticalLayout {
     changed brightness => { root.level = self.brightness; }
     property <bool> selected: Display.monitors-shown && Display.selected-name != "";
     property <bool> confirming: Display.seconds-left >= 0;
-    preferred-width: Theme.panel-width; spacing: Theme.spacing-small;
-    PanelHeader {
-        icon: "display"; title: "Displays";
+    preferred-width: Display.monitors-shown ? Theme.panel-width * 1.37 : Theme.panel-width; spacing: Theme.spacing-medium;
+    PanelTitle {
+        title: "Displays";
         if Display.pending: Button {
             compact: true; text: "Revert"; icon: "back"; enabled: !Display.busy;
             clicked => { Display.reset(); }
@@ -112,13 +119,9 @@ export component DisplayPanel inherits VerticalLayout {
         icon: "display"; title: "Nothing to set here";
         detail: "Displays are arranged under \{Display.compositor}, and the brightness needs a backlight.";
     }
-    if Display.multiple || Display.status != "": HorizontalLayout {
-        spacing: Theme.spacing-small;
-        if Display.multiple: Pill { cross-axis-self-alignment: center; text: Display.layout-label; }
-        Label {
-            horizontal-stretch: 1; text: Display.status;
-            color: Display.status-tone == 2 ? Theme.error : Display.status-tone == 1 ? Theme.warning : Theme.subtext;
-        }
+    if Display.status != "": Label {
+        text: Display.status; wrap: word-wrap;
+        color: Display.status-tone == 2 ? Theme.error : Display.status-tone == 1 ? Theme.warning : Theme.subtext;
     }
     if root.confirming || Display.restoring: Notice {
         icon: "display"; heading: root.confirming ? "Keep these display settings?" : "Restoring the previous display settings…";
@@ -131,32 +134,54 @@ export component DisplayPanel inherits VerticalLayout {
         }
     }
     if Display.multiple: map := Rectangle {
-        property <length> pad: Theme.spacing-small;
+        init => { Display.load-wallpaper(); }
+        property <length> pad: Theme.spacing-large;
         property <length> unit: min((self.width - self.pad * 2) / max(1, Display.map-width), (self.height - self.pad * 2) / max(1, Display.map-height));
         property <length> left: (self.width - Display.map-width * self.unit) / 2;
         property <length> top: (self.height - Display.map-height * self.unit) / 2;
-        min-height: round(Theme.panel-width * 0.4 / 1px) * 1px; max-height: self.min-height; border-radius: Theme.border-radius;
-        background: Theme.control-fill; border-width: Theme.border-width; border-color: Theme.control-border; clip: true;
+        min-height: round(Theme.panel-width * 0.48 / 1px) * 1px; max-height: self.min-height; border-radius: 12px;
+        background: Theme.mantle; clip: true;
         if Display.tiles.length == 0: Label {
             width: 100%; height: 100%; text: "No active displays"; color: Theme.overlay; horizontal-alignment: center;
         }
-        for tile in Display.tiles: Rectangle {
-            x: map.left + tile.x * map.unit; y: map.top + tile.y * map.unit;
-            width: min(max(Theme.control-height, tile.w * map.unit), map.width - map.pad * 2);
-            height: min(max(Theme.control-height-small, tile.h * map.unit), map.height - map.pad * 2);
+        for tile in Display.tiles: pick := Pressable {
+            x: map.left + tile.x * map.unit + 2px; y: map.top + tile.y * map.unit + 2px;
+            width: min(max(Theme.control-height, tile.w * map.unit - 4px), map.width - map.pad * 2);
+            height: min(max(Theme.control-height-small, tile.h * map.unit - 4px), map.height - map.pad * 2);
             animate x, y, width, height { duration: Theme.anim; easing: ease-out; }
-            border-radius: Theme.border-radius;
-            background: tile.selected ? Theme.accent.with-alpha(Theme.tint-strong) : pick.has-hover ? Theme.card-hover : Theme.card;
-            border-width: Theme.border-width;
-            border-color: tile.selected ? Theme.accent : Theme.overlay.with-alpha(Theme.tint-outline);
-            Label {
-                x: Theme.spacing-tiny; width: parent.width - Theme.spacing-tiny * 2; height: parent.height; role: LabelRole.caption;
-                text: tile.name; font-weight: 700; color: Theme.text; horizontal-alignment: center;
+            enabled: !Display.busy; accessible-role: button; accessible-label: tile.name;
+            accessible-checkable: true; accessible-checked: tile.selected;
+            clicked => { Display.select(tile.index); }
+            Rectangle {
+                border-radius: 7px; clip: true; background: Theme.card;
+                if Display.wallpaper.width > 0: Image {
+                    width: 100%; height: 100%; source: Display.wallpaper; image-fit: cover;
+                    opacity: tile.selected || pick.hovered ? 1 : 0.55;
+                }
+                Rectangle {
+                    border-radius: 7px; border-width: tile.selected ? Theme.outline-width : Theme.border-width;
+                    border-color: tile.selected || pick.hovered ? Theme.accent : Theme.overlay;
+                }
+                Rectangle {
+                    width: min(parent.width - Theme.spacing-small, name.preferred-width + Theme.spacing-large);
+                    height: Theme.line-title + Theme.spacing-tiny; border-radius: 5px;
+                    background: tile.selected ? Theme.accent : Theme.bg;
+                    name := Label {
+                        role: LabelRole.title; text: tile.name; font-weight: 650; horizontal-alignment: center;
+                        color: tile.selected ? Theme.text-on-accent : Theme.text;
+                    }
+                }
             }
-            pick := TouchArea { enabled: !Display.busy; mouse-cursor: pointer; clicked => { Display.select(tile.index); } }
+            FocusRing { shown: pick.focused; }
         }
     }
     if Display.multiple: SegmentedControl {
+        options: ["Extend", "Mirror", "Single"]; current <=> Display.layout;
+        enabled: !Display.busy; horizontal-stretch: 1;
+        selected(index) => { Display.set-layout(index); }
+    }
+    // Disabled outputs are absent from the map. Keep a selector while any are off.
+    if Display.multiple && Display.tiles.length < Display.tab-names.length: SegmentedControl {
         options: Display.tab-names; icons: Display.tab-icons;
         current <=> Display.selected-index;
         enabled: !Display.busy; horizontal-stretch: 1;
@@ -164,10 +189,9 @@ export component DisplayPanel inherits VerticalLayout {
     }
     if root.selected: HorizontalLayout {
         spacing: Theme.spacing-medium;
-        IconDisc { cross-axis-self-alignment: center; icon: "display"; lit: Display.selected-on; }
         VerticalLayout {
             alignment: center; spacing: Theme.spacing-micro; horizontal-stretch: 1;
-            Label { role: LabelRole.title; text: Display.selected-name; }
+            Label { role: LabelRole.title; font-weight: 700; font-size: Theme.font-normal + 1px; text: Display.selected-name; }
             if Display.selected-caption != "": Label { role: LabelRole.caption; text: Display.selected-caption; }
         }
         if Display.multiple: ToggleSwitch {
@@ -177,32 +201,29 @@ export component DisplayPanel inherits VerticalLayout {
             toggled(on) => { Display.set-enabled(on); }
         }
     }
-    if Display.multiple: SettingRow {
-        label: "Layout"; enabled: !Display.busy;
-        SegmentedControl {
-            options: ["Extend", "Mirror", "Single"];
-            current <=> Display.layout;
-            enabled: !Display.busy;
-            selected(index) => { Display.set-layout(index); }
+    if root.selected: HorizontalLayout {
+        spacing: Theme.spacing-large;
+        if Display.multiple: MenuRow {
+            label: "Position"; enabled: Display.can-position && !Display.busy;
+            options: ["Left", "Right", "Above", "Below"]; current <=> Display.arrange-index; placeholder: Display.position-label;
+            selected(i) => { Display.arrange(i); }
+        }
+        MenuRow {
+            label: "Scale"; enabled: Display.selected-on && !Display.busy;
+            options: Display.scales; current <=> Display.scale-index; selected(i) => { Display.set-scale(i); }
         }
     }
-    if Display.multiple: MenuRow {
-        label: "Position"; enabled: Display.can-position && !Display.busy;
-        options: ["Left", "Right", "Above", "Below"]; current <=> Display.arrange-index; placeholder: Display.position-label;
-        selected(i) => { Display.arrange(i); }
-    }
-    if root.selected: MenuRow {
-        label: "Mode"; enabled: Display.selected-on && Display.modes.length > 0 && !Display.busy;
-        options: Display.modes; current <=> Display.mode-index; placeholder: Display.mode-text;
-        selected(i) => { Display.set-mode(i); }
-    }
-    if root.selected: MenuRow {
-        label: "Scale"; enabled: Display.selected-on && !Display.busy;
-        options: Display.scales; current <=> Display.scale-index; selected(i) => { Display.set-scale(i); }
-    }
-    if root.selected: MenuRow {
-        label: "Rotation"; enabled: Display.selected-on && !Display.busy;
-        options: Display.rotations; current <=> Display.rotation-index; selected(i) => { Display.set-rotation(i); }
+    if root.selected: HorizontalLayout {
+        spacing: Theme.spacing-large;
+        MenuRow {
+            label: "Mode"; enabled: Display.selected-on && Display.modes.length > 0 && !Display.busy;
+            options: Display.modes; current <=> Display.mode-index; placeholder: Display.mode-text;
+            selected(i) => { Display.set-mode(i); }
+        }
+        MenuRow {
+            label: "Rotation"; enabled: Display.selected-on && !Display.busy;
+            options: Display.rotations; current <=> Display.rotation-index; selected(i) => { Display.set-rotation(i); }
+        }
     }
     if Display.brightness-here: LevelRow {
         icon: "brightness";

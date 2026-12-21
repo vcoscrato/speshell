@@ -474,6 +474,7 @@ pub fn start() {
     crate::components::icons::start();
     compositor::follow();
     crate::input::start();
+    crate::power::start_login();
     let (users, sessions, (last_user, last_session)) = (read_users(), read_sessions(), remembered());
     let user = users.iter().position(|u| u.name == last_user).unwrap_or(0);
     let session = sessions.iter().position(|s| s.id == last_session).unwrap_or(0);

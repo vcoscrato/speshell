@@ -326,6 +326,29 @@ status_has 'retries=0, sleep=none'
 # The wallpaper decodes after the lock is confirmed; the screenshot waits for it.
 sleep 1.5
 grim -o "$(gate_output)" "$out/unlock.png"
+# The clock runs on once the field rests, after 30 s idle.
+sleep 31
+for shot in 1 2; do
+    grim -o "$(gate_output)" "$out/clock-$shot.png"
+    sleep 1.5
+done
+python -c '
+from PIL import Image, ImageChops
+a, b = (Image.open(f"/out/gate/clock-{n}.png").convert("RGB") for n in (1, 2))
+assert ImageChops.difference(a, b).getbbox(), "the clock froze"
+'
+# Without effects its hands still move with the minute.
+shell msg mode saver >/dev/null
+sleep 1
+grim -o "$(gate_output)" "$out/clock-3.png"
+sleep $((62 - 10#$(date +%S)))
+grim -o "$(gate_output)" "$out/clock-4.png"
+python -c '
+from PIL import Image, ImageChops
+a, b = (Image.open(f"/out/gate/clock-{n}.png").convert("RGB") for n in (3, 4))
+assert ImageChops.difference(a, b).getbbox(), "the hands stopped"
+'
+shell msg mode balanced >/dev/null
 # A wrong password keeps the session locked.
 keys 'wrong' -k Return
 wait_for 'the refusal' status_has 'failures=1'

@@ -13,7 +13,7 @@ export component Sections inherits Rectangle {
     out property <int> count: root.items.length;
     // As many to a row as fit, in rows of even length.
     property <int> fit: max(1, floor(self.width / (72px * Theme.text-scale)));
-    out property <int> columns: max(1, ceil(root.count / ceil(root.count / root.fit)));
+    out property <int> columns: root.count == 0 ? 1 : ceil(root.count / ceil(root.count / root.fit));
     out property <length> stride: 42px + Theme.line-body;
     out property <length> natural-height: self.stride * ceil(self.count / self.columns);
     public function choose(index: int) { root.browse(root.items[index].scope); }
@@ -30,24 +30,9 @@ export component Sections inherits Rectangle {
                 VerticalLayout {
                     alignment: center; spacing: Theme.spacing-tiny;
                     Icon { cross-axis-self-alignment: center; name: item.icon; size: 20px; tint: root.highlighted == i || control.hovered ? Theme.accent : Theme.subtext-bright; }
-                    Label { text: item.name; horizontal-alignment: center; font-weight: 500; color: root.highlighted == i ? Theme.accent : Theme.text; }
+                    Label { text: item.name; font-size: Theme.font-normal - 1px; horizontal-alignment: center; font-weight: 500; color: root.highlighted == i ? Theme.accent : Theme.text; }
                 }
             }
         }
-    }
-}
-
-// Plain text and symbols, deliberately outside the editable field.
-export component SearchHints inherits HorizontalLayout {
-    height: Theme.line-body + 6px; alignment: center; spacing: Theme.spacing-xl; cross-axis-alignment: center;
-    for hint in [{ key: "=", label: "Calculate" }, { key: "!", label: "Shortcuts" }, { key: "?", label: "Web" }]: HorizontalLayout {
-        spacing: Theme.spacing-small; cross-axis-alignment: center;
-        if hint.key == "=": VerticalLayout {
-            width: Theme.font-small; height: 8px; spacing: 4px;
-            Rectangle { background: Theme.accent; }
-            Rectangle { background: Theme.accent; }
-        }
-        if hint.key != "=": Label { text: hint.key; font-weight: 700; font-size: Theme.font-large; color: Theme.accent; }
-        Label { text: hint.label; color: Theme.subtext; }
     }
 }

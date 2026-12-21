@@ -619,7 +619,7 @@ fn publish() {
                 } else {
                     format!("{}{} · {}%", if saved { "Saved · " } else { "" }, if p.join.open() { "Open" } else { "Secured" }, p.strength)
                 };
-                WifiNetwork { name: p.name.as_str().into(), detail: detail.into(), icon: signal_icon(p.strength).into(), saved, busy }
+                WifiNetwork { secured: !p.join.open(), name: p.name.as_str().into(), detail: detail.into(), icon: signal_icon(p.strength).into(), saved, busy }
             })
             .collect::<Vec<_>>()
     });

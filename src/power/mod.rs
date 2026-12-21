@@ -60,8 +60,10 @@ fn mode() -> Mode {
     with(|p| p.saving.then_some(p.battery_mode)).map_or_else(|| settings::get().power.mode, |picked| picked.unwrap_or(Mode::Saver))
 }
 
+/// None while idling has the displays off, as nobody would see the effects.
 fn effects_rate() -> Option<u32> {
     match mode() {
+        _ if idle::screen_off() => None,
         Mode::Maximum => Some(0),
         Mode::Balanced => Some(if battery::on_battery() { 30 } else { 60 }),
         Mode::Saver => None,
@@ -286,6 +288,14 @@ fn register_ipc() {
     });
     ipc::register("idle", "", |_| idle::describe());
     ipc::register("lid", "", |_| lid::describe());
+}
+
+/// For the login: the effects' pace, by the power source and `[Power]`'s defaults, and idling.
+pub fn start_login() {
+    apply();
+    idle::start_login();
+    battery::start_login();
+    session::start_login();
 }
 
 pub fn start() {

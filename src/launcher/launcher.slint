@@ -2,7 +2,7 @@ import { Theme } from "../components/theme.slint";
 import { Icon, Label, LabelRole, ScrollHandle } from "../components/base.slint";
 import { Pressable, Button, HeaderButton } from "../components/controls.slint";
 import { Preview, Keycap, Shortcuts, LauncherResult } from "preview.slint";
-import { LauncherScope, LauncherSection, Sections, SearchHints } from "navigation.slint";
+import { LauncherScope, LauncherSection, Sections } from "navigation.slint";
 export { LauncherResult, LauncherScope, LauncherSection }
 
 export global Launcher {
@@ -14,7 +14,6 @@ export global Launcher {
 export component LauncherWindow inherits Window {
     in property <[LauncherResult]> results;
     in-out property <int> selected;
-    in property <bool> mixed-kinds;
     in property <length> compact-width: 540px;
     // Sections of pictures and copied text show the selected item beside the list.
     property <bool> expanded: root.scope == LauncherScope.themes || root.scope == LauncherScope.wallpapers || root.scope == LauncherScope.clipboard;
@@ -26,6 +25,8 @@ export component LauncherWindow inherits Window {
     changed scope => { root.clearing = false; }
     property <bool> can-broaden: root.scoped && !root.nested && root.results.length == 0 && field.text != "";
     in property <image> preview;
+    in property <image> preview-face;
+    in property <bool> has-preview-face;
     private property <bool> alternate;
     property <LauncherResult> current: root.results[root.selected];
     property <length> available-width: max(280px, root.stage-width - 32px);
@@ -52,7 +53,6 @@ export component LauncherWindow inherits Window {
     private property <string> scope-title: root.scope == LauncherScope.apps ? "Apps"
         : root.scope == LauncherScope.windows ? "Windows" : root.scope == LauncherScope.clipboard ? "Clipboard" : root.scope == LauncherScope.tools ? "Tools"
         : root.scope == LauncherScope.themes ? "Themes" : root.scope == LauncherScope.wallpapers ? "Wallpapers" : "Commands";
-    private property <bool> hints: root.home && root.panel-width >= 342px * Theme.text-scale;
     callback browse(LauncherScope);
     changed section => { root.panel-changed(); }
     function cycle(delta: int) {
@@ -80,18 +80,18 @@ export component LauncherWindow inherits Window {
         field.focus();
     }
     property <length> icon-size: Theme.icon-large + Theme.spacing-tiny;
-    property <length> compact-row: max(root.icon-size, ceil((Theme.font-normal + Theme.font-small) * 1.25 / 1px) * 1px + Theme.spacing-micro) + Theme.spacing-medium * 2;
+    property <length> compact-row: max(root.icon-size, Theme.line-title + Theme.line-body + Theme.spacing-micro) + Theme.spacing-small + Theme.spacing-micro;
     property <length> row-height: root.scope == LauncherScope.themes && root.expanded ? Theme.line-title + 18px : root.expanded ? Theme.line-title + 28px : root.compact-row;
     property <length> row-spacing: Theme.spacing-tiny;
     property <length> viewport-height: root.visible-rows * root.compact-row + max(0, root.visible-rows - 1) * root.row-spacing;
     property <length> content-height: root.results.length * root.row-height + max(0, root.results.length - 1) * root.row-spacing;
-    property <length> header-height: 48px;
+    property <length> header-height: max(48px, Theme.line-title + Theme.spacing-large);
+    property <length> footer-height: root.home ? sections.natural-height + Theme.spacing-medium * 2 + 1px : 0px;
     property <length> chrome: Theme.spacing-large * 2 + root.header-height
         + (root.expanded ? Theme.spacing-medium * 3 + Theme.line-body + 13px : Theme.spacing-medium)
-        + (root.home ? sections.natural-height + Theme.spacing-medium * 2 + 1px : 0px)
-        + (root.hints ? Theme.line-body + 6px + Theme.spacing-medium : 0px)
+        + root.footer-height
         + (root.scoped ? Theme.line-title + 8px + Theme.spacing-medium : 0px);
-    property <length> max-list: max(100px, root.stage-height - root.panel-y - root.chrome - 16px);
+    property <length> max-list: max(root.row-height, root.stage-height - root.panel-y - root.chrome - 16px);
     // Windows, commands and tools are short collections picked from at a look, so they show
     // every entry the screen has room for; longer lists stop at visible-rows.
     property <bool> whole: root.scope == LauncherScope.windows || root.scope == LauncherScope.commands || root.scope == LauncherScope.tools;
@@ -134,7 +134,7 @@ export component LauncherWindow inherits Window {
     }
     background: transparent; default-font-family: Theme.font-family;
     Timer { interval: 4s; running: root.clearing; triggered => { root.clearing = false; } }
-    out property <length> full-height: Theme.spacing-large * 2 + 48px + Theme.spacing-medium + root.viewport-height;
+    out property <length> full-height: Theme.spacing-large * 2 + root.header-height + Theme.spacing-medium + root.viewport-height;
     out property <length> panel-height: root.chrome + root.list-height;
     width: root.stage ? root.stage-width : root.panel-width; height: root.stage ? root.stage-height : root.panel-height;
     if root.stage: Rectangle { background: root.dimmed && !root.capture ? Theme.dim : transparent; }
@@ -230,16 +230,18 @@ export component LauncherWindow inherits Window {
                     Keycap { name: "Esc"; }
                 }
                 Rectangle {
-                    height: root.header-height + (root.home ? sections.natural-height + Theme.spacing-medium : 0px);
+                    height: root.header-height;
                     Rectangle {
                         y: 0; height: root.header-height; border-radius: 8px;
-                        background: Theme.control-fill; border-width: Theme.border-width;
-                        border-color: field.has-focus ? Theme.accent : Theme.control-border;
+                        background: root.scoped ? Theme.control-fill : transparent;
+                        if !root.scoped: Rectangle {
+                            height: Theme.border-width; y: parent.height - self.height; background: Theme.separator;
+                        }
                         HorizontalLayout {
                             padding-left: Theme.spacing-medium; padding-right: Theme.spacing-medium; spacing: Theme.spacing-medium;
                             Icon {
                                 cross-axis-self-alignment: center; name: "search"; size: Theme.icon-medium;
-                                tint: root.expanded || field.has-focus ? Theme.accent : Theme.subtext;
+                                tint: Theme.subtext-bright;
                             }
                             Rectangle {
                                 field := TextInput {
@@ -251,22 +253,24 @@ export component LauncherWindow inherits Window {
                                     changed has-focus => { root.panel-changed(); }
                                 }
                                 if field.text == "" && field.preedit-text == "": Label {
-                                    width: 100%; height: 100%; text: root.scoped ? "Search " + root.scope-title.to-lowercase() : "Search everything";
+                                    width: 100%; height: 100%; text: root.scoped ? "Search " + root.scope-title.to-lowercase() : "Search everywhere";
                                     font-size: Theme.font-large; color: Theme.subtext;
                                 }
                             }
                         }
                     }
+                }
+                Rectangle {
+                    height: root.list-height + root.footer-height;
+                    if root.home: Rectangle { y: root.list-height + Theme.spacing-medium; height: 1px; background: Theme.separator; }
                     sections := Sections {
-                        visible: root.home; y: root.header-height + Theme.spacing-medium; height: self.natural-height;
+                        visible: root.home; y: root.list-height + Theme.spacing-medium * 2 + 1px; height: self.natural-height;
                         items: root.sections; highlighted: root.section; browse(scope) => { root.browse(scope); }
                     }
-                }
-                if root.home: Rectangle { height: 1px; background: Theme.separator; }
-                Rectangle {
-                    height: root.list-height;
                     list := Flickable {
-                        x: 0; width: root.expanded && root.results.length > 0 ? parent.width * 0.42 : parent.width;
+                        x: 0; y: 0;
+                        width: !root.expanded || root.results.length == 0 ? parent.width
+                            : parent.width * (root.scope == LauncherScope.themes && parent.width > 610px * Theme.text-scale ? 0.35 : 0.42);
                         height: root.list-height; content-height: max(root.row-height, root.content-height);
                         changed content-y => { root.panel-changed(); root.preview-requested(root.selected); }
                         for r[i] in root.results: line := Rectangle {
@@ -276,7 +280,7 @@ export component LauncherWindow inherits Window {
                             y: root.row-top(i); height: root.row-height; width: list.width;
                             border-radius: 8px; opacity: r.activatable ? 1 : 0.72;
                             background: self.chosen ? Theme.selected-fill : (row-touch.has-hover ? Theme.card : transparent);
-                            border-width: self.chosen && !root.expanded ? Theme.border-width : 0; border-color: Theme.selected-border;
+
                             if r.swatches.length > 0 && r.icon.width == 0: HorizontalLayout {
                                 x: Theme.spacing-medium; width: 22px; height: 17px; spacing: 1px;
                                 for c in [r.swatches[0], r.swatches[1], r.swatches[4]]: Rectangle { background: c; border-radius: 3px; }
@@ -297,8 +301,8 @@ export component LauncherWindow inherits Window {
                                 x: r.thumbnail ? 72px : root.expanded ? 46px : Theme.spacing-medium * 2 + root.icon-size;
                                 width: parent.width - self.x - Theme.spacing-medium - (trailing.width > 0 ? trailing.width + Theme.spacing-medium : 0px);
                                 alignment: center; spacing: Theme.spacing-micro;
-                                Text { text: r.title; font-size: root.expanded ? Theme.font-normal + 1px : Theme.font-normal;
-                                    font-weight: r.bold || (root.expanded && line.chosen) ? 700 : 500; color: Theme.text; overflow: elide; }
+                                Text { text: r.title; font-size: Theme.font-normal + 1px;
+                                    font-weight: r.bold || line.chosen ? 700 : 450; color: Theme.text; overflow: elide; }
                                 if !root.expanded && r.subtitle != "": Text {
                                     text: r.subtitle; font-size: Theme.font-small; color: r.error ? Theme.error : Theme.subtext; overflow: elide; }
                             }
@@ -319,12 +323,10 @@ export component LauncherWindow inherits Window {
                                     if root.expanded && !r.in-use && line.chosen: Icon { size: 16px; name: "chevron-right"; tint: Theme.accent; }
                                     if line.acting: Text {
                                         text: root.alternate ? r.secondary : r.primary; font-size: Theme.font-small; font-weight: 600;
-                                        color: Theme.accent; vertical-alignment: center;
+                                        color: Theme.subtext-bright; vertical-alignment: center;
                                     }
                                     if line.acting && r.secondary != "": Keycap { name: "Tab"; }
-                                    if !root.expanded && !line.acting && root.mixed-kinds && r.badge != "": Text {
-                                        text: r.badge; font-size: Theme.font-micro; font-weight: 700; color: Theme.subtext; vertical-alignment: center;
-                                    }
+                                    if !root.expanded && line.chosen && !line.acting && r.activatable: Keycap { name: "Enter"; }
                                 }
                                 if line.acting && r.secondary != "": TouchArea {
                                     x: trailing.x - Theme.spacing-small; width: trailing.width + Theme.spacing-small * 2; mouse-cursor: pointer;
@@ -346,7 +348,7 @@ export component LauncherWindow inherits Window {
                     }
                     // In the gap beside the rows: the panel's padding, or the space before the preview's divider.
                     ScrollHandle {
-                        x: list.width + ((root.expanded ? 18px : Theme.spacing-large) - self.width) / 2; height: list.height;
+                        y: 0; x: list.width + ((root.expanded ? 18px : Theme.spacing-large) - self.width) / 2; height: list.height;
                         content-y <=> list.content-y; viewport-height: list.height; content-height: list.content-height;
                     }
                     if root.expanded && root.results.length > 0: Rectangle {
@@ -354,12 +356,12 @@ export component LauncherWindow inherits Window {
                     }
                     if root.expanded && root.results.length > 0: Preview {
                         x: list.width + 37px; width: parent.width - self.x; height: parent.height;
+                        face: root.preview-face; has-face: root.has-preview-face;
                         preview: root.preview; item: root.current; alternate: root.alternate;
                         activate(secondary) => { root.activate(root.selected, secondary); }
                     }
                 }
                 if root.expanded: Rectangle { height: 1px; background: Theme.separator; }
-                if root.hints: SearchHints {}
                 if root.expanded: Rectangle {
                     height: Theme.line-body + 12px;
                     if root.results.length > 0: Shortcuts { item: root.current; alternate: root.alternate; }

@@ -332,6 +332,11 @@ mv "$config.new" "$config"
 drawing_wallpaper() { [[ $(shell msg theme) != *'not drawn'* ]] && echo yes; }
 wait_for_reply yes drawing_wallpaper
 shell theme open
+wtype -k Shift_L -s 400 -k Shift_L -s 150 -k Down -s 150 -k Down -s 800
+[[ $(shell msg snap launcher /out/theme-preview.png) == *" saved"* ]]
+wtype -k Shift_L -s 400 -k Escape -s 150 -k Escape -s 350
+expect cosmos theme get
+shell theme open
 wtype -k Shift_L -s 400 -k Shift_L -s 150 'fire' -s 150 -k Tab -k Return -s 200 'valley' -s 200
 expect cosmos theme get
 [[ $(shell msg snap launcher /out/launcher-wallpapers.png) == *" saved"* ]]

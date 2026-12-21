@@ -7,8 +7,9 @@ mod night;
 
 use crate::bar::panels;
 use crate::core::{compositor, ipc, windows};
-use crate::platform;
+use crate::{platform, themes};
 use backlight::Kind;
+use slint::{ComponentHandle, Image, Model, Rgba8Pixel, SharedPixelBuffer};
 
 /// What works with an invalid config.ini too, as the laptop's keys need: the backlights, the
 /// night light and their commands.
@@ -32,10 +33,36 @@ pub fn publish_bar() {
     });
 }
 
+// Decode a single thumbnail for all tiles, only while the monitor map is visible.
+fn load_wallpaper() {
+    let Some(window) = panels::window() else { return };
+    let display = window.global::<crate::Display>();
+    display.set_wallpaper(Image::default());
+    if !themes::draws_wallpaper() || panels::showing() != "display" || display.get_tab_names().row_count() < 2 {
+        return;
+    }
+    let source = themes::wallpaper_source(&themes::active());
+    std::thread::spawn(move || {
+        let Some(pixels) = source.pixels(480, 270) else { return };
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(window) = panels::window()
+                && panels::showing() == "display"
+                && themes::draws_wallpaper()
+                && themes::wallpaper_source(&themes::active()) == source
+            {
+                let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&pixels, 480, 270));
+                window.global::<crate::Display>().set_wallpaper(image);
+            }
+        });
+    });
+}
+
 pub fn start() {
+    themes::on_worn(load_wallpaper);
     monitors::start();
     windows::publish("display.actions", |w| {
         crate::slint_set!(w.global::<crate::Display>(),
+            on_load_wallpaper => load_wallpaper,
             on_set_brightness => |v| backlight::set(Kind::Screen, v.round() as i32),
             on_step_brightness => backlight::step,
             on_set_keyboard => |level| backlight::set(Kind::Keyboard, level),

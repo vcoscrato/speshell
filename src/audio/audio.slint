@@ -1,9 +1,9 @@
 import { Theme } from "../components/theme.slint";
 import { BarButton } from "../components/base.slint";
-import { LevelRow } from "../components/controls.slint";
-import { DeviceRow, PanelHeader, EmptyState } from "../components/layout.slint";
+import { LevelRow, ButtonKind } from "../components/controls.slint";
+import { DeviceRow, PanelTitle, EmptyState } from "../components/layout.slint";
 
-export struct AudioDevice { name: string, label: string, detail: string, current: bool }
+export struct AudioDevice { name: string, label: string, detail: string }
 
 export global Audio {
     in property <bool> available;
@@ -32,7 +32,6 @@ export component AudioButtons inherits HorizontalLayout {
     in property <string> open-panel;
     callback toggle(string, length);
     callback positioned(string, length);
-    spacing: Theme.spacing-tiny;
     BarButton {
         size: root.size; icon: Audio.output-icon;
         label: (Audio.output-label != "" ? Audio.output-label : "Volume") + ": " + round(Audio.output-volume) + "%";
@@ -60,20 +59,21 @@ export component AudioPanel inherits VerticalLayout {
     property <float> volume: root.output ? Audio.output-volume : Audio.input-volume;
     property <string> kind: root.output ? "speaker" : "microphone";
     property <string> icon: root.output ? "audio-output" : "audio-input";
+    property <string> device-name: root.output ? Audio.output-label : Audio.input-label;
     property <int> count: root.output ? Audio.outputs.length : Audio.inputs.length;
     property <float> level: root.volume;
     changed volume => { root.level = self.volume; }
-    preferred-width: Theme.panel-width; spacing: Theme.spacing-small;
-    PanelHeader { icon: root.icon; title: root.output ? "Speaker" : "Microphone"; }
+    preferred-width: Theme.panel-width + 24px; spacing: Theme.spacing-medium;
+    PanelTitle { title: root.device-name != "" ? root.device-name : root.output ? "Speaker" : "Microphone"; }
     if !Audio.available: EmptyState {
         icon: root.icon + "-muted"; title: "Audio service unavailable";
         detail: "Check that pipewire-pulse is running.";
     }
-    if Audio.available && root.count == 0: EmptyState {
+    if Audio.available && !root.present && root.count == 0: EmptyState {
         icon: root.icon + "-muted"; title: root.output ? "No speakers" : "No microphones";
         detail: root.output ? "Speakers and headphones show up here when they're plugged in." : "Microphones show up here when they're plugged in.";
     }
-    if Audio.available && root.count > 0: LevelRow {
+    if Audio.available && root.present: LevelRow {
         value <=> root.level;
         icon: root.icon + (root.muted ? "-muted" : ""); icon-label: (root.muted ? "Unmute " : "Mute ") + root.kind;
         value-text: !root.present ? "—" : root.muted ? "Muted" : round(root.level) + "%";
@@ -84,8 +84,11 @@ export component AudioPanel inherits VerticalLayout {
     }
     if Audio.available && root.count > 0: VerticalLayout {
         spacing: Theme.spacing-tiny;
+        if root.present: Rectangle { height: Theme.border-width; background: Theme.separator; }
         for device in root.output ? Audio.outputs : Audio.inputs: DeviceRow {
-            title: device.label; detail: device.detail; icon: root.icon; current: device.current;
+            simple: true; title: device.label; detail: device.detail; show-detail: false; icon: root.icon;
+            show-actions: true; actions: [{ id: "switch", text: "Switch", kind: ButtonKind.secondary }];
+            action(_) => { Audio.pick(root.output, device.name); }
             clicked => { Audio.pick(root.output, device.name); }
         }
     }

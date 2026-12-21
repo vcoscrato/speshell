@@ -113,7 +113,7 @@ fn attach_face(window: &PanelWindow) -> (Rc<RefCell<fx::host::ClockFace>>, fx::h
         |w, img| w.global::<crate::Clock>().set_face(img),
         |w| {
             let a = themes::active();
-            Some((a.effects?, a.fx_palette, w.global::<crate::Clock>().get_face_size(), true))
+            Some((a.effects?, a.fx_palette, w.global::<crate::Clock>().get_face_size()))
         },
         |w| w.get_panel() == "clock",
     )

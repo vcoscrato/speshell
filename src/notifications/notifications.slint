@@ -1,7 +1,7 @@
 import { Theme } from "../components/theme.slint";
-import { Icon, SpeshellMark, Label, LabelRole, FocusRing, ScrollView } from "../components/base.slint";
+import { Icon, SpeshellMark, Tooltip, Label, LabelRole, FocusRing, ScrollView } from "../components/base.slint";
 import { Pressable, Button, IconButton, HeaderButton, Action } from "../components/controls.slint";
-import { PanelHeader, EmptyState } from "../components/layout.slint";
+import { PanelTitle, EmptyState } from "../components/layout.slint";
 
 // One notification as the panel and the toasts show it.
 export struct NotificationItem {
@@ -38,8 +38,8 @@ component NotificationPicture {
         x: (root.width - self.width) / 2; y: (root.height - self.height) / 2; size: Theme.icon-medium - Theme.spacing-micro;
     }
     if root.item.picture.width == 0 && !root.item.notice: Icon {
-        x: (root.width - self.width) / 2; y: (root.height - self.height) / 2; name: "bell"; size: Theme.icon-small;
-        tint: Theme.overlay;
+        x: (root.width - self.width) / 2; y: (root.height - self.height) / 2; name: root.item.critical ? "alert" : "bell"; size: Theme.icon-medium;
+        tint: root.item.critical ? Theme.error : Theme.subtext;
     }
 }
 
@@ -48,8 +48,7 @@ component NotificationRow inherits Pressable {
     in property <bool> expanded;
     in property <length> compact-height;
     callback toggled();
-    property <bool> has-picture: root.item.picture.width > 0 || root.item.notice;
-    property <bool> show-source: !root.has-picture && root.item.app != "" && root.item.body != "" && root.item.app != root.item.summary;
+    in property <bool> divider;
     property <bool> cut: summary.preferred-width > summary.width
         || detail.preferred-width > detail.width
         || (root.item.body != "" && root.item.body != root.item.line);
@@ -57,7 +56,8 @@ component NotificationRow inherits Pressable {
     property <bool> collapsed: root.grouped && !root.item.group-open;
     property <bool> expandable: !root.collapsed && (root.expanded || root.cut);
     enabled: root.collapsed || root.item.goes || root.expandable; min-height: max(root.compact-height, layout.min-height);
-    preferred-height: max(root.compact-height, layout.preferred-height); accessible-role: button; accessible-label: root.item.summary;
+    preferred-height: max(root.compact-height, layout.preferred-height); accessible-role: button;
+    accessible-label: root.item.app == "" ? root.item.summary : root.item.app + " · " + root.item.summary;
     accessible-description: root.collapsed ? "Show " + root.item.group-count + " notifications" : root.item.goes ? "Go to " + root.item.app : root.expanded ? "Collapse notification" : "Read full notification";
     clicked => {
         if root.collapsed {
@@ -67,38 +67,47 @@ component NotificationRow inherits Pressable {
         } else if root.expandable { root.toggled(); }
     }
     Rectangle {
-        border-radius: Theme.border-radius; background: root.hovered ? Theme.card-hover : Theme.control-fill;
+        border-radius: Theme.border-radius; background: root.hovered ? Theme.control-fill : transparent;
         animate background { duration: Theme.anim-fast; }
         clip: true;
         if root.item.critical: Rectangle { x: 0; width: Theme.spacing-micro; background: Theme.error; }
     }
+    if root.divider: Rectangle {
+        x: Theme.spacing-small * 2 + Theme.icon-medium; y: 0;
+        width: parent.width - self.x - Theme.spacing-small; height: Theme.border-width; background: Theme.separator;
+    }
     layout := HorizontalLayout {
         padding-left: Theme.spacing-small; padding-right: Theme.spacing-tiny;
-        padding-top: root.expanded ? Theme.spacing-small : Theme.spacing-tiny; padding-bottom: self.padding-top;
+        padding-top: Theme.spacing-small; padding-bottom: self.padding-top;
         spacing: Theme.spacing-small;
-        if root.has-picture: VerticalLayout {
+        VerticalLayout {
             alignment: root.expanded ? start : center;
-            NotificationPicture { item: root.item; }
+            Rectangle {
+                width: Theme.icon-medium; height: Theme.icon-medium;
+                NotificationPicture { item: root.item; }
+                source := TouchArea {}
+                Tooltip { text: root.item.app; shown: source.has-hover; }
+            }
         }
         VerticalLayout {
             alignment: root.expanded ? start : center; spacing: Theme.spacing-micro; horizontal-stretch: 1;
             HorizontalLayout {
                 spacing: Theme.spacing-small;
                 summary := Label {
-                    role: LabelRole.title; text: root.item.summary; color: root.hovered && root.item.goes ? Theme.accent : Theme.text;
+                    role: LabelRole.title; font-size: Theme.font-normal + 1px; font-weight: 700;
+                    text: root.item.summary; color: root.hovered && root.item.goes ? Theme.accent : Theme.text;
                     wrap: root.expanded ? word-wrap : no-wrap; horizontal-stretch: 1; accessible-role: none;
                 }
                 if root.grouped: Label {
                     text: "×" + root.item.group-count; color: Theme.accent; font-weight: 600; horizontal-stretch: 0;
                 }
                 Label {
-                    role: LabelRole.caption; text: root.item.age; color: Theme.subtext; horizontal-stretch: 0; vertical-alignment: top;
+                    text: root.item.age; color: Theme.subtext; horizontal-stretch: 0;
                 }
             }
             detail := Label {
-                text: root.expanded && root.item.body != "" ? root.item.body
-                    : root.show-source ? root.item.app + "  ·  " + root.item.line : root.item.line;
-                color: Theme.subtext;
+                text: root.expanded && root.item.body != "" ? root.item.body : root.item.line;
+                font-size: Theme.font-normal - 1px; color: Theme.subtext;
                 wrap: root.expanded ? word-wrap : no-wrap; max-lines: root.expanded ? 12 : 1; visible: self.text != "";
                 accessible-role: none;
             }
@@ -142,18 +151,18 @@ component NotificationRow inherits Pressable {
 export component NotificationsPanel inherits Rectangle {
     property <string> expanded;
     property <int> history-count: Notifications.count;
-    property <length> row-height: max(Theme.control-height * 1.5, Theme.line-title + Theme.spacing-micro + Theme.line-body + Theme.spacing-tiny * 2);
+    property <length> row-height: max(64px, Theme.line-title * 2 + Theme.spacing-xl);
     property <length> compact: 5 * root.row-height + 4 * Theme.spacing-tiny;
     changed history-count => {
         if root.history-count == 0 {
             root.expanded = "";
         }
     }
-    preferred-width: Theme.panel-width; preferred-height: content.preferred-height;
+    preferred-width: Theme.panel-width + 48px; preferred-height: content.preferred-height;
     content := VerticalLayout {
         spacing: Theme.spacing-small;
-        PanelHeader {
-            icon: "bell"; title: "Notifications"; count: Notifications.count;
+        PanelTitle {
+            title: "Notifications";
             if Notifications.count > 0: HeaderButton {
                 icon: "bell-clear"; label: "Clear all notifications"; tooltip-below: true;
                 clicked => {
@@ -174,7 +183,8 @@ export component NotificationsPanel inherits Rectangle {
         if Notifications.count > 0: ScrollView {
             spacing: Theme.spacing-tiny; max-height: root.expanded == "" ? root.compact : max(root.compact, Theme.panel-width * 0.7);
             animate max-height { duration: Theme.anim; easing: ease-out; }
-            for n in Notifications.history: NotificationRow {
+            for n[i] in Notifications.history: NotificationRow {
+                divider: i > 0;
                 item: n; expanded: root.expanded == n.key; compact-height: root.row-height;
                 toggled => { root.expanded = root.expanded == n.key ? "" : n.key; }
             }
