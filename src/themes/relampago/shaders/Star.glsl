@@ -1,4 +1,4 @@
-// Relâmpago's comic starbursts, shared by its particles (Bits.
+// Relâmpago's comic starbursts: the distance to one of `n` points between radii `ri` and `ro`.
 
 float starDist(vec2 p, float n, float ri, float ro, float seed) {
     float a = atan(p.y, p.x) / TAU * n;

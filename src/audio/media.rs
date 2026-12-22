@@ -8,28 +8,24 @@ use std::{
 };
 
 use futures_lite::StreamExt;
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer, SharedString};
+use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use zbus::{
     Connection,
     zvariant::{ObjectPath, OwnedValue, Value},
 };
 
+use crate::MediaState;
 use crate::core::{Coalesce, Listeners, bus, ipc, paths, windows, within};
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Default, PartialEq)]
 struct Track {
     player: String,
-    playing: bool,
-    title: String,
-    detail: String,
-    art: String,
     trackid: String,
+    art: String,
+    /// In µs, as MPRIS counts.
     length: i64,
-    position: i64,
     rate: f64,
-    can_previous: bool,
-    can_next: bool,
-    can_seek: bool,
+    view: MediaState,
 }
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
@@ -41,10 +37,11 @@ const PLAYER_TIMEOUT: Duration = Duration::from_millis(500);
 struct State {
     conn: Option<Connection>,
     shown: Track,
+    /// Where the track was, in µs, and when.
+    position: i64,
     read_at: Instant,
     coalesce: Coalesce,
     panel: bool,
-    playing: bool,
     ticker: slint::Timer,
 }
 
@@ -53,10 +50,10 @@ impl Default for State {
         Self {
             conn: None,
             shown: Track::default(),
+            position: 0,
             read_at: Instant::now(),
             coalesce: Coalesce::default(),
             panel: false,
-            playing: false,
             ticker: slint::Timer::default(),
         }
     }
@@ -76,7 +73,7 @@ pub fn has_player() -> bool {
 }
 
 pub fn playing() -> bool {
-    STATE.with(|s| s.borrow().playing)
+    STATE.with(|s| s.borrow().shown.view.playing)
 }
 
 pub fn on_playing_changed(f: impl Fn(bool) + 'static) {
@@ -93,44 +90,46 @@ fn artists(value: Option<&OwnedValue>) -> String {
     }
 }
 
-/// Picks the best responsive player (playing > last shown > first), falling back to the
-/// next player if one hangs or fails `GetAll`.
-async fn current(conn: &Connection, last: &str) -> zbus::Result<Track> {
+/// The track of the best player that answers in time (playing, then the last shown, then the
+/// first) and the position in it.
+async fn current(conn: &Connection, last: &str) -> zbus::Result<(Track, i64)> {
     let names: Vec<String> = bus::call(conn, bus::DRIVER, bus::DRIVER_PATH, bus::DRIVER, "ListNames", &()).await?;
-    let mut players: Vec<(String, bool)> = Vec::new();
-    for name in names.into_iter().filter(|n| n.starts_with(PREFIX)) {
-        let status: String = within(PLAYER_TIMEOUT, bus::property(conn, &name, PATH, PLAYER, "PlaybackStatus")).await.and_then(Result::ok).unwrap_or_default();
-        players.push((name, status == "Playing"));
+    let ask = |name: String| {
+        let conn = conn.clone();
+        slint::spawn_local(async move {
+            let all = within(PLAYER_TIMEOUT, bus::properties(&conn, &name, PATH, PLAYER)).await?.ok()?;
+            Some((name, bus::text(&all, "PlaybackStatus").is_some_and(|s| s == "Playing"), all))
+        })
+    };
+    let asked: Vec<_> = names.into_iter().filter(|n| n.starts_with(PREFIX)).filter_map(|name| ask(name).ok()).collect();
+    let mut players = Vec::new();
+    for player in asked {
+        players.extend(player.await);
     }
-    players.sort_by_key(|(name, playing)| (!*playing, name != last));
-    for (name, playing) in players {
-        let Some(Ok(all)) = within(PLAYER_TIMEOUT, bus::properties(conn, &name, PATH, PLAYER)).await else { continue };
-        let metadata: bus::Props = bus::get(&all, "Metadata").unwrap_or_default();
-        let text = |key| bus::text(&metadata, key).unwrap_or_default();
-        let number = |props: &bus::Props, key| props.get(key).and_then(|v| bus::int(v)).unwrap_or(0);
-        let detail = [artists(metadata.get("xesam:artist")), text("xesam:album")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-        let title = text("xesam:title");
-        return Ok(Track {
-            player: name,
-            playing,
-            title: if title.is_empty() { "Unknown track".into() } else { title },
-            detail,
-            art: text("mpris:artUrl"),
-            trackid: text("mpris:trackid"),
-            length: number(&metadata, "mpris:length").max(0),
-            position: number(&all, "Position").max(0),
-            rate: bus::get(&all, "Rate").unwrap_or(1.0),
-            can_previous: bus::get(&all, "CanGoPrevious").unwrap_or(false),
-            can_next: bus::get(&all, "CanGoNext").unwrap_or(false),
-            can_seek: bus::get(&all, "CanSeek").unwrap_or(false),
-        });
-    }
-    Ok(Track::default())
+    let Some((player, playing, all)) = players.into_iter().min_by_key(|(name, playing, _)| (!playing, name != last)) else { return Ok(Default::default()) };
+    let metadata: bus::Props = bus::get(&all, "Metadata").unwrap_or_default();
+    let text = |key| bus::text(&metadata, key).unwrap_or_default();
+    let number = |props: &bus::Props, key| props.get(key).and_then(|v| bus::int(v)).unwrap_or(0).max(0);
+    let can = |key| bus::get(&all, key).unwrap_or(false);
+    let detail = [artists(metadata.get("xesam:artist")), text("xesam:album")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+    let (title, length) = (text("xesam:title"), number(&metadata, "mpris:length"));
+    let view = MediaState {
+        available: true,
+        playing,
+        title: if title.is_empty() { "Unknown track".into() } else { title.into() },
+        detail: detail.into(),
+        length: length as f32 / 1e6,
+        can_previous: can("CanGoPrevious"),
+        can_next: can("CanGoNext"),
+        can_seek: can("CanSeek") && length > 0,
+    };
+    let (trackid, art, rate) = (text("mpris:trackid"), text("mpris:artUrl"), bus::get(&all, "Rate").unwrap_or(1.0));
+    Ok((Track { player, trackid, art, length, rate, view }, number(&all, "Position")))
 }
 
 fn position(s: &State) -> i64 {
-    let moved = if s.shown.playing { (s.read_at.elapsed().as_secs_f64() * s.shown.rate * 1e6) as i64 } else { 0 };
-    let now = s.shown.position + moved;
+    let moved = if s.shown.view.playing { (s.read_at.elapsed().as_secs_f64() * s.shown.rate * 1e6) as i64 } else { 0 };
+    let now = s.position + moved;
     if s.shown.length > 0 { now.min(s.shown.length) } else { now }
 }
 
@@ -145,7 +144,7 @@ fn publish_cover(cover: Image) {
 
 fn sync_ticker() {
     with(|s| {
-        if s.panel && s.shown.playing {
+        if s.panel && s.shown.view.playing {
             if !s.ticker.running() {
                 s.ticker.start(slint::TimerMode::Repeated, Duration::from_secs(1), publish_position);
             }
@@ -155,45 +154,35 @@ fn sync_ticker() {
     });
 }
 
-fn show(track: Track) {
-    let (old, playing_changed) = with(|s| {
-        s.read_at = Instant::now();
-        let old = std::mem::replace(&mut s.shown, track.clone());
-        let playing_changed = std::mem::replace(&mut s.playing, track.playing) != track.playing;
-        (old, playing_changed)
+fn show((track, position): (Track, i64)) {
+    let changed = with(|s| {
+        (s.position, s.read_at) = (position, Instant::now());
+        (s.shown != track).then(|| {
+            let old = std::mem::replace(&mut s.shown, track);
+            (old, s.shown.view.clone(), s.shown.art.clone())
+        })
     });
     publish_position();
     sync_ticker();
-    let still = |t: &Track| Track { position: 0, ..t.clone() };
-    if still(&old) == still(&track) {
+    let Some((old, view, art)) = changed else { return };
+    if old.view.playing != view.playing {
+        PLAYING_LISTENERS.with(|l| l.each(|f| f(view.playing)));
+    }
+    windows::publish("media", move |w| w.global::<crate::Media>().set_state(view.clone()));
+    if old.art == art {
         return;
     }
-    let available = !track.player.is_empty();
-    let (playing, length, can_previous, can_next, can_seek) = (track.playing, track.length as f32 / 1e6, track.can_previous, track.can_next, track.can_seek);
-    let (title, detail): (SharedString, SharedString) = (track.title.as_str().into(), track.detail.as_str().into());
-    if playing_changed {
-        PLAYING_LISTENERS.with(|l| l.each(|f| f(playing)));
-    }
-    windows::publish("media", move |w| {
-        crate::slint_set!(w.global::<crate::Media>(),
-            set_available => available, set_playing => playing, set_title => title.clone(), set_detail => detail.clone(),
-            set_length => length, set_can_previous => can_previous, set_can_next => can_next, set_can_seek => can_seek && length > 0.0,
-        );
-    });
-    if old.art == track.art {
-        return;
-    }
-    let Some(path) = paths::from_file_url(&track.art) else { return publish_cover(Image::default()) };
-    let art = track.art;
-    std::thread::spawn(move || {
-        let decoded = image::ImageReader::open(&path).and_then(|r| r.with_guessed_format()).ok().and_then(|r| r.decode().ok());
-        let cover = decoded.map(|i| i.thumbnail(COVER_SIZE, COVER_SIZE).into_rgba8());
-        let cover = cover.map(|i| SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(i.as_raw(), i.width(), i.height()));
-        let _ = slint::invoke_from_event_loop(move || {
-            if STATE.with(|s| s.borrow().shown.art == art) {
-                publish_cover(cover.map(Image::from_rgba8).unwrap_or_default());
-            }
-        });
+    let Some(path) = paths::from_file_url(&art) else { return publish_cover(Image::default()) };
+    let _ = slint::spawn_local(async move {
+        let cover = blocking::unblock(move || {
+            let decoded = image::ImageReader::open(&path).and_then(|r| r.with_guessed_format()).ok()?.decode().ok()?;
+            let rgba = decoded.thumbnail(COVER_SIZE, COVER_SIZE).into_rgba8();
+            Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height()))
+        })
+        .await;
+        if STATE.with(|s| s.borrow().shown.art == art) {
+            publish_cover(cover.map(Image::from_rgba8).unwrap_or_default());
+        }
     });
 }
 
@@ -222,23 +211,22 @@ fn call(method: &'static str) {
 }
 
 fn seek(seconds: f32) {
-    let Some((conn, track, from, target)) = with(|s| {
-        if s.shown.player.is_empty() || !s.shown.can_seek || s.shown.length <= 0 {
+    let Some((conn, player, trackid, from, target)) = with(|s| {
+        if !s.shown.view.can_seek {
             return None;
         }
         let target = ((seconds.max(0.0) as f64 * 1e6) as i64).min(s.shown.length);
         let from = position(s);
-        s.shown.position = target;
-        s.read_at = Instant::now();
-        Some((s.conn.clone()?, s.shown.clone(), from, target))
+        (s.position, s.read_at) = (target, Instant::now());
+        Some((s.conn.clone()?, s.shown.player.clone(), s.shown.trackid.clone(), from, target))
     }) else {
         return;
     };
     publish_position();
     let _ = slint::spawn_local(async move {
-        let _ = match ObjectPath::try_from(track.trackid.as_str()) {
-            Ok(id) if !track.trackid.ends_with("/NoTrack") => bus::tell(&conn, &track.player, PATH, PLAYER, "SetPosition", &(id, target)).await,
-            _ => bus::tell(&conn, &track.player, PATH, PLAYER, "Seek", &(target - from)).await,
+        let _ = match ObjectPath::try_from(trackid.as_str()) {
+            Ok(id) if !trackid.ends_with("/NoTrack") => bus::tell(&conn, &player, PATH, PLAYER, "SetPosition", &(id, target)).await,
+            _ => bus::tell(&conn, &player, PATH, PLAYER, "Seek", &(target - from)).await,
         };
     });
 }
@@ -252,9 +240,9 @@ fn describe() -> String {
         if s.shown.player.is_empty() {
             return "nothing playing".into();
         }
-        let state = if s.shown.playing { "playing" } else { "paused" };
+        let state = if s.shown.view.playing { "playing" } else { "paused" };
         let at = format!("{}/{}", position(&s) / 1_000_000, s.shown.length / 1_000_000);
-        format!("{state}: {} · {} ({at} s) on {}", s.shown.title, s.shown.detail, s.shown.player.trim_start_matches(PREFIX))
+        format!("{state}: {} · {} ({at} s) on {}", s.shown.view.title, s.shown.view.detail, s.shown.player.trim_start_matches(PREFIX))
     })
 }
 
@@ -275,6 +263,18 @@ async fn follow() -> zbus::Result<()> {
     Ok(())
 }
 
+pub const COMMAND: ipc::Command = ipc::Command::new("media", "[toggle | next | previous]", |args| {
+    let method = match args {
+        "" => return Some(describe()),
+        "toggle" => "PlayPause",
+        "next" => "Next",
+        "previous" => "Previous",
+        _ => return None,
+    };
+    call(method);
+    Some("ok".into())
+});
+
 pub fn start() {
     windows::publish("media.actions", |w| {
         crate::slint_set!(w.global::<crate::Media>(),
@@ -287,17 +287,6 @@ pub fn start() {
             changed();
         }
         sync_ticker();
-    });
-    ipc::register("media", "[toggle|next|previous]", |args| {
-        let method = match args {
-            "" => return describe(),
-            "toggle" => "PlayPause",
-            "next" => "Next",
-            "previous" => "Previous",
-            _ => return "usage: [toggle|next|previous]".into(),
-        };
-        call(method);
-        "ok".into()
     });
     let _ = slint::spawn_local(async {
         if let Err(e) = follow().await {

@@ -2,46 +2,118 @@
 //! command a line, and the client side that sends one and prints the answer.
 
 use std::{
-    cell::RefCell,
     io::{self, Read, Write},
     os::unix::fs::{FileTypeExt, MetadataExt},
     os::unix::net::{UnixListener, UnixStream},
     path::PathBuf,
-    rc::Rc,
     time::Duration,
 };
 
 use async_io::Async;
 use futures_lite::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, io::BufReader};
 
-use crate::core::{paths, pss_kb, windows, within};
+use crate::core::{paths, pss_kb, settings, windows, within};
 
-type Handler = Rc<dyn Fn(&str) -> String>;
-
-thread_local! {
-    static COMMANDS: RefCell<Vec<(&'static str, &'static str, Handler)>> = const { RefCell::new(Vec::new()) };
+/// A part of the shell that answers `speshell msg NAME ARGS`.
+pub struct Command {
+    pub name: &'static str,
+    /// The words after the name, as help shows them.
+    pub usage: &'static str,
+    /// Answers those words, or gives None when they aren't in `usage`.
+    run: fn(&str) -> Option<String>,
+    /// For `speshell NAME ARGS` as well: the words its name alone stands for there.
+    pub alone: Option<&'static str>,
+    /// Answers without a valid configuration too.
+    early: bool,
 }
 
-pub fn register(name: &'static str, usage: &'static str, handler: impl Fn(&str) -> String + 'static) {
-    COMMANDS.with(|c| c.borrow_mut().push((name, usage, Rc::new(handler))));
+impl Command {
+    pub const fn new(name: &'static str, usage: &'static str, run: fn(&str) -> Option<String>) -> Self {
+        Self { name, usage, run, alone: None, early: false }
+    }
+
+    pub const fn public(self, alone: &'static str) -> Self {
+        Self { alone: Some(alone), ..self }
+    }
+
+    pub const fn early(self) -> Self {
+        Self { early: true, ..self }
+    }
 }
 
-/// Registers a standard `[get|on|off|toggle]` IPC verb.
-pub fn register_toggle(name: &'static str, get: impl Fn() -> bool + 'static, set: impl Fn(bool) -> Result<(), String> + 'static) {
-    register(name, "[get|on|off|toggle]", move |args| {
-        let want = match args {
-            "" | "get" => return if get() { "on" } else { "off" }.into(),
-            "on" => true,
-            "off" => false,
-            "toggle" => !get(),
-            _ => return format!("usage: {name} [get|on|off|toggle]"),
-        };
-        match set(want) {
-            Ok(()) => if want { "on" } else { "off" }.into(),
-            Err(e) => format!("error: {e}"),
-        }
-    });
+pub const SWITCH: &str = "[get | on | off | toggle]";
+
+/// Answers a `SWITCH` that is `on`.
+pub fn switch(args: &str, on: bool, set: impl FnOnce(bool) -> Result<(), String>) -> Option<String> {
+    let word = |on: bool| if on { "on" } else { "off" }.to_string();
+    let want = match args {
+        "" | "get" => return Some(word(on)),
+        "on" => true,
+        "off" => false,
+        "toggle" => !on,
+        _ => return None,
+    };
+    Some(set(want).map_or_else(|e| format!("error: {e}"), |()| word(want)))
 }
+
+const PSS: Command = Command::new("pss", "", |_| Some(pss_kb().to_string())).early();
+#[cfg(feature = "diagnostics")]
+const FRAMES: Command = Command::new("frames", "", |_| Some(crate::platform::frames::report())).early();
+const SNAP: Command = Command::new("snap", "WINDOW PATH", |args| {
+    let (name, path) = args.split_once(' ')?;
+    Some(windows::named(name).map_or_else(|| format!("no such window; windows: {}", windows::names().join(", ")), |w| windows::snap(&w, path)))
+})
+.early();
+const QUIT: Command = Command::new("quit", "", |_| {
+    let _ = slint::quit_event_loop();
+    Some("bye".into())
+})
+.early();
+
+/// Every command, in the order help lists them.
+pub const COMMANDS: &[Command] = &[
+    crate::power::RELAUNCH,
+    crate::launcher::COMMAND,
+    crate::notes::COMMAND,
+    crate::lock::COMMAND,
+    crate::bar::panels::COMMAND,
+    crate::clock::timers::COMMAND,
+    crate::tools::COMMAND,
+    crate::display::BRIGHTNESS,
+    crate::power::AWAKE,
+    crate::input::TOUCHPAD,
+    crate::network::AIRPLANE,
+    crate::display::NIGHTLIGHT,
+    crate::themes::THEME,
+    crate::themes::WALLPAPER,
+    crate::clipboard::COMMAND,
+    PSS,
+    #[cfg(feature = "diagnostics")]
+    FRAMES,
+    SNAP,
+    QUIT,
+    settings::COMMAND,
+    crate::themes::FX_SHADERS,
+    crate::themes::GL,
+    crate::themes::FX_CHECK,
+    crate::power::MODE,
+    crate::power::COMMAND,
+    crate::power::BATTERY,
+    crate::power::IDLE,
+    crate::power::LID,
+    crate::input::KEYBOARD,
+    crate::notifications::osd::COMMAND,
+    crate::notifications::COMMAND,
+    crate::audio::sound::VOLUME,
+    crate::audio::sound::MIC,
+    crate::audio::media::COMMAND,
+    crate::bar::tray::COMMAND,
+    crate::clock::COMMAND,
+    crate::display::DISPLAY,
+    crate::network::COMMAND,
+    crate::network::BLUETOOTH,
+    crate::weather::COMMAND,
+];
 
 pub fn socket_path() -> PathBuf {
     std::env::var_os("SPESHELL_SOCKET").map(Into::into).unwrap_or_else(|| paths::own_runtime_dir().join("ipc.sock"))
@@ -78,17 +150,6 @@ fn bind(path: &std::path::Path) -> io::Result<Async<UnixListener>> {
 }
 
 pub fn start() {
-    register("pss", "", |_| pss_kb().to_string());
-    #[cfg(feature = "diagnostics")]
-    register("frames", "", |_| crate::platform::frames::report());
-    register("snap", "WINDOW PATH", |args| {
-        let (name, path) = args.split_once(' ').unwrap_or((args, "/dev/null"));
-        windows::named(name).map_or_else(|| format!("no such window; windows: {}", windows::names().join(", ")), |w| windows::snap(&w, path))
-    });
-    register("quit", "", |_| {
-        let _ = slint::quit_event_loop();
-        "bye".to_string()
-    });
     let path = socket_path();
     let listener = match bind(&path) {
         Ok(listener) => listener,
@@ -137,16 +198,15 @@ async fn serve(stream: Async<UnixStream>) {
 }
 
 fn dispatch(line: &str) -> String {
-    let (name, args) = line.split_once(' ').map_or((line, ""), |(n, a)| (n, a.trim_start()));
-    match COMMANDS.with(|c| c.borrow().iter().find(|(n, ..)| *n == name).map(|(.., h)| h.clone())) {
-        Some(handler) => handler(args),
-        None => {
-            let commands =
-                COMMANDS.with(|c| c.borrow().iter().map(|(n, u, _)| if u.is_empty() { n.to_string() } else { format!("{n} {u}") }).collect::<Vec<_>>());
-            let known = format!("commands: {}", commands.join(", "));
-            if line.is_empty() { known } else { format!("unknown command: {line}\n{known}") }
-        }
+    let (name, args) = line.split_once(' ').map_or((line, ""), |(name, args)| (name, args.trim_start()));
+    let ready = settings::phase() == settings::Phase::Valid;
+    let known = COMMANDS.iter().filter(|c| c.early || ready);
+    if let Some(c) = known.clone().find(|c| c.name == name) {
+        let answer = if c.usage.is_empty() && !args.is_empty() { None } else { (c.run)(args) };
+        return answer.unwrap_or_else(|| format!("usage: {} {}", c.name, c.usage).trim_end().into());
     }
+    let list = known.map(|c| format!("  {} {}", c.name, c.usage).trim_end().to_string()).collect::<Vec<_>>().join("\n");
+    if line.is_empty() { format!("commands:\n{list}") } else { format!("unknown command: {line}\ncommands:\n{list}") }
 }
 
 #[cfg(test)]

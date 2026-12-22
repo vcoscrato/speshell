@@ -1,11 +1,24 @@
 //! A pool of particles that spin, fall, bounce and expire. Reuses the first free
 //! slot and draws by depth, then by slot, so overlapping particles stay in order.
-use crate::themes::fx::clock::EffectClock;
-use crate::themes::fx::item::{ShaderItem, Value};
-use crate::themes::fx::target::Frame;
+use crate::themes::fx::{
+    Rect,
+    clock::EffectClock,
+    shader::{Shader, Sprite, params},
+    target::Frame,
+};
 
-/// Parameters for spawning a particle.
-#[derive(Clone, Copy, Debug, Default)]
+params! {
+    /// What every particle's shader is told.
+    Particle {
+        /// 0 to 1 over its life.
+        age: f32,
+        seed: f32,
+        kind: f32,
+    }
+}
+
+/// How a particle starts and moves.
+#[derive(Clone, Copy, Debug)]
 pub struct Spawn {
     pub x: f64,
     pub y: f64,
@@ -19,20 +32,36 @@ pub struct Spawn {
     pub angle: f64,
     pub spin: f64,
     pub orient: bool,
-    pub floor: Option<f64>,
-    pub bounce: Option<f64>,
+    pub floor: f64,
+    pub bounce: f64,
     pub z: f64,
-    pub props: [Option<(&'static str, Value)>; 2],
 }
 
 impl Spawn {
     pub fn at(x: f64, y: f64, life: f64, size: f64) -> Self {
-        Self { x, y, life, size, ..Self::default() }
+        Self {
+            x,
+            y,
+            vx: 0.0,
+            vy: 0.0,
+            life,
+            delay: 0.0,
+            size,
+            gravity: None,
+            drag: 0.0,
+            angle: 0.0,
+            spin: 0.0,
+            orient: false,
+            floor: f64::INFINITY,
+            bounce: 0.35,
+            z: 0.0,
+        }
     }
     pub fn vel(mut self, vx: f64, vy: f64) -> Self {
         (self.vx, self.vy) = (vx, vy);
         self
     }
+    /// In place of the pool's.
     pub fn gravity(mut self, g: f64) -> Self {
         self.gravity = Some(g);
         self
@@ -53,92 +82,85 @@ impl Spawn {
         self.angle = angle;
         self
     }
+    /// Turns it the way it moves.
     pub fn orient(mut self) -> Self {
         self.orient = true;
         self
     }
     pub fn floor(mut self, y: f64) -> Self {
-        self.floor = Some(y);
+        self.floor = y;
         self
     }
     pub fn bounce(mut self, b: f64) -> Self {
-        self.bounce = Some(b);
+        self.bounce = b;
         self
     }
     pub fn z(mut self, z: f64) -> Self {
         self.z = z;
         self
     }
-    pub fn prop(mut self, name: &'static str, value: impl Into<Value>) -> Self {
-        let slot = usize::from(self.props[0].is_some());
-        self.props[slot] = Some((name, value.into()));
-        self
-    }
 }
 
-struct Part {
-    item: ShaderItem,
-    alive: bool,
+struct Part<S> {
     p: Spawn,
+    look: S,
+    /// Below 0 while it waits out its delay.
     age: f64,
-    gravity: f64,
-    floor: f64,
-    bounce: f64,
     kind: f64,
     seed: f64,
-    visible: bool,
-    left: f64,
-    top: f64,
-    rotation: f64,
-    shown_age: f64,
 }
 
-impl Part {
-    fn new(shader: &'static str) -> Part {
-        Part {
-            item: ShaderItem::new(shader),
-            alive: false,
-            p: Spawn::default(),
-            age: 0.0,
-            gravity: 0.0,
-            floor: f64::INFINITY,
-            bounce: 0.35,
-            kind: 0.0,
-            seed: 0.0,
-            visible: false,
-            left: 0.0,
-            top: 0.0,
-            rotation: 0.0,
-            shown_age: 0.0,
+impl<S: Shader<Base = Particle> + Copy> Part<S> {
+    fn step(&mut self, dt: f64, gravity: f64) {
+        self.age += dt;
+        if self.age < 0.0 {
+            return;
+        }
+        let p = &mut self.p;
+        let keep = (-p.drag * dt).exp();
+        p.vx *= keep;
+        p.vy = p.vy * keep + p.gravity.unwrap_or(gravity) * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.angle += p.spin * dt;
+        if p.y > p.floor && p.vy > 0.0 {
+            p.y = p.floor;
+            p.vy *= -p.bounce;
+            p.vx *= 0.7;
+            p.spin *= 0.6;
         }
     }
 
-    fn place(&mut self) {
-        self.visible = self.age >= 0.0;
-        self.left = self.p.x - self.p.size / 2.0;
-        self.top = self.p.y - self.p.size / 2.0;
-        self.rotation = if self.p.orient && (self.p.vx != 0.0 || self.p.vy != 0.0) { self.p.vy.atan2(self.p.vx).to_degrees() } else { self.p.angle };
-        self.shown_age = (self.age / self.p.life).clamp(0.0, 1.0);
+    fn sprite(&self, opacity: f32) -> Sprite<S> {
+        let p = &self.p;
+        let rotation = if p.orient && (p.vx != 0.0 || p.vy != 0.0) { p.vy.atan2(p.vx).to_degrees() } else { p.angle };
+        Sprite {
+            rect: Rect::new((p.x - p.size / 2.0) as f32, (p.y - p.size / 2.0) as f32, p.size as f32, p.size as f32),
+            rotation: rotation as f32,
+            opacity,
+            base: Particle { age: (self.age / p.life).clamp(0.0, 1.0) as f32, seed: self.seed as f32, kind: self.kind as f32 },
+            own: self.look,
+        }
     }
 }
 
-pub struct Particles {
+/// Particles drawn by the shader `S`, whose own parameters are each one's look.
+pub struct Particles<S> {
     pub gravity: f64,
     pub capacity: usize,
     pub opacity: f32,
-    shader: &'static str,
-    props: Vec<(&'static str, Value)>,
-    parts: Vec<Part>,
-    live: usize,
+    look: S,
+    slots: Vec<Option<Part<S>>>,
+    /// Runs while any live.
     clock: Option<EffectClock>,
     template: EffectClock,
     first_tick: bool,
 }
 
-impl Particles {
-    pub fn new(shader: &'static str, props: Vec<(&'static str, Value)>, clock: EffectClock) -> Particles {
+impl<S: Shader<Base = Particle> + Copy> Particles<S> {
+    pub fn new(look: S, clock: EffectClock) -> Self {
         let template = EffectClock::new(clock.frame_rate, clock.time_scale);
-        Particles { gravity: 0.0, capacity: 64, opacity: 1.0, shader, props, parts: Vec::new(), live: 0, clock: None, template, first_tick: false }
+        Particles { gravity: 0.0, capacity: 64, opacity: 1.0, look, slots: Vec::new(), clock: None, template, first_tick: false }
     }
 
     pub fn with_gravity(mut self, gravity: f64) -> Self {
@@ -152,7 +174,7 @@ impl Particles {
     }
 
     pub fn live(&self) -> usize {
-        self.live
+        self.slots.iter().flatten().count()
     }
 
     pub fn set_frame_rate(&mut self, fps: u32) {
@@ -163,36 +185,23 @@ impl Particles {
     }
 
     pub fn emit(&mut self, kind: f64, p: Spawn) {
-        self.spawn(kind, crate::themes::fx::random(), p);
+        self.emit_as(kind, p, self.look);
     }
 
-    pub fn spawn(&mut self, kind: f64, seed: f64, mut p: Spawn) {
-        if self.live >= self.capacity {
+    pub fn emit_as(&mut self, kind: f64, mut p: Spawn, look: S) {
+        let seed = crate::themes::fx::random();
+        if self.live() >= self.capacity {
             return;
         }
-        let i = match self.parts.iter().position(|q| !q.alive) {
-            Some(i) => i,
-            None => {
-                self.parts.push(Part::new(self.shader));
-                self.parts.len() - 1
-            }
-        };
         p.life = p.life.max(0.01);
         if p.size == 0.0 {
             p.size = 16.0;
         }
-        let gravity = self.gravity;
-        let part = &mut self.parts[i];
-        part.p = p;
-        part.age = -p.delay;
-        part.gravity = p.gravity.unwrap_or(gravity);
-        part.floor = p.floor.unwrap_or(f64::INFINITY);
-        part.bounce = p.bounce.unwrap_or(0.35);
-        part.alive = true;
-        part.kind = kind;
-        part.seed = seed;
-        part.place();
-        self.live += 1;
+        let part = Some(Part { p, look, age: -p.delay, kind, seed });
+        match self.slots.iter_mut().find(|slot| slot.is_none()) {
+            Some(slot) => *slot = part,
+            None => self.slots.push(part),
+        }
         if self.clock.is_none() {
             self.clock = Some(self.template);
             self.first_tick = true;
@@ -208,63 +217,20 @@ impl Particles {
         if dt <= 0.0 {
             return;
         }
-        for part in self.parts.iter_mut().filter(|p| p.alive) {
-            part.age += dt;
-            if part.age >= part.p.life {
-                part.alive = false;
-                part.visible = false;
-                self.live -= 1;
-                continue;
+        for slot in &mut self.slots {
+            slot.take_if(|part| part.age + dt >= part.p.life);
+            if let Some(part) = slot {
+                part.step(dt, self.gravity);
             }
-            if part.age >= 0.0 {
-                let keep = (-part.p.drag * dt).exp();
-                part.p.vx *= keep;
-                part.p.vy = part.p.vy * keep + part.gravity * dt;
-                part.p.x += part.p.vx * dt;
-                part.p.y += part.p.vy * dt;
-                part.p.angle += part.p.spin * dt;
-                if part.p.y > part.floor && part.p.vy > 0.0 {
-                    part.p.y = part.floor;
-                    part.p.vy *= -part.bounce;
-                    part.p.vx *= 0.7;
-                    part.p.spin *= 0.6;
-                }
-            }
-            part.place();
         }
-        if self.live == 0 {
+        if self.live() == 0 {
             self.clock = None;
         }
     }
 
-    /// Draw visible particles in stable depth order.
-    pub fn render(&mut self, frame: &mut Frame) {
-        if self.opacity <= 0.0 {
-            return;
-        }
-        let mut items: Vec<(f64, &mut ShaderItem)> = Vec::new();
-        for part in self.parts.iter_mut().filter(|p| p.alive && p.visible) {
-            let size = part.p.size as f32;
-            part.item.rotation = part.rotation as f32;
-            part.item.opacity = self.opacity;
-            part.item
-                .set_rect(part.left as f32, part.top as f32, size, size)
-                .set("age", part.shown_age as f32)
-                .set("seed", part.seed as f32)
-                .set("kind", part.kind as f32)
-                .set("size", size);
-            for (name, v) in &self.props {
-                part.item.set(name, *v);
-            }
-            for (name, v) in part.p.props.iter().flatten() {
-                part.item.set(name, *v);
-            }
-            items.push((part.p.z, &mut part.item));
-        }
-        items.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut items: Vec<&mut ShaderItem> = items.into_iter().map(|(_, item)| item).collect();
-        if !items.is_empty() {
-            frame.draw(&mut items);
-        }
+    pub fn render(&self, frame: &Frame) {
+        let mut parts: Vec<&Part<S>> = self.slots.iter().flatten().filter(|p| p.age >= 0.0).collect();
+        parts.sort_by(|a, b| a.p.z.total_cmp(&b.p.z));
+        frame.draw_all(parts.into_iter().map(|p| p.sprite(self.opacity)));
     }
 }

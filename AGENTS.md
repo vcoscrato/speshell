@@ -6,12 +6,12 @@ The workspace builds a Wayland shell (`speshell`) and an independent Arch CLI an
 
 ## Where to work
 
-- `src/main.rs` starts the shell. `src/main.slint` exports its windows. `build.rs` compiles Slint and embeds shaders.
+- `src/main.rs` starts the shell. `src/main.slint` exports its windows. `build.rs` compiles Slint and stamps the version.
 - `src/<feature>/` pairs a Rust service with its Slint views. `src/bar/panels.{rs,slint}` connects panels to the dropdown.
 - `src/components/` holds shared widgets, glyphs (`icons.rs`) and theme tokens. `src/platform/` owns Wayland, rendering and the event loop.
-- `src/core/` contains settings, D-Bus, process launch, window state and IPC. Register verbs in the feature with `ipc::register` and expose commands in `core/cli.rs`.
+- `src/core/` contains settings, D-Bus, process launch, window state and IPC. A feature declares each of its commands as an `ipc::Command` constant, listed in `ipc::COMMANDS`. `.public(..)` makes one a `speshell NAME` command too.
 - `core/compositor.rs` is the only code that talks to the compositor (Hyprland's IPC). Features use its API in their own terms and hide what isn't available. Keep compositor names, JSON and dispatchers inside it.
-- `src/themes/` contains effects and painting shaders. `shell/themes/` contains palettes and rendered wallpapers. `shell/` installs to `/usr/share/speshell`, overridable with `SPESHELL_DIR`.
+- `src/themes/` contains the themes' effects, the engine that draws them (`fx/`) and the painting shaders (lowercase `.frag`). `shell/themes/` contains palettes and rendered wallpapers. `shell/` installs to `/usr/share/speshell`, overridable with `SPESHELL_DIR`.
 - `system/src/` parses modules (`config.rs`), inspects the machine (`machine.rs`), plans and applies changes (`plan.rs`, `apply.rs`). `main.rs` is the CLI.
 - `justfile` lists local tasks. `packaging/PKGBUILD` stages both packages. `.github/workflows/binary.yml` runs the build and publication scripts in `packaging/`.
 
@@ -19,6 +19,34 @@ The workspace builds a Wayland shell (`speshell`) and an independent Arch CLI an
 
 - Add settings in `src/core/settings/schema.rs` and `shell/config.example.ini`.
 - Each window has its own Slint globals. `core::windows::publish` replays the latest callback per key to new windows. Give data and handlers separate keys.
-- Subscribe to events with `slint::spawn_local`. For work tied to a view, drop its `core::spawn` handle on close. Verify the sender with `bus::Owner` before acting on system signals.
+- The dropdown, launcher, OSD and toasts each have one window, made at startup and kept hidden between uses.
+- Subscribe to events with `slint::spawn_local`. For work tied to a view, drop its `core::spawn` handle on close. A system service's state comes from a `bus::Mirror`, which only trusts the owner of the service's name; elsewhere verify the sender with `bus::Owner`.
 - Run `just lint test`. Use `just smoke` for an isolated Sway session with test services (`tests/`). `just run` shares the live compositor.
 - For effects, check `speshell msg fx-shaders` and `speshell msg fx-check SCENE THEME out=DIR` in an isolated GL session. After changing a painting shader, regenerate its JPEG with `just paint THEME`.
+
+## Writing effects
+
+A built-in theme is a folder `src/themes/NAME/` (`mod.rs`, `emblem.svg`, `shaders/`), a line in the `themes!` list of
+`src/themes/mod.rs`, and its palette and wallpapers in `shell/themes/NAME/`. `mod.rs` declares each shader once, which
+makes a struct of its parameters, and has `knob`, `interactions`, `launcher_transition` and `wallpaper_transition`.
+Read Cosmos first.
+
+```rust
+shaders! {
+    colors(theme) { ember = mix(theme.red, theme.yellow, 0.3); }  // the theme's own colors, for every shader
+    Clock: Hands = "Clock.frag" {}                                // the clock face; the engine fills in the hands
+    Bit[many]: Particle = "Bits.frag" {}                          // all particles, in one draw call
+    Glint = "Glint.frag" { k: f32 }
+}
+frame.draw(Glint { k }.at(Rect::about(center, 120.0)).opacity(0.8));
+```
+
+```glsl
+vec4 draw() { // Glint.frag: this pixel's color, premultiplied
+    return vec4(ember, 1.0) * u.k * smoothstep(1.0, 0.0, length(uv * 2.0 - 1.0));
+}
+```
+
+- `fx/shaders/prelude.glsl` says what a shader can read. Its colors come from `theme` and the `colors` its theme mixes, once a scene on the CPU.
+- Drawing is a call: keep the state that moves, not things to draw. `Frame::fill` works a texture out once for later draws to sample.
+- A new frame of an effect may go over the window's last picture, so draw in `render` and step in `advance`.

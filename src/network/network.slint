@@ -7,57 +7,29 @@ export struct WifiNetwork { name: string, detail: string, icon: string, saved: b
 
 export struct VpnItem { uuid: string, name: string, subtitle: string, connected: bool, busy: bool, can-retry: bool, error: string }
 
-export struct BtDevice {
-    path: string, name: string, detail: string, icon: string, connected: bool, paired: bool, pairing: bool, busy: bool,
-    failed: bool, battery: int,
+export struct NetworkState {
+    icon: string,
+    // Whether there are radios to switch, and all of them are off.
+    radios: bool, airplane: bool,
+    // The connected Ethernet adapter, or "".
+    wired: string,
+    wifi-device: bool, wifi-enabled: bool, scanning: bool, scanned: bool, scan-error: string,
+    connected: string, connected-detail: string, connected-icon: string, connecting: string,
+    password-for: string, error: string, error-for: string, error-in-list: bool,
 }
 
+// What the VPN login asks: a "login", a "question" or a "choice"; "" for nothing.
+export struct VpnPrompt { uuid: string, kind: string, message: string, label: string, masked: bool, user: string, need-user: bool }
+
+export struct TailscaleState { visible: bool, connected: bool, busy: bool, detail: string, auth-url: string, error: string }
+
 export global Network {
-    in property <string> network-bar-icon: "wifi-off";
-    in property <bool> bt-available;
-    out property <string> bt-bar-icon: bt-enabled ? "bluetooth" : "bluetooth-off";
-    in property <bool> radio-available;
-    in property <bool> airplane-mode;
-    in property <bool> wired-connected;
-    in property <string> wired-name: "Ethernet";
-    in property <bool> has-wifi-device;
-    in property <bool> wifi-enabled;
-    out property <bool> wifi-ready: has-wifi-device && wifi-enabled;
-    in property <bool> wifi-scanning;
-    in property <string> scan-error;
-    in property <bool> has-scanned;
-    in property <string> nearby-status;
-    in property <string> connected-wifi-name;
-    in property <string> connected-wifi-detail;
-    in property <string> connected-wifi-icon: "wifi";
-    in property <string> connecting-wifi-name;
-    in property <string> password-row-name;
-    in property <string> connect-error-name;
-    in property <string> connect-error;
-    in property <bool> connect-error-in-list;
+    in property <NetworkState> state;
     in property <[WifiNetwork]> networks;
     in property <[VpnItem]> vpns;
-    in property <string> vpn-prompt-uuid;
-    in property <string> vpn-prompt-kind;
-    in property <string> vpn-prompt-message;
-    in property <string> vpn-prompt-label;
-    in property <string> vpn-prompt-user;
-    in property <bool> vpn-prompt-need-user;
-    in property <bool> vpn-prompt-masked;
-    in property <[string]> vpn-prompt-choices;
-    in property <bool> tailscale-visible;
-    in property <bool> tailscale-connected;
-    in property <bool> tailscale-busy;
-    in property <string> tailscale-detail;
-    in property <string> tailscale-auth-url;
-    in property <string> tailscale-error;
-    in property <bool> bt-enabled;
-    in property <bool> bt-scanning;
-    in property <bool> bt-any-busy;
-    out property <int> bt-device-count: bt-connected.length + bt-paired.length + bt-nearby.length;
-    in property <[BtDevice]> bt-connected;
-    in property <[BtDevice]> bt-paired;
-    in property <[BtDevice]> bt-nearby;
+    in property <VpnPrompt> vpn-prompt;
+    in property <[string]> vpn-choices;
+    in property <TailscaleState> tailscale;
     callback set-wifi-enabled(bool);
     callback scan-wifi();
     callback disconnect-wifi();
@@ -74,10 +46,6 @@ export global Network {
     callback tailscale-set-up(bool);
     callback tailscale-open-login();
     callback tailscale-cancel();
-    callback bt-set-enabled(bool);
-    callback bt-toggle-discovery();
-    callback bt-connect(string, bool);
-    callback bt-cancel-pairing();
 }
 
 component PromptField inherits HorizontalLayout {
@@ -103,9 +71,9 @@ component PromptField inherits HorizontalLayout {
 }
 
 component VpnLoginForm inherits VerticalLayout {
-    property <string> user-text: Network.vpn-prompt-user;
+    property <string> user-text: Network.vpn-prompt.user;
     spacing: Theme.spacing-small;
-    if Network.vpn-prompt-need-user: Field {
+    if Network.vpn-prompt.need-user: Field {
         text <=> root.user-text;
         placeholder: "Username";
         init => { self.focus(); }
@@ -113,60 +81,62 @@ component VpnLoginForm inherits VerticalLayout {
         cancelled => { Network.vpn-cancel(); }
     }
     pw := PromptField {
-        placeholder: "Password"; auto-focus: !Network.vpn-prompt-need-user;
-        submitted(text) => { Network.vpn-submit-login(Network.vpn-prompt-need-user ? root.user-text : Network.vpn-prompt-user, text); }
+        placeholder: "Password"; auto-focus: !Network.vpn-prompt.need-user;
+        submitted(text) => { Network.vpn-submit-login(Network.vpn-prompt.need-user ? root.user-text : Network.vpn-prompt.user, text); }
         cancelled => { Network.vpn-cancel(); }
     }
 }
 
 export component NetworkPanel inherits VerticalLayout {
+    property <NetworkState> net: Network.state;
+    property <bool> wifi-ready: root.net.wifi-device && root.net.wifi-enabled;
     preferred-width: Theme.panel-width + 28px; spacing: Theme.spacing-tiny;
     PanelTitle {
         title: "Network";
-        if Network.radio-available: HeaderButton {
-            icon: "airplane"; checked: Network.airplane-mode; tooltip-below: true;
-            label: Network.airplane-mode ? "Turn airplane mode off" : "Turn airplane mode on";
-            clicked => { Network.set-airplane-mode(!Network.airplane-mode); }
+        if root.net.radios: HeaderButton {
+            icon: "airplane"; checked: root.net.airplane; tooltip-below: true;
+            label: root.net.airplane ? "Turn airplane mode off" : "Turn airplane mode on";
+            clicked => { Network.set-airplane-mode(!root.net.airplane); }
         }
-        if Network.wifi-ready: HeaderButton {
-            icon: "refresh"; busy: Network.wifi-scanning; tooltip-below: true;
-            label: Network.wifi-scanning ? "Scanning for Wi-Fi networks…"
-                : Network.scan-error != "" ? "Scan again: " + Network.scan-error
+        if root.wifi-ready: HeaderButton {
+            icon: "refresh"; busy: root.net.scanning; tooltip-below: true;
+            label: root.net.scanning ? "Scanning for Wi-Fi networks…"
+                : root.net.scan-error != "" ? "Scan again: " + root.net.scan-error
                 : "Scan for Wi-Fi networks";
             clicked => { Network.scan-wifi(); }
         }
     }
-    if Network.has-wifi-device: HorizontalLayout {
+    if root.net.wifi-device: HorizontalLayout {
         padding-left: Theme.spacing-small; padding-right: Theme.spacing-small; height: Theme.control-height + Theme.spacing-small;
         cross-axis-alignment: center;
         Label { text: "Wi-Fi"; role: LabelRole.title; font-weight: 650; horizontal-stretch: 1; }
         ToggleSwitch {
-            label: "Wi-Fi"; controlled: true; checked: Network.wifi-enabled;
+            label: "Wi-Fi"; controlled: true; checked: root.net.wifi-enabled;
             toggled(on) => { Network.set-wifi-enabled(on); }
         }
     }
-    if Network.airplane-mode: Notice {
+    if root.net.airplane: Notice {
         heading: "Airplane mode"; detail: "Wi-Fi, Bluetooth, and mobile broadband are off."; icon: "airplane"; tone: Theme.accent;
     }
-    if Network.wired-connected: DeviceRow {
+    if root.net.wired != "": DeviceRow {
         simple: true; show-detail: false;
-        title: Network.wired-name; detail: "Wired · Connected"; icon: "network-wired"; current: true; enabled: false;
+        title: root.net.wired; detail: "Wired · Connected"; icon: "network-wired"; current: true; enabled: false;
     }
-    if Network.connected-wifi-name != "": DeviceRow {
+    if root.net.connected != "": DeviceRow {
         simple: true; show-detail: false;
-        title: Network.connected-wifi-name; detail: Network.connected-wifi-detail; icon: Network.connected-wifi-icon; current: true;
+        title: root.net.connected; detail: root.net.connected-detail; icon: root.net.connected-icon; current: true;
         actions: [{ id: "disconnect", text: "Disconnect", kind: ButtonKind.secondary }];
         action(id) => {
             if id == "disconnect" { Network.disconnect-wifi(); }
         }
     }
-    if Network.connecting-wifi-name != "" && Network.connected-wifi-name == "": DeviceRow {
+    if root.net.connecting != "" && root.net.connected == "": DeviceRow {
         simple: true;
-        title: Network.connecting-wifi-name; detail: "Connecting…"; detail-color: Theme.accent; icon: "wifi"; busy: true;
+        title: root.net.connecting; detail: "Connecting…"; detail-color: Theme.accent; icon: "wifi"; busy: true;
         enabled: false;
     }
     for vpn in Network.vpns: DeviceRow {
-        property <bool> prompting: Network.vpn-prompt-uuid == vpn.uuid && Network.vpn-prompt-kind != "";
+        property <bool> prompting: Network.vpn-prompt.uuid == vpn.uuid && Network.vpn-prompt.kind != "";
         simple: true; show-actions: true; show-detail: vpn.busy || self.prompting;
         title: vpn.name; detail: vpn.subtitle; icon: "vpn"; current: vpn.connected; busy: vpn.busy;
         actions: vpn.connected && !vpn.busy ? [{ id: "disconnect", text: "Disconnect", kind: ButtonKind.secondary }]
@@ -185,37 +155,37 @@ export component NetworkPanel inherits VerticalLayout {
             else if id == "retry" { Network.vpn-connect(vpn.uuid, true); }
             else if id == "connect" { Network.vpn-connect(vpn.uuid, false); }
         }
-        if self.prompting && Network.vpn-prompt-message != "": Label {
-            role: LabelRole.caption; text: Network.vpn-prompt-message;
-            color: Network.vpn-prompt-kind == "login" ? Theme.error : Theme.subtext; wrap: word-wrap;
+        if self.prompting && Network.vpn-prompt.message != "": Label {
+            role: LabelRole.caption; text: Network.vpn-prompt.message;
+            color: Network.vpn-prompt.kind == "login" ? Theme.error : Theme.subtext; wrap: word-wrap;
         }
-        if self.prompting && Network.vpn-prompt-kind == "login": VpnLoginForm {}
-        if self.prompting && Network.vpn-prompt-kind == "question": PromptField {
-            placeholder: Network.vpn-prompt-label; password: Network.vpn-prompt-masked; button-text: "Continue";
+        if self.prompting && Network.vpn-prompt.kind == "login": VpnLoginForm {}
+        if self.prompting && Network.vpn-prompt.kind == "question": PromptField {
+            placeholder: Network.vpn-prompt.label; password: Network.vpn-prompt.masked; button-text: "Continue";
             submitted(text) => { Network.vpn-answer(text); }
             cancelled => { Network.vpn-cancel(); }
         }
-        if self.prompting && Network.vpn-prompt-kind == "choice": VerticalLayout {
+        if self.prompting && Network.vpn-prompt.kind == "choice": VerticalLayout {
             spacing: Theme.spacing-tiny;
-            if Network.vpn-prompt-label != "": Label { role: LabelRole.caption; text: Network.vpn-prompt-label; color: Theme.subtext; }
+            if Network.vpn-prompt.label != "": Label { role: LabelRole.caption; text: Network.vpn-prompt.label; color: Theme.subtext; }
             HorizontalLayout {
                 spacing: Theme.spacing-tiny; alignment: start;
-                for opt in Network.vpn-prompt-choices: Button { compact: true; text: opt; clicked => { Network.vpn-answer(opt); } }
+                for opt in Network.vpn-choices: Button { compact: true; text: opt; clicked => { Network.vpn-answer(opt); } }
                 Button { compact: true; text: "Cancel"; clicked => { Network.vpn-cancel(); } }
             }
         }
         if vpn.error != "": Label { role: LabelRole.caption; text: vpn.error; color: Theme.error; wrap: word-wrap; }
     }
-    if Network.tailscale-visible: DeviceRow {
+    if Network.tailscale.visible: DeviceRow {
         simple: true; show-actions: true;
-        title: "Tailscale"; detail: Network.tailscale-detail; icon: "vpn"; current: Network.tailscale-connected;
-        busy: Network.tailscale-busy;
-        actions: Network.tailscale-auth-url != "" ? []
-            : Network.tailscale-connected && !Network.tailscale-busy ? [{ id: "disconnect", text: "Disconnect", kind: ButtonKind.secondary }]
-            : !Network.tailscale-busy ? [{ id: "connect", text: "Connect", kind: ButtonKind.secondary }]
+        title: "Tailscale"; detail: Network.tailscale.detail; icon: "vpn"; current: Network.tailscale.connected;
+        busy: Network.tailscale.busy;
+        actions: Network.tailscale.auth-url != "" ? []
+            : Network.tailscale.connected && !Network.tailscale.busy ? [{ id: "disconnect", text: "Disconnect", kind: ButtonKind.secondary }]
+            : !Network.tailscale.busy ? [{ id: "connect", text: "Connect", kind: ButtonKind.secondary }]
             : [];
         clicked => {
-            if !Network.tailscale-connected && !Network.tailscale-busy && Network.tailscale-auth-url == "" {
+            if !Network.tailscale.connected && !Network.tailscale.busy && Network.tailscale.auth-url == "" {
                 Network.tailscale-set-up(true);
             }
         }
@@ -223,26 +193,26 @@ export component NetworkPanel inherits VerticalLayout {
             if id == "disconnect" { Network.tailscale-set-up(false); }
             else if id == "connect" { Network.tailscale-set-up(true); }
         }
-        if Network.tailscale-auth-url != "": HorizontalLayout {
+        if Network.tailscale.auth-url != "": HorizontalLayout {
             spacing: Theme.spacing-tiny; alignment: start;
             Button { compact: true; kind: primary; text: "Open login"; clicked => { Network.tailscale-open-login(); } }
             Button { compact: true; text: "Cancel"; clicked => { Network.tailscale-cancel(); } }
         }
-        if Network.tailscale-error != "": Label {
-            role: LabelRole.caption; text: Network.tailscale-error; color: Theme.error; wrap: word-wrap;
+        if Network.tailscale.error != "": Label {
+            role: LabelRole.caption; text: Network.tailscale.error; color: Theme.error; wrap: word-wrap;
         }
     }
-    if Network.connect-error != "" && !Network.connect-error-in-list: Label {
-        text: Network.connect-error; color: Theme.error; wrap: word-wrap;
+    if root.net.error != "" && !root.net.error-in-list: Label {
+        text: root.net.error; color: Theme.error; wrap: word-wrap;
     }
-    if !Network.has-wifi-device && !Network.wired-connected: EmptyState {
+    if !root.net.wifi-device && root.net.wired == "": EmptyState {
         icon: "wifi-off"; title: "No network adapter"; detail: "Connect a Wi-Fi or Ethernet adapter to get started.";
     }
-    if Network.wifi-ready: VerticalLayout {
+    if root.wifi-ready: VerticalLayout {
         spacing: Theme.spacing-tiny; padding-top: Theme.spacing-small;
         Rectangle { height: Theme.border-width; background: Theme.separator; }
-        if Network.wifi-scanning || (Network.scan-error != "" && Network.networks.length > 0): Label {
-            text: Network.nearby-status; color: Network.wifi-scanning ? Theme.subtext : Theme.warning;
+        if root.net.scanning || (root.net.scan-error != "" && Network.networks.length > 0): Label {
+            text: root.net.scanning ? "Scanning…" : "Scan failed"; color: root.net.scanning ? Theme.subtext : Theme.warning;
         }
         if Network.networks.length > 0: ScrollView {
             max-height: 360px; spacing: Theme.spacing-tiny;
@@ -256,92 +226,21 @@ export component NetworkPanel inherits VerticalLayout {
                 action(id) => {
                     if id == "forget" { Network.forget-wifi(net.name); }
                 }
-                if Network.password-row-name == net.name: PromptField {
+                if root.net.password-for == net.name: PromptField {
                     placeholder: "Password";
                     submitted(text) => { Network.connect-wifi-password(net.name, text); }
                     cancelled => { Network.cancel-wifi-prompt(); }
                 }
-                if Network.connect-error-name == net.name && Network.connect-error != "": Label {
-                    role: LabelRole.caption; text: Network.connect-error; color: Theme.error; wrap: word-wrap;
+                if root.net.error-for == net.name && root.net.error != "": Label {
+                    role: LabelRole.caption; text: root.net.error; color: Theme.error; wrap: word-wrap;
                 }
             }
         }
-        if Network.networks.length == 0 && !Network.wifi-scanning: Label {
-            text: Network.scan-error != "" ? "Could not scan: " + Network.scan-error
-                : Network.has-scanned ? "Nothing else is in range."
+        if Network.networks.length == 0 && !root.net.scanning: Label {
+            text: root.net.scan-error != "" ? "Could not scan: " + root.net.scan-error
+                : root.net.scanned ? "Nothing else is in range."
                 : "Scan from the header to see the networks around you.";
             color: Theme.subtext; wrap: word-wrap;
         }
-    }
-}
-
-component BtSection inherits VerticalLayout {
-    in property <string> title;
-    in property <[BtDevice]> devices;
-    spacing: Theme.spacing-tiny;
-    if root.title != "": HorizontalLayout {
-        padding-top: Theme.spacing-small; padding-left: Theme.spacing-medium;
-        Label { text: root.title; color: Theme.subtext; role: LabelRole.title; font-weight: 650; }
-    }
-    for dev in root.devices: DeviceRow {
-        simple: true; show-actions: !dev.connected || dev.pairing; show-detail: dev.failed || dev.busy; battery: dev.battery;
-        title: dev.name; detail: dev.detail; detail-color: dev.failed ? Theme.error : Theme.subtext; icon: dev.icon;
-        current: dev.connected; busy: dev.busy; opacity: Network.bt-any-busy && !dev.busy ? Theme.disabled-opacity : 1.0;
-        animate opacity { duration: Theme.anim; }
-        actions: dev.pairing ? [{ id: "cancel", text: "Cancel", kind: ButtonKind.secondary }]
-            : dev.connected ? [{ id: "disconnect", text: "Disconnect", kind: ButtonKind.secondary, disabled: dev.busy }]
-            : [{ id: "connect", text: dev.paired ? "Connect" : "Pair", kind: ButtonKind.secondary, disabled: Network.bt-any-busy }];
-        clicked => {
-            if !dev.connected && !Network.bt-any-busy { Network.bt-connect(dev.path, true); }
-        }
-        action(id) => {
-            if id == "cancel" { Network.bt-cancel-pairing(); }
-            else if id == "connect" { Network.bt-connect(dev.path, true); }
-            else if id == "disconnect" { Network.bt-connect(dev.path, false); }
-        }
-    }
-}
-
-export component BluetoothPanel inherits VerticalLayout {
-    preferred-width: Theme.panel-width + 28px; spacing: Theme.spacing-tiny;
-    PanelTitle {
-        title: "Bluetooth";
-        if Network.bt-enabled && Network.bt-device-count > 0: HeaderButton {
-            icon: "refresh"; busy: Network.bt-scanning; tooltip-below: true;
-            label: Network.bt-scanning ? "Stop Bluetooth scan" : "Scan for Bluetooth devices";
-            clicked => { Network.bt-toggle-discovery(); }
-        }
-        if Network.bt-available: ToggleSwitch {
-            label: "Bluetooth"; controlled: true; checked: Network.bt-enabled;
-            toggled(on) => { Network.bt-set-enabled(on); }
-        }
-    }
-    if !Network.bt-available: EmptyState {
-        icon: "bluetooth-off"; title: "No Bluetooth adapter"; detail: "Connect a Bluetooth adapter to pair devices.";
-    }
-    if Network.bt-available && !Network.bt-enabled: EmptyState {
-        icon: "bluetooth-off"; title: "Bluetooth is off"; detail: "Turn it on to connect headphones, controllers, and other devices.";
-        action-label: "Turn on Bluetooth"; action-icon: "bluetooth";
-        activated => { Network.bt-set-enabled(true); }
-    }
-    if Network.bt-enabled && Network.bt-connected.length > 0: BtSection { devices: Network.bt-connected; }
-    if Network.bt-enabled && (Network.bt-paired.length > 0 || Network.bt-nearby.length > 0): ScrollView {
-        max-height: 360px; spacing: Theme.spacing-small;
-        if Network.bt-paired.length > 0: BtSection { title: "Paired"; devices: Network.bt-paired; }
-        if Network.bt-nearby.length > 0: BtSection { title: "Nearby"; devices: Network.bt-nearby; }
-    }
-    if Network.bt-enabled && Network.bt-device-count == 0: HorizontalLayout {
-        spacing: Theme.spacing-small;
-        Label {
-            text: Network.bt-scanning ? "Looking for nearby devices…" : "Put your device in pairing mode.";
-            color: Theme.subtext; wrap: word-wrap; horizontal-stretch: 1;
-        }
-        Button {
-            text: Network.bt-scanning ? "Stop" : "Scan"; icon: Network.bt-scanning ? "close" : "refresh";
-            clicked => { Network.bt-toggle-discovery(); }
-        }
-    }
-    if Network.bt-device-count > 0 && Network.bt-enabled && Network.bt-scanning && Network.bt-nearby.length == 0: Label {
-        text: "Looking for nearby devices…"; color: Theme.subtext;
     }
 }

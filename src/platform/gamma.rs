@@ -4,7 +4,7 @@
 //! it was. The compositor refuses (`failed`) an output another client already holds, or one
 //! without gamma.
 
-use std::{io::Write, os::fd::AsFd};
+use std::os::fd::AsFd;
 
 use smithay_client_toolkit::{
     dispatch2::Dispatch2,
@@ -15,7 +15,7 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{Connection, Proxy, QueueHandle, globals::GlobalList, protocol::wl_output::WlOutput};
 
-use super::{Noop, Shell, event_loop};
+use super::{Noop, Shell, event_loop, memfd};
 
 struct Control {
     output: WlOutput,
@@ -116,13 +116,9 @@ fn apply(c: &Control, kelvin: Option<u32>) {
             table.extend_from_slice(&v.to_ne_bytes());
         }
     }
-    let fd = unsafe { libc::memfd_create(c"speshell-gamma".as_ptr(), libc::MFD_CLOEXEC) };
-    if fd < 0 {
-        return eprintln!("speshell: gamma: memfd: {}", std::io::Error::last_os_error());
-    }
-    let mut file = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
-    if file.write_all(&table).and_then(|()| std::io::Seek::rewind(&mut file)).is_ok() {
-        c.control.set_gamma(file.as_fd());
+    match memfd(c"speshell-gamma", &table) {
+        Ok(file) => c.control.set_gamma(file.as_fd()),
+        Err(e) => eprintln!("speshell: gamma: memfd: {e}"),
     }
 }
 

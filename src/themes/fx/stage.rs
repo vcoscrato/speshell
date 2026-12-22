@@ -1,10 +1,12 @@
 //! Shared timing, clock faces, and transition runners.
-use crate::themes::fx::clock::EffectClock;
-use crate::themes::fx::gpu::{Gpu, Texture};
-use crate::themes::fx::item::{Rect, ShaderItem};
-use crate::themes::fx::palette::Color;
-use crate::themes::fx::particles::Particles;
-use crate::themes::fx::target::{Effect, Frame, LauncherEffect};
+use crate::themes::fx::{
+    Look, Rect,
+    clock::EffectClock,
+    gpu::{Gpu, Texture},
+    particles::{Particle, Particles},
+    shader::{Packed, Shader, Source, params},
+    target::{Effect, Frame, LauncherEffect},
+};
 
 /// The hands' turns from twelve, the second hand ticking into each second over 0.2 s,
 /// and the ambient `clock`, still while not running.
@@ -91,7 +93,7 @@ impl ClockTime {
     }
 }
 
-/// Interpolate from the current value to each new target in real time.
+/// Interpolate from the current value to each new target in real time; at once over 0 s.
 #[derive(Clone, Copy, Debug)]
 pub struct Animated {
     pub value: f32,
@@ -108,9 +110,10 @@ impl Animated {
 
     pub fn set(&mut self, to: f32) {
         if to != self.to {
-            self.from = self.value;
-            self.to = to;
-            self.t = 0.0;
+            (self.from, self.to, self.t) = (self.value, to, 0.0);
+            if self.duration <= 0.0 {
+                (self.value, self.t) = (to, 1.0);
+            }
         }
     }
 
@@ -225,27 +228,33 @@ impl LauncherStage {
     }
 }
 
-/// Theme-specific body inside `Launcher<T>`, which implements `Effect` and `LauncherEffect`.
+/// What a theme's launcher transition is, inside `Launcher`, which runs its stage.
 pub trait LauncherBody {
     fn set_frame_rate(&mut self, _fps: u32) {}
+    /// Its scene's time.
+    fn time(&self, clock: &EffectClock) -> f64 {
+        clock.sim_time
+    }
     fn on_active(&mut self, _active: bool, _stage: &LauncherStage, _rect: Rect) {}
     fn advance(&mut self, real_dt: f64, stage: &mut LauncherStage, _rect: Rect) {
         stage.advance(real_dt);
     }
-    fn render(&mut self, frame: &mut Frame, stage: &LauncherStage, panel: Option<&Texture>, rect: Rect, radius: f32);
+    /// The scene's panel is `rect`, and `panel` a picture of it.
+    fn render(&mut self, frame: &Frame, stage: &LauncherStage, panel: Option<&Texture>, rect: Rect);
 }
 
 pub struct Launcher<T> {
-    pub stage: LauncherStage,
+    look: Look,
+    stage: LauncherStage,
     panel: PanelCapture,
     rect: Rect,
     radius: f32,
-    pub body: T,
+    body: T,
 }
 
 impl<T> Launcher<T> {
-    pub fn new(stage: LauncherStage, rect: Rect, radius: f32, body: T) -> Self {
-        Self { stage, panel: PanelCapture::default(), rect, radius, body }
+    pub fn new(look: Look, rect: Rect, radius: f32, (stage, body): (LauncherStage, T)) -> Self {
+        Self { look, stage, panel: PanelCapture::default(), rect, radius, body }
     }
 }
 
@@ -257,9 +266,11 @@ impl<T: LauncherBody> Effect for Launcher<T> {
     fn advance(&mut self, real_dt: f64) {
         self.body.advance(real_dt, &mut self.stage, self.rect);
     }
-    fn render(&mut self, frame: &mut Frame) {
-        let panel = self.panel.texture(frame.gpu);
-        self.body.render(frame, &self.stage, panel, self.rect, self.radius);
+    fn render(&mut self, frame: &Frame) {
+        if self.rect.w > 0.0 && self.rect.h > 0.0 {
+            frame.scene(&self.look, self.body.time(&self.stage.clock) as f32, self.rect, self.radius);
+            self.body.render(frame, &self.stage, self.panel.texture(frame.gpu), self.rect);
+        }
     }
     fn animating(&self) -> bool {
         !self.stage.exit_done
@@ -317,23 +328,28 @@ impl WallpaperStage {
     }
 }
 
-/// Theme-specific body inside `Wallpaper<T>`, which implements `Effect`.
+/// What a theme's wallpaper transition is, inside `Wallpaper`, which runs its stage.
 pub trait WallpaperBody {
     fn set_frame_rate(&mut self, _fps: u32) {}
+    /// Its scene's time.
+    fn time(&self, clock: &EffectClock) -> f64 {
+        clock.clock
+    }
     fn advance(&mut self, real_dt: f64, stage: &mut WallpaperStage) {
         stage.advance(real_dt);
     }
-    fn render(&mut self, frame: &mut Frame, stage: &WallpaperStage);
+    fn render(&mut self, frame: &Frame, stage: &WallpaperStage);
 }
 
 pub struct Wallpaper<T> {
-    pub stage: WallpaperStage,
-    pub body: T,
+    look: Look,
+    stage: WallpaperStage,
+    body: T,
 }
 
 impl<T> Wallpaper<T> {
-    pub fn new(duration: f64, clock: EffectClock, body: T) -> Self {
-        Self { stage: WallpaperStage::new(duration, clock), body }
+    pub fn new(look: Look, (stage, body): (WallpaperStage, T)) -> Self {
+        Self { look, stage, body }
     }
 }
 
@@ -345,7 +361,8 @@ impl<T: WallpaperBody> Effect for Wallpaper<T> {
     fn advance(&mut self, real_dt: f64) {
         self.body.advance(real_dt, &mut self.stage);
     }
-    fn render(&mut self, frame: &mut Frame) {
+    fn render(&mut self, frame: &Frame) {
+        frame.scene(&self.look, self.body.time(&self.stage.clock) as f32, Rect::new(0.0, 0.0, frame.size.0, frame.size.1), 0.0);
         self.body.render(frame, &self.stage);
     }
     fn animating(&self) -> bool {
@@ -356,23 +373,25 @@ impl<T: WallpaperBody> Effect for Wallpaper<T> {
     }
 }
 
-/// Wrapper for particle-only `InteractionEffect` implementations: implements `Effect` once.
-pub struct ParticlesOnly<S> {
-    pub bits: Particles,
+/// The `Effect` of interactions made of particles alone, with a theme's own `state`.
+pub struct ParticlesOnly<P, S> {
+    look: Look,
+    pub bits: Particles<P>,
     pub state: S,
 }
 
-impl<S: Default> ParticlesOnly<S> {
-    pub fn new(bits: Particles) -> Self {
-        Self { bits, state: S::default() }
+impl<P, S: Default> ParticlesOnly<P, S> {
+    pub fn new(look: Look, bits: Particles<P>) -> Self {
+        Self { look, bits, state: S::default() }
     }
 }
 
-impl<S> Effect for ParticlesOnly<S> {
+impl<P: Shader<Base = Particle> + Copy, S> Effect for ParticlesOnly<P, S> {
     fn advance(&mut self, dt: f64) {
         self.bits.advance(dt);
     }
-    fn render(&mut self, frame: &mut Frame) {
+    fn render(&mut self, frame: &Frame) {
+        frame.scene(&self.look, 0.0, Rect::default(), 0.0);
         self.bits.render(frame);
     }
     fn animating(&self) -> bool {
@@ -415,18 +434,33 @@ impl Owed {
     }
 }
 
+params! {
+    /// What a clock face's shader is told. Turns run clockwise from twelve.
+    Hands {
+        hour: f32,
+        minute: f32,
+        second: f32,
+        /// The second it shows, which the hand is ticking to.
+        second_index: f32,
+        since_tick: f32,
+        ticking: bool,
+    }
+}
+
 /// A clock face drawn by one shader.
 pub struct Face {
     pub time: ClockTime,
     pub x: f32,
     pub y: f32,
     pub size: f32,
-    item: ShaderItem,
+    pub opacity: f32,
+    pub source: &'static Source,
+    look: Look,
 }
 
 impl Face {
-    pub fn new(shader: &'static str, colors: impl IntoIterator<Item = (&'static str, Color)>, x: f32, y: f32, size: f32) -> Face {
-        Face { time: ClockTime::default(), x, y, size, item: ShaderItem::new(shader).with_colors(colors) }
+    pub fn new<S: Shader<Base = Hands>>(look: Look, x: f32, y: f32, size: f32) -> Face {
+        Face { time: ClockTime::default(), x, y, size, opacity: 1.0, source: S::SOURCE, look }
     }
 }
 
@@ -439,15 +473,23 @@ impl Effect for Face {
         self.time.advance(dt);
     }
 
-    fn render(&mut self, frame: &mut Frame) {
-        let t = &self.time;
-        crate::fx_set!(
-            self.item.set_rect(self.x, self.y, self.size, self.size),
-            "area" => (self.size, self.size), "hourTurn" => t.hour_turn(), "minuteTurn" => t.minute_turn(),
-            "secondTurn" => t.second_turn(), "secondIndex" => t.seconds as f32, "ticking" => t.running(),
-            "sinceTick" => t.since_tick(), "time" => t.clock(),
-        );
-        frame.draw(&mut [&mut self.item]);
+    fn render(&mut self, frame: &Frame) {
+        if self.size <= 0.0 || self.opacity <= 0.0 {
+            return;
+        }
+        let (t, rect) = (&self.time, Rect::new(self.x, self.y, self.size, self.size));
+        let hands = Hands {
+            hour: t.hour_turn(),
+            minute: t.minute_turn(),
+            second: t.second_turn(),
+            second_index: t.seconds as f32,
+            since_tick: t.since_tick(),
+            ticking: t.running(),
+        };
+        let mut packed = Packed::default();
+        packed.draw(rect, 0.0, self.opacity, &hands, &());
+        frame.scene(&self.look, t.clock(), rect, 0.0);
+        frame.submit(self.source, &packed, 4, 1, true);
     }
 
     fn animating(&self) -> bool {

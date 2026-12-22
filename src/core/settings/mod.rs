@@ -12,7 +12,7 @@ use std::{
 
 use crate::core::{Listeners, Task, files, paths, watch};
 pub use schema::*;
-use schema::{parse, trim};
+use schema::{Line, parse, parse_line, trim};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -127,7 +127,7 @@ fn read_or_seed(path: &Path, example: &Path) -> io::Result<String> {
 fn read() -> Result<(Settings, String), Vec<Diagnostic>> {
     let path = path();
     let text = read_or_seed(&path, &paths::shell_dir().join("config.example.ini"))
-        .map_err(|e| vec![Diagnostic::new(path.display().to_string(), 0, format!("Could not read the configuration file: {e}."))])?;
+        .map_err(|e| vec![Diagnostic::new(0, format!("{}: Could not read the configuration file: {e}.", path.display()))])?;
     Ok((parse(&text)?, text))
 }
 
@@ -245,13 +245,12 @@ fn set_ini_property(text: &str, section_name: &str, key_name: &str, new_value: &
     let mut section_start: Option<usize> = None;
     let mut section_end = lines.len();
     for (i, line) in lines.iter().enumerate() {
-        let trimmed = trim(line);
-        if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')).filter(|s| !s.contains(']')) {
+        if let Line::Section(Ok(name)) = parse_line(line) {
             if section_start.is_some() {
                 section_end = i;
                 break;
             }
-            if trim(inner) == section_name {
+            if name == section_name {
                 section_start = Some(i);
             }
         }
@@ -261,9 +260,7 @@ fn set_ini_property(text: &str, section_name: &str, key_name: &str, new_value: &
     let replacement = if clean_val.is_empty() { format!("{key_name} =") } else { format!("{key_name} = {clean_val}") };
     if let Some(start) = section_start {
         for entry in &mut lines[start + 1..section_end] {
-            if let Some((k, _)) = entry.split_once('=')
-                && trim(k) == key_name
-            {
+            if matches!(parse_line(entry), Line::Entry(Ok((k, _))) if k == key_name) {
                 *entry = &replacement;
                 return lines.join(newline);
             }
@@ -318,16 +315,18 @@ fn edit_file(path: &Path, section: &str, key: &str, value: &str) -> Result<(Sett
     Ok((parsed, next))
 }
 
+pub const COMMAND: crate::core::ipc::Command = crate::core::ipc::Command::new("config", "[status]", |args| {
+    Some(match (args, phase()) {
+        ("", _) => describe(),
+        ("status", Phase::Loading) => "loading".into(),
+        ("status", Phase::Valid) => "valid".into(),
+        ("status", Phase::Invalid) => "invalid".into(),
+        _ => return None,
+    })
+})
+.early();
+
 pub fn start() {
-    crate::core::ipc::register("config", "[status]", |args| match args {
-        "status" => match phase() {
-            Phase::Loading => "loading",
-            Phase::Valid => "valid",
-            Phase::Invalid => "invalid",
-        }
-        .into(),
-        _ => describe(),
-    });
     let dir = paths::config_dir();
     let _ = fs::create_dir_all(&dir);
     load();
@@ -353,6 +352,14 @@ mod tests {
         for invalid in ["", "''", "-e", "echo 'unfinished", "echo \0"] {
             assert!(parse(&format!("[Launcher.Commands]\nTest = {invalid}")).is_err());
         }
+    }
+
+    #[test]
+    fn a_removed_model_is_an_error_and_an_empty_leftover_key_is_not() {
+        let error = parse("[Tools]\ndictationModel = whisper").unwrap_err();
+        assert!(error[0].text().starts_with("line 2: Expected gemini, parakeet or nothing."), "{}", error[0].text());
+        assert!(parse("[Tools]\ndictationLanguages = en").is_err());
+        assert!(parse("[Tools]\ndictationLanguages =").is_ok());
     }
 
     #[test]

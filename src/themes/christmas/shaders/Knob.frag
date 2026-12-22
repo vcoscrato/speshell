@@ -1,24 +1,10 @@
-#version 440
-layout(location = 0) in vec2 qt_TexCoord0;
-layout(location = 0) out vec4 fragColor;
-layout(std140, binding = 0) uniform buf {
-    mat4 qt_Matrix;
-    float qt_Opacity;
-    vec2 area, center;
-    vec4 body;
-    float size, unit, back, turn, warm, lit, kindle;
-    vec4 cBall, cBallLight, cBallShade, cBallDeep, cBand, cBandShade, cCap, cCapLight, cSheen, cGlow, cNight;
-    vec4 cRim, cWire, cBulb0, cBulb1, cBulb2, cBulb3, cBulb4;
-} u;
-#include "../../fx/shaders/common.glsl"
+// Christmas's slider and switch knob: a glass bauble over fairy lights.
+#define cap_light mix(gold, theme.text, 0.25)
+#define night_col mix(theme.crust, pine_deep, 0.3)
+#define rim_col mix(theme.crust, theme.overlay0, 0.4)
 
 const vec3 LIGHT = vec3(-0.55, -0.68, 0.48);
 const float TILT = 0.38;
-
-vec3 bulbColor(float i) {
-    float k = mod(i, 5.0);
-    return k < 0.5 ? u.cBulb0.rgb : k < 1.5 ? u.cBulb1.rgb : k < 2.5 ? u.cBulb2.rgb : k < 3.5 ? u.cBulb3.rgb : u.cBulb4.rgb;
-}
 
 struct Bulb { vec2 at; float a; float l; };
 
@@ -69,12 +55,12 @@ vec4 bulb(vec4 o, vec2 p, Bulb b, vec3 col, float on, float fat) {
     float w = l * mix(0.3, 0.38, fat) * (1.0 - 0.38 * max(t, 0.0) * max(t, 0.0));
     float e = length(vec2(across / w, (along - l * 0.62) / (l * 0.4)));
     float g = (e - 1.0) * w;
-    vec3 dark = mix(col, u.cNight.rgb, 0.72);
-    vec3 glass = mix(dark, mix(col, u.cSheen.rgb, 0.15), on);
-    glass = mix(glass, mix(col, u.cSheen.rgb, 0.65), on * band(-e, -0.5));
+    vec3 dark = mix(col, night_col, 0.72);
+    vec3 glass = mix(dark, mix(col, theme.text, 0.15), on);
+    glass = mix(glass, mix(col, theme.text, 0.65), on * band(-e, -0.5));
     vec2 gl = vec2(across + w * 0.35, along - l * 0.5);
-    glass = mix(glass, mix(u.cSheen.rgb, dark, 0.5 * (1.0 - on)), cover(l * 0.07 + 0.25 - length(gl)) * 0.85);
-    o = over(o, mix(u.cWire.rgb, u.cNight.rgb, 0.25), cover(-sock));
+    glass = mix(glass, mix(theme.text, dark, 0.5 * (1.0 - on)), cover(l * 0.07 + 0.25 - length(gl)) * 0.85);
+    o = over(o, mix(pine, night_col, 0.25), cover(-sock));
     return over(o, glass, cover(-g));
 }
 
@@ -87,39 +73,45 @@ vec4 bauble(vec4 o, vec2 p) {
     float R = u.size * 0.41;
     float r = length(p);
     if (u.warm > 0.0) {
-        o = over(o, u.cGlow.rgb, cover(R * 1.8 - r) * 0.1 * u.warm);
-        o = over(o, u.cGlow.rgb, cover(R * 1.42 - r) * 0.16 * u.warm);
+        o = over(o, glow, cover(R * 1.8 - r) * 0.1 * u.warm);
+        o = over(o, glow, cover(R * 1.42 - r) * 0.16 * u.warm);
     }
     vec2 q = rot(p, -u.turn);
     vec3 L = normalize(LIGHT);
+    vec3 ball = u.body.z > 0.0 ? mix(mix(theme.red, theme.crust, 0.3), gold, u.lit) : theme.red;
+    vec3 ball_deep = mix(ball, theme.crust, 0.58);
     // ── The glass ──
     float d = r - R;
     if (d < 1.5) {
+        vec3 ball_light = mix(ball, theme.text, 0.3);
+        vec3 ball_shade = mix(ball, theme.crust, 0.3);
+        vec3 stripe = u.body.z > 0.0 ? mix(gold_deep, theme.red, u.lit) : gold;
+        vec3 stripe_shade = mix(stripe, theme.crust, 0.35);
         vec3 n = vec3(p / R, sqrt(max(0.0, 1.0 - r * r / (R * R))));
         float dif = dot(n, L);
-        vec3 c = u.cBall.rgb;
-        c = mix(c, u.cBallShade.rgb, band(-dif, 0.12));
-        c = mix(c, u.cBallDeep.rgb, band(-dif, 0.5));
-        c = mix(c, u.cBallLight.rgb, band(dif, 0.72));
+        vec3 c = ball;
+        c = mix(c, ball_shade, band(-dif, 0.12));
+        c = mix(c, ball_deep, band(-dif, 0.5));
+        c = mix(c, ball_light, band(dif, 0.72));
         float bounce = band(r / R, 0.8) * band(dot(p / max(r, 1e-3), vec2(0.62, 0.78)), 0.6);
-        c = mix(c, u.cBallShade.rgb, bounce * 0.8);
+        c = mix(c, ball_shade, bounce * 0.8);
         vec3 nb = vec3(rot(n.xy, -u.turn), n.z);
         float lat = dot(nb, vec3(0.0, -cos(TILT), sin(TILT)));
         float lon = atan(nb.x, dot(nb, vec3(0.0, sin(TILT), cos(TILT))));
         float bw = 0.19;
-        vec3 bc = mix(u.cBand.rgb, u.cBandShade.rgb, band(-dif, 0.12));
-        bc = mix(bc, mix(u.cBand.rgb, u.cSheen.rgb, 0.45), band(dif, 0.72));
+        vec3 bc = mix(stripe, stripe_shade, band(-dif, 0.12));
+        bc = mix(bc, mix(stripe, theme.text, 0.45), band(dif, 0.72));
         float cell = abs(fract(lon / (TAU / 11.0)) - 0.5) * 2.0;
         float gem = cover((0.55 - cell - abs(lat) / bw * 0.7) * R * 0.28);
-        bc = mix(bc, mix(u.cBallDeep.rgb, u.cBall.rgb, band(dif, 0.12) * 0.6), gem);
+        bc = mix(bc, mix(ball_deep, ball, band(dif, 0.12) * 0.6), gem);
         float faceOn = smoothstep(0.0, 0.25, n.z);
         c = mix(c, bc, cover((bw - abs(lat)) * R) * faceOn);
         c = mix(c, bc, cover((0.035 - abs(abs(lat) - bw - 0.09)) * R) * faceOn);
         vec3 Hv = normalize(L + vec3(0.0, 0.0, 1.0));
         float sp = dot(n, Hv);
-        c = mix(c, u.cSheen.rgb, band(sp, 0.968));
-        c = mix(c, mix(c, u.cSheen.rgb, 0.7), cover(R * 0.075 - length(p - R * vec2(-0.12, -0.12))));
-        c = mix(c, u.cGlow.rgb, 0.2 * u.warm * (1.0 - band(-dif, 0.12)));
+        c = mix(c, theme.text, band(sp, 0.968));
+        c = mix(c, mix(c, theme.text, 0.7), cover(R * 0.075 - length(p - R * vec2(-0.12, -0.12))));
+        c = mix(c, glow, 0.2 * u.warm * (1.0 - band(-dif, 0.12)));
         o = over(o, c, cover(-d));
     }
     // ── The cap, crimped round the neck, and the wire loop it hangs by ──
@@ -128,19 +120,18 @@ vec4 bauble(vec4 o, vec2 p) {
     if (min(capD, loopD) < 1.5) {
         vec2 lq = rot(vec2(L.x, L.y), -u.turn);
         float side = q.x / (R * 0.26) * sign(-lq.x + 1e-4);
-        vec3 cc = mix(u.cCap.rgb, u.cCapLight.rgb, band(side, 0.15) * smoothstep(-0.6, 0.2, -lq.y + abs(lq.x)));
-        cc = mix(cc, mix(u.cCap.rgb, u.cBallDeep.rgb, 0.5), band(-side, 0.55));
+        vec3 cc = mix(gold_deep, cap_light, band(side, 0.15) * smoothstep(-0.6, 0.2, -lq.y + abs(lq.x)));
+        cc = mix(cc, mix(gold_deep, ball_deep, 0.5), band(-side, 0.55));
         float crimp = abs(fract((q.y + R * 1.19) / (R * 0.19)) - 0.5);
-        cc = mix(cc, mix(u.cCap.rgb, u.cBallDeep.rgb, 0.45), cover((0.12 - crimp) * R * 0.19) * step(q.y, -R * 0.85));
-        o = over(o, mix(u.cCap.rgb, u.cBallDeep.rgb, 0.4), cover(-loopD) * smoothstep(5.0, 9.0, R));
+        cc = mix(cc, mix(gold_deep, ball_deep, 0.45), cover((0.12 - crimp) * R * 0.19) * step(q.y, -R * 0.85));
+        o = over(o, mix(gold_deep, ball_deep, 0.4), cover(-loopD) * smoothstep(5.0, 9.0, R));
         o = over(o, cc, cover(-capD));
     }
     return o;
 }
 
-void main() {
-    vec2 px = qt_TexCoord0 * u.area;
-    vec2 p = px - u.center;
+vec4 draw() {
+    vec2 p = pos - u.center;
     vec4 o = vec4(0.0);
     if (u.body.z <= 0.0) {
         // ── A slider: the ribbon of lights from the track's start ──
@@ -149,7 +140,7 @@ void main() {
         vec2 rq = vec2(p.x + u.back * 0.5, p.y);
         float rib = sdRoundRect(rq, vec2(u.back * 0.5 + 0.5, hb), hb);
         if (xs > -u.unit * 0.6 && p.x < 0.0 && abs(p.y) < u.unit * 0.9) {
-            o = over(o, u.cNight.rgb, cover(-rib));
+            o = over(o, night_col, cover(-rib));
             float inside = cover(-rib);
             float P = u.unit * 0.64;
             float i0 = floor(xs / P);
@@ -172,9 +163,9 @@ void main() {
                     wd = min(wd, wireDist(ps, a.at, b.at, u.unit * mix(0.06, 0.11, hash(vec2(i, 4.4)))));
             }
             float ww = max(0.45, u.unit * 0.04);
-            o = over(o, u.cWire.rgb, cover(ww - wd) * step(u.unit * 0.24, xs));
+            o = over(o, pine, cover(ww - wd) * step(u.unit * 0.24, xs));
             float plug = sdRoundRect(ps - vec2(u.unit * 0.2, -u.unit * 0.04), vec2(u.unit * 0.09, u.unit * 0.1), u.unit * 0.04);
-            o = over(o, mix(u.cWire.rgb, u.cNight.rgb, 0.3), cover(-plug));
+            o = over(o, mix(pine, night_col, 0.3), cover(-plug));
             for (int j = -1; j <= 1; j++) {
                 float i = i0 + float(j);
                 if (i < 0.0)
@@ -187,11 +178,11 @@ void main() {
     } else {
         // ── A switch: a dark capsule strung with four bulbs ──
         vec2 wh = u.body.zw;
-        vec2 s = px - u.body.xy;
+        vec2 s = pos - u.body.xy;
         float H = wh.y;
         float cap = sdRoundRect(s - wh * 0.5, wh * 0.5 + 0.5, H * 0.5 + 0.5);
-        o = over(o, u.cRim.rgb, cover(-cap));
-        o = over(o, u.cNight.rgb, cover(-cap - max(0.8, H * 0.05)));
+        o = over(o, rim_col, cover(-cap));
+        o = over(o, night_col, cover(-cap - max(0.8, H * 0.05)));
         float inside = cover(-cap - 1.0);
         for (int j = 0; j < 4; j++) {
             float i = float(j);
@@ -202,14 +193,13 @@ void main() {
             float i = float(j);
             wd = min(wd, wireDist(s, switchBulb(i, wh).at, switchBulb(i + 1.0, wh).at, H * (0.05 + 0.03 * mod(i + 2.0, 2.0))));
         }
-        o = over(o, u.cWire.rgb, cover(max(0.45, H * 0.035) - wd));
+        o = over(o, pine, cover(max(0.45, H * 0.035) - wd));
         for (int j = 0; j < 2; j++)
-            o = over(o, mix(u.cWire.rgb, u.cNight.rgb, 0.3), cover(H * 0.07 + 0.3 - length(s - switchBulb(float(j) * 5.0 - 1.0, wh).at)));
+            o = over(o, mix(pine, night_col, 0.3), cover(H * 0.07 + 0.3 - length(s - switchBulb(float(j) * 5.0 - 1.0, wh).at)));
         for (int j = 0; j < 4; j++) {
             float i = float(j);
             o = bulb(o, s, switchBulb(i, wh), bulbColor(i + 1.0), u.lit * kindled(i), 1.0);
         }
     }
-    o = bauble(o, p);
-    fragColor = o * u.qt_Opacity;
+    return bauble(o, p);
 }

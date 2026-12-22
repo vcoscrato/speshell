@@ -2,54 +2,68 @@
 //! vortex launcher transition, and whirlwind wallpaper wipe.
 use std::{f64::consts::PI, rc::Rc};
 
-use crate::{
-    fx_set, fx_with,
-    themes::fx::{
-        clock::EffectClock,
-        gpu::Texture,
-        item::{Rect, ShaderItem},
-        knob::{Hand, KnobEffect, KnobTrail, SimpleKnob, centered},
-        palette::{Palette, mix},
-        particles::{Particles, Spawn},
-        random, rnd,
-        stage::{Face, Launcher, LauncherBody, LauncherStage, Wallpaper, WallpaperBody, WallpaperStage, switch_thumb},
-        target::{Effect, Frame, InteractionEffect, LauncherEffect},
-    },
+use crate::themes::fx::{
+    Look, Rect, Shader,
+    clock::EffectClock,
+    gpu::{Sampler, Texture},
+    knob::{Hand, KnobEffect, SimpleKnob, Thumb, centered},
+    particles::{Particle, Particles, Spawn},
+    random, rnd,
+    shader::{lighter, mix, shaders},
+    stage::{Hands, LauncherBody, LauncherStage, WallpaperBody, WallpaperStage, switch_thumb},
+    target::{Effect, Frame, InteractionEffect},
 };
 
-// ── Clock face & Knob ──
+shaders! {
+    // The two tones of a wind streak.
+    colors(theme) {
+        wind_body = lighter(mix(theme.rosewater, theme.text, 0.15), 1.05);
+        wind_rim = mix(theme.blue, theme.accent, 0.15);
+    }
 
-pub fn clock_face(p: &Palette, x: f32, y: f32, size: f32) -> Face {
-    Face::new(
-        "air/Clock.frag",
-        [
-            ("cSky", p.mantle),
-            ("cDeep", p.crust),
-            ("cCloud", p.card),
-            ("cCloudLight", p.surface2),
-            ("cRim", p.overlay),
-            ("cWind", p.text),
-            ("cDim", p.subtext),
-            ("cAccent", p.accent),
-            ("cLeaf", p.peach),
-        ],
-        x,
-        y,
-        size,
-    )
+    Clock: Hands = "Clock.frag" {}
+    Knob: Thumb = "Knob.frag" {}
+    /// Wisps, leaves, eddies and dust specks.
+    Bit[many]: Particle = "Interactions.frag" {}
+    /// Trailing gust behind a sliding knob.
+    Gust = "Gust.frag" { dir: f32, strength: f32, build: f32, phase: f32, lead: f32, seed: f32 }
+    /// Smooth turbulence field sampled by `Wind`.
+    Drift = "Drift.frag" { field: Rect, center: (f32, f32), axes: (f32, f32), turbulence: f32 }
+    /// 2D potential-flow wind streaks and mist (whirlpool or breeze).
+    Wind = "Wind.frag" {
+        drift: Sampler,
+        center: (f32, f32),
+        axes: (f32, f32),
+        breeze: bool,
+        wind_angle: f32,
+        source: f32,
+        travel: f32,
+        line_width: f32,
+        inner: f32,
+        outer: f32,
+        mist: f32,
+    }
+    /// Orbiting dust specks and tumbling leaves.
+    Debris = "Debris.frag" {
+        center: (f32, f32),
+        leaves: f32,
+        dust: f32,
+        r0: f32,
+        spin: f32,
+        head: f32,
+        leaf_size: f32,
+        turbulence: f32,
+        mask: Rect,
+        mask_radius: f32,
+    }
+    /// Tapered gusts revealing the launcher panel.
+    Vortex = "Vortex.frag" { source: Sampler, opening: f32, spin: f32 }
+    /// Expanding whirlwind eye clearing the outgoing wallpaper.
+    Whirlwind = "Whirlwind.frag" { source: Sampler, eye: f32, twist: f32 }
 }
 
-pub fn knob(p: &Palette, hand: &Hand) -> impl KnobEffect + use<> {
-    SimpleKnob::new(
-        "air/Knob.frag",
-        [("cBody", p.bg), ("cWind", p.text), ("cAccent", p.accent), ("cOutline", p.crust)],
-        hand,
-        true,
-        None,
-        KnobTrail::None,
-        0.25,
-        |h| (centered(h.size, 2.0), None, None),
-    )
+pub fn knob(hand: &Hand) -> impl KnobEffect + use<> {
+    SimpleKnob::new::<Knob>(hand, |h| centered(h.size, 2.0)).animated()
 }
 
 // ── Control interactions ──
@@ -59,7 +73,7 @@ const LEAF: f64 = 1.0;
 const CURL: f64 = 2.0;
 const SPECK: f64 = 3.0;
 
-struct Gust {
+struct Draft {
     dir: f32,
     at: (f32, f32),
     push: f64,
@@ -68,13 +82,11 @@ struct Gust {
     phase: f64,
     lead: f32,
     seed: f32,
-    item: ShaderItem,
 }
 
-impl Gust {
-    fn new(dir: f32, p: &Palette) -> Self {
-        let item = fx_with!(ShaderItem::new("air/Interactions.gust.frag"), "area" => (260.0f32, 64.0f32), "dir" => dir, "knob" => 10.0f32, "cWind" => p.text);
-        Self { dir, at: (-1000.0, -1000.0), push: 0.0, speed: 0.0, build: 0.0, phase: 0.0, lead: 0.0, seed: 0.0, item }
+impl Draft {
+    fn new(dir: f32) -> Self {
+        Self { dir, at: (-1000.0, -1000.0), push: 0.0, speed: 0.0, build: 0.0, phase: 0.0, lead: 0.0, seed: 0.0 }
     }
 
     fn blowing(&self) -> bool {
@@ -103,21 +115,21 @@ impl Gust {
         self.phase += dt * (70.0 + 170.0 * self.strength());
     }
 
-    fn render<'a>(&'a mut self, items: &mut Vec<&'a mut ShaderItem>) {
+    fn draw(&self, frame: &Frame) {
         if self.speed <= 0.0 {
             return;
         }
-        let strength = self.strength() as f32;
-        fx_set!(self.item.set_rect(self.at.0 - 130.0, self.at.1 - 32.0, 260.0, 64.0),
-            "strength" => strength, "build" => self.build as f32, "phase" => self.phase as f32, "lead" => self.lead, "seed" => self.seed);
-        items.push(&mut self.item);
+        let gust =
+            Gust { dir: self.dir, strength: self.strength() as f32, build: self.build as f32, phase: self.phase as f32, lead: self.lead, seed: self.seed };
+        frame.draw(gust.at(Rect::new(self.at.0 - 130.0, self.at.1 - 32.0, 260.0, 64.0)));
     }
 }
 
 struct AirInteractions {
-    bits: Particles,
-    right: Gust,
-    left: Gust,
+    look: Look,
+    bits: Particles<Bit>,
+    right: Draft,
+    left: Draft,
     clock: Option<EffectClock>,
     template: EffectClock,
     speck_owed: f64,
@@ -132,6 +144,7 @@ impl AirInteractions {
         let p = Spawn::at(x, y, rnd(0.8, 1.0), rnd(12.0, 16.0).round()).vel(vx, vy).gravity(160.0).drag(1.5).spin(rnd(0.0, 360.0), rnd(-420.0, 420.0)).z(2.0);
         self.bits.emit(LEAF, p);
     }
+
     fn speck(&mut self, x: f64, y: f64) {
         self.bits.emit(SPECK, Spawn::at(x, y, rnd(0.5, 0.8), 4.0).vel(rnd(-25.0, 25.0), rnd(10.0, 40.0)).drag(1.0).z(1.0));
     }
@@ -209,13 +222,10 @@ impl Effect for AirInteractions {
         self.bits.advance(dt);
     }
 
-    fn render(&mut self, frame: &mut Frame) {
-        let mut gusts = Vec::new();
-        self.right.render(&mut gusts);
-        self.left.render(&mut gusts);
-        if !gusts.is_empty() {
-            frame.draw(&mut gusts);
-        }
+    fn render(&mut self, frame: &Frame) {
+        frame.scene(&self.look, 0.0, Rect::default(), 0.0);
+        self.right.draw(frame);
+        self.left.draw(frame);
         self.bits.render(frame);
     }
 
@@ -232,12 +242,12 @@ impl Effect for AirInteractions {
     }
 }
 
-pub fn interactions(p: &Palette, clock: EffectClock) -> impl InteractionEffect + use<> {
-    let props = vec![("cWind", p.text.into()), ("cLeaf", p.accent.into()), ("cLeafBack", p.peach.into()), ("cOutline", p.crust.into())];
+pub fn interactions(look: Look, clock: EffectClock) -> impl InteractionEffect {
     AirInteractions {
-        bits: Particles::new("air/Interactions.frag", props, clock),
-        right: Gust::new(1.0, p),
-        left: Gust::new(-1.0, p),
+        look,
+        bits: Particles::new(Bit {}, clock),
+        right: Draft::new(1.0),
+        left: Draft::new(-1.0),
         clock: None,
         template: EffectClock::new(clock.frame_rate, clock.time_scale),
         speck_owed: 0.0,
@@ -250,153 +260,25 @@ pub fn interactions(p: &Palette, clock: EffectClock) -> impl InteractionEffect +
 
 // ── Shared wind & debris layers ──
 
-const DEBRIS_ROWS: u32 = 3 * (24 + 16);
-const SPIN: f64 = 1.0;
+struct DriftField(Option<Texture>);
 
-struct DebrisParams {
-    opacity: f32,
-    time: f32,
-    center: (f64, f64),
-    leaves: f32,
-    dust: f32,
-    r0: f64,
-    head: f32,
-    leaf_size: f64,
-    turbulence: f64,
-    mask: Rect,
+impl DriftField {
+    fn sample(&mut self, frame: &Frame, field: Rect, center: (f32, f32), axes: (f32, f32), turbulence: f32) -> Sampler {
+        let (dw, dh) = ((field.w / 8.0).ceil() as u32, (field.h / 8.0).ceil() as u32);
+        if self.0.as_ref().is_none_or(|t| t.width < dw || t.height < dh) {
+            let (w, h) = self.0.as_ref().map_or((dw, dh), |t| (t.width.max(dw), t.height.max(dh)));
+            self.0 = Some(frame.gpu.layer(w, h, true));
+        }
+        let tex = self.0.as_ref().unwrap();
+        frame.fill(tex, Drift { field, center, axes, turbulence });
+        tex.smooth()
+    }
 }
-
-struct Debris(ShaderItem);
 
 impl Debris {
-    fn new(t: &Palette) -> Self {
-        Self(fx_with!(ShaderItem::new("air/Debris.frag").grid_size(1, DEBRIS_ROWS - 1),
-            "cLeaf" => t.accent, "cLeafBack" => mix(t.accent, t.crust, 0.25), "cOutline" => mix(t.crust, t.accent, 0.3),
-            "cDust" => t.rosewater, "cGlint" => t.text, "spin" => SPIN as f32, "maskRadius" => 10.0f32))
-    }
-
-    fn draw(&mut self, frame: &mut Frame, p: &DebrisParams) {
-        if p.opacity <= 0.0 {
-            return;
-        }
-        let extent = p.r0 * 1.46 + 1.5 * p.turbulence + 1.6 * p.leaf_size + 22.0;
-        let (x, y, size) = ((p.center.0 - extent) as f32, (p.center.1 - extent) as f32, (2.0 * extent) as f32);
-        (self.0.visible, self.0.opacity) = (true, p.opacity);
-        fx_set!(self.0.set_rect(x, y, size, size),
-            "time" => p.time, "origin" => (x, y), "center" => (p.center.0 as f32, p.center.1 as f32), "leaves" => p.leaves,
-            "dust" => p.dust, "r0" => p.r0 as f32, "head" => p.head, "leafSize" => p.leaf_size as f32,
-            "turbulence" => p.turbulence as f32, "mask" => p.mask);
-        frame.draw(&mut [&mut self.0]);
-    }
-}
-
-#[derive(Default)]
-struct WindParams {
-    rect: Rect,
-    opacity: f32,
-    time: f32,
-    center: (f32, f32),
-    axes: (f32, f32),
-    wind: f32,
-    wind_angle: f32,
-    obstacle: f32,
-    vortex: f32,
-    source: f32,
-    spacing: f32,
-    dash: f32,
-    travel: f32,
-    duty: f32,
-    density: f32,
-    line_width: f32,
-    sheet: f32,
-    inner: f32,
-    outer: f32,
-    mist: f32,
-    turbulence: f32,
-    mask: Rect,
-}
-
-impl WindParams {
-    #[allow(clippy::too_many_arguments)]
-    fn whirlpool(
-        rect: Rect,
-        opacity: f32,
-        time: f32,
-        center: (f32, f32),
-        axes: (f32, f32),
-        source: f32,
-        travel: f32,
-        inner: f32,
-        outer: f32,
-        mist: f32,
-    ) -> Self {
-        Self {
-            rect,
-            opacity,
-            time,
-            center,
-            axes,
-            source,
-            vortex: (-3.0 * SPIN) as f32,
-            spacing: 0.1,
-            dash: 2.0,
-            travel,
-            duty: 0.5,
-            density: 0.45,
-            line_width: 3.0,
-            sheet: 0.2,
-            inner,
-            outer,
-            mist,
-            turbulence: 30.0,
-            ..Self::default()
-        }
-    }
-}
-
-struct Wind {
-    drift_tex: Option<Texture>,
-    drift_pass: ShaderItem,
-    item: ShaderItem,
-}
-
-impl Wind {
-    fn new(t: &Palette) -> Self {
-        Self {
-            drift_tex: None,
-            drift_pass: ShaderItem::new("air/Wind.drift.frag").blending(false),
-            item: fx_with!(ShaderItem::new("air/Wind.frag"),
-                "cBody" => mix(t.rosewater, t.text, 0.15).lighter(1.05), "cRim" => mix(t.blue, t.accent, 0.15), "maskRadius" => 10.0f32),
-        }
-    }
-
-    fn draw(&mut self, frame: &mut Frame, p: &WindParams) {
-        if p.opacity <= 0.0 || p.rect.w <= 0.0 || p.rect.h <= 0.0 {
-            return;
-        }
-        if p.turbulence > 0.0 {
-            let (dw, dh) = ((p.rect.w as f64 / 8.0).ceil().max(1.0) as u32, (p.rect.h as f64 / 8.0).ceil().max(1.0) as u32);
-            if self.drift_tex.as_ref().is_none_or(|t| t.width < dw || t.height < dh) {
-                let (w, h) = self.drift_tex.as_ref().map_or((dw, dh), |t| (t.width.max(dw), t.height.max(dh)));
-                self.drift_tex = Some(frame.gpu.layer(w, h, true));
-            }
-            if let Some(tex) = &self.drift_tex {
-                let (fw, fh) = (tex.width as f32, tex.height as f32);
-                fx_set!(self.drift_pass.set_rect(0.0, 0.0, fw, fh),
-                    "time" => p.time, "area" => (p.rect.w, p.rect.h), "origin" => (p.rect.x, p.rect.y),
-                    "center" => p.center, "axes" => p.axes, "turbulence" => p.turbulence);
-                frame.draw_into(tex, (fw, fh), &mut [&mut self.drift_pass]);
-                self.item.set_texture("drift", tex, true);
-            }
-        }
-        (self.item.visible, self.item.opacity) = (true, p.opacity);
-        fx_set!(self.item.set_box(p.rect),
-            "resolution" => (p.rect.w, p.rect.h), "origin" => (p.rect.x, p.rect.y), "center" => p.center, "axes" => p.axes,
-            "wind" => p.wind, "windAngle" => p.wind_angle, "obstacle" => p.obstacle, "vortex" => p.vortex, "source" => p.source,
-            "spacing" => p.spacing, "dash" => p.dash, "travel" => p.travel, "duty" => p.duty, "density" => p.density,
-            "lineWidth" => p.line_width, "sheet" => p.sheet, "inner" => p.inner, "outer" => p.outer,
-            "mist" => p.mist, "turbulence" => p.turbulence, "mask" => p.mask);
-        frame.draw(&mut [&mut self.item]);
+    fn draw(self, frame: &Frame, opacity: f32) {
+        let extent = self.r0 * 1.46 + 1.5 * self.turbulence + 1.6 * self.leaf_size + 22.0;
+        frame.draw_mesh(self.at(Rect::about(self.center, 2.0 * extent)).opacity(opacity), 4, 40);
     }
 }
 
@@ -407,19 +289,13 @@ const EXIT_TIME: f64 = 0.58;
 const TAIL_TIME: f64 = 0.12;
 
 struct AirLauncher {
-    wind: Wind,
-    debris: Debris,
-    wound: ShaderItem,
+    drift: DriftField,
 }
 
 impl LauncherBody for AirLauncher {
-    fn render(&mut self, frame: &mut Frame, stage: &LauncherStage, panel: Option<&Texture>, rect: Rect, _radius: f32) {
-        if rect.w <= 0.0 || rect.h <= 0.0 {
-            frame.draw(&mut []);
-            return;
-        }
+    fn render(&mut self, frame: &Frame, stage: &LauncherStage, panel: Option<&Texture>, rect: Rect) {
         let (enter, leave, sim_time) = (stage.enter, stage.leave, stage.clock.sim_time);
-        let (span, ease, t) = (LauncherStage::span, LauncherStage::ease, sim_time as f32);
+        let (span, ease) = (LauncherStage::span, LauncherStage::ease);
         let (cx, cy) = (rect.x as f64 + rect.w as f64 / 2.0, rect.y as f64 + rect.h as f64 / 2.0);
         let reach = (rect.w as f64).hypot(rect.h as f64) / 2.0;
         let opening = span(enter, 0.0, 0.73) * (1.0 - span(leave, 0.04, 0.82));
@@ -427,92 +303,92 @@ impl LauncherBody for AirLauncher {
         let center = (cx as f32, cy as f32);
         let r_axes = (rect.w * 0.59, rect.h * 0.64);
         let full = Rect::new(0.0, 0.0, frame.size.0, frame.size.1);
-        let arr_op = span(enter, 0.0, 0.20) * (1.0 - span(enter, 0.50, 1.0)) * (1.0 - span(leave, 0.0, 0.35));
-        self.wind.draw(frame, &WindParams::whirlpool(full, (arr_op * 0.6) as f32, t, center, r_axes, -12.0, (0.48 * spin) as f32, 0.76, 2.65, 0.64));
 
-        let (ax, ay, breeze_outer) = (rect.w as f64 * 0.725, rect.h as f64 * 0.725, 1.8);
-        let (ext_w, ext_h) = (ax * breeze_outer + 20.0, ay * breeze_outer + 20.0);
-        let breeze_op = span(enter, 0.54, 1.0) * (1.0 - span(leave, 0.0, 0.3));
-        self.wind.draw(
-            frame,
-            &WindParams {
-                rect: Rect::new((cx - ext_w) as f32, (cy - ext_h) as f32, (2.0 * ext_w) as f32, (2.0 * ext_h) as f32),
-                opacity: breeze_op as f32,
-                time: t,
+        let arr_op = span(enter, 0.0, 0.20) * (1.0 - span(enter, 0.50, 1.0)) * (1.0 - span(leave, 0.0, 0.35));
+        if arr_op > 0.0 {
+            let drift = self.drift.sample(frame, full, center, r_axes, 30.0);
+            let wind = Wind {
+                drift,
                 center,
-                axes: (ax as f32, ay as f32),
-                wind: 1.0,
+                axes: r_axes,
+                breeze: false,
+                wind_angle: 0.0,
+                source: -12.0,
+                travel: (0.48 * spin) as f32,
+                line_width: 3.0,
+                inner: 0.76,
+                outer: 2.65,
+                mist: 0.64,
+            };
+            frame.draw(wind.at(full).opacity((arr_op * 0.6) as f32));
+        }
+
+        let breeze_op = span(enter, 0.54, 1.0) * (1.0 - span(leave, 0.0, 0.3));
+        if breeze_op > 0.0 {
+            let (ax, ay, outer) = (rect.w as f64 * 0.725, rect.h as f64 * 0.725, 1.8);
+            let (ext_w, ext_h) = (ax * outer + 20.0, ay * outer + 20.0);
+            let area = Rect::new((cx - ext_w) as f32, (cy - ext_h) as f32, (2.0 * ext_w) as f32, (2.0 * ext_h) as f32);
+            let axes = (ax as f32, ay as f32);
+            let drift = self.drift.sample(frame, area, center, axes, 35.0);
+            let wind = Wind {
+                drift,
+                center,
+                axes,
+                breeze: true,
                 wind_angle: (0.6 + 0.05 * sim_time + 0.4 * (0.25 * sim_time).sin()) as f32,
-                obstacle: 1.0,
-                vortex: -SPIN as f32,
-                spacing: 0.08,
-                dash: 2.6,
+                source: 0.0,
                 travel: (sim_time * 0.22 + 0.1 * (sim_time * 0.8).sin()) as f32,
-                duty: 0.4,
-                density: 0.3,
                 line_width: 2.8,
-                sheet: 0.16,
                 inner: 1.0,
-                outer: breeze_outer as f32,
+                outer: outer as f32,
                 mist: 0.7,
-                turbulence: 35.0,
-                mask: rect,
-                ..WindParams::default()
-            },
-        );
+            };
+            frame.draw(wind.at(area).opacity(breeze_op as f32));
+        }
 
         let debris_op = span(enter, 0.0, 0.15) * (1.0 - span(leave, 0.5, 1.0));
-        self.debris.draw(
-            frame,
-            &DebrisParams {
-                opacity: debris_op as f32,
-                time: t,
-                center: (cx, cy),
-                leaves: 10.0,
-                dust: 16.0,
-                r0: reach * 1.1 * (1.0 + 0.65 * (1.0 - ease(enter)) + 1.5 * leave.powi(2)),
-                head: (spin + 0.3 * sim_time) as f32,
-                leaf_size: 18.0,
-                turbulence: 14.0,
-                mask: rect,
-            },
-        );
+        Debris {
+            center,
+            leaves: 10.0,
+            dust: 16.0,
+            r0: (reach * 1.1 * (1.0 + 0.65 * (1.0 - ease(enter)) + 1.5 * leave.powi(2))) as f32,
+            spin: 1.0,
+            head: (spin + 0.3 * sim_time) as f32,
+            leaf_size: 18.0,
+            turbulence: 14.0,
+            mask: rect,
+            mask_radius: 10.0,
+        }
+        .draw(frame, debris_op as f32);
 
         let dep_op = span(leave, 0.0, 0.15) * (1.0 - span(leave, 0.6, 1.0));
-        self.wind.draw(
-            frame,
-            &WindParams::whirlpool(
-                full,
-                (dep_op * 0.65) as f32,
-                t,
+        if dep_op > 0.0 {
+            let drift = self.drift.sample(frame, full, center, r_axes, 30.0);
+            let wind = Wind {
+                drift,
                 center,
-                r_axes,
-                12.0,
-                (0.48 * spin) as f32,
-                (0.5 + 1.2 * leave) as f32,
-                3.2,
-                (0.6 * (PI * leave).sin()) as f32,
-            ),
-        );
+                axes: r_axes,
+                breeze: false,
+                wind_angle: 0.0,
+                source: 12.0,
+                travel: (0.48 * spin) as f32,
+                line_width: 3.0,
+                inner: (0.5 + 1.2 * leave) as f32,
+                outer: 3.2,
+                mist: (0.6 * (PI * leave).sin()) as f32,
+            };
+            frame.draw(wind.at(full).opacity((dep_op * 0.65) as f32));
+        }
 
-        let area = Rect::new(rect.x - rect.w * 0.65, rect.y - rect.h * 0.65, rect.w * 2.3, rect.h * 2.3);
-        self.wound.visible = stage.capturing() && panel.is_some();
-        fx_set!(self.wound.set_source(panel).set_box(area), "area" => area, "rect" => rect, "center" => center, "opening" => opening as f32, "spin" => (spin * SPIN) as f32);
-        frame.draw(&mut [&mut self.wound]);
+        if let Some(panel) = panel.filter(|_| stage.capturing()) {
+            let area = Rect::new(rect.x - rect.w * 0.65, rect.y - rect.h * 0.65, rect.w * 2.3, rect.h * 2.3);
+            frame.draw(Vortex { source: panel.smooth(), opening: opening as f32, spin: spin as f32 }.at(area));
+        }
     }
 }
 
-pub fn launcher_transition(p: &Palette, rect: Rect, radius: f32, clock: EffectClock) -> impl LauncherEffect + use<> {
-    Launcher::new(
-        LauncherStage::new(ENTER_TIME, EXIT_TIME, TAIL_TIME, clock),
-        rect,
-        radius,
-        AirLauncher {
-            wind: Wind::new(p),
-            debris: Debris::new(p),
-            wound: fx_with!(ShaderItem::new("air/LauncherTransition.frag"), "cRing" => p.text, "cShade" => p.blue, "cSun" => p.peach),
-        },
-    )
+pub fn launcher_transition(_: Rect, _: f32, clock: EffectClock) -> (LauncherStage, impl LauncherBody) {
+    (LauncherStage::new(ENTER_TIME, EXIT_TIME, TAIL_TIME, clock), AirLauncher { drift: DriftField(None) })
 }
 
 // ── Wallpaper transition ──
@@ -521,71 +397,64 @@ const SPREAD_TIME: f64 = 1.3;
 
 struct AirWallpaper {
     outgoing: Texture,
-    item: ShaderItem,
-    wind: Wind,
-    debris: Debris,
+    drift: DriftField,
 }
 
 impl WallpaperBody for AirWallpaper {
-    fn render(&mut self, frame: &mut Frame, stage: &WallpaperStage) {
+    fn time(&self, clock: &EffectClock) -> f64 {
+        clock.sim_time
+    }
+
+    fn render(&mut self, frame: &Frame, stage: &WallpaperStage) {
         let (wf, hf) = frame.size;
         let ((w, h), sweep, sim_time) = ((wf as f64, hf as f64), (stage.clock.clock / SPREAD_TIME).min(1.0), stage.clock.sim_time);
         let (cx, cy) = (w * 0.5, h * 0.55);
         let reach = (w * 0.5).hypot(h * 0.55) * 1.1 + 40.0;
         let (eye, twist) = (sweep.powf(1.6) * reach, 1.25 * (PI * (sweep * 1.15).min(1.0)).sin());
-        let (full, center, t) = (Rect::new(0.0, 0.0, wf, hf), (cx as f32, cy as f32), sim_time as f32);
+        let (full, center) = (Rect::new(0.0, 0.0, wf, hf), (cx as f32, cy as f32));
 
-        self.item.visible = sweep < 1.0;
-        fx_set!(self.item.set_texture("source", &self.outgoing, true).set_box(full),
-            "resolution" => (wf, hf), "center" => center, "eye" => eye as f32, "twist" => twist as f32, "time" => t);
-        frame.draw(&mut [&mut self.item]);
+        if sweep < 1.0 {
+            frame.draw(Whirlwind { source: self.outgoing.smooth(), eye: eye as f32, twist: twist as f32 }.at(full));
+        }
 
         let wind_op = (sweep / 0.08).min(1.0 - ((sweep - 0.75) / 0.25).max(0.0));
-        let inner = (eye / 300.0 * 0.95).max(0.2);
-        let mut wp = WindParams::whirlpool(
-            full,
-            wind_op as f32,
-            t,
-            center,
-            (300.0, 300.0),
-            24.0,
-            (4.0 * sweep + 0.3 * sim_time) as f32,
-            inner as f32,
-            (inner + 2.6) as f32,
-            (0.8 * (PI * sweep).sin()) as f32,
-        );
-        (wp.line_width, wp.turbulence) = (4.0, 40.0);
-        self.wind.draw(frame, &wp);
+        if wind_op > 0.0 {
+            let axes = (300.0, 300.0);
+            let inner = (eye / 300.0 * 0.95).max(0.2);
+            let drift = self.drift.sample(frame, full, center, axes, 40.0);
+            let wind = Wind {
+                drift,
+                center,
+                axes,
+                breeze: false,
+                wind_angle: 0.0,
+                source: 24.0,
+                travel: (4.0 * sweep + 0.3 * sim_time) as f32,
+                line_width: 4.0,
+                inner: inner as f32,
+                outer: (inner + 2.6) as f32,
+                mist: (0.8 * (PI * sweep).sin()) as f32,
+            };
+            frame.draw(wind.at(full).opacity(wind_op as f32));
+        }
 
         let debris_op = (sweep / 0.1).min(1.0 - ((sweep - 0.7) / 0.3).max(0.0));
-        self.debris.draw(
-            frame,
-            &DebrisParams {
-                opacity: debris_op as f32,
-                time: t,
-                center: (cx, cy),
-                leaves: 12.0,
-                dust: 22.0,
-                r0: 80.0 + eye * 1.05,
-                head: (sweep * 7.0 + sim_time * 0.5) as f32,
-                leaf_size: 18.0,
-                turbulence: 20.0,
-                mask: Rect::default(),
-            },
-        );
+        Debris {
+            center,
+            leaves: 12.0,
+            dust: 22.0,
+            r0: (80.0 + eye * 1.05) as f32,
+            spin: 1.0,
+            head: (sweep * 7.0 + sim_time * 0.5) as f32,
+            leaf_size: 18.0,
+            turbulence: 20.0,
+            mask: Rect::default(),
+            mask_radius: 10.0,
+        }
+        .draw(frame, debris_op as f32);
     }
 }
 
-pub fn wallpaper_transition(p: &Palette, _width: f32, _height: f32, outgoing: Texture, _incoming: &Rc<Texture>, clock: EffectClock) -> impl Effect + use<> {
-    Wallpaper::new(
-        SPREAD_TIME,
-        clock,
-        AirWallpaper {
-            outgoing,
-            item: fx_with!(ShaderItem::new("air/WallpaperTransition.frag"),
-                "spin" => SPIN as f32, "cRim" => mix(p.rosewater, p.sky, 0.25), "cHaze" => p.rosewater, "cGlint" => p.text),
-            wind: Wind::new(p),
-            debris: Debris::new(p),
-        },
-    )
+pub fn wallpaper_transition(_: (f32, f32), outgoing: Texture, _: &Rc<Texture>, clock: EffectClock) -> (WallpaperStage, impl WallpaperBody + use<>) {
+    (WallpaperStage::new(SPREAD_TIME, clock), AirWallpaper { outgoing, drift: DriftField(None) })
 }

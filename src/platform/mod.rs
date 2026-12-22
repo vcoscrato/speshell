@@ -16,22 +16,27 @@ mod seat;
 mod wallpaper;
 
 pub use event_loop::{
-    activation_token, caps_lock, gamma_supported, idle_inhibit_supported, idle_inhibited, idle_inhibitor_active, idle_notify_supported, init, lock_session,
-    lock_supported, on_caps_lock, on_closed, on_dim_clicked, on_exit, on_gamma_failed, on_lock, on_outputs_changed, on_wallpaper_shown, outputs, scale_of,
-    screen_size, set_dim, set_idle_inhibited, set_night_light, set_wallpaper, unlock_session, unwatch_idle, watch_idle,
+    activation_token, caps_lock, gamma_supported, init, lock_session, lock_supported, on_caps_lock, on_closed, on_dim_clicked, on_exit, on_gamma_failed,
+    on_lock, on_outputs_changed, on_wallpaper_shown, outputs, scale_of, screen_size, set_dim, set_night_light, set_wallpaper, unlock_session,
 };
-pub use idle::IdleWatchId;
+pub use idle::{
+    IdleWatchId, idle_inhibit_supported, idle_inhibited, idle_inhibitor_active, idle_notify_supported, set_idle_inhibited, unwatch_idle, watch_idle,
+};
 pub use lock::LockEvent;
-use lock::LockSpec;
 pub use wallpaper::Paint;
 use wallpaper::{Painted, Still};
 
 use std::{
     cell::{Cell, RefCell},
+    ffi::CStr,
+    fs::File,
+    io::{self, Seek, Write},
+    os::fd::{AsRawFd, FromRawFd},
     rc::{Rc, Weak},
     time::{Duration, Instant},
 };
 
+use i_slint_renderer_femtovg::{FemtoVGOpenGLRenderer, FemtoVGOpenGLRendererExt, FemtoVGRendererExt, opengl::OpenGLInterface};
 use slint::{
     PhysicalSize, PlatformError, Window,
     platform::{
@@ -59,7 +64,7 @@ use smithay_client_toolkit::{
 use wayland_client::{
     Connection, Proxy, QueueHandle,
     globals::GlobalList,
-    protocol::{wl_buffer::WlBuffer, wl_keyboard, wl_output, wl_seat::WlSeat, wl_shm, wl_surface::WlSurface},
+    protocol::{wl_buffer::WlBuffer, wl_keyboard, wl_output, wl_seat::WlSeat, wl_shm, wl_shm_pool::WlShmPool, wl_surface::WlSurface},
 };
 use wayland_protocols::{
     ext::{
@@ -75,6 +80,7 @@ use wayland_protocols::{
         viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
     },
 };
+use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2::ZwpInputMethodManagerV2;
 
 #[derive(Clone)]
 pub struct LayerSpec {
@@ -106,29 +112,47 @@ impl Default for LayerSpec {
     }
 }
 
-enum WindowSpec {
-    Layer(LayerSpec),
-    Lock(LockSpec),
-}
-
 thread_local! {
-    static NEXT_SPEC: RefCell<Option<WindowSpec>> = const { RefCell::new(None) };
+    static NEXT_KIND: RefCell<Option<WindowKind>> = const { RefCell::new(None) };
     static ADAPTERS: RefCell<Vec<Rc<LayerWindow>>> = const { RefCell::new(Vec::new()) };
+    /// Whether anything `Shell::sync` reconciles changed since it last ran: windows, their
+    /// visibility, specs and cursors, outputs, and the session lock.
+    static SYNC_DIRTY: Cell<bool> = const { Cell::new(true) };
+    static GIVE_BACK: slint::Timer = slint::Timer::default();
 }
 
-fn with_window_spec<T>(spec: WindowSpec, create: impl FnOnce() -> T) -> T {
-    NEXT_SPEC.with(|s| *s.borrow_mut() = Some(spec));
+/// Gives memory back once what leaves much of it unused has settled: starting up, a window
+/// closing, a theme's shaders compiling.
+pub fn give_memory_back() {
+    GIVE_BACK.with(|t| {
+        t.start(slint::TimerMode::SingleShot, Duration::from_secs(2), || {
+            gl::release_compiler();
+            unsafe { libc::malloc_trim(0) };
+        })
+    });
+}
+
+fn mark_sync() {
+    SYNC_DIRTY.set(true);
+}
+
+fn sync_pending() -> bool {
+    SYNC_DIRTY.get()
+}
+
+fn with_kind<T>(kind: WindowKind, create: impl FnOnce() -> T) -> T {
+    NEXT_KIND.set(Some(kind));
     let made = create();
-    NEXT_SPEC.with(|s| *s.borrow_mut() = None);
+    NEXT_KIND.set(None);
     made
 }
 
 pub fn with_spec<T>(spec: LayerSpec, create: impl FnOnce() -> T) -> T {
-    with_window_spec(WindowSpec::Layer(spec), create)
+    with_kind(WindowKind::Layer(RefCell::new(spec)), create)
 }
 
 pub fn with_lock<T>(output: impl Into<String>, create: impl FnOnce() -> T) -> T {
-    with_window_spec(WindowSpec::Lock(LockSpec { output: output.into() }), create)
+    with_kind(WindowKind::Lock(output.into()), create)
 }
 
 pub fn adapter_of(window: &Window) -> Option<Rc<LayerWindow>> {
@@ -142,6 +166,7 @@ pub fn update_spec(window: &Window, change: impl FnOnce(&mut LayerSpec)) {
 }
 
 pub fn release(window: &Window) {
+    mark_sync();
     ADAPTERS.with(|a| {
         a.borrow_mut().retain(|w| {
             let keep = !std::ptr::eq(&w.window, window);
@@ -155,18 +180,22 @@ pub fn release(window: &Window) {
 
 enum Draw {
     Soft(SoftwareRenderer),
-    Gl(slint::platform::femtovg_renderer::FemtoVGRenderer, gl::Slot),
+    /// The renderer, what it draws to, and whether it has its GL context.
+    Gl(FemtoVGOpenGLRenderer, gl::Slot, Cell<bool>),
 }
 
 enum WindowKind {
     Layer(RefCell<LayerSpec>),
-    Lock(LockSpec),
+    /// A lock screen, on the output named.
+    Lock(String),
 }
 
 pub struct LayerWindow {
     window: Window,
     draw: Draw,
     needs_redraw: Cell<bool>,
+    /// Whether Slint has something new to draw; else a frame is only for the effects over it.
+    stale: Cell<bool>,
     size: Cell<PhysicalSize>,
     visible: Cell<bool>,
     kind: WindowKind,
@@ -175,7 +204,6 @@ pub struct LayerWindow {
     frame_hooks: RefCell<Vec<Box<dyn FnMut() -> bool>>>,
     hook_animating: Cell<bool>,
     cursor: Cell<cursor::Cursor>,
-    cursor_dirty: Cell<bool>,
 }
 
 pub fn add_frame_hook(window: &Window, hook: impl FnMut() -> bool + 'static) {
@@ -185,23 +213,16 @@ pub fn add_frame_hook(window: &Window, hook: impl FnMut() -> bool + 'static) {
 }
 
 impl LayerWindow {
-    fn new(spec: WindowSpec) -> Rc<Self> {
-        let kind = match spec {
-            WindowSpec::Layer(s) => WindowKind::Layer(RefCell::new(s)),
-            WindowSpec::Lock(s) => WindowKind::Lock(s),
-        };
+    fn new(kind: WindowKind) -> Rc<Self> {
         Rc::new_cyclic(|w: &Weak<Self>| Self {
             window: Window::new(w.clone() as Weak<dyn WindowAdapter>),
             draw: if gl::enabled() {
-                let slot: gl::Slot = Rc::new(RefCell::new(None));
-                let context = gl::Context::new(slot.clone()).expect("EGL");
-                use slint::platform::femtovg_renderer::OpenGLInterface;
-                context.ensure_current().expect("EGL current");
-                Draw::Gl(slint::platform::femtovg_renderer::FemtoVGRenderer::new(context).expect("FemtoVG"), slot)
+                Draw::Gl(FemtoVGOpenGLRenderer::new_suspended(), Rc::default(), Cell::new(false))
             } else {
                 Draw::Soft(SoftwareRenderer::new_with_repaint_buffer_type(RepaintBufferType::NewBuffer))
             },
             needs_redraw: Cell::new(true),
+            stale: Cell::new(true),
             size: Cell::new(PhysicalSize::new(0, 0)),
             visible: Cell::new(false),
             kind,
@@ -210,14 +231,38 @@ impl LayerWindow {
             frame_hooks: RefCell::new(Vec::new()),
             hook_animating: Cell::new(false),
             cursor: Cell::new(cursor::Cursor::default()),
-            cursor_dirty: Cell::new(false),
         })
+    }
+
+    /// Gives a GL renderer its context, for which the driver builds or loads its shaders; false
+    /// when it has it.
+    fn set_up(&self) -> bool {
+        let Draw::Gl(renderer, slot, ready) = &self.draw else { return false };
+        if ready.replace(true) {
+            return false;
+        }
+        let context = gl::Context::new(slot.clone()).expect("EGL");
+        context.ensure_current().expect("EGL current");
+        renderer.set_opengl_context(context).expect("FemtoVG");
+        give_memory_back();
+        true
+    }
+
+    /// Asks for a frame for an effect `over` what Slint drew, or within it, while the window
+    /// shows; false when it doesn't.
+    pub fn ask_frame(&self, over: bool) -> bool {
+        if self.visible.get() {
+            self.stale.set(self.stale.get() || !over);
+            self.needs_redraw.set(true);
+        }
+        self.visible.get()
     }
 
     pub fn update_spec(&self, change: impl FnOnce(&mut LayerSpec)) {
         if let WindowKind::Layer(spec) = &self.kind {
             change(&mut spec.borrow_mut());
             self.spec_dirty.set(true);
+            mark_sync();
         }
     }
 
@@ -243,14 +288,17 @@ impl WindowAdapter for LayerWindow {
     fn renderer(&self) -> &dyn slint::platform::Renderer {
         match &self.draw {
             Draw::Soft(r) => r,
-            Draw::Gl(r, _) => r,
+            Draw::Gl(r, ..) => r,
         }
     }
     fn request_redraw(&self) {
+        self.stale.set(true);
         self.needs_redraw.set(true);
     }
     fn set_visible(&self, visible: bool) -> Result<(), PlatformError> {
-        self.visible.set(visible);
+        if self.visible.replace(visible) != visible {
+            mark_sync();
+        }
         Ok(())
     }
     fn update_window_properties(&self, properties: WindowProperties<'_>) {
@@ -262,6 +310,7 @@ impl WindowAdapter for LayerWindow {
         if new != self.preferred.get() {
             self.preferred.set(new);
             self.spec_dirty.set(true);
+            mark_sync();
         }
     }
     fn internal(&self, _: i_slint_core::InternalToken) -> Option<&dyn i_slint_core::window::WindowAdapterInternal> {
@@ -273,7 +322,7 @@ impl i_slint_core::window::WindowAdapterInternal for LayerWindow {
     fn set_mouse_cursor(&self, cursor: i_slint_core::cursor::MouseCursorInner) -> i_slint_core::cursor::MouseCursorHandling {
         let (mapped, handling) = cursor::map(cursor);
         if self.cursor.replace(mapped) != mapped {
-            self.cursor_dirty.set(true);
+            mark_sync();
         }
         handling
     }
@@ -319,9 +368,9 @@ impl SlintPlatform {
 
 impl Platform for SlintPlatform {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
-        let spec = NEXT_SPEC.with(|s| s.borrow_mut().take()).unwrap_or_else(|| WindowSpec::Layer(LayerSpec::default()));
-        let window = LayerWindow::new(spec);
+        let window = LayerWindow::new(NEXT_KIND.take().unwrap_or_else(|| WindowKind::Layer(RefCell::default())));
         ADAPTERS.with(|a| a.borrow_mut().push(window.clone()));
+        mark_sync();
         Ok(window)
     }
     fn duration_since_start(&self) -> Duration {
@@ -353,51 +402,71 @@ impl Role {
             Role::Lock(l) => &l.surface,
         }
     }
-    fn as_layer(&self) -> Option<&LayerSurface> {
-        if let Role::Layer(l) = self { Some(l) } else { None }
-    }
-    fn as_lock(&self) -> Option<&lock::LockSurface> {
-        if let Role::Lock(l) = self { Some(l) } else { None }
-    }
-    fn as_lock_mut(&mut self) -> Option<&mut lock::LockSurface> {
-        if let Role::Lock(l) = self { Some(l) } else { None }
-    }
 }
 
 struct Surf {
     adapter: Rc<LayerWindow>,
-    role: Option<Role>,
-    pool: Option<SlotPool>,
-    configured: bool,
-    frame_pending: bool,
-    size: (u32, u32),
-    scale: f64,
+    mapped: Option<Mapped>,
+}
+
+/// A window's surface while it has one.
+struct Mapped {
+    // Fields drop in this order: the scaler's objects before the surface they act on.
     scaler: Option<Scaler>,
+    role: Role,
+    pool: Option<SlotPool>,
     output: Option<String>,
+    scale: f64,
+    /// The logical size, once the compositor configured one.
+    size: Option<(u32, u32)>,
+    frame_pending: bool,
 }
 
 impl Surf {
-    fn new(adapter: Rc<LayerWindow>) -> Self {
-        Self { adapter, role: None, pool: None, configured: false, frame_pending: false, size: (0, 0), scale: 1.0, scaler: None, output: None }
+    fn surface(&self) -> Option<&WlSurface> {
+        self.mapped.as_ref().map(|m| m.role.wl_surface())
+    }
+
+    fn layer(&self) -> Option<&LayerSurface> {
+        if let Some(Mapped { role: Role::Layer(layer), .. }) = &self.mapped { Some(layer) } else { None }
+    }
+
+    fn lock(&self) -> Option<&lock::LockSurface> {
+        if let Some(Mapped { role: Role::Lock(lock), .. }) = &self.mapped { Some(lock) } else { None }
     }
 
     fn unmap(&mut self) {
-        if let Draw::Gl(_, slot) = &self.adapter.draw {
+        // What GL draws to goes before the surface.
+        if let Draw::Gl(_, slot, _) = &self.adapter.draw {
             drop(slot.borrow_mut().take());
         }
-        (self.scaler, self.role, self.pool, self.configured, self.frame_pending) = (None, None, None, false, false);
+        self.mapped = None;
+        give_memory_back();
     }
 
+    /// Fits the window to its configured size and scale.
     fn fit(&mut self) {
-        let (w, h) = self.size;
-        if self.adapter.window.scale_factor() != self.scale as f32 {
-            self.adapter.window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: self.scale as f32 });
+        let Some(Mapped { size: Some((w, h)), scale, scaler, role, pool, .. }) = &mut self.mapped else { return };
+        let window = &self.adapter.window;
+        if window.scale_factor() != *scale as f32 {
+            window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: *scale as f32 });
         }
-        let logical = slint::LogicalSize::new(w as f32, h as f32);
-        self.pool = None;
-        self.adapter.size.set(logical.to_physical(self.scale as f32));
-        self.adapter.window.dispatch_event(WindowEvent::Resized { size: logical });
-        scale_surface(self.scaler.as_ref(), self.role.as_ref().map(Role::wl_surface), (w, h), self.scale);
+        let logical = slint::LogicalSize::new(*w as f32, *h as f32);
+        *pool = None;
+        self.adapter.size.set(logical.to_physical(*scale as f32));
+        window.dispatch_event(WindowEvent::Resized { size: logical });
+        scale_surface(scaler.as_ref(), role.wl_surface(), (*w, *h), *scale);
+    }
+
+    /// Takes a configure's logical size; its GL target comes with the next frame, at the
+    /// physical size.
+    fn configure(&mut self, size: (u32, u32)) {
+        if let Some(m) = &mut self.mapped
+            && m.size.replace(size) != Some(size)
+        {
+            self.fit();
+        }
+        self.adapter.request_redraw();
     }
 }
 
@@ -428,11 +497,10 @@ fn scaler(viewporter: Option<&WpViewporter>, fractional: Option<&WpFractionalSca
     })
 }
 
-fn scale_surface(scaler: Option<&Scaler>, surface: Option<&WlSurface>, (w, h): (u32, u32), scale: f64) {
-    match (scaler, surface) {
-        (Some(scaler), _) => scaler.viewport.set_destination(w as i32, h as i32),
-        (None, Some(surface)) => surface.set_buffer_scale((scale.round() as i32).max(1)),
-        _ => {}
+fn scale_surface(scaler: Option<&Scaler>, surface: &WlSurface, (w, h): (u32, u32), scale: f64) {
+    match scaler {
+        Some(scaler) => scaler.viewport.set_destination(w as i32, h as i32),
+        None => surface.set_buffer_scale((scale.round() as i32).max(1)),
     }
 }
 
@@ -490,13 +558,15 @@ noop!(
     WpViewporter,
     WpViewport,
     WlBuffer,
+    WlShmPool,
     WpFractionalScaleManagerV1,
     ExtDataControlManagerV1,
     ExtSessionLockManagerV1,
     ExtIdleNotifierV1,
     ZwpIdleInhibitManagerV1,
     ZwpIdleInhibitorV1,
-    ZwlrGammaControlManagerV1
+    ZwlrGammaControlManagerV1,
+    ZwpInputMethodManagerV2
 );
 
 pub struct Shell {
@@ -523,8 +593,8 @@ pub struct Shell {
     still_sender: calloop::channel::Sender<Painted>,
     pub(super) outputs_changed: bool,
     pointer: Option<(WlSeat, ThemedPointer<()>)>,
-    pointer_focus: Option<WlSurface>,
-    applied_cursor: Option<cursor::Cursor>,
+    /// The surface under the pointer, and the cursor set since the pointer came there.
+    pointer_focus: Option<(WlSurface, Option<cursor::Cursor>)>,
     keyboard: Option<(WlSeat, wl_keyboard::WlKeyboard)>,
     keyboard_focus: Option<WlSurface>,
     modifiers: Modifiers,
@@ -541,13 +611,15 @@ impl Shell {
             eprintln!("speshell: EGL: {e}; drawing on the CPU");
         }
         let seat_state = SeatState::new(globals, &qh);
-        clipboard::init(&conn, globals, &qh, seat_state.seats().next().as_ref());
-        input_method::init(&conn, globals, &qh, seat_state.seats().next().as_ref());
+        let seat = seat_state.seats().next();
+        clipboard::init(&conn, globals, &qh, seat.as_ref());
+        input_method::init(&conn, globals, &qh, seat.as_ref());
+        idle::init(&conn, globals, &qh, seat.as_ref());
         let (still_sender, still_channel) = calloop::channel::channel::<Painted>();
         loop_handle
             .insert_source(still_channel, |event, _, shell: &mut Shell| {
-                if let calloop::channel::Event::Msg((name, w, h, generation, pixels)) = event {
-                    shell.paint_still(&name, w, h, generation, pixels);
+                if let calloop::channel::Event::Msg((name, w, h, generation, file)) = event {
+                    shell.paint_still(&name, w, h, generation, file);
                 }
             })
             .expect("still channel");
@@ -574,7 +646,6 @@ impl Shell {
             dim: None,
             pointer: None,
             pointer_focus: None,
-            applied_cursor: None,
             keyboard: None,
             keyboard_focus: None,
             modifiers: Modifiers::default(),
@@ -585,137 +656,124 @@ impl Shell {
         }
     }
 
-    pub fn outputs(&self) -> Vec<(String, (i32, i32))> {
-        self.output_state.outputs().filter_map(|o| self.output_state.info(&o)).filter_map(|i| Some((i.name?, i.logical_size?))).collect()
-    }
-
-    pub fn output_scales(&self) -> Vec<(String, f64)> {
-        self.output_state
-            .outputs()
-            .filter_map(|o| Some((self.output_state.info(&o)?.name?, output_scale(&self.output_state, &o, self.viewporter.is_some()))))
-            .collect()
+    fn outputs(&self) -> Vec<event_loop::Output> {
+        let output = |o| {
+            let info = self.output_state.info(&o)?;
+            Some(event_loop::Output { name: info.name?, size: info.logical_size?, scale: output_scale(&self.output_state, &o, self.viewporter.is_some()) })
+        };
+        self.output_state.outputs().filter_map(output).collect()
     }
 
     pub fn take_outputs_changed(&mut self) -> bool {
         std::mem::take(&mut self.outputs_changed)
     }
 
-    /// Unmaps surface `i`, clearing its idle inhibitor and pointer/keyboard focus.
-    fn unmap_surf(&mut self, i: usize) {
+    /// Gives surface `i` the role `role` makes on a new Wayland surface, at `output`'s scale.
+    fn map_surf(&mut self, i: usize, output: Option<&wl_output::WlOutput>, name: Option<String>, role: impl FnOnce(&Self, WlSurface) -> Role) {
+        let scale = output.map_or(1.0, |o| output_scale(&self.output_state, o, self.viewporter.is_some()));
+        let surface = self.compositor.create_surface(&self.qh);
+        let scaler = scaler(self.viewporter.as_ref(), self.fractional.as_ref(), &surface, &self.qh);
+        let role = role(self, surface);
         let s = &mut self.surfaces[i];
-        let Some(role) = &s.role else { return };
-        let wl = role.wl_surface().clone();
-        self.idle.on_surface_unmapping(&wl);
-        if self.pointer_focus.as_ref() == Some(&wl) {
-            self.pointer_focus = None;
-            self.applied_cursor = None;
-        }
+        s.mapped = Some(Mapped { scaler, role, pool: None, output: name, scale, size: None, frame_pending: false });
+        s.adapter.spec_dirty.set(false);
+    }
+
+    /// Unmaps surface `i`, taking the pointer and keyboard from its window.
+    fn unmap_surf(&mut self, i: usize) {
+        let s = &self.surfaces[i];
+        let Some(surface) = s.surface().cloned() else { return };
         s.adapter.window.dispatch_event(WindowEvent::PointerExited);
-        if self.keyboard_focus.as_ref() == Some(&wl) {
-            s.adapter.window.dispatch_event(WindowEvent::WindowActiveChanged(false));
-            self.keyboard_focus = None;
-            self.modifiers = Modifiers::default();
+        self.pointer_focus.take_if(|(on, _)| *on == surface);
+        if self.keyboard_focus.as_ref() == Some(&surface) {
+            self.drop_keyboard_focus();
         }
-        s.unmap();
+        self.surfaces[i].unmap();
     }
 
     fn rescale(&mut self, surface: &WlSurface, scale: f64) {
         if let Some(s) = self.surf_mut(surface)
-            && s.scale != scale
+            && let Some(m) = &mut s.mapped
+            && m.scale != scale
         {
-            s.scale = scale;
-            if s.configured {
-                s.fit();
-                s.adapter.needs_redraw.set(true);
-            }
+            m.scale = scale;
+            s.fit();
+            s.adapter.request_redraw();
         }
         self.rescale_wallpaper(surface, scale);
     }
 
+    /// Maps, unmaps and reconfigures surfaces to match their windows; nothing to do unless
+    /// something it reconciles changed since it last ran.
     pub fn sync(&mut self) {
+        if !SYNC_DIRTY.replace(false) {
+            return;
+        }
         ADAPTERS.with(|a| {
             for adapter in a.borrow().iter() {
                 if !self.surfaces.iter().any(|s| Rc::ptr_eq(&s.adapter, adapter)) {
-                    self.surfaces.push(Surf::new(adapter.clone()));
+                    self.surfaces.push(Surf { adapter: adapter.clone(), mapped: None });
                 }
             }
         });
+        // A surface given up here can free an output another one waits for, a pass later.
+        let mut unmapped = false;
         for i in 0..self.surfaces.len() {
-            let want = self.surfaces[i].adapter.visible.get();
-            if let WindowKind::Lock(lock_spec) = &self.surfaces[i].adapter.kind {
-                let output_name = lock_spec.output.clone();
-                if want && self.surfaces[i].role.is_none() {
-                    let Some(lock) = self.lock.active_lock().cloned() else { continue };
-                    let Some(output) = output_named(&self.output_state, &output_name) else { continue };
-                    if self.surfaces.iter().any(|other| other.role.as_ref().and_then(Role::as_lock).is_some_and(|l| l.output == output)) {
-                        continue;
+            let adapter = self.surfaces[i].adapter.clone();
+            let want = adapter.visible.get();
+            let spec = match &adapter.kind {
+                WindowKind::Lock(output) => {
+                    if want && self.surfaces[i].mapped.is_none() {
+                        self.map_lock(i, output);
+                    } else if (!want || !self.lock.has_lock()) && self.surfaces[i].mapped.is_some() {
+                        self.unmap_surf(i);
+                        unmapped = true;
                     }
-                    let scale = output_scale(&self.output_state, &output, self.viewporter.is_some());
-                    let surface = self.compositor.create_surface(&self.qh);
-                    let scaler = scaler(self.viewporter.as_ref(), self.fractional.as_ref(), &surface, &self.qh);
-                    let lock_surface = self.lock.create_surface(&lock, surface, output, &self.qh);
-                    let s = &mut self.surfaces[i];
-                    s.scale = scale;
-                    s.scaler = scaler;
-                    s.role = Some(Role::Lock(lock_surface));
-                    s.output = Some(output_name);
-                    s.configured = false;
-                    s.adapter.spec_dirty.set(false);
-                } else if (!want || !self.lock.has_lock()) && self.surfaces[i].role.is_some() {
-                    self.unmap_surf(i);
-                }
-                continue;
-            }
-            let layer_spec = match &self.surfaces[i].adapter.kind {
-                WindowKind::Layer(cell) => cell.borrow().clone(),
-                WindowKind::Lock(_) => unreachable!(),
-            };
-            if self.surfaces[i].role.is_some() && want && self.surfaces[i].adapter.spec_dirty.get() && layer_spec.output != self.surfaces[i].output {
-                self.unmap_surf(i);
-            }
-            if want && self.surfaces[i].role.is_none() {
-                let output = layer_spec.output.as_deref().map(|name| output_named(&self.output_state, name));
-                if output.as_ref().is_some_and(Option::is_none) {
                     continue;
                 }
-                let output = output.flatten();
-                let s = &mut self.surfaces[i];
-                s.scale = output.as_ref().map_or(1.0, |o| output_scale(&self.output_state, o, self.viewporter.is_some()));
-                let surface = self.compositor.create_surface(&self.qh);
-                s.scaler = scaler(self.viewporter.as_ref(), self.fractional.as_ref(), &surface, &self.qh);
-                let layer = self.layer_shell.create_layer_surface(&self.qh, surface, layer_spec.layer, Some(layer_spec.namespace.clone()), output.as_ref());
-                apply_spec(&layer, &layer_spec, s.adapter.surface_size(), &self.compositor);
-                layer.commit();
-                let (w, h) = s.adapter.surface_size();
-                if let Draw::Gl(_, slot) = &s.adapter.draw {
-                    *slot.borrow_mut() = gl::Target::new(layer.wl_surface(), w, h);
-                }
-                s.role = Some(Role::Layer(layer));
-                s.output = layer_spec.output;
-                s.configured = false;
-                s.adapter.spec_dirty.set(false);
-            } else if !want && self.surfaces[i].role.is_some() {
+                WindowKind::Layer(spec) => spec,
+            };
+            // Each borrow of the spec ends before `unmap_surf`, whose events can reach
+            // handlers that update it.
+            let moved = self.surfaces[i].mapped.as_ref().is_some_and(|m| m.output != spec.borrow().output);
+            if want && moved {
                 self.unmap_surf(i);
-            } else if self.surfaces[i].adapter.spec_dirty.get()
-                && let Some(layer) = self.surfaces[i].role.as_ref().and_then(Role::as_layer)
+                unmapped = true;
+            }
+            if want && self.surfaces[i].mapped.is_none() {
+                let spec = spec.borrow();
+                let Some(output) = output_wanted(&self.output_state, spec.output.as_deref()) else { continue };
+                self.map_surf(i, output.as_ref(), spec.output.clone(), |shell, surface| {
+                    let layer = shell.layer_shell.create_layer_surface(&shell.qh, surface, spec.layer, Some(spec.namespace.clone()), output.as_ref());
+                    apply_spec(&layer, &spec, adapter.surface_size(), &shell.compositor);
+                    layer.commit();
+                    Role::Layer(layer)
+                });
+            } else if !want && self.surfaces[i].mapped.is_some() {
+                self.unmap_surf(i);
+                unmapped = true;
+            } else if adapter.spec_dirty.get()
+                && let Some(layer) = self.surfaces[i].layer()
             {
-                self.surfaces[i].adapter.spec_dirty.set(false);
-                apply_spec(layer, &layer_spec, self.surfaces[i].adapter.surface_size(), &self.compositor);
+                adapter.spec_dirty.set(false);
+                apply_spec(layer, &spec.borrow(), adapter.surface_size(), &self.compositor);
                 layer.commit();
             }
         }
+        let count = self.surfaces.len();
         ADAPTERS.with(|a| self.surfaces.retain(|s| a.borrow().iter().any(|w| Rc::ptr_eq(w, &s.adapter))));
-        self.sync_idle_inhibitor();
-        if self.pointer_focus.as_ref().and_then(|f| self.window_for(f)).is_some_and(|w| w.cursor_dirty.get()) {
-            self.apply_focused_cursor(false);
+        if unmapped || self.surfaces.len() != count {
+            mark_sync();
         }
+        self.sync_idle_inhibitor();
+        self.apply_cursor();
     }
 
     pub fn render(&mut self) {
         let qh = self.qh.clone();
         for s in &mut self.surfaces {
-            let Some(role) = &mut s.role else { continue };
-            if !s.configured || s.frame_pending || !s.adapter.needs_redraw.get() {
+            let Some(m) = &mut s.mapped else { continue };
+            if m.size.is_none() || m.frame_pending || !s.adapter.needs_redraw.get() {
                 continue;
             }
             let PhysicalSize { width: w, height: h } = s.adapter.size.get();
@@ -728,42 +786,46 @@ impl Shell {
             if !s.adapter.visible.get() {
                 continue;
             }
-            let surface = role.wl_surface().clone();
+            let surface = m.role.wl_surface().clone();
             let request_frame = |pending: &mut bool| {
                 surface.frame(&qh, FrameCallbackData(surface.clone()));
                 *pending = true;
             };
             let wants_frame = hooked || s.adapter.window.has_active_animations();
             match &s.adapter.draw {
-                Draw::Gl(r, slot) => {
+                Draw::Gl(r, slot, _) => {
+                    s.adapter.set_up();
                     if slot.borrow().is_none() {
                         *slot.borrow_mut() = gl::Target::new(&surface, w, h);
                         if slot.borrow().is_none() {
                             continue;
                         }
                     }
-                    if let Role::Lock(ls) = role {
+                    if let Role::Lock(ls) = &mut m.role {
                         ls.ack_pending();
                     }
                     if wants_frame {
-                        request_frame(&mut s.frame_pending);
+                        request_frame(&mut m.frame_pending);
                     }
                     #[cfg(feature = "diagnostics")]
                     let start = std::time::Instant::now();
-                    if r.render().is_err() {
-                        s.frame_pending = false;
+                    let stale = s.adapter.stale.replace(false) || s.adapter.window.has_active_animations();
+                    let over = !stale && slot.borrow().as_ref().is_some_and(|t| crate::themes::fx::host::draw_over(&s.adapter, t));
+                    if !over && r.render().is_err() {
+                        s.adapter.stale.set(true);
+                        m.frame_pending = false;
                         surface.commit();
                         continue;
                     }
                     #[cfg(feature = "diagnostics")]
                     frames::record(&s.adapter.kind, start.elapsed(), (w, h));
-                    if !s.frame_pending && s.adapter.window.has_active_animations() {
-                        request_frame(&mut s.frame_pending);
+                    if !m.frame_pending && s.adapter.window.has_active_animations() {
+                        request_frame(&mut m.frame_pending);
                         surface.commit();
                     }
                 }
                 Draw::Soft(soft) => {
-                    let pool = s.pool.get_or_insert_with(|| SlotPool::new((w * h * 4 * 2) as usize, &self.shm).expect("shm pool"));
+                    let pool = m.pool.get_or_insert_with(|| SlotPool::new((w * h * 4 * 2) as usize, &self.shm).expect("shm pool"));
                     let Ok((buffer, canvas)) = pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888) else { continue };
                     let pixels: &mut [Bgra8] = unsafe { std::slice::from_raw_parts_mut(canvas.as_mut_ptr() as *mut Bgra8, canvas.len() / 4) };
                     #[cfg(feature = "diagnostics")]
@@ -774,9 +836,9 @@ impl Shell {
                     surface.damage_buffer(0, 0, w as i32, h as i32);
                     if buffer.attach_to(&surface).is_ok() {
                         if wants_frame {
-                            request_frame(&mut s.frame_pending);
+                            request_frame(&mut m.frame_pending);
                         }
-                        if let Role::Lock(ls) = role {
+                        if let Role::Lock(ls) = &mut m.role {
                             ls.ack_pending();
                         }
                         surface.commit();
@@ -786,8 +848,14 @@ impl Shell {
         }
     }
 
+    /// Once something shows, sets up one of the windows made for later, so that it then opens
+    /// at once; false when all are.
+    pub fn warm_up(&self) -> bool {
+        self.surfaces.iter().any(|s| s.mapped.as_ref().is_some_and(|m| m.size.is_some())) && self.surfaces.iter().any(|s| s.adapter.set_up())
+    }
+
     pub fn animating(&self) -> bool {
-        self.surfaces.iter().any(|s| s.role.is_some() && (s.adapter.window.has_active_animations() || s.adapter.hook_animating.get()))
+        self.surfaces.iter().any(|s| s.mapped.is_some() && (s.adapter.window.has_active_animations() || s.adapter.hook_animating.get()))
     }
 
     pub fn set_dim(&mut self, dim: Option<event_loop::Dim>) {
@@ -799,23 +867,27 @@ impl Shell {
             }
             (Some((rgba, output, hole)), _) => {
                 let (Some(_), Some(viewporter)) = (&self.single_pixel, &self.viewporter) else { return };
-                let on = output.as_deref().map(|name| output_named(&self.output_state, name));
-                if on.as_ref().is_some_and(Option::is_none) {
+                let Some(on) = output_wanted(&self.output_state, output.as_deref()) else {
                     self.dim = None;
                     return;
-                }
-                let on = on.flatten();
-                let surface = self.compositor.create_surface(&self.qh);
-                let viewport = viewporter.get_viewport(&surface, &self.qh, Noop);
-                let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some(String::from("speshell-dim")), on.as_ref());
-                layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
-                layer.set_exclusive_zone(-1);
-                layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+                };
+                let layer = self.full_screen(Layer::Overlay, "speshell-dim", on.as_ref());
+                let viewport = viewporter.get_viewport(layer.wl_surface(), &self.qh, Noop);
                 layer.commit();
                 self.dim = Some(Dim { layer, viewport, buffer: None, rgba, size: (0, 0), output, hole });
             }
             (None, _) => self.dim = None,
         }
+    }
+
+    /// A surface over the whole of an output, bars' space too, that takes no keys; yet to be committed.
+    fn full_screen(&self, layer: Layer, namespace: &str, output: Option<&wl_output::WlOutput>) -> LayerSurface {
+        let surface = self.compositor.create_surface(&self.qh);
+        let layer = self.layer_shell.create_layer_surface(&self.qh, surface, layer, Some(namespace.to_owned()), output);
+        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        layer
     }
 
     fn paint_dim(&mut self) {
@@ -842,11 +914,11 @@ impl Shell {
     }
 
     fn surf_mut(&mut self, surface: &WlSurface) -> Option<&mut Surf> {
-        self.surfaces.iter_mut().find(|s| s.role.as_ref().is_some_and(|r| r.wl_surface() == surface))
+        self.surfaces.iter_mut().find(|s| s.surface() == Some(surface))
     }
 
     fn window_for(&self, surface: &WlSurface) -> Option<Rc<LayerWindow>> {
-        self.surfaces.iter().find(|s| s.role.as_ref().is_some_and(|r| r.wl_surface() == surface)).map(|s| s.adapter.clone())
+        self.surfaces.iter().find(|s| s.surface() == Some(surface)).map(|s| s.adapter.clone())
     }
 }
 
@@ -854,11 +926,17 @@ impl Drop for Shell {
     fn drop(&mut self) {
         clipboard::clear();
         input_method::clear();
+        idle::clear();
     }
 }
 
 fn output_named(outputs: &OutputState, name: &str) -> Option<wl_output::WlOutput> {
     outputs.outputs().find(|o| outputs.info(o).is_some_and(|i| i.name.as_deref() == Some(name)))
+}
+
+/// The output named, or Some(None) to leave it to the compositor when none is; None while the one named isn't there.
+fn output_wanted(outputs: &OutputState, name: Option<&str>) -> Option<Option<wl_output::WlOutput>> {
+    name.map_or(Some(None), |name| output_named(outputs, name).map(Some))
 }
 
 fn apply_spec(layer: &LayerSurface, spec: &LayerSpec, size: (u32, u32), compositor: &CompositorState) {
@@ -875,8 +953,10 @@ fn apply_spec(layer: &LayerSurface, spec: &LayerSpec, size: (u32, u32), composit
 impl CompositorHandler for Shell {
     fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &WlSurface, factor: i32) {
         if self.pointer.as_ref().is_some_and(|(_, p)| p.surface() == surface) {
-            self.apply_focused_cursor(true);
-            return;
+            if let Some((_, shown)) = &mut self.pointer_focus {
+                *shown = None;
+            }
+            return self.apply_cursor();
         }
         if self.fractional.is_none() || self.viewporter.is_none() {
             self.rescale(surface, factor as f64);
@@ -885,7 +965,9 @@ impl CompositorHandler for Shell {
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: wl_output::Transform) {}
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &WlSurface, _: u32) {
         if let Some(s) = self.surf_mut(surface) {
-            s.frame_pending = false;
+            if let Some(m) = &mut s.mapped {
+                m.frame_pending = false;
+            }
             s.adapter.needs_redraw.set(true);
         }
     }
@@ -901,32 +983,31 @@ impl OutputHandler for Shell {
         self.add_still(output.clone());
         self.gamma.add_output(&output, qh);
         self.outputs_changed = true;
+        mark_sync();
     }
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
         self.sync_stills();
         self.outputs_changed = true;
+        mark_sync();
     }
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
-        for still in self.stills.iter().filter(|s| s.output == output) {
-            self.idle.on_surface_unmapping(still.layer.wl_surface());
-        }
+        mark_sync();
         self.stills.retain(|s| s.output != output);
         self.gamma.remove_output(&output);
         self.outputs_changed = true;
         for i in 0..self.surfaces.len() {
-            if self.surfaces[i].role.as_ref().and_then(Role::as_lock).is_some_and(|l| l.output == output) {
+            if self.surfaces[i].lock().is_some_and(|l| l.output == output) {
                 self.unmap_surf(i);
                 let _ = self.surfaces[i].adapter.window.hide();
             }
         }
-        self.sync_idle_inhibitor();
     }
 }
 
 impl LayerShellHandler for Shell {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
-        self.idle.on_surface_unmapping(layer.wl_surface());
-        let closed = self.surfaces.iter().position(|s| s.role.as_ref().and_then(Role::as_layer) == Some(layer)).map(|i| {
+        mark_sync();
+        let closed = self.surfaces.iter().position(|s| s.layer() == Some(layer)).map(|i| {
             self.unmap_surf(i);
             let _ = self.surfaces[i].adapter.window.hide();
             self.surfaces[i].adapter.clone()
@@ -935,7 +1016,6 @@ impl LayerShellHandler for Shell {
             event_loop::emit_closed(&adapter.window);
         }
         self.stills.retain(|s| &s.layer != layer);
-        self.sync_idle_inhibitor();
         if self.dim.as_ref().is_some_and(|d| &d.layer == layer) {
             self.dim = None;
             event_loop::emit_dim_clicked();
@@ -952,16 +1032,11 @@ impl LayerShellHandler for Shell {
         if self.configure_wallpaper(layer, c.new_size) {
             return;
         }
-        let Some(s) = self.surfaces.iter_mut().find(|s| s.role.as_ref().and_then(Role::as_layer) == Some(layer)) else { return };
+        let Some(s) = self.surfaces.iter_mut().find(|s| s.layer() == Some(layer)) else { return };
         let (pw, ph) = s.adapter.surface_size();
         let w = if c.new_size.0 > 0 { c.new_size.0 } else { pw.max(1) };
         let h = if c.new_size.1 > 0 { c.new_size.1 } else { ph.max(1) };
-        if (w, h) != s.size || !s.configured {
-            s.size = (w, h);
-            s.fit();
-        }
-        s.configured = true;
-        s.adapter.needs_redraw.set(true);
+        s.configure((w, h));
     }
 }
 
@@ -980,6 +1055,26 @@ impl ProvidesRegistryState for Shell {
 
 delegate_registry!(Shell);
 smithay_client_toolkit::delegate_dispatch2!(Shell);
+
+/// `bytes` in memory for the compositor to read or map, by descriptor.
+fn memfd(name: &CStr, bytes: &[u8]) -> io::Result<File> {
+    // SAFETY: a NUL-terminated name and valid flags.
+    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: memfd_create returned a new descriptor that nothing else owns.
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    file.write_all(bytes)?;
+    file.rewind()?;
+    // The compositor's mapping must never lose pages under it (SIGBUS) nor see the file
+    // grow. Writes stay allowed: it maps shm pools writable.
+    // SAFETY: fcntl on a descriptor this function owns.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(file)
+}
 
 pub fn region(compositor: &CompositorState, rects: &[(i32, i32, i32, i32)]) -> Option<Region> {
     let region = Region::new(compositor).ok()?;

@@ -16,8 +16,8 @@ use futures_lite::{AsyncReadExt, AsyncWriteExt};
 use slint::{SharedString, VecModel};
 
 use super::nm;
-use crate::VpnItem;
 use crate::core::{self, bus, windows};
+use crate::{VpnItem, VpnPrompt};
 
 enum Kind {
     Connect,
@@ -543,7 +543,7 @@ pub fn disconnect(uuid: &str) {
     publish();
     let uuid = uuid.to_string();
     let _ = slint::spawn_local(async move {
-        let done = nm::deactivate(active).await;
+        let done = nm::deactivate(&active).await;
         with(|s| {
             s.op = None;
             if let Err(text) = done {
@@ -593,13 +593,16 @@ pub fn publish() {
     ROWS.with(|m| crate::components::sync_rows(m, rows));
     let options: Vec<SharedString> = prompt.choices.iter().map(|c| c.as_str().into()).collect();
     CHOICES.with(|m| crate::components::sync_rows(m, options));
-    windows::publish("network.vpn", move |w| {
-        crate::slint_set!(w.global::<crate::Network>(),
-            set_vpn_prompt_uuid => prompt.uuid.as_str().into(), set_vpn_prompt_kind => prompt.kind.into(),
-            set_vpn_prompt_message => prompt.message.as_str().into(), set_vpn_prompt_label => prompt.label.as_str().into(),
-            set_vpn_prompt_user => prompt.user.as_str().into(), set_vpn_prompt_need_user => prompt.need_user, set_vpn_prompt_masked => prompt.masked,
-        );
-    });
+    let prompt = VpnPrompt {
+        uuid: prompt.uuid.into(),
+        kind: prompt.kind.into(),
+        message: prompt.message.into(),
+        label: prompt.label.into(),
+        masked: prompt.masked,
+        user: prompt.user.into(),
+        need_user: prompt.need_user,
+    };
+    windows::publish("network.vpn", move |w| w.global::<crate::Network>().set_vpn_prompt(prompt.clone()));
 }
 
 #[cfg(test)]

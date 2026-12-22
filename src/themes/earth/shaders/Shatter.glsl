@@ -1,5 +1,5 @@
-#include "../../fx/shaders/common.glsl"
-
+// The wallpaper broken into cells round the point of impact.
+// mod.rs has KX, N, CELL, CHIP_G and CHIP too.
 const float N = 30.0;
 const float KU = 0.72;
 const float JITTER = 0.85;
@@ -13,10 +13,12 @@ const float CHIP_G = 64.0;
 const float CHIP_X0 = -2.0;
 const float CHIP = 3.0;
 
+vec2 impact() { return size * vec2(0.5, 0.56); }
+
 // ── Log-polar cells: x = (along the ray, around the impact), in cell units ──
 
 vec2 warped(vec2 p) {
-    vec2 d = p - u.center;
+    vec2 d = p - impact();
     float r = length(d);
     return d + r * 0.09 * (vec2(vnoise(p / 170.0), vnoise(p / 170.0 + 7.3)) - 0.5);
 }
@@ -30,7 +32,7 @@ vec2 toCells(vec2 p) {
 vec2 toScreen(vec2 x) {
     float r = R0 * exp(x.x * TAU / (N * KU));
     float a = x.y * TAU / N;
-    return u.center + r * vec2(cos(a), sin(a));
+    return impact() + r * vec2(cos(a), sin(a));
 }
 
 vec2 wrapId(vec2 c) { return vec2(c.x, mod(c.y, N)); }
@@ -42,7 +44,7 @@ float lead(float a) {
     return mix(0.72, 1.3, vnoise(o * 2.2 + 3.0));
 }
 
-float crackAt(float r, float a) { return FRONT * pow(max(r - R0, 0.0) / u.reach, 1.35) / lead(a); }
+float crackAt(float r, float a) { return FRONT * pow(max(r - R0, 0.0) / max(length(impact()), 1.0), 1.35) / lead(a); }
 
 // ── Debris ──
 
@@ -55,3 +57,6 @@ vec2 puff(vec2 p, vec2 c, float r, float seed) {
     float body = (1.0 - smoothstep(-r * 0.45, r * 0.3, d)) * (0.65 + 0.35 * vnoise(p / 14.0 + seed * 5.0));
     return vec2(body, smoothstep(-0.7 * r, 0.9 * r, o.y + o.x * 0.4));
 }
+
+// The corners of a piece's diamond: top, left, right, bottom.
+const vec2 DIAMOND[4] = vec2[](vec2(0.0, -1.0), vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0));

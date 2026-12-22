@@ -5,73 +5,76 @@ use std::{
     rc::Rc,
 };
 
-use crate::{
-    fx_set, fx_with,
-    themes::fx::{
-        Effect, Frame, InteractionEffect, LauncherEffect, Rect, Texture,
-        clock::EffectClock,
-        item::ShaderItem,
-        knob::{Hand, KnobEffect, Smoothed, Spring, out_back},
-        palette::{Color, Palette, mix},
-        particles::{Particles, Spawn},
-        random, rnd,
-        stage::{Animated, Face, Launcher, LauncherBody, LauncherStage, Owed, ParticlesOnly, Wallpaper, WallpaperBody, WallpaperStage},
-    },
+use crate::themes::fx::{
+    Look, Rect, Shader,
+    clock::EffectClock,
+    gpu::{Sampler, Texture},
+    knob::{Hand, KnobEffect, Smoothed, Spring, out_back},
+    particles::{Particle, Particles, Spawn},
+    random, rnd,
+    shader::{lighter, mix, shaders},
+    stage::{Animated, Hands, LauncherBody, LauncherStage, Owed, ParticlesOnly, WallpaperBody, WallpaperStage},
+    target::{Frame, InteractionEffect},
 };
 
-macro_rules! color_fns {
-    ($t:ident; $($name:ident => $expr:expr),+ $(,)?) => { $(fn $name($t: &Palette) -> Color { $expr })+ };
-}
-color_fns! { t;
-    frosting_light => mix(t.accent, t.text, 0.55), frosting_shade => mix(t.accent, t.crust, 0.3),
-    cream => mix(t.text, t.yellow, 0.18), sponge => mix(mix(t.yellow, t.peach, 0.35), t.text, 0.25),
-    chocolate => mix(t.bg, t.peach, 0.12), choux => mix(sponge(t), chocolate(t), 0.42),
-    choux_deep => mix(sponge(t), chocolate(t), 0.72), sparkle => t.text.lighter(1.04),
-    berry => mix(t.error, t.crust, 0.12), berry_deep => mix(t.error, t.crust, 0.6),
-    berry_light => mix(t.error, t.text, 0.3), metal => mix(t.subtext, t.text, 0.35), metal_shade => mix(t.overlay, t.bg, 0.2),
-}
+shaders! {
+    // Sugar's pastry, frosting, berry and metal mixes.
+    colors(theme) {
+        frost_light = mix(theme.accent, theme.text, 0.55);
+        frost_shade = mix(theme.accent, theme.crust, 0.3);
+        cream = mix(theme.text, theme.yellow, 0.18);
+        sponge = mix(mix(theme.yellow, theme.peach, 0.35), theme.text, 0.25);
+        chocolate = mix(theme.base, theme.peach, 0.12);
+        choux = mix(sponge, chocolate, 0.42);
+        choux_deep = mix(sponge, chocolate, 0.72);
+        sheen = lighter(theme.text, 1.04);
+        berry = mix(theme.red, theme.crust, 0.12);
+        berry_deep = mix(theme.red, theme.crust, 0.6);
+        berry_light = mix(theme.red, theme.text, 0.3);
+        metal = mix(theme.subtext0, theme.text, 0.35);
+        metal_shade = mix(theme.overlay0, theme.base, 0.2);
+    }
 
-// ── Particles & Clock ──
+    Clock: Hands = "Clock.frag" {}
+    /// Slider knob: piped frosting track, kiss, piping bag and offset spatula.
+    Piping = "Bag.glsl" "Piping.frag" {
+        size: f32,
+        /// Distance from the track's start to the thumb's middle.
+        back: f32,
+        lag: f32,
+        squeeze: f32,
+        near: f32,
+        scrape: f32,
+    }
+    /// Switch knob: choux pastry, fondant glaze and chocolate disc.
+    Eclair = "Eclair.frag" {
+        thumb: (f32, f32),
+        radius: f32,
+        lift: f32,
+    }
+    /// Sparkles, sifted sugar, flour puffs and cake crumbs.
+    Bit[many]: Particle = "Bits.frag" {}
+    /// The launcher panel while it is eaten, showing sponge along each bite.
+    Cake = "Bite.glsl" "Cake.frag" {
+        source: Sampler,
+        bites: [[f32; 4]; 4],
+    }
+    /// The launcher's piped shell border, cherries and piping bag.
+    Frosting = "Bag.glsl" "Bite.glsl" "Frosting.frag" {
+        pipe: f32,
+        arrive: f32,
+        lift: f32,
+        cherries: [[f32; 4]; 8],
+        bites: [[f32; 4]; 4],
+    }
+    /// Glaze poured from above over the outgoing wallpaper.
+    Glaze = "Glaze.frag" { source: Sampler, seed: f32 }
+}
 
 const SPARKLE: f64 = 0.0;
 const SIFT: f64 = 1.0;
 const PUFF: f64 = 2.0;
 const CRUMB: f64 = 3.0;
-
-fn bits(t: &Palette, clock: EffectClock) -> Particles {
-    let props = vec![
-        ("cInk", t.crust.into()),
-        ("cFrost", t.accent.into()),
-        ("cFrostLight", frosting_light(t).into()),
-        ("cFrostShade", frosting_shade(t).into()),
-        ("cSparkle", sparkle(t).into()),
-        ("cCream", cream(t).into()),
-        ("cSponge", sponge(t).into()),
-    ];
-    Particles::new("sugar/Bits.frag", props, clock)
-}
-
-pub fn clock_face(p: &Palette, x: f32, y: f32, size: f32) -> Face {
-    Face::new(
-        "sugar/Clock.frag",
-        [
-            ("cCrust", choux(p)),
-            ("cCrustDeep", choux_deep(p)),
-            ("cCrustLight", sponge(p)),
-            ("cCream", cream(p)),
-            ("cCreamShade", mix(cream(p), chocolate(p), 0.3)),
-            ("cSheen", sparkle(p)),
-            ("cChocolate", chocolate(p)),
-            ("cChocolateDark", mix(chocolate(p), p.crust, 0.55)),
-            ("cBerry", berry(p)),
-            ("cBerryDeep", berry_deep(p)),
-            ("cBerryLight", berry_light(p)),
-        ],
-        x,
-        y,
-        size,
-    )
-}
 
 // ── Knob ──
 
@@ -87,8 +90,6 @@ struct SugarKnob {
     trail: Spring,
     turn: f32,
     lift: Animated,
-    slider: ShaderItem,
-    switch: ShaderItem,
 }
 
 fn lift_of(hand: &Hand) -> f32 {
@@ -169,6 +170,10 @@ impl KnobEffect for SugarKnob {
 
     fn set_frame_rate(&mut self, _fps: u32) {}
 
+    fn time(&self) -> f32 {
+        0.0
+    }
+
     fn bounds(&self) -> Rect {
         let (h, s) = (self.hand, self.hand.size);
         match h.switch_area {
@@ -180,33 +185,27 @@ impl KnobEffect for SugarKnob {
         }
     }
 
-    fn render(&mut self, frame: &mut Frame, at: (f32, f32)) {
+    fn render(&mut self, frame: &Frame, at: (f32, f32)) {
         let (h, s, b) = (self.hand, self.hand.size, self.bounds());
-        let item = match h.switch_area {
-            Some(a) => {
-                fx_set!(self.switch, "body" => (a.w, a.h), "origin" => (3.0f32, 3.0f32), "thumb" => (s / 2.0 - a.x, s / 2.0 - a.y), "radius" => s / 2.0, "lift" => self.lift.value)
-            }
-            None => {
-                let (reach, margin) = (h.travel + s / 2.0, s * 0.3);
-                fx_set!(self.slider, "center" => (reach + margin, s * 3.2), "size" => s, "back" => reach,
-                    "lag" => ((h.travel - self.trail.value) / 20.0).clamp(-1.0, 1.0), "squeeze" => self.squeeze.eased(out_back),
-                    "near" => self.near.value, "scrape" => self.scrape.value)
-            }
-        };
-        item.set_rect(at.0 + b.x, at.1 + b.y, b.w, b.h).set("area", (b.w, b.h));
-        frame.draw(&mut [item]);
+        let rect = Rect::new(at.0 + b.x, at.1 + b.y, b.w, b.h);
+        match h.switch_area {
+            Some(a) => frame.draw(Eclair { thumb: (s / 2.0 - a.x, s / 2.0 - a.y), radius: s / 2.0, lift: self.lift.value }.at(rect)),
+            None => frame.draw(
+                Piping {
+                    size: s,
+                    back: h.travel + s / 2.0,
+                    lag: ((h.travel - self.trail.value) / 20.0).clamp(-1.0, 1.0),
+                    squeeze: self.squeeze.eased(out_back),
+                    near: self.near.value,
+                    scrape: self.scrape.value,
+                }
+                .at(rect),
+            ),
+        }
     }
 }
 
-pub fn knob(p: &Palette, hand: &Hand) -> impl KnobEffect + use<> {
-    let gold = mix(p.yellow, p.peach, 0.3);
-    let slider = fx_with!(ShaderItem::new("sugar/Knob.frag"),
-        "fill" => 1.0f32, "cFrost" => p.accent, "cFrostLight" => frosting_light(p), "cFrostShade" => frosting_shade(p),
-        "cFilm" => sparkle(p), "cMetal" => metal(p), "cMetalShade" => metal_shade(p), "cMeringue" => cream(p), "cHandle" => mix(p.peach, p.bg, 0.45));
-    let switch = fx_with!(ShaderItem::new("sugar/Knob.switch.frag"),
-        "cChoux" => choux(p), "cChouxDeep" => choux_deep(p), "cChouxLight" => sponge(p), "cGlaze" => p.accent,
-        "cGlazeLight" => frosting_light(p), "cGlazeShade" => frosting_shade(p), "cSheen" => sparkle(p),
-        "cChocolate" => chocolate(p), "cGold" => gold, "cGoldShade" => mix(gold, chocolate(p), 0.5));
+pub fn knob(hand: &Hand) -> impl KnobEffect + use<> {
     let mut knob = SugarKnob {
         hand: *hand,
         pointer_x: hand.pointer.0 - hand.size / 2.0 + hand.travel,
@@ -219,8 +218,6 @@ pub fn knob(p: &Palette, hand: &Hand) -> impl KnobEffect + use<> {
         trail: Spring::new(hand.travel, 5.0, 0.7),
         turn: hand.travel,
         lift: Animated::new(lift_of(hand), 0.14),
-        slider,
-        switch,
     };
     let near = knob.near_target();
     knob.near.snap(near);
@@ -234,7 +231,7 @@ struct SugarInteract {
     piped: Owed,
 }
 
-impl InteractionEffect for ParticlesOnly<SugarInteract> {
+impl InteractionEffect for ParticlesOnly<Bit, SugarInteract> {
     fn slide(&mut self, at: (f32, f32), dx: f32) {
         if dx > 0.0 && self.state.piped.trigger(dx as f64, 70.0) {
             self.bits.emit(SPARKLE, Spawn::at(at.0 as f64 - rnd(10.0, 30.0), at.1 as f64 - rnd(2.0, 5.0), 0.35, rnd(7.0, 10.0).round()));
@@ -261,8 +258,8 @@ impl InteractionEffect for ParticlesOnly<SugarInteract> {
     }
 }
 
-pub fn interactions(p: &Palette, clock: EffectClock) -> impl InteractionEffect + use<> {
-    ParticlesOnly::<SugarInteract>::new(bits(p, clock))
+pub fn interactions(look: Look, clock: EffectClock) -> impl InteractionEffect {
+    ParticlesOnly::<Bit, SugarInteract>::new(look, Particles::new(Bit {}, clock))
 }
 
 // ── Launcher transition ──
@@ -278,8 +275,6 @@ const CHERRY_GAP: f64 = 0.45;
 const CHERRY_DROP: f64 = 0.55;
 const MARGIN: f32 = 140.0;
 const BITE_AT: [f64; 4] = [0.0, 0.18, 0.36, 0.6];
-const CHERRIES: [&str; 8] = ["cherry0", "cherry1", "cherry2", "cherry3", "cherry4", "cherry5", "cherry6", "cherry7"];
-const BITES: [&str; 4] = ["bite0", "bite1", "bite2", "bite3"];
 
 struct SugarLauncher {
     radius: f32,
@@ -289,8 +284,7 @@ struct SugarLauncher {
     bites: Vec<[f32; 3]>,
     next_glint: f64,
     cherry_spots: Vec<[f32; 3]>,
-    item: ShaderItem,
-    bits: Particles,
+    bits: Particles<Bit>,
 }
 
 impl SugarLauncher {
@@ -429,29 +423,32 @@ impl LauncherBody for SugarLauncher {
         self.bits.advance(real_dt);
     }
 
-    fn render(&mut self, frame: &mut Frame, stage: &LauncherStage, panel: Option<&Texture>, rect: Rect, radius: f32) {
+    fn render(&mut self, frame: &Frame, stage: &LauncherStage, panel: Option<&Texture>, rect: Rect) {
         self.sync_rect(rect);
         let (span, open, leave) = (LauncherStage::span, self.open, stage.leave);
-        let (x, y, w, h) = (rect.x - MARGIN, rect.y - MARGIN, rect.w + 2.0 * MARGIN, rect.h + 2.0 * MARGIN);
-        let cherries: [[f32; 4]; 8] = std::array::from_fn(|i| self.cherry(i));
-        let bites: [[f32; 4]; 4] = std::array::from_fn(|i| self.bite(i, rect, leave));
-        self.item.visible = leave < 1.0 || stage.active;
-        fx_set!(self.item.set_source(panel).set_rect(x, y, w, h),
-            "origin" => (x, y), "resolution" => (w, h), "rect" => rect, "radius" => radius, "capture" => stage.capturing(),
-            "pipe" => span(open, PIPE_START, PIPE_END) as f32, "arrive" => span(open, 0.0, PIPE_START + 0.15) as f32,
-            "lift" => span(open, PIPE_END, PIPE_END + LIFT_TIME) as f32);
-        for (name, c) in CHERRIES.iter().zip(cherries) {
-            self.item.set(name, c);
+        if leave < 1.0 || stage.active {
+            let area = rect.grown(MARGIN);
+            let cherries = std::array::from_fn(|i| self.cherry(i));
+            let bites = std::array::from_fn(|i| self.bite(i, rect, leave));
+            if let Some(panel) = panel.filter(|_| stage.capturing()) {
+                frame.draw(Cake { source: panel.smooth(), bites }.at(area));
+            }
+            frame.draw(
+                Frosting {
+                    pipe: span(open, PIPE_START, PIPE_END) as f32,
+                    arrive: span(open, 0.0, PIPE_START + 0.15) as f32,
+                    lift: span(open, PIPE_END, PIPE_END + LIFT_TIME) as f32,
+                    cherries,
+                    bites,
+                }
+                .at(area),
+            );
         }
-        for (name, b) in BITES.iter().zip(bites) {
-            self.item.set(name, b);
-        }
-        frame.draw(&mut [&mut self.item]);
         self.bits.render(frame);
     }
 }
 
-pub fn launcher_transition(p: &Palette, rect: Rect, radius: f32, clock: EffectClock) -> impl LauncherEffect + use<> {
+pub fn launcher_transition(rect: Rect, radius: f32, clock: EffectClock) -> (LauncherStage, impl LauncherBody) {
     let mut body = SugarLauncher {
         radius,
         last_rect: rect,
@@ -460,16 +457,12 @@ pub fn launcher_transition(p: &Palette, rect: Rect, radius: f32, clock: EffectCl
         bites: Vec::new(),
         next_glint: 0.6,
         cherry_spots: Vec::new(),
-        item: fx_with!(ShaderItem::new("sugar/LauncherTransition.frag"),
-            "cFrost" => p.accent, "cFrostLight" => frosting_light(p), "cFrostShade" => frosting_shade(p), "cFilm" => sparkle(p),
-            "cMetal" => metal(p), "cMetalShade" => metal_shade(p), "cSponge" => sponge(p), "cCream" => cream(p),
-            "cBerry" => berry(p), "cBerryDeep" => berry_deep(p), "cBerryLight" => berry_light(p), "cStem" => mix(p.success, mix(p.peach, p.bg, 0.45), 0.55)),
-        bits: bits(p, clock),
+        bits: Particles::new(Bit {}, clock),
     };
     body.place_cherries(rect);
     let mut stage = LauncherStage::new(ENTER_TIME, EXIT_TIME, TAIL_TIME, clock);
     stage.enter = 1.0;
-    Launcher::new(stage, rect, radius, body)
+    (stage, body)
 }
 
 // ── Wallpaper transition ──
@@ -478,23 +471,19 @@ const POUR_TIME: f64 = 1.7;
 
 struct SugarWallpaper {
     outgoing: Texture,
-    item: ShaderItem,
+    seed: f32,
 }
 
 impl WallpaperBody for SugarWallpaper {
-    fn render(&mut self, frame: &mut Frame, stage: &WallpaperStage) {
-        let progress = (stage.clock.clock / POUR_TIME).min(1.0);
-        if progress >= 1.0 {
+    fn render(&mut self, frame: &Frame, stage: &WallpaperStage) {
+        if stage.clock.clock >= POUR_TIME {
             return;
         }
         let (w, h) = frame.size;
-        fx_set!(self.item.set_texture("source", &self.outgoing, true).set_rect(0.0, 0.0, w, h), "resolution" => (w, h), "progress" => progress as f32);
-        frame.draw(&mut [&mut self.item]);
+        frame.draw(Glaze { source: self.outgoing.smooth(), seed: self.seed }.at(Rect::new(0.0, 0.0, w, h)));
     }
 }
 
-pub fn wallpaper_transition(p: &Palette, _width: f32, _height: f32, outgoing: Texture, _incoming: &Rc<Texture>, clock: EffectClock) -> impl Effect + use<> {
-    let item = fx_with!(ShaderItem::new("sugar/WallpaperTransition.frag"),
-        "seed" => random() as f32, "cInk" => p.crust, "cFrost" => p.accent, "cFrostLight" => frosting_light(p), "cFrostShade" => frosting_shade(p), "cFilm" => sparkle(p));
-    Wallpaper::new(POUR_TIME, clock, SugarWallpaper { outgoing, item })
+pub fn wallpaper_transition(_: (f32, f32), outgoing: Texture, _: &Rc<Texture>, clock: EffectClock) -> (WallpaperStage, impl WallpaperBody + use<>) {
+    (WallpaperStage::new(POUR_TIME, clock), SugarWallpaper { outgoing, seed: random() as f32 })
 }

@@ -4,96 +4,91 @@ use std::rc::Rc;
 
 use super::apps::Extra;
 use super::preview::Picture;
-use super::search::{Action, Source, row};
+use super::search::{Action, row};
 use crate::LauncherScope as Scope;
 use crate::clipboard::{self, Kind};
-use crate::themes::{self, library::Library, wallpaper};
+use crate::themes::{
+    self,
+    library::{Library, Theme},
+    wallpaper,
+};
 use crate::tools::ToolRow;
 
-fn tool(t: ToolRow) -> Extra<Source> {
-    let (title, detail, primary, keywords) = match t.id {
-        "screenshot" => ("Screenshot", "Save to Pictures and copy to the clipboard.", "Select area", "capture print screen snapshot snip"),
-        "record" if t.active => ("Stop recording", "Save the screen recording to Videos.", "Stop and save", "record screen video"),
-        "record" => ("Record screen", "Record video with sound and save it to Videos.", "Select area", "capture video recording screencast"),
-        "ocr" => ("Copy text from screen", "Select an area to read its text into the clipboard.", "Select area", "ocr recognize scan"),
-        "color" => ("Pick screen color", "Copy a pixel’s color to the clipboard.", "Pick color", "eyedropper colour hex"),
-        "qr" => ("Scan code", "Select a QR code or barcode to copy its contents.", "Select area", "qr barcode scan"),
-        "dictate" if t.active => ("Dictation", t.label.as_str(), if t.busy { "Working…" } else { t.primary_label.as_str() }, "dictate voice speech stop"),
-        "dictate" => ("Dictation", "Speak, then type the transcript into the focused app.", "Start dictation", "dictate voice speech"),
-        _ => (t.label.as_str(), "", t.label.as_str(), ""),
-    };
-    let screen = t.secondary_mode == "screen";
-    let action = Action::Tool { id: t.id.to_string(), mode: t.mode.to_string(), secondary: t.secondary_mode.to_string(), busy: t.busy };
-    let (mut result, entry) = row(title, detail, &t.icon, "TOOLS", action);
-    result.primary = primary.into();
-    result.secondary = if screen { "Entire screen".into() } else { t.secondary_label };
-    result.secondary_symbol = t.secondary_icon;
+fn tool(t: ToolRow) -> Extra {
+    let action = Action::Tool { id: t.id.into(), mode: t.mode.into(), secondary: t.secondary_mode.into(), busy: t.busy };
+    let (mut result, entry) = row(t.title, t.about, t.icon, "TOOLS", action);
+    result.primary = t.primary.into();
+    result.secondary = t.secondary_label.into();
+    result.secondary_symbol = t.secondary_icon.into();
     result.busy = t.busy;
-    Extra::new(Source::Row(Scope::Tools, Box::new((result, entry))), format!("tool:{}", t.id), title, "", keywords, 0.0)
+    Extra::new(Scope::Tools, (result, entry), format!("tool:{}", t.id), t.title, "", t.keywords, 0.0)
 }
 
-pub(super) fn tools() -> Vec<Extra<Source>> {
+pub(super) fn tools() -> Vec<Extra> {
     let mut extras: Vec<_> = crate::tools::rows().into_iter().map(tool).collect();
-    let (mut timer, entry) = row("Timer", "Set a countdown and follow it in the bar.", "timer", "TOOLS", Action::Command("timer"));
+    let (mut timer, entry) = row("Timer", "Set a countdown and follow it in the bar.", "timer", "TOOLS", Action::NewTimer);
     timer.primary = "New timer".into();
-    extras.push(Extra::new(Source::Row(Scope::Tools, Box::new((timer, entry))), "tool:timer".into(), "Timer", "", "countdown alarm", 0.0));
+    extras.push(Extra::new(Scope::Tools, (timer, entry), "tool:timer".into(), "Timer", "", "countdown alarm", 0.0));
     extras
 }
 
-pub(super) fn notes() -> impl Iterator<Item = Extra<Source>> {
+pub(super) fn notes() -> impl Iterator<Item = Extra> {
     let pair = row("Notes", "Resume writing", "notes", "NOTES", Action::Note(String::new()));
-    let drawer = Extra::new(Source::Row(Scope::All, Box::new(pair)), "notes".into(), "Notes", "", "notepad scratchpad", 0.0);
+    let drawer = Extra::new(Scope::All, pair, "notes".into(), "Notes", "", "notepad scratchpad", 0.0);
     std::iter::once(drawer).chain(crate::notes::titles().into_iter().map(|name| {
         let pair = row(&name, "Open in Notes", "notes", "NOTES", Action::Note(name.clone()));
-        Extra::new(Source::Row(Scope::All, Box::new(pair)), format!("note:{name}"), &name, "", "", -5.0)
+        Extra::new(Scope::All, pair, format!("note:{name}"), &name, "", "", -5.0)
     }))
 }
 
-pub(super) fn panels() -> impl Iterator<Item = Extra<Source>> {
-    crate::bar::panels::available().filter_map(|(id, label)| {
-        let (icon, description, terms) = match id {
-            "audio" => ("audio-output", "Volume and output devices", "sound volume output headphones speakers"),
-            "battery" => ("battery", "Battery level and health", "charge health energy"),
-            "bluetooth" => ("bluetooth", "Connect and pair devices", "pair devices headphones"),
-            "clock" => ("calendar", "Clock and calendar", "date time calendar"),
-            "display" => ("display", "Brightness and display controls", "screen brightness monitors night light"),
-            "keyboard" => ("keyboard", "Switch input layouts", "input language layout"),
-            "media" => ("media", "Playback and track controls", "media music video playback"),
-            "microphone" => ("audio-input", "Volume and input devices", "input sound mic volume"),
-            "network" => ("wifi", "Wi-Fi and VPN connections", "wifi wi-fi vpn ethernet internet"),
-            "notifications" => ("bell", "History and Do Not Disturb", "alerts history do not disturb dnd"),
-            "power" => ("power", "Lock, sign out or shut down", "lock logout restart sleep shutdown session"),
-            "timer" => ("timer", "Manage running timers", "active countdown"),
-            "weather" => ("weather-partly", "Local conditions and forecast", "forecast temperature"),
-            _ => return None,
-        };
-        let title = match id {
-            "display" => "Display settings",
-            "timer" => "Active timers",
-            _ => label,
-        };
+pub(super) fn panels() -> impl Iterator<Item = Extra> {
+    crate::bar::panels::available().map(|&[id, title, icon, description, terms]| {
         let pair = row(title, description, icon, "PANELS", Action::Panel(id));
-        Some(Extra::new(Source::Row(Scope::All, Box::new(pair)), format!("panel:{id}"), title, id, terms, 0.0))
+        Extra::new(Scope::All, pair, format!("panel:{id}"), title, id, terms, 0.0)
     })
 }
 
-/// Each theme twice: to apply in Themes, and to find from the main search, where Enter opens
-/// it in Themes first. The main search ranks them after apps and windows that match as well.
-pub(super) fn themes(library: &Library) -> Vec<Extra<Source>> {
+/// What a theme's description opens with, to name it by.
+fn summary(t: &Theme) -> Option<&str> {
+    t.description.split('.').next().filter(|s| !s.is_empty())
+}
+
+fn swatches(t: &Theme) -> ModelRc<slint::Color> {
+    let colors = [t.palette.surface2, t.palette.accent, t.palette.peach, t.palette.yellow, t.palette.text];
+    ModelRc::from(Rc::new(VecModel::from(colors.to_vec())))
+}
+
+/// Each theme to find from the main search, where Enter opens it in Themes. The main search
+/// ranks them after apps and windows that match as well.
+pub(super) fn theme_finds(library: &Library) -> Vec<Extra> {
+    library
+        .themes
+        .iter()
+        .map(|t| {
+            let about = summary(t).map_or_else(|| "Theme".to_string(), |s| format!("Theme  ·  {s}"));
+            let (mut find, show) = row(&t.name, &about, "check", "THEMES", Action::ShowTheme(t.id.clone()));
+            (find.icon, find.swatches) = (themes::emblem(&t.id), swatches(t));
+            find.primary = "Preview".into();
+            Extra::new(Scope::All, (find, show), format!("show-theme:{}", t.id), &t.name, &t.id, "theme", -50.0)
+        })
+        .collect()
+}
+
+/// Each theme to apply in Themes, the one in use first.
+pub(super) fn themes(library: &Library) -> Vec<Extra> {
     let active = themes::active();
     let saved = themes::saved();
     let mut themes: Vec<_> = library.themes.iter().collect();
     themes.sort_by_key(|t| t.id != active.id);
     themes
         .into_iter()
-        .flat_map(|t| {
+        .map(|t| {
             let path = library.wallpaper_for(&t.id, &saved);
             let wallpaper = library.wallpapers_of(&t.id).find(|w| Some(&w.path) == path.as_ref());
-            let summary = t.description.split('.').next().filter(|s| !s.is_empty());
             let detail = if !themes::draws_wallpaper() {
                 "Colors and effects · Keep current wallpaper".to_string()
             } else if let Some(w) = wallpaper {
-                format!("{}   ·   {}", w.title, summary.unwrap_or("Wallpaper and palette"))
+                format!("{}   ·   {}", w.title, summary(t).unwrap_or("Wallpaper and palette"))
             } else {
                 "Default wallpaper and palette".to_string()
             };
@@ -106,26 +101,18 @@ pub(super) fn themes(library: &Library) -> Vec<Extra<Source>> {
                 result.secondary = "Choose wallpaper".into();
                 result.secondary_symbol = "photo".into();
             }
-            result.sample_base = t.palette.get("base");
-            let colors = ["surface2", "accent", "peach", "yellow", "text"].map(|key| t.palette.get(key));
-            result.swatches = ModelRc::from(Rc::new(VecModel::from(colors.to_vec())));
+            result.sample_base = t.palette.base;
+            result.swatches = swatches(t);
             if !result.palette_only {
-                entry.face = t.fx().map(|fx| Rc::new((fx, themes::fx::palette::Palette::from(&t.palette))));
+                entry.face = t.look();
                 entry.picture = Some(Picture::Wallpaper(path.map_or_else(|| wallpaper::Source::default_for(&t.palette), wallpaper::Source::File)));
             }
-            let about = summary.map_or_else(|| "Theme".to_string(), |s| format!("Theme  ·  {s}"));
-            let (mut find, show) = row(&t.name, &about, "check", "THEMES", Action::ShowTheme(t.id.clone()));
-            (find.icon, find.swatches) = (result.icon.clone(), result.swatches.clone());
-            find.primary = "Preview".into();
-            [
-                Extra::new(Source::Row(Scope::Themes, Box::new((result, entry))), format!("theme:{}", t.id), &t.name, &t.id, "theme palette", 0.0),
-                Extra::new(Source::Row(Scope::All, Box::new((find, show))), format!("show-theme:{}", t.id), &t.name, &t.id, "theme", -50.0),
-            ]
+            Extra::new(Scope::Themes, (result, entry), format!("theme:{}", t.id), &t.name, &t.id, "theme palette", 0.0)
         })
         .collect()
 }
 
-pub(super) fn wallpapers(library: &Library, id: &str) -> Vec<Extra<Source>> {
+pub(super) fn wallpapers(library: &Library, id: &str) -> Vec<Extra> {
     let active = themes::active();
     let theme = library.theme(id);
     let chosen = library.wallpaper_for(id, &themes::saved());
@@ -141,20 +128,13 @@ pub(super) fn wallpapers(library: &Library, id: &str) -> Vec<Extra<Source>> {
             result.thumbnail = true;
             entry.picture = Some(Picture::Wallpaper(wallpaper::Source::File(w.path.clone())));
             entry.thumbnail = Some(w.path.clone());
-            Extra::new(
-                Source::Row(Scope::Wallpapers, Box::new((result, entry))),
-                format!("wallpaper:{}", w.path.display()),
-                &w.title,
-                "",
-                "background wallpaper",
-                0.0,
-            )
+            Extra::new(Scope::Wallpapers, (result, entry), format!("wallpaper:{}", w.path.display()), &w.title, "", "background wallpaper", 0.0)
         })
         .collect()
 }
 
 /// The clipboard history, newest first.
-pub(super) fn clipboard() -> Vec<Extra<Source>> {
+pub(super) fn clipboard() -> Vec<Extra> {
     if !clipboard::available() {
         return Vec::new();
     }
@@ -184,36 +164,8 @@ pub(super) fn clipboard() -> Vec<Extra<Source>> {
                     entry.picture = Some(Picture::Whole(path.clone()));
                     entry.thumbnail = Some(path.clone());
                 }
-                Extra::new(Source::Row(Scope::Clipboard, Box::new((result, entry))), format!("clipboard:{}", e.id), &e.title, "", &e.search, 0.0)
+                Extra::new(Scope::Clipboard, (result, entry), format!("clipboard:{}", e.id), &e.title, "", &e.search, 0.0)
             })
             .collect()
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bundled_themes_have_emblems_and_other_ids_use_palette_swatches() {
-        for id in ["air", "christmas", "cosmos", "earth", "fire", "relampago", "sugar", "water"] {
-            assert_eq!(themes::emblem(id).size().width, 24);
-        }
-        assert_eq!(themes::emblem("custom").size().width, 0);
-    }
-
-    #[test]
-    fn capture_targets_and_live_modes_in_the_launcher() {
-        let capture = tool(ToolRow { id: "screenshot", secondary_mode: "screen", ..Default::default() });
-        let Source::Row(Scope::Tools, pair) = capture.item else { panic!() };
-        assert!(matches!(pair.1.action, Action::Tool { ref secondary, .. } if secondary == "screen"));
-        let recording = tool(ToolRow { id: "record", active: true, mode: "stop", ..Default::default() });
-        let Source::Row(Scope::Tools, pair) = recording.item else { panic!() };
-        assert!(pair.0.secondary.is_empty());
-        assert!(matches!(pair.1.action, Action::Tool { ref mode, .. } if mode == "stop"));
-        let dictation = tool(ToolRow { id: "dictate", active: true, busy: true, secondary_mode: "cancel", ..Default::default() });
-        let Source::Row(Scope::Tools, pair) = dictation.item else { panic!() };
-        assert!(pair.0.busy);
-        assert!(matches!(pair.1.action, Action::Tool { ref secondary, .. } if secondary == "cancel"));
-    }
 }

@@ -1,476 +1,402 @@
-//! Render Markdown and lightweight TeX into Slint note blocks.
+//! Markdown and lightweight TeX as rows for the preview.
+//!
+//! pulldown-cmark finds the structure. Each row then gets a small Markdown template of its own
+//! for Slint's styled text, where the note's words are only ever arguments: Slint inserts those
+//! as they are, so nothing written in a note can be read as markup.
 
-use crate::NoteBlock;
+use i_slint_core::styled_text::parse_markdown;
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, TextMergeWithOffset};
+use slint::StyledText;
 
-const SYMBOLS: &[(&str, &str)] = &[
-    ("alpha", "α"),
-    ("beta", "β"),
-    ("gamma", "γ"),
-    ("delta", "δ"),
-    ("pi", "π"),
-    ("theta", "θ"),
-    ("lambda", "λ"),
-    ("sigma", "σ"),
-    ("sum", "∑"),
-    ("int", "∫"),
-    ("infty", "∞"),
-    ("approx", "≈"),
-    ("neq", "≠"),
-    ("le", "≤"),
-    ("ge", "≥"),
-    ("times", "×"),
-    ("div", "÷"),
-    ("pm", "±"),
-];
+use super::tex;
+use crate::{NoteBlock, NoteKind};
 
-fn map_script(s: &str, keys: &str, vals: &str) -> Option<String> {
-    s.chars().map(|c| keys.find(c).and_then(|i| vals.chars().nth(i))).collect()
-}
-fn to_sub(s: &str) -> Option<String> {
-    map_script(s, "0123456789+-=aehijklmnoprstuvx", "₀₁₂₃₄₅₆₇₈₉₊₋₌ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ")
-}
-fn to_sup(s: &str) -> Option<String> {
-    map_script(s, "0123456789+-=abcdefghijklmnoprstuvwxyz", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ")
+/// Stands for the next argument in a template of Slint's.
+const ARG: char = '\u{e541}';
+
+/// The characters of a bare URL that Markdown would take for emphasis, and the Unicode
+/// noncharacters that replace them while it parses.
+const MASKED: [(char, char); 3] = [('_', '\u{fdd0}'), ('*', '\u{fdd1}'), ('~', '\u{fdd2}')];
+
+fn is_http(url: &str) -> bool {
+    url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).is_some_and(|rest| !rest.is_empty())
 }
 
-fn is_word(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
-fn is_script(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'=')
-}
-
-/// Finds the byte index of the matching `}` for an opening `{` just before `s`.
-fn matching_brace(s: &str) -> Option<usize> {
-    let mut depth = 1usize;
-    for (i, b) in s.bytes().enumerate() {
-        match b {
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i);
-                }
+/// The first bare URL in `text`. Balanced parentheses belong to it, as in `/wiki/Foo_(bar)`,
+/// and the punctuation of the sentence around it does not.
+fn find_url(text: &str) -> Option<std::ops::Range<usize>> {
+    let bytes = text.as_bytes();
+    text.match_indices("http").find_map(|(start, _)| {
+        if start > 0 && tex::is_word(bytes[start - 1]) {
+            return None;
+        }
+        let mut depth = 0usize;
+        let rest = &text[start..];
+        let end = rest.find(|c: char| {
+            match c {
+                '(' => depth += 1,
+                ')' if depth > 0 => depth -= 1,
+                _ => return c.is_whitespace() || matches!(c, '<' | '>' | ')' | '[' | ']'),
             }
-            _ => {}
+            false
+        });
+        let url = rest[..end.unwrap_or(rest.len())].trim_end_matches(['.', ',', ';', ':']);
+        is_http(url).then(|| start..start + url.len())
+    })
+}
+
+fn mask_urls(mut source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    while let Some(url) = find_url(source) {
+        // Markers at its end more likely close the emphasis around it.
+        let end = url.start + source[url.clone()].trim_end_matches(['_', '*', '~', '.', ',', ';', ':']).len();
+        out.push_str(&source[..url.start]);
+        out.extend(source[url.start..end].chars().map(|c| MASKED.iter().find(|m| m.0 == c).map_or(c, |m| m.1)));
+        source = &source[end..];
+    }
+    out + source
+}
+
+fn unmask(text: &str) -> String {
+    text.chars().map(|c| MASKED.iter().find(|m| m.1 == c).map_or(c, |m| m.0)).collect()
+}
+
+/// How an open inline element ends.
+enum Close {
+    /// Leaves no trace: a link that can't be opened, or bold inside bold.
+    Nothing,
+    Mark(&'static str),
+    /// Markers that were not meant as emphasis.
+    Literal(&'static str),
+    Link(String),
+}
+
+#[derive(Default)]
+struct Preview {
+    blocks: Vec<NoteBlock>,
+    /// The template of the row under way, and what goes into it.
+    template: String,
+    args: Vec<StyledText>,
+    open: Vec<Close>,
+    linked: bool,
+    /// The marker of a list item whose first row is still to come.
+    marker: String,
+    lists: i32,
+    quotes: i32,
+}
+
+impl Preview {
+    fn arg(&mut self, text: &str) {
+        self.template.push(ARG);
+        self.args.push(StyledText::from_plain_text(&unmask(text)));
+    }
+
+    /// Whether a marker opens or closes emphasis depends on its neighbours. Empty arguments on
+    /// both sides count as letters, so it always does what it was written for.
+    ///
+    /// Slint ends a link at the first marker inside it, so a link stops before each marker and
+    /// goes on after it.
+    fn mark(&mut self, mark: &str) {
+        let link = self.open.iter().find_map(|c| if let Close::Link(url) = c { Some(url.clone()) } else { None });
+        if let Some(url) = &link {
+            self.end_link(url);
+        }
+        self.arg("");
+        self.template.push_str(mark);
+        self.arg("");
+        if link.is_some() {
+            self.template.push('[');
         }
     }
-    None
-}
 
-fn texify_plain(text: &str) -> String {
-    let b = text.as_bytes();
-    let (mut out, mut i) = (String::with_capacity(text.len()), 0);
-    while i < b.len() {
-        // $base_{arg}$ or $base^{arg}$
-        if b[i] == b'$' {
-            let mut j = i + 1;
-            let base_end = j + b[j..].iter().take_while(|c| c.is_ascii_alphanumeric()).count();
-            if base_end > j && matches!(b.get(base_end), Some(b'_' | b'^')) {
-                let op = b[base_end];
-                j = base_end + 1;
-                let braced = b.get(j) == Some(&b'{');
-                if braced {
-                    j += 1;
+    fn end_link(&mut self, url: &str) {
+        self.template.push_str("](");
+        self.arg(url);
+        self.template.push(')');
+    }
+
+    fn within(&self, mark: &str) -> bool {
+        self.open.iter().any(|c| matches!(c, Close::Mark(m) if *m == mark))
+    }
+
+    fn within_link(&self) -> bool {
+        self.open.iter().any(|c| matches!(c, Close::Link(_)))
+    }
+
+    fn open(&mut self, close: Close) {
+        match &close {
+            Close::Nothing => {}
+            Close::Mark(mark) => self.mark(mark),
+            Close::Literal(text) => self.arg(text),
+            Close::Link(_) => {
+                self.linked = true;
+                self.template.push('[');
+            }
+        }
+        self.open.push(close);
+    }
+
+    fn close(&mut self) {
+        match self.open.pop() {
+            None | Some(Close::Nothing) => {}
+            Some(Close::Mark(mark)) => self.mark(mark),
+            Some(Close::Literal(text)) => self.arg(text),
+            Some(Close::Link(url)) => self.end_link(&url),
+        }
+    }
+
+    fn open_emphasis(&mut self, mark: &'static str, at: &str, before: &str) {
+        let inner = at.trim_matches(['*', '_']);
+        // 2*3 + 4*5 is arithmetic and __init__ a name.
+        let digits = before.ends_with(|c: char| c.is_ascii_digit()) && inner.starts_with(|c: char| c.is_ascii_digit());
+        let name = at.starts_with("__") && mark == "**" && !inner.contains(char::is_whitespace);
+        self.open(if name {
+            Close::Literal("__")
+        } else if digits {
+            Close::Literal(mark)
+        } else if self.within(mark) {
+            Close::Nothing
+        } else {
+            Close::Mark(mark)
+        });
+    }
+
+    fn open_link(&mut self, url: &str) {
+        self.open(if is_http(url) && !self.within_link() { Close::Link(url.into()) } else { Close::Nothing });
+    }
+
+    fn text(&mut self, mut text: &str) {
+        while let Some(url) = find_url(text) {
+            self.arg(&tex::render(&text[..url.start]));
+            self.open_link(&text[url.clone()]);
+            self.arg(&text[url.clone()]);
+            self.close();
+            text = &text[url.end..];
+        }
+        self.arg(&tex::render(text));
+    }
+
+    fn line_break(&mut self) {
+        if !self.template.is_empty() {
+            self.template.push_str("\\\n");
+        }
+    }
+
+    fn push(&mut self, kind: NoteKind, level: i32, text: StyledText) {
+        let marker = std::mem::take(&mut self.marker);
+        self.blocks.push(NoteBlock {
+            kind,
+            level,
+            // A row without a marker lines up with the text of the item it continues.
+            indent: self.lists - i32::from(!marker.is_empty()),
+            marker: marker.into(),
+            quoted: self.quotes > 0,
+            linked: std::mem::take(&mut self.linked),
+            text,
+        });
+    }
+
+    fn finish_row(&mut self, kind: NoteKind, level: i32) {
+        if !self.template.is_empty() {
+            let text = parse_markdown(&std::mem::take(&mut self.template), &std::mem::take(&mut self.args));
+            self.push(kind, level, text);
+        }
+    }
+
+    /// Ends the text before a block inside the same list item.
+    fn finish_text(&mut self) {
+        self.finish_row(NoteKind::Paragraph, 0);
+    }
+
+    fn finish_item(&mut self) {
+        self.finish_text();
+        if !self.marker.is_empty() {
+            self.push(NoteKind::Paragraph, 0, StyledText::default());
+        }
+    }
+
+    fn parse(&mut self, source: &str, reindented: bool) {
+        let source = &mask_urls(source);
+        let mut code: Option<String> = None;
+        let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+        for (event, range) in TextMergeWithOffset::new(Parser::new_ext(source, options).into_offset_iter()) {
+            let at = &source[range.clone()];
+            match event {
+                Event::Text(text) => match &mut code {
+                    Some(code) => code.push_str(&text),
+                    None => self.text(&text),
+                },
+                Event::Code(text) => {
+                    self.template.push('`');
+                    self.arg(&text);
+                    self.template.push('`');
                 }
-                let arg_start = j;
-                while j < b.len() && is_script(b[j]) {
-                    j += 1;
+                Event::InlineHtml(tag) => self.text(&tag),
+                Event::Html(line) => {
+                    self.line_break();
+                    self.text(line.trim());
                 }
-                let arg_end = j;
-                let ok_brace = !braced || b.get(j) == Some(&b'}');
-                if braced && ok_brace {
-                    j += 1;
+                Event::SoftBreak | Event::HardBreak => self.line_break(),
+                Event::Rule => {
+                    self.finish_text();
+                    self.push(NoteKind::Rule, 0, StyledText::default());
                 }
-                if arg_end > arg_start && ok_brace && b.get(j) == Some(&b'$') {
-                    out.push_str(&text[i + 1..base_end]);
-                    let arg = &text[arg_start..arg_end];
-                    match if op == b'_' { to_sub(arg) } else { to_sup(arg) } {
-                        Some(s) => out.push_str(&s),
-                        None => {
-                            out.push(op as char);
-                            out.push_str(arg);
+                Event::TaskListMarker(done) => self.marker = if done { "☑" } else { "☐" }.into(),
+
+                Event::Start(Tag::Emphasis) => self.open_emphasis("*", at, &source[..range.start]),
+                Event::Start(Tag::Strong) => self.open_emphasis("**", at, &source[..range.start]),
+                Event::Start(Tag::Strikethrough) => self.open(if self.within("~~") { Close::Nothing } else { Close::Mark("~~") }),
+                Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => self.open_link(&dest_url),
+                Event::End(TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link | TagEnd::Image) => self.close(),
+
+                Event::Start(Tag::Heading { .. }) => {
+                    self.finish_text();
+                    if !is_underlined(at) {
+                        self.open(Close::Mark("**"));
+                    }
+                }
+                // Dashes right below a paragraph are a line here, as they are everywhere else.
+                Event::End(TagEnd::Heading(_)) if is_underlined(at) => {
+                    self.finish_text();
+                    self.push(NoteKind::Rule, 0, StyledText::default());
+                }
+                Event::End(TagEnd::Heading(level)) => {
+                    self.close();
+                    self.finish_row(NoteKind::Heading, level as i32);
+                }
+                Event::Start(Tag::List(_)) => {
+                    self.finish_item();
+                    self.lists += 1;
+                }
+                Event::End(TagEnd::List(_)) => self.lists -= 1,
+                Event::Start(Tag::Item) => {
+                    // A numbered item keeps the number it was written with.
+                    let digits = at.bytes().take_while(u8::is_ascii_digit).count();
+                    self.marker = if digits > 0 { at[..=digits].into() } else { "•".into() };
+                }
+                Event::End(TagEnd::Item) => self.finish_item(),
+                Event::Start(Tag::BlockQuote(_)) => {
+                    self.finish_text();
+                    self.quotes += 1;
+                }
+                Event::End(TagEnd::BlockQuote(_)) => self.quotes -= 1,
+                Event::Start(Tag::CodeBlock(_)) => {
+                    self.finish_text();
+                    code = Some(String::new());
+                }
+                Event::End(TagEnd::CodeBlock) => {
+                    let code = code.take().unwrap_or_default();
+                    // Indented lines are indented text in a note. Only a fence makes them code.
+                    if at.starts_with(['`', '~']) {
+                        self.push(NoteKind::Code, 0, StyledText::from_plain_text(&unmask(code.trim_end_matches('\n'))));
+                    } else if reindented {
+                        for line in code.lines() {
+                            self.line_break();
+                            self.text(line);
                         }
+                        self.finish_text();
+                    } else {
+                        self.parse(&code.lines().map(str::trim).collect::<Vec<_>>().join("\n"), true);
                     }
-                    i = j + 1;
-                    continue;
                 }
+                Event::End(TagEnd::Paragraph | TagEnd::HtmlBlock) => self.finish_text(),
+                _ => {}
             }
         }
-        // \sqrt{...} or \symbol
-        if b[i] == b'\\' {
-            if text[i..].starts_with("\\sqrt{")
-                && let Some(end) = matching_brace(&text[i + 6..])
-                && end > 0
-            {
-                out.push_str("√(");
-                out.push_str(&texify_plain(&text[i + 6..i + 6 + end]));
-                out.push(')');
-                i += 7 + end;
-                continue;
-            }
-            let len = b[i + 1..].iter().take_while(|c| c.is_ascii_lowercase()).count();
-            if len > 0
-                && !b.get(i + 1 + len).is_some_and(|&c| is_word(c))
-                && let Some(&(_, sym)) = SYMBOLS.iter().find(|&&(k, _)| k == &text[i + 1..i + 1 + len])
-            {
-                out.push_str(sym);
-                i += 1 + len;
-                continue;
-            }
-        }
-        // Bare X_1 or X^2 on word boundaries, or X_{12} / X^{12}
-        if i + 2 < b.len() && b[i].is_ascii_alphabetic() && matches!(b[i + 1], b'_' | b'^') && (i == 0 || !is_word(b[i - 1])) {
-            let (arg, next) = if b[i + 2] == b'{' {
-                matching_brace(&text[i + 3..])
-                    .filter(|&e| e > 0 && text.as_bytes()[i + 3..i + 3 + e].iter().all(|&c| is_script(c)))
-                    .map_or(("", 0), |e| (&text[i + 3..i + 3 + e], i + 4 + e))
-            } else if b[i + 2].is_ascii_alphanumeric() && !b.get(i + 3).is_some_and(|&c| is_word(c)) {
-                (&text[i + 2..i + 3], i + 3)
-            } else {
-                ("", 0)
-            };
-            if next > 0
-                && let Some(s) = if b[i + 1] == b'_' { to_sub(arg) } else { to_sup(arg) }
-            {
-                out.push(b[i] as char);
-                out.push_str(&s);
-                i = next;
-                continue;
-            }
-        }
-        let ch = text[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
-/// Scans a bare URL, allowing balanced parentheses like `https://en.wikipedia.org/wiki/Foo_(bar)`.
-fn url_len(text: &str) -> usize {
-    let mut depth = 0usize;
-    for (i, ch) in text.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' if depth > 0 => depth -= 1,
-            c if c.is_whitespace() || matches!(c, '<' | '>' | ')' | '[' | ']') => return i,
-            _ => {}
-        }
-    }
-    text.len()
-}
-
-/// Matches a Markdown link `[label](url)` starting at `text[0] == '['`, allowing balanced parens in URL.
-fn match_md_link(text: &str) -> Option<(&str, &str, usize)> {
-    let close_br = text[1..].find(['[', ']'])?;
-    if text.as_bytes().get(1 + close_br) != Some(&b']') || text.as_bytes().get(2 + close_br) != Some(&b'(') {
-        return None;
-    }
-    let url_start = 3 + close_br;
-    let mut depth = 1usize;
-    for (rel, b) in text[url_start..].bytes().enumerate() {
-        match b {
-            b'(' => depth += 1,
-            b')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some((&text[1..1 + close_br], text[url_start..url_start + rel].trim(), url_start + rel + 1));
-                }
-            }
-            b'\n' => return None,
-            _ => {}
-        }
-    }
-    None
-}
-
-fn push_link(links: &mut Vec<(String, String)>, label: &str, url: &str) {
-    if (url.starts_with("http://") || url.starts_with("https://")) && url.len() > 8 && !links.iter().any(|(_, u)| u == url) {
-        links.push((if label.is_empty() { url } else { label }.into(), url.into()));
     }
 }
 
-/// Single-pass inline parser: converts TeX on plain spans while keeping code and URLs verbatim;
-/// when `strip` is true, also removes Markdown delimiters and collects links.
-fn parse_inline(text: &str, strip: bool, links: &mut Vec<(String, String)>) -> String {
-    let (b, mut out, mut plain_start, mut i) = (text.as_bytes(), String::with_capacity(text.len()), 0, 0);
-    let flush = |out: &mut String, from: &mut usize, to: usize| {
-        if *from < to {
-            out.push_str(&texify_plain(&text[*from..to]));
-            *from = to;
-        }
-    };
-    while i < b.len() {
-        let rest = &text[i..];
-        // Backtick code span: verbatim (never TeXified).
-        if b[i] == b'`' {
-            let n = b[i..].iter().take_while(|&&c| c == b'`').count();
-            if let Some(rel) = text[i + n..].find(&text[i..i + n]) {
-                flush(&mut out, &mut plain_start, i);
-                out.push_str(if strip { &text[i + n..i + n + rel] } else { &text[i..i + 2 * n + rel] });
-                i += 2 * n + rel;
-                plain_start = i;
-                continue;
-            }
-            i += n;
-            continue;
-        }
-        // Markdown link [label](url): label is parsed, URL stays verbatim.
-        if b[i] == b'['
-            && let Some((label, url, len)) = match_md_link(rest)
-        {
-            flush(&mut out, &mut plain_start, i);
-            if strip {
-                let clean_label = parse_inline(label, true, &mut Vec::new());
-                out.push_str(&clean_label);
-                push_link(links, &clean_label, url);
-            } else {
-                out.push('[');
-                out.push_str(&parse_inline(label, false, links));
-                out.push_str("](");
-                out.push_str(url);
-                out.push(')');
-            }
-            i += len;
-            plain_start = i;
-            continue;
-        }
-        // Autolink <https://...>
-        if b[i] == b'<'
-            && let Some(end) = text[i + 1..].find('>')
-            && end > 0
-        {
-            let inner = &text[i + 1..i + 1 + end];
-            if !inner.chars().any(char::is_whitespace) {
-                let is_http = inner.starts_with("http://") || inner.starts_with("https://");
-                if !strip || is_http {
-                    flush(&mut out, &mut plain_start, i);
-                    out.push_str(if strip { inner } else { &text[i..i + end + 2] });
-                    if strip && is_http {
-                        push_link(links, inner, inner);
-                    }
-                    i += end + 2;
-                    plain_start = i;
-                    continue;
-                }
-            }
-        }
-        // Bare URL
-        if (i == 0 || !is_word(b[i - 1])) && (rest.starts_with("https://") || rest.starts_with("http://") || (!strip && rest.starts_with("www."))) {
-            let end = i + url_len(rest);
-            if end > i {
-                flush(&mut out, &mut plain_start, i);
-                out.push_str(&text[i..end]);
-                if strip {
-                    let url = text[i..end].trim_end_matches(['.', ',', ';', ':']);
-                    push_link(links, url, url);
-                }
-                i = end;
-                plain_start = i;
-                continue;
-            }
-        }
-        // Strong emphasis (** or __)
-        if strip
-            && (rest.starts_with("**") || rest.starts_with("__"))
-            && b.get(i + 2).is_some_and(|c| !c.is_ascii_whitespace())
-            && (b[i] == b'*' || i == 0 || !is_word(b[i - 1]))
-            && let Some(rel) = text[i + 2..].find(&text[i..i + 2])
-            && rel > 0
-            && !b[i + 2 + rel - 1].is_ascii_whitespace()
-            && (b[i] == b'*' || !b.get(i + 4 + rel).is_some_and(|&c| is_word(c)))
-            && (b[i] == b'*' || text[i + 2..i + 2 + rel].contains(char::is_whitespace))
-        {
-            flush(&mut out, &mut plain_start, i);
-            out.push_str(&parse_inline(&text[i + 2..i + 2 + rel], true, links));
-            i += 4 + rel;
-            plain_start = i;
-            continue;
-        }
-        // Single * emphasis (skip multiplication like 2*3 + 4*5)
-        if strip
-            && b[i] == b'*'
-            && b.get(i + 1).is_some_and(|&c| !c.is_ascii_whitespace() && c != b'*')
-            && !(i > 0 && b[i - 1].is_ascii_digit() && b[i + 1].is_ascii_digit())
-            && let Some(rel) = text[i + 1..].find('*')
-            && rel > 0
-            && !b[i + rel].is_ascii_whitespace()
-            && !(b[i + rel].is_ascii_digit() && b.get(i + 2 + rel).is_some_and(u8::is_ascii_digit))
-        {
-            flush(&mut out, &mut plain_start, i);
-            out.push_str(&parse_inline(&text[i + 1..i + 1 + rel], true, links));
-            i += 2 + rel;
-            plain_start = i;
-            continue;
-        }
-        i += rest.chars().next().unwrap().len_utf8();
-    }
-    flush(&mut out, &mut plain_start, b.len());
-    out
+/// Whether a heading is a paragraph with dashes below it, rather than `# Title` or `Title\n===`.
+fn is_underlined(heading: &str) -> bool {
+    let heading = heading.trim_end();
+    heading.contains('\n') && heading.ends_with('-')
 }
 
-#[cfg(test)]
-fn texify_line(line: &str) -> String {
-    parse_inline(line, false, &mut Vec::new())
-}
-
-fn block(kind: &str, level: i32, prefix: &str, text: String, url: String, bold: bool) -> NoteBlock {
-    NoteBlock { kind: kind.into(), level, prefix: prefix.into(), text: text.into(), url: url.into(), bold }
-}
-
-fn emit_inline(kind: &str, level: i32, prefix: &str, raw: &str, bold: bool, out: &mut Vec<NoteBlock>) {
-    let mut links = Vec::new();
-    let clean = parse_inline(raw, true, &mut links);
-    if kind == "paragraph" && links.len() == 1 && clean.trim() == links[0].0.trim() {
-        let (label, url) = links.remove(0);
-        out.push(block("link", 0, "", label, url, false));
-        return;
-    }
-    out.push(block(kind, level, prefix, clean, String::new(), bold));
-    for (label, url) in links {
-        out.push(block("link", 0, "", label, url, false));
-    }
-}
-
-fn flush_para(para: &mut Vec<String>, out: &mut Vec<NoteBlock>) {
-    if para.is_empty() {
-        return;
-    }
-    let joined = para.join("\n");
-    para.clear();
-    let t = joined.trim();
-    let bold = t.starts_with("**") && t.ends_with("**") && t.len() > 4 && !t[2..t.len() - 2].contains("**");
-    emit_inline("paragraph", 0, "", t, bold, out);
-}
-
-fn fence_prefix(t: &str) -> Option<(u8, usize)> {
-    let ch = *t.as_bytes().first()?;
-    if ch != b'`' && ch != b'~' {
-        return None;
-    }
-    let len = t.bytes().take_while(|&b| b == ch).count();
-    (len >= 3 && (ch == b'~' || !t[len..].contains('`'))).then_some((ch, len))
-}
-
-pub fn render_blocks(source: &str) -> Vec<NoteBlock> {
-    if source.trim().is_empty() {
-        return Vec::new();
-    }
-    let (mut out, mut para, mut code, mut fence) = (Vec::new(), Vec::new(), Vec::new(), None::<(u8, usize)>);
-    for raw in source.lines() {
-        let t = raw.trim();
-        if let Some((ch, min_len)) = fence {
-            if t.len() >= min_len && t.bytes().all(|c| c == ch) {
-                out.push(block("code", 0, "", code.join("\n"), String::new(), false));
-                code.clear();
-                fence = None;
-            } else {
-                code.push(raw.to_string());
-            }
-            continue;
-        }
-        if let Some(open) = fence_prefix(t) {
-            flush_para(&mut para, &mut out);
-            fence = Some(open);
-            continue;
-        }
-        if t.is_empty() {
-            flush_para(&mut para, &mut out);
-            continue;
-        }
-        let hashes = t.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&hashes) && t.as_bytes().get(hashes) == Some(&b' ') {
-            flush_para(&mut para, &mut out);
-            emit_inline("heading", (hashes as i32).min(3), "", t[hashes + 1..].trim(), true, &mut out);
-            continue;
-        }
-        let rule_chars: Vec<char> = t.chars().filter(|c| !c.is_whitespace()).collect();
-        if rule_chars.len() >= 3 && matches!(rule_chars[0], '-' | '*' | '_') && rule_chars.iter().all(|&c| c == rule_chars[0]) {
-            flush_para(&mut para, &mut out);
-            out.push(block("rule", 0, "", String::new(), String::new(), false));
-            continue;
-        }
-        if let Some(rest) = t.strip_prefix('>') {
-            flush_para(&mut para, &mut out);
-            emit_inline("quote", 0, "", rest.trim(), false, &mut out);
-            continue;
-        }
-        if t.len() >= 2 && matches!(t.as_bytes()[0], b'-' | b'*' | b'+') && t.as_bytes()[1] == b' ' {
-            flush_para(&mut para, &mut out);
-            let rest = t[2..].trim();
-            let (pre, body) = rest
-                .strip_prefix("[ ] ")
-                .map(|b| ("☐", b))
-                .or_else(|| rest.strip_prefix("[x] ").or_else(|| rest.strip_prefix("[X] ")).map(|b| ("☑", b)))
-                .unwrap_or(("•", rest));
-            emit_inline("bullet", 0, pre, body, false, &mut out);
-            continue;
-        }
-        let digits = t.bytes().take_while(u8::is_ascii_digit).count();
-        if (1..=4).contains(&digits) && matches!(t.as_bytes().get(digits), Some(b'.' | b')')) && t.as_bytes().get(digits + 1) == Some(&b' ') {
-            flush_para(&mut para, &mut out);
-            emit_inline("ordered", 0, &t[..=digits], t[digits + 2..].trim(), false, &mut out);
-            continue;
-        }
-        para.push(raw.to_string());
-    }
-    if fence.is_some() && !code.is_empty() {
-        out.push(block("code", 0, "", code.join("\n"), String::new(), false));
-    }
-    flush_para(&mut para, &mut out);
-    out
+pub(super) fn render_blocks(source: &str) -> Vec<NoteBlock> {
+    let mut preview = Preview::default();
+    preview.parse(source, false);
+    preview.blocks
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use i_slint_core::styled_text::get_raw_text;
 
-    #[test]
-    fn texifies_math_and_preserves_code_and_urls() {
-        assert_eq!(texify_line(r"$X_{12}$ + $Y^2$ = \alpha \times \sqrt{x}"), "X₁₂ + Y² = α × √(x)");
-        assert_eq!(texify_line(r"\sqrt{x_{1}} + \sqrt{a^2}"), "√(x₁) + √(a²)");
-        assert_eq!(texify_line("a_1 + b^2 and `a_1 \\alpha`"), "a₁ + b² and `a_1 \\alpha`");
-        assert_eq!(texify_line(r"see https://example.com/a_1/\alpha now"), r"see https://example.com/a_1/\alpha now");
-        assert_eq!(texify_line(r"[link](https://example.com/a_1) and \pi"), "[link](https://example.com/a_1) and π");
+    /// Every row as its kind, marker and visible text.
+    fn rows(source: &str) -> Vec<(NoteKind, String, String)> {
+        render_blocks(source).into_iter().map(|b| (b.kind, b.marker.into(), get_raw_text(&b.text).into_owned())).collect()
+    }
+
+    fn texts(source: &str) -> Vec<String> {
+        rows(source).into_iter().map(|(_, _, text)| text).collect()
+    }
+
+    /// Checks a row against the same text as Slint reads it from trusted Markdown.
+    fn assert_styled(source: &str, expected: &str) {
+        assert_eq!(render_blocks(source)[0].text, StyledText::from_markdown(expected).unwrap(), "{source}");
     }
 
     #[test]
-    fn parses_blocks_fences_and_links() {
-        let md = "# Title\n\n- [x] Done\n- [ ] Todo\n\n> Quote \\approx 3\n\n```\nx_1 = \\alpha\n```\n\n[Docs](https://example.com)\n";
-        let blocks = render_blocks(md);
-        assert_eq!((blocks[0].kind.as_str(), blocks[0].text.as_str()), ("heading", "Title"));
-        assert_eq!((blocks[1].prefix.as_str(), blocks[2].prefix.as_str()), ("☑", "☐"));
-        assert_eq!((blocks[3].kind.as_str(), blocks[3].text.as_str()), ("quote", "Quote ≈ 3"));
-        assert_eq!((blocks[4].kind.as_str(), blocks[4].text.as_str()), ("code", "x_1 = \\alpha"));
-        assert_eq!((blocks[5].kind.as_str(), blocks[5].url.as_str()), ("link", "https://example.com"));
+    fn reads_every_kind_of_block() {
+        use NoteKind::{Code, Heading, Paragraph, Rule};
+        let source = "# Title\n\n- [x] Done\n- [ ] Todo\n  1) one\n  7) two\n\n> Quote \\approx 3\n\n```\nx_1 = \\alpha\n```\ntext\n---\nmore";
+        let expected = [
+            (Heading, "", "Title"),
+            (Paragraph, "☑", "Done"),
+            (Paragraph, "☐", "Todo"),
+            (Paragraph, "1)", "one"),
+            (Paragraph, "7)", "two"),
+            (Paragraph, "", "Quote ≈ 3"),
+            (Code, "", "x_1 = \\alpha"),
+            (Paragraph, "", "text"),
+            (Rule, "", ""),
+            (Paragraph, "", "more"),
+        ];
+        assert_eq!(rows(source), expected.map(|(kind, marker, text)| (kind, marker.into(), text.into())));
+        let blocks = render_blocks(source);
+        assert_eq!(blocks.iter().map(|b| b.indent).collect::<Vec<_>>(), [0, 0, 0, 1, 1, 0, 0, 0, 0, 0]);
+        assert!(blocks[5].quoted && !blocks[6].quoted);
     }
 
     #[test]
-    fn handles_edge_cases_in_inline_and_fences() {
-        let blocks = render_blocks(
-            "[foo] and [bar](https://en.wikipedia.org/wiki/Rust_(programming_language))\n\n\
-             2*3 + 4*5 and __init__ and *em*\n\n\
-             ```inline_code```\n\n\
-             ````\n```\ninner\n```\n````\n",
-        );
-        assert_eq!(blocks[0].text.as_str(), "[foo] and bar");
-        assert_eq!(blocks[1].url.as_str(), "https://en.wikipedia.org/wiki/Rust_(programming_language)");
-        assert_eq!(blocks[2].text.as_str(), "2*3 + 4*5 and __init__ and em");
-        assert_eq!((blocks[3].kind.as_str(), blocks[3].text.as_str()), ("paragraph", "inline_code"));
-        assert_eq!((blocks[4].kind.as_str(), blocks[4].text.as_str()), ("code", "```\ninner\n```"));
+    fn styles_stay_inside_the_sentence() {
+        assert_styled("use **`foo`** (**bar**) *a **b** c* ~~d~~", "use **`foo`** (**bar**) *a **b** c* ~~d~~");
+        assert_styled("[docs `x`](https://x.org/a_(b)) here", "[docs `x`](https://x.org/a_(b)) here");
+        let mixed = format!("{:?}", render_blocks("[a **b** c](https://x.org)")[0].text);
+        for link in [r#"(0..2, "https://x.org")"#, r#"(2..3, "https://x.org")"#, r#"(3..5, "https://x.org")"#] {
+            assert!(mixed.contains(link), "{mixed}");
+        }
+        assert_styled("# A **b** `c`", "**A b `c`**");
     }
 
     #[test]
-    fn unicode_text_and_links_survive_preview() {
-        let blocks = render_blocks("Olá, 世界 🌍! **ação** and `x_1`\n\n[日本語](https://example.org/日本語)");
-        assert_eq!(blocks[0].text.as_str(), "Olá, 世界 🌍! ação and x_1");
-        assert_eq!(blocks[1].text.as_str(), "日本語");
-        assert_eq!(blocks[1].url.as_str(), "https://example.org/日本語");
-        assert_eq!(texify_line("à https://example.org/π\u{2003}x_2"), "à https://example.org/π\u{2003}x₂");
+    fn arithmetic_and_names_are_not_emphasis() {
+        assert_eq!(texts("2*3 + 4*5, 2**3 + 4**5, __init__ and *em*"), ["2*3 + 4*5, 2**3 + 4**5, __init__ and em"]);
+        assert_eq!(texts("`a_1 \\pi` and a_1 \\pi"), ["a_1 \\pi and a₁ π"]);
     }
 
     #[test]
-    fn unsupported_superscripts_do_not_shift_the_rest_of_the_alphabet() {
-        assert_eq!(texify_line("x^q x^r x^z"), "x^q xʳ xᶻ");
+    fn only_web_links_open() {
+        let linked = |source: &str| render_blocks(source)[0].linked;
+        assert!(linked("<https://x.org>") && linked("(see https://x.org).") && linked("![alt](https://x.org)"));
+        assert!(!linked("[a](file:///etc/passwd) [b](javascript:x) https:// `https://x.org`"));
+        assert_styled("at https://x.org/__a__/b_1_(c)*d, ok", r"at [https://x.org/\_\_a\_\_/b\_1\_(c)\*d](https://x.org/__a__/b_1_(c)*d), ok");
+        assert_styled("**https://x.org/日本語**", "**[https://x.org/日本語](https://x.org/日本語)**");
+    }
+
+    #[test]
+    fn a_note_cannot_inject_markup() {
+        for text in ["<u>a</u> <font color=\"red\">b", "\\*a\\* \\[b\\](c)", "&lt;u&gt;", "a \u{e541} b", "<div>\n<u>x"] {
+            let text = &render_blocks(text)[0].text;
+            assert!(!format!("{text:?}").contains("FormattedSpan"), "{text:?}");
+        }
+        assert_eq!(texts("<u>a</u> \\<b \u{e541}"), ["<u>a</u> <b \u{e541}"]);
+    }
+
+    #[test]
+    fn indented_text_is_not_code() {
+        assert_eq!(rows("Tasks\n\n    - **a**\n    - b")[1], (NoteKind::Paragraph, "•".into(), "a".into()));
+        assert_eq!(texts("````\n```\n    inner\n```\n````"), ["```\n    inner\n```"]);
     }
 }

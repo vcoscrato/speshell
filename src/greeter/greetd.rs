@@ -57,15 +57,17 @@ pub fn encode(request: &Request) -> Secret {
         Request::CreateSession { username } => json!({ "type": "create_session", "username": username }),
         Request::Answer(None) => json!({ "type": "post_auth_message_response", "response": null }),
         Request::Answer(Some(answer)) => {
-            // Built by hand, so the answer is never in a String the shell can't zero.
-            // Room for every byte escaped, so the buffer never moves and leaves a copy behind.
-            let mut payload = Vec::with_capacity(64 + answer.bytes().len() * 6);
-            payload.extend_from_slice(br#"{"type":"post_auth_message_response","response":"#);
-            let _ = serde_json::to_writer(&mut payload, String::from_utf8_lossy(answer.bytes()).as_ref());
-            payload.push(b'}');
-            let framed = Secret::from_bytes(frame(&payload));
-            drop(Secret::from_bytes(payload));
-            return framed;
+            // Built by hand in the frame itself, so the answer is never in a String or a second
+            // buffer the shell can't zero. Room for every byte escaped, so the buffer never moves
+            // and leaves a copy behind.
+            let mut framed = Vec::with_capacity(4 + 64 + answer.bytes().len() * 6);
+            framed.extend_from_slice(&[0; 4]);
+            framed.extend_from_slice(br#"{"type":"post_auth_message_response","response":"#);
+            let _ = serde_json::to_writer(&mut framed, String::from_utf8_lossy(answer.bytes()).as_ref());
+            framed.push(b'}');
+            let len = (framed.len() - 4) as u32;
+            framed[..4].copy_from_slice(&len.to_ne_bytes());
+            return Secret::from_bytes(framed);
         }
         Request::StartSession { cmd, env } => json!({ "type": "start_session", "cmd": cmd, "env": env }),
         Request::CancelSession => json!({ "type": "cancel_session" }),

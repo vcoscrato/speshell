@@ -11,13 +11,22 @@ use crate::{platform, themes};
 use backlight::Kind;
 use slint::{ComponentHandle, Image, Model, Rgba8Pixel, SharedPixelBuffer};
 
+pub const BRIGHTNESS: ipc::Command = ipc::Command::new("brightness", "[get | up | down | set PERCENT | keyboard]", backlight::command).public("").early();
+pub const NIGHTLIGHT: ipc::Command = ipc::Command::new("nightlight", ipc::SWITCH, night::command).public("").early();
+pub const DISPLAY: ipc::Command = ipc::Command::new("display", "[status | mirror]", |args| {
+    Some(match args {
+        "" | "status" => format!("{}\nbacklight: {}\nnight light: {}", monitors::describe(), backlight::describe(), night::describe()),
+        "mirror" if compositor::available() => monitors::toggle_mirror(),
+        "mirror" => "error: the compositor can't mirror displays".into(),
+        _ => return None,
+    })
+});
+
 /// What works with an invalid config.ini too, as the laptop's keys need: the backlights, the
 /// night light and their commands.
 pub fn start_early() {
     backlight::start();
     night::start();
-    ipc::register("brightness", "[get|up|down|set PERCENT|keyboard]", backlight::command);
-    ipc::register("nightlight", "[get|on|off|toggle]", night::command);
 }
 
 /// Whether the panel has anything to show: the compositor's monitors, a backlight or the night
@@ -75,12 +84,6 @@ pub fn start() {
             backlight::refresh();
             monitors::refresh();
         }
-    });
-    ipc::register("display", "[status|mirror]", |args| match args {
-        "" | "status" => format!("{}\nbacklight: {}\nnight light: {}", monitors::describe(), backlight::describe(), night::describe()),
-        "mirror" if compositor::available() => monitors::toggle_mirror(),
-        "mirror" => "error: the compositor can't mirror displays".into(),
-        other => format!("error: unknown display command: {other}"),
     });
     publish_bar();
 }

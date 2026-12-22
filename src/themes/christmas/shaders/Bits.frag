@@ -1,13 +1,3 @@
-#version 440
-layout(location = 0) in vec2 qt_TexCoord0;
-layout(location = 0) out vec4 fragColor;
-layout(std140, binding = 0) uniform buf {
-    mat4 qt_Matrix;
-    float qt_Opacity, age, seed, kind, turn, size;
-    vec4 cSnow, cIce, cShade, cSheen, cGlow, cGold;
-} u;
-#include "../../fx/shaders/common.glsl"
-
 float twinkle(vec2 p, float s) {
     vec2 q = abs(p) / max(s, 1e-3);
     return (sqrt(q.x) + sqrt(q.y) - 1.0) * s * 0.45;
@@ -19,8 +9,8 @@ vec4 glint(vec2 p, float R) {
     if (s < 0.4)
         return vec4(0.0);
     float d = twinkle(rot(p, 0.6 * u.age + u.seed), s);
-    vec4 c = over(vec4(0.0), u.cIce.rgb, cover(1.1 - d) * 0.7);
-    return over(c, u.cSheen.rgb, cover(-d));
+    vec4 c = over(vec4(0.0), ice, cover(1.1 - d) * 0.7);
+    return over(c, theme.text, cover(-d));
 }
 
 float arm(vec2 q, float R, float g) {
@@ -64,13 +54,13 @@ vec4 flake(vec2 p, float R) {
     float hex = abs(max(h.x * 0.866 + h.y * 0.5, h.y) - R * 0.12 * g);
     d = min(d, mix(hex, 1e3, brk));
     float shine = smoothstep(0.2, 0.28, t) * (1.0 - smoothstep(0.3, 0.42, t));
-    vec3 col = mix(u.cSnow.rgb, u.cSheen.rgb, shine);
-    vec4 c = over(vec4(0.0), u.cShade.rgb, cover(w + 1.0 - d) * 0.35 * fade);
+    vec3 col = mix(snow, theme.text, shine);
+    vec4 c = over(vec4(0.0), pine_deep, cover(w + 1.0 - d) * 0.35 * fade);
     c = over(c, col, cover(w - d) * fade);
     float s = R * 0.55 * sin(PI * clamp((t - 0.2) / 0.2, 0.0, 1.0));
     if (s > 0.4) {
         float td = twinkle(rot(p, 0.785), s);
-        c = over(c, u.cSheen.rgb, cover(-td));
+        c = over(c, theme.text, cover(-td));
     }
     return c;
 }
@@ -84,22 +74,21 @@ vec4 mote(vec2 p, float R) {
         d = min(d, sdSeg(q, -dir * R * 0.85, dir * R * 0.85));
     }
     float w = max(0.45, R * 0.13);
-    vec4 c = over(vec4(0.0), u.cShade.rgb, cover(w + 0.8 - d) * 0.3 * a);
-    c = over(c, mix(u.cSnow.rgb, u.cIce.rgb, u.seed), cover(w - d) * a);
-    return over(c, u.cSheen.rgb, cover(w * 1.4 - length(p)) * a);
+    vec4 c = over(vec4(0.0), pine_deep, cover(w + 0.8 - d) * 0.3 * a);
+    c = over(c, mix(snow, ice, u.seed), cover(w - d) * a);
+    return over(c, theme.text, cover(w * 1.4 - length(p)) * a);
 }
 
 vec4 bloom(vec2 p, float R) {
     float k = smoothstep(0.0, 0.25, u.age);
     float a = k * (1.0 - smoothstep(0.35, 1.0, u.age));
     float r = length(p / vec2(1.0, 0.6)) / (R * mix(0.7, 1.0, k));
-    vec4 c = over(vec4(0.0), u.cGold.rgb, cover((1.0 - r) * R) * 0.1 * a);
-    return over(c, u.cGlow.rgb, cover((0.62 - r) * R) * 0.14 * a);
+    vec4 c = over(vec4(0.0), gold, cover((1.0 - r) * R) * 0.1 * a);
+    return over(c, glow, cover((0.62 - r) * R) * 0.14 * a);
 }
 
-void main() {
-    vec2 p = (qt_TexCoord0 - 0.5) * u.size;
-    float R = u.size * 0.5 - 1.0;
-    vec4 c = u.kind < 0.5 ? glint(p, R) : u.kind < 1.5 ? flake(p, R * 0.72) : u.kind < 2.5 ? mote(p, R) : bloom(p, R);
-    fragColor = c * u.qt_Opacity;
+vec4 draw() {
+    vec2 p = local;
+    float R = u.rect.z * 0.5 - 1.0;
+    return u.kind < 0.5 ? glint(p, R) : u.kind < 1.5 ? flake(p, R * 0.72) : u.kind < 2.5 ? mote(p, R) : bloom(p, R);
 }

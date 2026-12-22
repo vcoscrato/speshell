@@ -29,7 +29,7 @@ pub(super) fn record(kind: &WindowKind, elapsed: Duration, size: (u32, u32)) {
     };
     match kind {
         WindowKind::Layer(spec) => update(&spec.borrow().namespace),
-        WindowKind::Lock(spec) => update(&format!("speshell-lock:{}", spec.output)),
+        WindowKind::Lock(output) => update(&format!("speshell-lock:{output}")),
     }
 }
 

@@ -200,7 +200,7 @@ vec3 dome(vec3 col, vec2 q, vec2 c, float r, float door, float dim) {
     tone = mix(tone, rgb(214, 232, 244), band(lit, 0.25));
     tone *= dim;
     float course = abs(fract(asin(clamp(o.y, 0.0, 0.999)) / 0.32) - 0.5);
-    tone = mix(tone, tone * 0.86, cover(0.06 - course) * band(0.95, length(o)));
+    tone = mix(tone, tone * 0.86, cover(0.06 - course) * band(-length(o), -0.95));
     vec2 dp = o - vec2(door * 0.35, 0.0);
     float hasDoor = step(0.01, abs(door));
     float arch = cover(0.22 - length(vec2(dp.x, max(dp.y - 0.18, 0.0)))) * cover(0.4 - dp.y) * hasDoor;

@@ -26,7 +26,7 @@ format:
     cargo fmt --all
     ruff format --quiet --line-length 120 $(git ls-files '*.py')
 
-# Build the shell.
+# Build the shell and the manager.
 build:
     cargo build --workspace --release --locked --features {{quote(features)}}
 
@@ -70,9 +70,10 @@ bench machine="": build
     python benchmarks/bench.py "{{bin}}" {{quote(machine)}}
 
 # Render one or all themes’ wallpapers on Wayland.
-paint theme="": build
+paint theme="":
     #!/bin/sh
     set -e
+    cargo build --workspace --release --locked --features paint --features {{quote(features)}}
     theme="{{ theme }}"
     themes=$(for frag in src/themes/${theme:-*}/shaders/[[:lower:]]*.frag; do [ -f "$frag" ] || continue; d=$(basename "$(dirname "$(dirname "$frag")")"); [ "$d" = fx ] || echo "$d"; done | sort -u)
     [ -n "$themes" ] || { echo "no paintings for ${theme:-any theme}" >&2; exit 1; }

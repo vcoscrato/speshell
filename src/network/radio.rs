@@ -8,7 +8,7 @@ use std::{cell::RefCell, collections::BTreeMap, fs::File, io::Write};
 use async_io::Async;
 use futures_lite::AsyncReadExt;
 
-use crate::core::{ipc, windows};
+use crate::core::ipc;
 use crate::notifications::osd;
 
 const DEVICE: &str = "/dev/rfkill";
@@ -66,33 +66,19 @@ fn heard(event: Event) {
     if osd::changed("airplane", Some(on as u8 as f64)) && event.op == OP_CHANGE {
         osd::show("airplane", if on { "Airplane mode on" } else { "Airplane mode off" }, "");
     }
-    let available = available();
-    windows::publish("network.radio", move |w| {
-        let g = w.global::<crate::Network>();
-        g.set_radio_available(available);
-        g.set_airplane_mode(on);
-    });
-    super::publish_bar();
+    super::nm::publish();
 }
 
-fn command(args: &str) -> String {
-    let target = match args {
-        "" | "get" => None,
-        "on" => Some(true),
-        "off" => Some(false),
-        "toggle" => Some(!airplane()),
-        other => return format!("error: airplane takes on, off, or toggle, not {other}"),
-    };
-    match target {
-        _ if !available() => "error: no airplane switch here".into(),
-        None => if airplane() { "on" } else { "off" }.into(),
-        Some(on) if set(on, false) => if on { "on" } else { "off" }.into(),
-        Some(_) => "error: could not change airplane".into(),
+fn command(args: &str) -> Option<String> {
+    if !available() {
+        return Some("error: no airplane switch here".into());
     }
+    ipc::switch(args, airplane(), |on| if set(on, false) { Ok(()) } else { Err("could not change airplane".into()) })
 }
+
+pub const COMMAND: ipc::Command = ipc::Command::new("airplane", ipc::SWITCH, command).public("");
 
 pub fn start() {
-    ipc::register("airplane", "[get|on|off|toggle]", command);
     let Ok(device) = File::open(DEVICE).and_then(Async::new) else { return };
     let _ = slint::spawn_local(async move {
         let mut event = [0u8; 8];

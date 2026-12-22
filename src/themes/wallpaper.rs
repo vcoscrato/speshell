@@ -10,13 +10,12 @@ use std::{
 use slint::ComponentHandle;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
-use crate::WallpaperWindow;
+use crate::FxWindow;
 use crate::core::settings;
 use crate::platform::{self, LayerSpec, Paint, gl};
-use crate::themes::fx::{
-    self, Effect, Frame, Texture, gpu,
-    host::{HostHandle, redraw_visible},
-    item::ShaderItem,
+use crate::themes::{
+    fx::{self, Copy, Effect, Frame, Look, Rect, Shader, Texture, gpu, host::HostHandle},
+    palette::{Palette, mix},
 };
 
 const FADE: f64 = 0.35;
@@ -29,10 +28,9 @@ pub enum Source {
 }
 
 impl Source {
-    pub fn default_for(p: &crate::themes::palette::Palette) -> Source {
+    pub fn default_for(p: &Palette) -> Source {
         let rgb = |c: slint::Color| [c.red(), c.green(), c.blue()];
-        let crust = p.get("crust");
-        Source::Default(rgb(crust), rgb(p.get("surface2")), rgb(crate::themes::palette::mix(crust, p.get("accent"), 0.6)))
+        Source::Default(rgb(p.crust), rgb(p.surface2), rgb(mix(p.crust, p.accent, 0.6)))
     }
 
     /// Its picture covering `w` × `h` px, as RGBA rows; slow, for a thread.
@@ -119,7 +117,6 @@ pub fn paint_default(crust: [u8; 3], left: [u8; 3], right: [u8; 3], w: u32, h: u
 
 struct Change {
     incoming: Rc<Texture>,
-    base: ShaderItem,
     transition: Box<dyn Effect>,
 }
 
@@ -128,9 +125,8 @@ impl Effect for Change {
         self.transition.advance(dt);
     }
 
-    fn render(&mut self, frame: &mut Frame) {
-        self.base.set_rect(0.0, 0.0, frame.size.0, frame.size.1).set_texture("source", &self.incoming, false);
-        frame.draw(&mut [&mut self.base]);
+    fn render(&mut self, frame: &Frame) {
+        frame.replace(Copy { source: self.incoming.nearest() }.at(Rect::new(0.0, 0.0, frame.size.0, frame.size.1)));
         if !self.transition.finished() {
             self.transition.render(frame);
         }
@@ -152,13 +148,12 @@ impl Effect for Change {
 /// The old picture fading out, for a theme without effects.
 pub struct Fade {
     outgoing: Texture,
-    item: ShaderItem,
     clock: fx::clock::EffectClock,
 }
 
 impl Fade {
     pub fn new(outgoing: Texture, clock: fx::clock::EffectClock) -> Fade {
-        Fade { outgoing, item: ShaderItem::new("copy.frag"), clock }
+        Fade { outgoing, clock }
     }
 }
 
@@ -167,11 +162,10 @@ impl Effect for Fade {
         self.clock.advance(dt);
     }
 
-    fn render(&mut self, frame: &mut Frame) {
+    fn render(&mut self, frame: &Frame) {
         let t = (self.clock.clock / FADE).min(1.0) as f32;
-        self.item.opacity = 1.0 - t * t * (3.0 - 2.0 * t);
-        self.item.set_rect(0.0, 0.0, frame.size.0, frame.size.1).set_texture("source", &self.outgoing, false);
-        frame.draw(&mut [&mut self.item]);
+        let old = Copy { source: self.outgoing.nearest() }.at(Rect::new(0.0, 0.0, frame.size.0, frame.size.1));
+        frame.draw(old.opacity(1.0 - t * t * (3.0 - 2.0 * t)));
     }
 
     fn animating(&self) -> bool {
@@ -185,7 +179,7 @@ impl Effect for Fade {
 
 struct Screen {
     output: String,
-    window: WallpaperWindow,
+    window: FxWindow,
     picture: Rc<RefCell<fx::Picture<Option<Change>>>>,
     _handle: HostHandle,
     asked: Cell<u64>,
@@ -241,7 +235,7 @@ fn start() {
         settle();
     });
     platform::on_outputs_changed(|| {
-        let outputs: Vec<String> = platform::outputs().into_iter().map(|o| o.0).collect();
+        let outputs: Vec<String> = platform::outputs();
         SCREENS.with(|s| s.borrow_mut().retain(|s| outputs.contains(&s.output)));
         settle();
     });
@@ -252,7 +246,7 @@ fn screen(output: &str) -> Option<Rc<Screen>> {
 }
 
 /// Shows `source` on every screen, playing a transition unless `instant`, no effects, or speed is 0.
-pub fn show(source: Option<Source>, effects: Option<fx::Theme>, palette: &fx::palette::Palette, instant: bool, force: bool) {
+pub fn show(source: Option<Source>, look: Option<Look>, instant: bool, force: bool) {
     start();
     let was = SHOWN.with(|s| s.replace(source.clone()));
     if !force && was == source {
@@ -269,7 +263,7 @@ pub fn show(source: Option<Source>, effects: Option<fx::Theme>, palette: &fx::pa
     let asked = ASKED.get() + 1;
     ASKED.set(asked);
     PENDING.set(Some(source.clone()));
-    let outputs: Vec<String> = platform::outputs().into_iter().map(|o| o.0).collect();
+    let outputs: Vec<String> = platform::outputs();
     SCREENS.with(|s| s.borrow_mut().retain(|s| outputs.contains(&s.output)));
     for output in outputs {
         let screen = screen(&output).unwrap_or_else(|| {
@@ -285,7 +279,7 @@ pub fn show(source: Option<Source>, effects: Option<fx::Theme>, palette: &fx::pa
         let (pw, ph) = ((w as f64 * scale).round().max(1.0) as u32, (h as f64 * scale).round().max(1.0) as u32);
         let frozen = screen.picture.borrow().effect.is_some();
         let outgoing = (!frozen).then(|| was.clone());
-        let (incoming, palette) = (source.clone(), *palette);
+        let incoming = source.clone();
         std::thread::spawn(move || {
             let old = outgoing.map(|s| s.pixels(pw, ph));
             let new = incoming.pixels(pw, ph);
@@ -296,21 +290,20 @@ pub fn show(source: Option<Source>, effects: Option<fx::Theme>, palette: &fx::pa
                 };
                 gl::make_current();
                 let gpu = gpu();
-                let outgoing = if old.is_empty() { screen.picture.borrow().snapshot() } else { Some(gpu.texture_rgba(&old, pw, ph)) };
+                let outgoing = if old.is_empty() { screen.picture.borrow_mut().snapshot() } else { Some(gpu.texture_rgba(&old, pw, ph)) };
                 let Some(outgoing) = outgoing else { return finish(&screen) };
                 let incoming = Rc::new(gpu.texture_rgba(&new, pw, ph));
                 drop(new);
-                let size = (w as f32, h as f32);
                 let clock = fx::clock::EffectClock::new(fx::host::frame_rate().unwrap_or(0), speed);
-                let transition: Box<dyn Effect> = match effects {
-                    Some(theme) => {
-                        gpu.prewarm_theme(theme.id());
-                        theme.wallpaper_transition(&palette, size.0, size.1, outgoing, &incoming, clock)
+                let transition: Box<dyn Effect> = match look {
+                    Some(look) => {
+                        gpu.prewarm(look.theme);
+                        look.wallpaper_transition((w as f32, h as f32), outgoing, &incoming, clock)
                     }
                     None => Box::new(Fade::new(outgoing, clock)),
                 };
                 let mut p = screen.picture.borrow_mut();
-                p.effect = Some(Change { incoming, base: ShaderItem::new("copy.frag").blending(false), transition });
+                p.effect = Some(Change { incoming, transition });
                 p.drawn = false;
                 drop(p);
                 screen.waiting.set(false);
@@ -348,16 +341,9 @@ fn make_screen(output: &str) -> Rc<Screen> {
         output: Some(output.to_string()),
         ..LayerSpec::default()
     };
-    let window = platform::with_spec(spec, || WallpaperWindow::new().expect("wallpaper window"));
-    let shows = window.as_weak();
-    let picture = Rc::new(RefCell::new(
-        fx::Picture::new(None, move |image| {
-            if let Some(w) = shows.upgrade() {
-                w.set_picture(image);
-            }
-        })
-        .opaque(),
-    ));
+    // The change covers the whole window, drawn over it once Slint has cleared it.
+    let window = platform::with_spec(spec, || FxWindow::new().expect("wallpaper window"));
+    let picture = Rc::new(RefCell::new(fx::Picture::<Option<Change>>::overlay(None)));
     let fits = window.as_weak();
     let mut last = (false, false);
     let handle = fx::host::attach(
@@ -377,7 +363,6 @@ fn make_screen(output: &str) -> Rc<Screen> {
                 slint::Timer::single_shot(Duration::ZERO, settle);
             }
         },
-        redraw_visible(window.as_weak()),
     );
     Rc::new(Screen {
         output: output.to_string(),

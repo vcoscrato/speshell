@@ -56,13 +56,12 @@ struct Theme {
     roots: Vec<PathBuf>,
 }
 
-struct Chain {
-    themes: Vec<Theme>,
-}
+/// A theme, those it inherits from, then hicolor.
+type Chain = Arc<[Theme]>;
 
 struct Known {
     name: Option<String>,
-    chain: Option<(String, Arc<Chain>)>,
+    chain: Option<(String, Chain)>,
 }
 
 static KNOWN: Mutex<Known> = Mutex::new(Known { name: None, chain: None });
@@ -150,10 +149,10 @@ fn chain(name: &str) -> Chain {
         }
     }
     themes.extend(read_theme("hicolor", &bases).map(|(theme, _)| theme));
-    Chain { themes }
+    themes.into()
 }
 
-fn current() -> Arc<Chain> {
+fn current() -> Chain {
     let name = {
         let mut known = KNOWN.lock().unwrap();
         if known.name.is_none() && std::thread::current().name() != Some("main") {
@@ -168,7 +167,7 @@ fn current() -> Arc<Chain> {
     };
     // Perform directory/INI I/O without holding KNOWN so the UI thread never blocks.
     let name = name.unwrap_or_else(toolkit_theme);
-    let made = Arc::new(chain(&name));
+    let made = chain(&name);
     let mut known = KNOWN.lock().unwrap();
     if let Some((made_for, c)) = &known.chain
         && *made_for == name
@@ -210,12 +209,12 @@ pub fn find(name: &str, size: u32, extra: Option<&Path>) -> Option<PathBuf> {
     let loose = |dir: &Path| EXTENSIONS.map(|e| dir.join(format!("{name}.{e}"))).into_iter().find(|p| p.is_file());
     let chain = current();
     if let Some(extra) = extra.filter(|e| !e.as_os_str().is_empty()) {
-        let found = loose(extra).or_else(|| chain.themes.iter().find_map(|t| find_in(t, &[extra.join(&t.name), extra.to_path_buf()], name, size)));
+        let found = loose(extra).or_else(|| chain.iter().find_map(|t| find_in(t, &[extra.join(&t.name), extra.to_path_buf()], name, size)));
         if found.is_some() {
             return found;
         }
     }
-    chain.themes.iter().find_map(|t| find_in(t, &t.roots, name, size)).or_else(|| loose(Path::new("/usr/share/pixmaps")))
+    chain.iter().find_map(|t| find_in(t, &t.roots, name, size)).or_else(|| loose(Path::new("/usr/share/pixmaps")))
 }
 
 pub enum Decoded {
@@ -242,6 +241,11 @@ pub fn decode_file(path: &Path, max: u32) -> Option<Decoded> {
         return Some(Decoded::Svg(path.to_path_buf()));
     }
     Some(pixels(image::open(path).ok()?.into_rgba8(), max))
+}
+
+/// Finds an icon and decodes it, at most `max` pixels wide and high; slow, for a thread.
+pub fn load(name: &str, size: u32, extra: Option<&Path>, max: u32) -> Option<Decoded> {
+    decode_file(&find(name, size, extra)?, max)
 }
 
 pub fn decode_bytes(raw: &[u8], max: u32) -> Option<Decoded> {

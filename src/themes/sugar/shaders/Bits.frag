@@ -1,17 +1,7 @@
-#version 440
-layout(location = 0) in vec2 qt_TexCoord0;
-layout(location = 0) out vec4 fragColor;
-layout(std140, binding = 0) uniform buf {
-    mat4 qt_Matrix;
-    float qt_Opacity, age, seed, kind, size;
-    vec4 cInk, cFrost, cFrostLight, cFrostShade, cSparkle, cCream, cSponge;
-} u;
-#include "../../fx/shaders/common.glsl"
-
 float ink(float R) { return clamp(R * 0.08, 1.0, 2.5); }
 
 vec4 inked(vec4 under, float d, vec3 fill, float ow, float a) {
-    vec4 c = over(under, u.cInk.rgb, cover(ow - d) * a * 0.45);
+    vec4 c = over(under, theme.crust, cover(ow - d) * a * 0.45);
     return over(c, fill, cover(-d) * a);
 }
 
@@ -21,15 +11,15 @@ vec4 sparkle(vec2 p, float R) {
         return vec4(0.0);
     vec2 q = abs(rot(p, 0.8 * u.age + u.seed)) / s;
     float d = (sqrt(q.x) + sqrt(q.y) - 1.0) * s * 0.45;
-    vec4 c = over(vec4(0.0), u.cFrostLight.rgb, cover(1.2 - d) * 0.8);
-    return over(c, u.cSparkle.rgb, cover(-d));
+    vec4 c = over(vec4(0.0), frost_light, cover(1.2 - d) * 0.8);
+    return over(c, sheen, cover(-d));
 }
 
 vec4 sift(vec2 p, float R) {
     vec4 c = vec4(0.0);
     vec2 hz = p - vec2(0.0, -R * 0.62 + R * 0.35 * u.age);
     float haze = exp(-dot(hz, hz) / (R * R * 0.09)) * 0.2 * (1.0 - smoothstep(0.2, 0.9, u.age));
-    c = over(c, u.cCream.rgb, haze);
+    c = over(c, cream, haze);
     float gr = max(0.7, R * 0.036);
     for (int i = 0; i < 34; i++) {
         float fi = float(i);
@@ -41,11 +31,11 @@ vec4 sift(vec2 p, float R) {
         vec2 g = vec2((h.x - 0.5) * R * 0.45 + (h.y - 0.5) * R * 1.1 * t + R * 0.04 * sin(t * 9.0 + fi),
                       -R * 0.7 + h.w * R * 0.12 + R * mix(1.6, 2.4, h.y) * t);
         float r = gr * mix(0.7, 1.3, h.w);
-        c = over(c, mix(u.cCream.rgb, u.cSparkle.rgb, h.x), cover(r - length(p - g)) * fade * 0.9);
+        c = over(c, mix(cream, sheen, h.x), cover(r - length(p - g)) * fade * 0.9);
         if (h.w > 0.8) {
             float tw = (1.0 - smoothstep(0.0, 0.1, abs(t - 0.28)));
             vec2 q = abs(p - g) / (r * 4.5 * tw + 1e-3);
-            c = over(c, u.cSparkle.rgb, cover((1.0 - sqrt(q.x) - sqrt(q.y)) * r * 2.0) * tw);
+            c = over(c, sheen, cover((1.0 - sqrt(q.x) - sqrt(q.y)) * r * 2.0) * tw);
         }
     }
     return c;
@@ -70,15 +60,15 @@ vec4 puff(vec2 p, float R) {
         }
     }
     float lit = dot((q - lc) / lr, vec2(-0.45, -0.9));
-    vec3 col = mix(mix(u.cCream.rgb, u.cFrostShade.rgb, 0.3), u.cCream.rgb, band(lit, -0.3));
-    col = mix(col, u.cSparkle.rgb, band(lit, 0.55));
+    vec3 col = mix(mix(cream, frost_shade, 0.3), cream, band(lit, -0.3));
+    col = mix(col, sheen, band(lit, 0.55));
     float fade = 1.0 - smoothstep(0.8, 1.0, u.age);
     vec4 c = over(vec4(0.0), col, cover(-d) * 0.9 * fade);
     for (int i = 0; i < 7; i++) {
         float fi = float(i);
         float a = TAU * hash(vec2(fi, u.seed + 9.0));
         vec2 g = vec2(cos(a), sin(a)) * R * mix(0.5, 0.95, hash(vec2(fi, u.seed + 4.0))) * mix(0.6, 1.0, u.age);
-        c = over(c, u.cSparkle.rgb, cover(max(0.6, R * 0.05) * (1.0 - u.age) - length(p - g)) * fade);
+        c = over(c, sheen, cover(max(0.6, R * 0.05) * (1.0 - u.age) - length(p - g)) * fade);
     }
     return c;
 }
@@ -91,17 +81,16 @@ vec4 crumb(vec2 p, float R) {
     float a = atan(q.y, q.x);
     float r = R * 0.8 * (1.0 + 0.16 * sin(a * 3.0 + u.seed * 9.0) + 0.1 * sin(a * 5.0 + u.seed * 4.0));
     float d = (length(q) - r) * s;
-    vec3 col = mix(u.cSponge.rgb, mix(u.cSponge.rgb, u.cInk.rgb, 0.25), band(q.y, R * 0.15));
-    col = mix(col, mix(u.cSponge.rgb, u.cInk.rgb, 0.4), cover(R * 0.09 - length(q - vec2(R * 0.2, R * 0.1))));
-    col = mix(col, mix(u.cSponge.rgb, u.cInk.rgb, 0.4), cover(R * 0.07 - length(q + vec2(R * 0.25, -R * 0.2))));
+    vec3 col = mix(sponge, mix(sponge, theme.crust, 0.25), band(q.y, R * 0.15));
+    col = mix(col, mix(sponge, theme.crust, 0.4), cover(R * 0.09 - length(q - vec2(R * 0.2, R * 0.1))));
+    col = mix(col, mix(sponge, theme.crust, 0.4), cover(R * 0.07 - length(q + vec2(R * 0.25, -R * 0.2))));
     if (u.seed > 0.5)
-        col = mix(col, u.cFrost.rgb, band(-q.y, R * 0.18));
+        col = mix(col, theme.accent, band(-q.y, R * 0.18));
     return inked(vec4(0.0), d, col, ink(R) * 0.8, 1.0);
 }
 
-void main() {
-    vec2 p = (qt_TexCoord0 - 0.5) * u.size;
-    float R = u.size * 0.5 - 1.0;
-    vec4 c = u.kind < 0.5 ? sparkle(p, R) : u.kind < 1.5 ? sift(p, R) : u.kind < 2.5 ? puff(p, R) : crumb(p, R);
-    fragColor = c * u.qt_Opacity;
+vec4 draw() {
+    vec2 p = local;
+    float R = u.rect.z * 0.5 - 1.0;
+    return u.kind < 0.5 ? sparkle(p, R) : u.kind < 1.5 ? sift(p, R) : u.kind < 2.5 ? puff(p, R) : crumb(p, R);
 }

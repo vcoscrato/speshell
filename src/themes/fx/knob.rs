@@ -1,9 +1,11 @@
 //! Slider and switch thumbs share input state, a hover glow, motion helpers, and SimpleKnob.
-use crate::themes::fx::clock::EffectClock;
-use crate::themes::fx::item::{Rect, ShaderItem};
-use crate::themes::fx::palette::Color;
-use crate::themes::fx::stage::Animated;
-use crate::themes::fx::target::Frame;
+use crate::themes::fx::{
+    Rect,
+    clock::EffectClock,
+    shader::{Packed, Shader, Source, params},
+    stage::Animated,
+    target::Frame,
+};
 
 /// The control a knob sits on.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,8 +25,12 @@ pub trait KnobEffect {
     fn advance(&mut self, dt: f64);
     fn animating(&self) -> bool;
     fn set_frame_rate(&mut self, fps: u32);
+    /// The scene's time for it.
+    fn time(&self) -> f32;
+    /// Where it draws, from the thumb's top left.
     fn bounds(&self) -> Rect;
-    fn render(&mut self, frame: &mut Frame, at: (f32, f32));
+    /// Draws it with the thumb's top left at `at`.
+    fn render(&mut self, frame: &Frame, at: (f32, f32));
 }
 
 /// `glow` runs to 1 over 150 ms while pressed or hovered and back after; while `animated`,
@@ -170,132 +176,137 @@ pub fn centered(size: f32, mult: f32) -> Rect {
     Rect::new(off, off, size * mult, size * mult)
 }
 
-/// Optional motion trail for `SimpleKnob` (drives a single normalized uniform in -1..1).
-pub enum KnobTrail {
-    None,
-    Spring { spring: Spring, uniform: &'static str, scale: f32 },
-    Linear { trail: Animated, uniform: &'static str, scale: f32 },
+/// Follows a thumb along its track, behind it while it moves.
+pub enum Trail {
+    Spring(Spring),
+    Linear(Animated),
 }
 
-impl KnobTrail {
-    pub fn spring(travel: f32, k: f32, damping: f32, uniform: &'static str, scale: f32) -> Self {
-        Self::Spring { spring: Spring::new(travel, k, damping), uniform, scale }
-    }
-    pub fn linear(travel: f32, duration: f32, uniform: &'static str, scale: f32) -> Self {
-        Self::Linear { trail: Animated::new(travel, duration), uniform, scale }
+impl Trail {
+    fn value(&self) -> f32 {
+        match self {
+            Self::Spring(s) => s.value,
+            Self::Linear(a) => a.value,
+        }
     }
     fn set(&mut self, to: f32) {
         match self {
-            Self::None => {}
-            Self::Spring { spring, .. } => spring.set(to),
-            Self::Linear { trail, .. } => trail.set(to),
+            Self::Spring(s) => s.set(to),
+            Self::Linear(a) => a.set(to),
         }
     }
     fn advance(&mut self, dt: f64) {
         match self {
-            Self::None => {}
-            Self::Spring { spring, .. } => spring.advance(dt),
-            Self::Linear { trail, .. } => trail.advance(dt),
+            Self::Spring(s) => s.advance(dt),
+            Self::Linear(a) => a.advance(dt),
         }
     }
     fn running(&self) -> bool {
         match self {
-            Self::None => false,
-            Self::Spring { spring, .. } => spring.running(),
-            Self::Linear { trail, .. } => trail.running(),
+            Self::Spring(s) => s.running(),
+            Self::Linear(a) => a.running(),
         }
-    }
-    fn apply(&self, item: &mut ShaderItem, travel: f32) {
-        let (val, uniform, scale) = match self {
-            Self::None => return,
-            Self::Spring { spring, uniform, scale } => (spring.value, *uniform, *scale),
-            Self::Linear { trail, uniform, scale } => (trail.value, *uniform, *scale),
-        };
-        item.set(uniform, ((travel - val) / scale).clamp(-1.0, 1.0));
     }
 }
 
-pub type KnobLayout = fn(&Hand) -> (Rect, Option<(f32, f32)>, Option<f32>);
+params! {
+    /// What a `SimpleKnob`'s shader is told, in logical px.
+    Thumb {
+        /// The thumb's middle, on the frame.
+        center: (f32, f32),
+        size: f32,
+        /// How far it is along its track.
+        travel: f32,
+        /// How far its trail is behind it.
+        lag: f32,
+        /// 0 to 1 while pressed or hovered.
+        glow: f32,
+        /// 1 on a switch that is off.
+        dim: f32,
+    }
+}
 
-/// Data-driven knob shared by themes whose thumb is a single shader over a `KnobStage`
-/// with optional animated `dim` and travel trail.
+/// A knob whose thumb is one shader's, told of a `Thumb`.
 pub struct SimpleKnob {
+    source: &'static Source,
+    bounds: fn(&Hand) -> Rect,
     stage: KnobStage,
-    dim: Option<Animated>,
-    trail: KnobTrail,
-    roll: f32,
-    layout: KnobLayout,
-    item: ShaderItem,
+    dim: Animated,
+    trail: Option<Trail>,
 }
 
 impl SimpleKnob {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        shader: &'static str,
-        colors: impl IntoIterator<Item = (&'static str, Color)>,
-        hand: &Hand,
-        animated: bool,
-        dim_duration: Option<f32>,
-        trail: KnobTrail,
-        roll: f32,
-        layout: KnobLayout,
-    ) -> Self {
-        Self {
-            stage: KnobStage::new(hand, animated),
-            dim: dim_duration.map(|d| Animated::new(if hand.checked { 0.0 } else { 1.0 }, d)),
-            trail,
-            roll,
-            layout,
-            item: ShaderItem::new(shader).with_colors(colors),
-        }
+    pub fn new<S: Shader<Base = Thumb>>(hand: &Hand, bounds: fn(&Hand) -> Rect) -> Self {
+        Self { source: S::SOURCE, bounds, stage: KnobStage::new(hand, false), dim: Animated::new(dim(hand), 0.0), trail: None }
     }
+
+    /// Runs the scene's time while it glows.
+    pub fn animated(mut self) -> Self {
+        self.stage = KnobStage::new(&self.stage.hand, true);
+        self
+    }
+
+    /// Dims over `seconds` instead of at once.
+    pub fn dims_over(mut self, seconds: f32) -> Self {
+        self.dim = Animated::new(self.dim.value, seconds);
+        self
+    }
+
+    pub fn trailed(mut self, trail: Trail) -> Self {
+        self.trail = Some(trail);
+        self
+    }
+}
+
+fn dim(hand: &Hand) -> f32 {
+    if hand.checked { 0.0 } else { 1.0 }
 }
 
 impl KnobEffect for SimpleKnob {
     fn set(&mut self, hand: &Hand) {
         self.stage.set(hand);
-        if let Some(dim) = &mut self.dim {
-            dim.set(if hand.checked { 0.0 } else { 1.0 });
+        self.dim.set(dim(hand));
+        if let Some(trail) = &mut self.trail {
+            trail.set(hand.travel);
         }
-        self.trail.set(hand.travel);
     }
 
     fn advance(&mut self, dt: f64) {
         self.stage.advance(dt);
-        if let Some(dim) = &mut self.dim {
-            dim.advance(dt);
+        self.dim.advance(dt);
+        if let Some(trail) = &mut self.trail {
+            trail.advance(dt);
         }
-        self.trail.advance(dt);
     }
 
     fn animating(&self) -> bool {
-        self.stage.animating() || self.dim.is_some_and(|d| d.running()) || self.trail.running()
+        self.stage.animating() || self.dim.running() || self.trail.as_ref().is_some_and(Trail::running)
     }
 
     fn set_frame_rate(&mut self, fps: u32) {
         self.stage.set_frame_rate(fps);
     }
 
-    fn bounds(&self) -> Rect {
-        (self.layout)(&self.stage.hand).0
+    fn time(&self) -> f32 {
+        self.stage.time()
     }
 
-    fn render(&mut self, frame: &mut Frame, at: (f32, f32)) {
-        let h = self.stage.hand;
-        let (b, center, back) = (self.layout)(&h);
-        let dim = self.dim.map_or(if h.checked { 0.0 } else { 1.0 }, |d| d.value);
-        self.item.set_rect(at.0 + b.x, at.1 + b.y, b.w, b.h);
-        crate::fx_set!(self.item, "area" => (b.w, b.h), "size" => h.size, "glow" => self.stage.glow.value, "dim" => dim, "time" => self.stage.time());
-        if self.roll > 0.0 {
-            self.item.set("turn", h.travel / (h.size * self.roll).max(1.0));
-        }
-        if let Some(c) = center {
-            self.item.set("center", c);
-        }
-        if let Some(r) = back {
-            self.item.set("back", r);
-        }
-        self.trail.apply(&mut self.item, h.travel);
-        frame.draw(&mut [&mut self.item]);
+    fn bounds(&self) -> Rect {
+        (self.bounds)(&self.stage.hand)
+    }
+
+    fn render(&mut self, frame: &Frame, at: (f32, f32)) {
+        let (h, b) = (self.stage.hand, self.bounds());
+        let thumb = Thumb {
+            center: (at.0 + h.size / 2.0, at.1 + h.size / 2.0),
+            size: h.size,
+            travel: h.travel,
+            lag: self.trail.as_ref().map_or(0.0, |t| h.travel - t.value()),
+            glow: self.stage.glow.value,
+            dim: self.dim.value,
+        };
+        let mut packed = Packed::default();
+        packed.draw(Rect::new(at.0 + b.x, at.1 + b.y, b.w, b.h), 0.0, 1.0, &thumb, &());
+        frame.submit(self.source, &packed, 4, 1, true);
     }
 }

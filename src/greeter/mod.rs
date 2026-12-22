@@ -149,7 +149,6 @@ fn user_theme(user: &str) -> themes::Active {
     };
     themes::Active {
         id: id.to_string(),
-        fx_palette: fx::palette::Palette::from(&palette),
         palette,
         effects: effects
             .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
@@ -311,9 +310,12 @@ fn start_session(serial: u64) {
 async fn converse(steps: async_channel::Receiver<Step>) {
     let mut greetd = Client::default();
     let mut open = false;
+    // The password typed ahead, kept for the session's first hidden question.
+    let mut password: Option<Secret> = None;
     while let Ok(step) = steps.recv().await {
         match step {
-            Step::Begin { serial, user, password } => {
+            Step::Begin { serial, user, password: typed } => {
+                password = None;
                 if open {
                     let _ = greetd.send(Request::CancelSession).await;
                 }
@@ -321,12 +323,13 @@ async fn converse(steps: async_channel::Receiver<Step>) {
                     open = false;
                     continue;
                 }
+                password = typed;
                 let reply = greetd.send(Request::CreateSession { username: user }).await;
-                open = follow(&mut greetd, serial, password, reply).await;
+                open = follow(&mut greetd, serial, &mut password, reply).await;
             }
             Step::Answer { serial, answer } if open && current(serial) => {
                 let reply = greetd.send(Request::Answer(Some(answer))).await;
-                open = follow(&mut greetd, serial, None, reply).await;
+                open = follow(&mut greetd, serial, &mut password, reply).await;
             }
             Step::Cancel if open => {
                 let _ = greetd.send(Request::CancelSession).await;
@@ -358,10 +361,15 @@ async fn converse(steps: async_channel::Receiver<Step>) {
             },
             _ => {}
         }
+        if !open {
+            password = None;
+        }
     }
 }
 
-async fn follow(greetd: &mut Client, serial: u64, mut password: Option<Secret>, mut reply: Result<Response, String>) -> bool {
+/// Follows greetd's replies until it wants the screen. `password` answers the first hidden
+/// question; a question shown as typed always goes to the screen.
+async fn follow(greetd: &mut Client, serial: u64, password: &mut Option<Secret>, mut reply: Result<Response, String>) -> bool {
     loop {
         if !current(serial) {
             let _ = greetd.send(Request::CancelSession).await;
@@ -369,6 +377,7 @@ async fn follow(greetd: &mut Client, serial: u64, mut password: Option<Secret>, 
         }
         match reply {
             Ok(Response::Success) => {
+                *password = None;
                 ready(serial);
                 return true;
             }
@@ -376,7 +385,7 @@ async fn follow(greetd: &mut Client, serial: u64, mut password: Option<Secret>, 
                 said(serial, &message, error);
                 reply = greetd.send(Request::Answer(None)).await;
             }
-            Ok(Response::Auth { visible, message, .. }) => match password.take() {
+            Ok(Response::Auth { visible, message, .. }) => match password.take_if(|_| !visible) {
                 Some(password) => reply = greetd.send(Request::Answer(Some(password))).await,
                 None => {
                     asks(serial, &message, visible);
@@ -441,32 +450,24 @@ fn power(action: &str) {
 }
 
 fn publish() {
-    let (user, session, phase, prompt, visible, message, error, failures) = with(|s| {
+    with(|s| {
         let why = unavailable(s);
-        (
-            if s.users.is_empty() { -1 } else { s.user as i32 },
-            if s.sessions.is_empty() { -1 } else { s.session as i32 },
-            SharedString::from(match s.phase {
-                Phase::Idle => "idle",
-                Phase::Checking => "checking",
-                Phase::Prompt => "prompt",
-                Phase::Starting | Phase::Launching => "unlocking",
-            }),
-            SharedString::from(s.prompt.as_str()),
-            s.prompt_visible,
-            SharedString::from(if why.is_empty() { s.message.as_str() } else { why }),
-            !why.is_empty() || s.message_is_error,
-            s.failures,
-        )
-    });
-    windows::publish("greeter", move |w| {
-        if let windows::Win::Gate(w) = w {
-            crate::slint_set!(w.global::<crate::GateState>(),
-                set_user => user, set_session => session, set_phase => phase.clone(), set_prompt => prompt.clone(),
-                set_prompt_visible => visible, set_message => message.clone(), set_message_is_error => error,
-                set_failures => failures,
-            );
-        }
+        let phase = match s.phase {
+            Phase::Idle => "idle",
+            Phase::Checking => "checking",
+            Phase::Prompt => "prompt",
+            Phase::Starting | Phase::Launching => "unlocking",
+        };
+        gate::set(|g| {
+            g.user = if s.users.is_empty() { -1 } else { s.user as i32 };
+            g.session = if s.sessions.is_empty() { -1 } else { s.session as i32 };
+            g.phase = phase.into();
+            g.prompt = s.prompt.as_str().into();
+            g.prompt_visible = s.prompt_visible;
+            g.message = if why.is_empty() { s.message.as_str() } else { why }.into();
+            g.message_is_error = !why.is_empty() || s.message_is_error;
+            g.failures = s.failures;
+        });
     });
 }
 
@@ -485,16 +486,10 @@ pub fn start() {
     with(|s| (s.users, s.sessions, s.user, s.session, s.steps) = (users, sessions, user, session, Some(steps)));
     let _ = slint::spawn_local(converse(heard));
     gate::start(gate::Role::Login);
-    windows::publish("greeter.choices", move |w| {
+    windows::publish("greeter.actions", move |w| {
         if let windows::Win::Gate(w) = w {
-            crate::slint_set!(w.global::<crate::GateState>(),
+            crate::slint_set!(w.global::<crate::Gate>(),
                 set_users => ModelRc::from(user_labels.clone()), set_sessions => ModelRc::from(session_names.clone()),
-            );
-        }
-    });
-    windows::publish("greeter.actions", |w| {
-        if let windows::Win::Gate(w) = w {
-            crate::slint_set!(w.global::<crate::GateState>(),
                 on_submit => |o, t| submit(&o, t), on_cancel => |_| cancel(),
                 on_pick_user => pick_user, on_pick_session => pick_session, on_power => |a| power(&a),
             );

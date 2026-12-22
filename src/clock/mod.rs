@@ -7,47 +7,50 @@ use std::{
     time::Duration,
 };
 
-use chrono::{Datelike, Timelike};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use chrono::{DateTime, Datelike, Local, Timelike};
+use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::bar::panels;
 use crate::core::{launch, settings, windows};
 use crate::themes::{self, fx};
-use crate::{Day, PanelWindow};
+use crate::{ClockState, Day, PanelWindow};
 
-/// The locale's first day of the week, 0 for Sunday, as glibc's LC_TIME gives it.
-const FIRST_WEEKDAY: usize = 0;
+/// How far round the dial the hour and the minute hand are.
+pub fn hands(now: &DateTime<Local>) -> (f32, f32) {
+    let minutes = now.minute() as f32 / 60.0;
+    (((now.hour() % 12) as f32 + minutes) / 12.0, minutes)
+}
+
+/// How long until the minute has just turned.
+pub fn until_next_minute(now: &DateTime<Local>) -> Duration {
+    Duration::from_millis(60_020 - now.timestamp_millis().rem_euclid(60_000) as u64)
+}
 
 fn month_index(day: chrono::NaiveDate) -> i32 {
     day.year() * 12 + day.month0() as i32
 }
 
-/// Six weeks of the month, from the locale's first weekday, and its title.
+/// Six weeks of the month, from Sunday, and its title.
 fn month_days(month: i32, today: chrono::NaiveDate) -> (Vec<Day>, String) {
     let first = chrono::NaiveDate::from_ymd_opt(month.div_euclid(12), month.rem_euclid(12) as u32 + 1, 1).unwrap();
     let next = first.checked_add_months(chrono::Months::new(1)).unwrap();
     let count = (next - first).num_days() as i32;
-    let blanks = (first.weekday().num_days_from_sunday() as i32 - FIRST_WEEKDAY as i32 + 7) % 7;
+    let blanks = first.weekday().num_days_from_sunday() as i32;
     let days = (0..42)
         .map(|i| {
             let n = i - blanks + 1;
-            let weekday = (FIRST_WEEKDAY as i32 + i) % 7;
-            Day {
-                number: if n > 0 && n <= count { n } else { 0 },
-                today: n > 0 && first.with_day(n as u32) == Some(today),
-                weekend: weekday == 0 || weekday == 6,
-            }
+            Day { number: if n > 0 && n <= count { n } else { 0 }, today: n > 0 && first.with_day(n as u32) == Some(today), weekend: matches!(i % 7, 0 | 6) }
         })
         .collect();
     (days, first.format("%B %Y").to_string())
 }
 
 struct ClockPart {
-    window: PanelWindow,
     month: Cell<i32>,
     days: Rc<VecModel<Day>>,
-    face: Option<Rc<RefCell<fx::host::ClockFace>>>,
-    _face_handle: Option<fx::host::HostHandle>,
+    has_calendar: Cell<bool>,
+    /// The theme's face, drawn over the dropdown's dial.
+    face: Option<(Rc<RefCell<fx::host::ClockFace>>, fx::host::HostHandle)>,
     minute: slint::Timer,
 }
 
@@ -59,27 +62,30 @@ fn clock() -> Option<Rc<ClockPart>> {
     CLOCK.with(|c| c.borrow().clone())
 }
 
+fn has_calendar(s: &settings::Settings) -> bool {
+    !s.clock.calendar_url.is_empty() && launch::has_command("xdg-open")
+}
+
 impl ClockPart {
     fn publish(&self) {
-        let now = chrono::Local::now();
+        let now = Local::now();
         let today = now.date_naive();
         let month = self.month.get();
         let (days, title) = month_days(month, today);
-        self.days.set_vec(days);
-        let minutes = now.minute() as f32;
-        let time: SharedString = now.format("%H:%M").to_string().into();
-        let date: SharedString = format!("{}   ", now.format("%a %-d %b")).into();
-        let long_date: SharedString = today.format("%A, %-d %B").to_string().into();
-        let title: SharedString = title.into();
-        let showing_today = month == month_index(today);
-        let hour_turn = ((now.hour() % 12) as f32 + minutes / 60.0) / 12.0;
-        let minute_turn = minutes / 60.0;
-        windows::publish("clock", move |w| {
-            crate::slint_set!(w.global::<crate::Clock>(),
-                set_time => time.clone(), set_date => date.clone(), set_long_date => long_date.clone(),
-                set_month => title.clone(), set_showing_today => showing_today, set_hour_turn => hour_turn, set_minute_turn => minute_turn,
-            );
-        });
+        crate::components::sync_rows(&self.days, days);
+        let (hour_turn, minute_turn) = hands(&now);
+        let state = ClockState {
+            time: now.format("%H:%M").to_string().into(),
+            date: format!("{}   ", now.format("%a %-d %b")).into(),
+            long_date: today.format("%A, %-d %B").to_string().into(),
+            month: title.into(),
+            showing_today: month == month_index(today),
+            hour_turn,
+            minute_turn,
+            has_calendar: self.has_calendar.get(),
+            has_face: themes::active().effects.is_some(),
+        };
+        windows::publish("clock", move |w| w.global::<crate::Clock>().set_state(state.clone()));
     }
 
     fn shift(&self, by: i32) {
@@ -88,18 +94,15 @@ impl ClockPart {
     }
 
     fn back_to_today(&self) {
-        self.month.set(month_index(chrono::Local::now().date_naive()));
+        self.month.set(month_index(Local::now().date_naive()));
         self.publish();
     }
 }
 
-/// Sets the time at each minute's turn, accounting for sub-second offset.
+/// Sets the time at each minute's turn.
 fn arm(part: &Rc<ClockPart>) {
-    let now = chrono::Local::now();
-    let elapsed_ms = now.second() as u64 * 1000 + (now.nanosecond() / 1_000_000) as u64;
-    let delay_ms = 60_000u64.saturating_sub(elapsed_ms).max(1) + 20;
     let weak = Rc::downgrade(part);
-    part.minute.start(slint::TimerMode::SingleShot, Duration::from_millis(delay_ms), move || {
+    part.minute.start(slint::TimerMode::SingleShot, until_next_minute(&Local::now()), move || {
         if let Some(part) = weak.upgrade() {
             part.publish();
             arm(&part);
@@ -108,35 +111,29 @@ fn arm(part: &Rc<ClockPart>) {
 }
 
 fn attach_face(window: &PanelWindow) -> (Rc<RefCell<fx::host::ClockFace>>, fx::host::HostHandle) {
-    fx::host::attach_clock_face(
-        window,
-        |w, img| w.global::<crate::Clock>().set_face(img),
-        |w| {
-            let a = themes::active();
-            Some((a.effects?, a.fx_palette, w.global::<crate::Clock>().get_face_size()))
-        },
-        |w| w.get_panel() == "clock",
-    )
+    let (face, handle) = fx::host::attach_dial(window, |w| w.get_panel() == "clock");
+    window.global::<crate::Fx>().on_dial(face.borrow().effect.reporter());
+    (face, handle)
 }
+
+pub const COMMAND: crate::core::ipc::Command = crate::core::ipc::Command::new("clock", "", |_| {
+    panels::toggle_on_focused("clock");
+    Some("ok".into())
+});
 
 pub fn start() {
     let Some(window) = panels::window() else { return };
     let days = Rc::new(VecModel::default());
-    let weekdays: Rc<VecModel<SharedString>> =
-        Rc::new(VecModel::from((0..7).map(|i| SharedString::from(["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"][(FIRST_WEEKDAY + i) % 7])).collect::<Vec<_>>()));
-    let face = themes::effects_can_draw().then(|| attach_face(&window));
-    window.global::<crate::Clock>().set_has_face(themes::active().effects.is_some());
     let part = Rc::new(ClockPart {
-        window,
-        month: Cell::new(month_index(chrono::Local::now().date_naive())),
+        month: Cell::new(month_index(Local::now().date_naive())),
         days: days.clone(),
-        face: face.as_ref().map(|(p, _)| p.clone()),
-        _face_handle: face.map(|(_, t)| t),
+        has_calendar: Cell::new(has_calendar(&settings::get())),
+        face: themes::effects_can_draw().then(|| attach_face(&window)),
         minute: slint::Timer::default(),
     });
     windows::publish("clock.lists", move |w| {
         crate::slint_set!(w.global::<crate::Clock>(),
-            set_days => ModelRc::from(days.clone()), set_weekdays => ModelRc::from(weekdays.clone()),
+            set_days => ModelRc::from(days.clone()),
             on_shift => |by| if let Some(c) = clock() { c.shift(by); },
             on_today => || if let Some(c) = clock() { c.back_to_today(); },
             on_open_calendar => || { launch::run("xdg-open", &["xdg-open".into(), settings::get().clock.calendar_url.clone()], None); panels::close(); },
@@ -144,30 +141,30 @@ pub fn start() {
     });
     themes::on_change(|| {
         let Some(part) = clock() else { return };
-        if let Some(face) = &part.face {
+        if let Some((face, _)) = &part.face {
             let mut p = face.borrow_mut();
-            p.effect = None;
+            p.effect.clear();
             p.release();
         }
-        part.window.global::<crate::Clock>().set_has_face(themes::active().effects.is_some());
+        part.publish();
     });
-    publish_calendar(&settings::get());
-    settings::on_change(publish_calendar);
+    settings::on_change(|s| {
+        if let Some(part) = clock() {
+            part.has_calendar.set(has_calendar(s));
+            part.publish();
+        }
+    });
     crate::power::session::on_resume(|| {
         if let Some(part) = clock() {
             part.publish();
             arm(&part);
         }
     });
-    crate::core::ipc::register("clock", "", |_| {
-        panels::toggle_on_focused("clock");
-        "ok".to_string()
-    });
     panels::register("clock", |shown| {
         let Some(part) = clock() else { return };
         if shown {
             part.back_to_today();
-        } else if let Some(face) = &part.face {
+        } else if let Some((face, _)) = &part.face {
             face.borrow_mut().pause();
         }
     });
@@ -175,9 +172,4 @@ pub fn start() {
     arm(&part);
     CLOCK.set(Some(part));
     timers::start();
-}
-
-fn publish_calendar(s: &settings::Settings) {
-    let has_calendar = !s.clock.calendar_url.is_empty() && launch::has_command("xdg-open");
-    windows::publish("clock.calendar", move |w| w.global::<crate::Clock>().set_has_calendar(has_calendar));
 }

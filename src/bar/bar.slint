@@ -8,6 +8,7 @@ import { Media, NowPlayingButton } from "../audio/media.slint";
 import { AudioButtons } from "../audio/audio.slint";
 import { Launcher } from "../launcher/launcher.slint";
 import { Power } from "../power/power.slint";
+import { Bluetooth } from "../network/bluetooth.slint";
 import { Network } from "../network/network.slint";
 import { Panels } from "panels.slint";
 import { Notifications } from "../notifications/notifications.slint";
@@ -26,48 +27,58 @@ component PanelButton inherits BarButton {
     positioned(x) => { Panels.align(root.panel, root.monitor, x); }
 }
 
+// Between two sections of the bar. Buttons within a section sit side by side.
+component Divider inherits Rectangle {
+    width: line.width;
+    line := Separator { y: (parent.height - self.height) / 2; height: round(parent.height * 0.6 / 1px) * 1px; }
+}
+
+export struct BarState {
+    height: length,
+    screen-width: length,
+    width-share: float,
+    at-top: bool,
+    docked: bool,
+    full-outline: bool,
+}
+
 export component BarWindow inherits Window {
     in property <string> monitor;
-    in property <length> bar-height: 28px;
-    in property <length> screen-width: 1920px;
-    in property <float> width-share: 1;
-    in property <bool> at-top: true;
-    in property <bool> docked: true;
-    in property <bool> full-outline;
-    out property <length> want-width: root.compact ? root.screen-width
-        : min(root.screen-width, max(round(root.screen-width * root.width-share / 1px) * 1px, ceil(root.holds / 1px) * 1px));
+    in property <BarState> state: { height: 28px, screen-width: 1920px, width-share: 1, at-top: true, docked: true };
+    out property <length> want-width: root.compact ? root.state.screen-width
+        : min(root.state.screen-width, max(round(root.state.screen-width * root.state.width-share / 1px) * 1px, ceil(root.holds / 1px) * 1px));
     callback resized();
     changed want-width => { root.resized(); }
-    property <length> item-size: min(Theme.control-height, root.bar-height - Theme.spacing-micro * 2);
-    property <length> edge: max(Theme.spacing-tiny, (root.bar-height - root.item-size) / 2);
+    property <length> item-size: min(Theme.control-height, root.state.height - Theme.spacing-micro * 2);
+    property <length> edge: max(Theme.spacing-tiny, (root.state.height - root.item-size) / 2);
     property <string> open-panel: Panels.screen == root.monitor ? Panels.open : "";
-    property <bool> show-weather: Weather.enabled && (Weather.ready || Weather.phase == "unknown" || root.open-panel == "weather");
-    property <length> before-clock: Media.available ? media.preferred-width + Theme.spacing-tiny : 0px;
+    property <bool> show-weather: Weather.state.enabled && (Weather.state.ready || Weather.state.phase == "unknown" || root.open-panel == "weather");
+    property <length> before-clock: Media.state.available ? media.preferred-width + Theme.spacing-tiny : 0px;
     property <length> after-clock-w: after-clock.preferred-width > 0 ? after-clock.preferred-width + Theme.spacing-tiny : 0px;
     property <int> chip-count: Timers.chips.length + Activity.chips.length;
     property <length> fixed-width: root.edge * 2 + left.preferred-width + right.preferred-width + Theme.spacing-medium * 2 + root.before-clock;
     property <length> weather-width: !root.show-weather ? 0px : Theme.spacing-tiny
-        + max(root.item-size, Weather.bar-temp == "" ? 0px : Theme.icon-small + Theme.spacing-small * 3 + weather-full.preferred-width);
+        + max(root.item-size, Weather.state.current-temp == "" ? 0px : Theme.icon-small + Theme.spacing-small * 3 + weather-full.preferred-width);
     property <length> chips-width: root.chip-count == 0 ? 0px : Theme.spacing-tiny + chips-full.preferred-width
         + root.chip-count * (Theme.icon-small + Theme.spacing-small * 3) + (root.chip-count + 1) * Theme.spacing-micro;
     property <bool> compact: root.fixed-width + clock-full.preferred-width + Theme.spacing-large * 2
-        + root.weather-width + root.chips-width > root.screen-width;
+        + root.weather-width + root.chips-width > root.state.screen-width;
     // Hide long chip labels before letting the clock slide away from center.
     property <bool> compact-chips: root.compact || root.edge + right.preferred-width + Theme.spacing-medium
         + root.weather-width + root.chips-width + clock-full.preferred-width / 2 + Theme.spacing-large
-        > root.screen-width * root.width-share / 2;
+        > root.state.screen-width * root.state.width-share / 2;
     property <length> holds: root.fixed-width + clock.preferred-width + root.after-clock-w;
-    property <length> frame-off: root.full-outline ? 0px : Theme.outline-width;
-    property <bool> spans: root.width >= root.screen-width;
-    property <string> weather-summary: !Weather.ready ? "" : root.joined(root.joined(Weather.condition, Weather.current-temp), Weather.place)
-        + "\nHumidity " + Weather.humidity + " · Wind " + Weather.wind;
-    background: transparent; default-font-family: Theme.font-family; preferred-height: root.bar-height;
+    property <length> frame-off: root.state.full-outline ? 0px : Theme.outline-width;
+    property <bool> spans: root.width >= root.state.screen-width;
+    property <string> weather-summary: !Weather.state.ready ? "" : root.joined(root.joined(Weather.state.condition, Weather.state.current-temp), Weather.state.place)
+        + "\nHumidity " + Weather.state.humidity + " · Wind " + Weather.state.wind;
+    background: transparent; default-font-family: Theme.font-family; preferred-height: root.state.height;
     pure function joined(a: string, b: string) -> string {
         a == "" ? b : b == "" ? a : a + " · " + b
     }
     Rectangle {
-        x: root.spans ? -root.frame-off : 0px; y: root.docked && root.at-top ? -root.frame-off : 0px;
-        width: root.width + (root.spans ? root.frame-off * 2 : 0px); height: root.height + (root.docked ? root.frame-off : 0px);
+        x: root.spans ? -root.frame-off : 0px; y: root.state.docked && root.state.at-top ? -root.frame-off : 0px;
+        width: root.width + (root.spans ? root.frame-off * 2 : 0px); height: root.height + (root.state.docked ? root.frame-off : 0px);
         background: Theme.bg; border-width: Theme.outline-width; border-color: Theme.frame;
     }
     // ── Mark and workspaces ──
@@ -82,15 +93,12 @@ export component BarWindow inherits Window {
                 size: min(29px, root.item-size - Theme.spacing-micro); emblem: Theme.emblem;
             }
         }
-        if Workspaces.list(root.monitor).length > 0: Separator { }
+        if Workspaces.list(root.monitor).length > 0: Divider { }
         for ws in Workspaces.list(root.monitor): Rectangle {
             width: max(root.item-size, name.preferred-width + Theme.spacing-medium * 2); horizontal-stretch: 0;
             border-radius: Theme.border-radius;
-            background: ws-touch.has-hover ? Theme.card-hover : transparent;
-            if ws.active: Rectangle {
-                y: parent.height - self.height; width: parent.width - Theme.spacing-medium;
-                height: Theme.outline-width; background: Theme.accent;
-            }
+            background: ws.active ? Theme.selected-fill : (ws-touch.has-hover ? Theme.card-hover : transparent);
+            border-width: ws.active ? Theme.border-width : 0; border-color: Theme.selected-border;
             name := Text {
                 text: ws.name; font-size: Theme.font-small; font-weight: ws.active ? 600 : 400;
                 color: ws.active ? Theme.accent : (ws.occupied ? Theme.text : Theme.subtext); horizontal-alignment: center;
@@ -109,8 +117,8 @@ export component BarWindow inherits Window {
         }
     }
     // ── Center: media, clock, weather, timers/activities ──
-    clock-full := Text { visible: false; text: Clock.date + Clock.time; font-size: Theme.font-normal; font-weight: 600; }
-    weather-full := Text { visible: false; text: Weather.bar-temp; font-size: Theme.font-small; }
+    clock-full := Text { visible: false; text: Clock.state.date + Clock.state.time; font-size: Theme.font-normal; font-weight: 600; }
+    weather-full := Text { visible: false; text: Weather.state.current-temp; font-size: Theme.font-small; }
     // Measure the full labels independently of the compact choice, so they can expand again.
     chips-full := HorizontalLayout {
         visible: false;
@@ -123,12 +131,12 @@ export component BarWindow inherits Window {
             min(right.x - Theme.spacing-medium - root.after-clock-w - self.width, (root.width - self.width) / 2));
         y: (root.height - self.height) / 2; width: self.preferred-width; panel-button: false; compact: root.compact;
         panel: "clock"; monitor: root.monitor; open-panel: root.open-panel;
-        horizontal-padding: Theme.spacing-large; label: root.compact ? Clock.long-date : "";
-        detail: Clock.date; text: Clock.time; font-size: Theme.font-normal; font-weight: 600;
+        horizontal-padding: Theme.spacing-large; label: root.compact ? Clock.state.long-date : "";
+        detail: Clock.state.date; text: Clock.state.time; font-size: Theme.font-normal; font-weight: 600;
     }
     media := NowPlayingButton {
-        visible: Media.available; x: clock.x - self.preferred-width - Theme.spacing-tiny; y: (root.height - root.item-size) / 2;
-        width: Media.available ? self.preferred-width : 0px; size: root.item-size;
+        visible: Media.state.available; x: clock.x - self.preferred-width - Theme.spacing-tiny; y: (root.height - root.item-size) / 2;
+        width: Media.state.available ? self.preferred-width : 0px; size: root.item-size;
         open: root.open-panel == "media";
         clicked => { Panels.toggle("media", root.monitor, self.center-x); }
         positioned(x) => { Panels.align("media", root.monitor, x); }
@@ -139,8 +147,8 @@ export component BarWindow inherits Window {
         if root.show-weather: PanelButton {
             size: root.item-size; panel: "weather"; monitor: root.monitor; open-panel: root.open-panel;
             panel-button: false; compact: root.compact;
-            label: Weather.phase == "unknown" ? "Weather: location not found" : root.weather-summary != "" ? root.weather-summary : "Weather";
-            icon: Weather.bar-icon; detail: Weather.bar-temp;
+            label: Weather.state.phase == "unknown" ? "Weather: location not found" : root.weather-summary != "" ? root.weather-summary : "Weather";
+            icon: Weather.state.current-icon; detail: Weather.state.current-temp;
         }
         if root.chip-count > 0: Well {
             height: root.item-size;
@@ -148,7 +156,7 @@ export component BarWindow inherits Window {
                 padding: Theme.spacing-micro; spacing: Theme.spacing-micro;
                 for timer in Timers.chips: TimerChip {
                     chip: timer; monitor: root.monitor; size: root.item-size - Theme.spacing-micro * 2; compact: root.compact-chips;
-                    open: root.open-panel == "timer" && Timers.open-key == timer.key;
+                    open: root.open-panel == "timer" && Timers.state.open-key == timer.key;
                     positioned(x) => { Panels.align("timer", root.monitor, x); }
                 }
                 for chip in Activity.chips: BarButton {
@@ -160,70 +168,74 @@ export component BarWindow inherits Window {
             }
         }
     }
-    // ── Tray and panel buttons ──
+    // ── Tray apps, devices, connections, then notices and power ──
     right := HorizontalLayout {
         x: root.width - self.preferred-width - root.edge; y: (root.height - root.item-size) / 2; width: self.preferred-width;
-        height: root.item-size; alignment: start;
-        spacing: clamp((root.screen-width - left.preferred-width - 540px) / 16, 0px, Theme.icon-small);
+        height: root.item-size; spacing: Theme.spacing-small; alignment: start;
         if Tray.items.length > 0: HorizontalLayout {
-            spacing: Theme.spacing-small;
+            spacing: Theme.spacing-tiny;
             for item in Tray.items: TrayIcon {
                 y: (parent.height - self.height) / 2; item: item; monitor: root.monitor; size: root.item-size - Theme.spacing-tiny;
-                menu-open: root.open-panel == "tray-menu" && Tray.menu-item-key == item.key;
+                menu-open: root.open-panel == "tray-menu" && Tray.menu.item-key == item.key;
             }
         }
-        if Input.layouts.length > 1: PanelButton {
-            size: root.item-size; panel: "keyboard"; monitor: root.monitor; open-panel: root.open-panel;
-            panel-button: false; text: Input.active-code; label: "Keyboard: " + Input.active-name; font-weight: 600;
-            scrolled(dir) => { Input.step-layout(-dir); }
+        if Tray.items.length > 0: Divider { }
+        HorizontalLayout {
+            if Input.layouts.length > 1: PanelButton {
+                size: root.item-size; panel: "keyboard"; monitor: root.monitor; open-panel: root.open-panel;
+                panel-button: false; text: Input.active-code; label: "Keyboard: " + Input.active-name; font-weight: 600;
+                scrolled(dir) => { Input.step-layout(-dir); }
+            }
+            AudioButtons {
+                size: root.item-size; open-panel: root.open-panel;
+                toggle(panel, x) => { Panels.toggle(panel, root.monitor, x); }
+                positioned(panel, x) => { Panels.align(panel, root.monitor, x); }
+            }
+            if Display.available: PanelButton {
+                size: root.item-size; panel: "display"; monitor: root.monitor; open-panel: root.open-panel;
+                label: Display.backlight.available ? "Brightness: " + round(Display.backlight.brightness) + "%" : "Displays"; icon: Display.bar-icon;
+                scrolled(direction) => { Display.step-brightness(direction); }
+            }
         }
-        AudioButtons {
-            size: root.item-size; open-panel: root.open-panel;
-            toggle(panel, x) => { Panels.toggle(panel, root.monitor, x); }
-            positioned(panel, x) => { Panels.align(panel, root.monitor, x); }
-        }
-        if Display.available: PanelButton {
-            size: root.item-size; panel: "display"; monitor: root.monitor; open-panel: root.open-panel;
-            label: Display.backlight ? "Brightness: " + round(Display.brightness) + "%" : "Displays"; icon: Display.bar-icon;
-            scrolled(direction) => { Display.step-brightness(direction); }
-        }
+        Divider { }
         HorizontalLayout {
             PanelButton {
                 size: root.item-size; panel: "network"; monitor: root.monitor; open-panel: root.open-panel;
-                label: Network.airplane-mode ? "Airplane mode"
-                    : Network.wired-connected ? "Ethernet"
-                    : Network.connected-wifi-name != "" ? "Wi-Fi: " + Network.connected-wifi-name
-                    : Network.wifi-enabled ? "Disconnected" : "Wi-Fi off";
-                icon: Network.network-bar-icon;
+                label: Network.state.airplane ? "Airplane mode"
+                    : Network.state.wired != "" ? "Ethernet"
+                    : Network.state.connected != "" ? "Wi-Fi: " + Network.state.connected
+                    : Network.state.wifi-enabled ? "Disconnected" : "Wi-Fi off";
+                icon: Network.state.icon;
             }
-            if Network.bt-available: PanelButton {
+            if Bluetooth.state.available: PanelButton {
                 size: root.item-size; panel: "bluetooth"; monitor: root.monitor; open-panel: root.open-panel;
-                label: Network.bt-enabled ? "Bluetooth on" : "Bluetooth off"; icon: Network.bt-bar-icon;
+                label: Bluetooth.state.enabled ? "Bluetooth on" : "Bluetooth off"; icon: Bluetooth.state.enabled ? "bluetooth" : "bluetooth-off";
             }
         }
-        PanelButton {
-            size: root.item-size; panel: "notifications"; monitor: root.monitor; open-panel: root.open-panel;
-            icon: Notifications.dnd ? "bell-off" : "bell";
-            label: Notifications.dnd ? "Do not disturb"
-                : Notifications.count == 0 ? "Notifications"
-                : Notifications.count + (Notifications.count == 1 ? " notification" : " notifications");
-            if Notifications.count > 0: Rectangle {
-                x: parent.width - self.width - Theme.spacing-tiny; y: Theme.spacing-tiny;
-                width: Theme.spacing-tiny + Theme.spacing-micro; height: self.width;
-                border-radius: self.width / 2; background: Theme.accent;
-            }
-        }
+        Divider { }
         HorizontalLayout {
-            if Power.on-battery || Power.keep-awake: BarButton {
-                size: root.item-size; icon: "awake"; label: Power.keep-awake ? "Keep awake: on" : "Keep awake: off";
-                tone: Power.keep-awake ? Theme.accent : transparent;
+            PanelButton {
+                size: root.item-size; panel: "notifications"; monitor: root.monitor; open-panel: root.open-panel;
+                icon: Notifications.state.dnd ? "bell-off" : "bell";
+                label: Notifications.state.dnd ? "Do not disturb"
+                    : Notifications.state.count == 0 ? "Notifications"
+                    : Notifications.state.count + (Notifications.state.count == 1 ? " notification" : " notifications");
+                if Notifications.state.count > 0: Rectangle {
+                    x: parent.width - self.width - Theme.spacing-tiny; y: Theme.spacing-tiny;
+                    width: Theme.spacing-tiny + Theme.spacing-micro; height: self.width;
+                    border-radius: self.width / 2; background: Theme.accent;
+                }
+            }
+            if Power.battery.on-battery || Power.state.keep-awake: BarButton {
+                size: root.item-size; icon: "awake"; label: Power.state.keep-awake ? "Keep awake: on" : "Keep awake: off";
+                tone: Power.state.keep-awake ? Theme.accent : transparent;
                 clicked => { Power.toggle-keep-awake(); }
             }
-            if Power.battery-available: PanelButton {
+            if Power.battery.available: PanelButton {
                 size: root.item-size; panel: "battery"; monitor: root.monitor; open-panel: root.open-panel;
-                label: Power.detail != "" ? "Battery: " + Power.percent + "% · " + Power.detail : "Battery: " + Power.percent + "%";
-                icon: Power.battery-icon; text: Power.battery-bar-text;
-                tone: Power.battery-alert-tone == "error" ? Theme.error : Power.battery-alert-tone == "warning" ? Theme.warning : transparent;
+                label: Power.battery.detail != "" ? "Battery: " + Power.battery.percent + "% · " + Power.battery.detail : "Battery: " + Power.battery.percent + "%";
+                icon: Power.battery.icon; text: Power.battery.bar-text;
+                tone: Power.battery.alert-tone == "error" ? Theme.error : Power.battery.alert-tone == "warning" ? Theme.warning : transparent;
             }
             PanelButton { size: root.item-size; panel: "power"; monitor: root.monitor; open-panel: root.open-panel; icon: "power"; label: "Power"; }
         }

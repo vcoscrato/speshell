@@ -15,21 +15,27 @@ use wayland_client::{
     protocol::{wl_keyboard, wl_pointer, wl_seat, wl_surface::WlSurface},
 };
 
-use super::{Shell, clipboard, cursor, event_loop, input_method};
+use super::{Shell, clipboard, cursor, event_loop, idle, input_method};
 
 impl Shell {
-    pub(super) fn apply_focused_cursor(&mut self, force: bool) {
-        let (Some((_, pointer)), Some(focus)) = (&self.pointer, &self.pointer_focus) else { return };
-        let want = if let Some(window) = self.window_for(focus) {
-            window.cursor_dirty.set(false);
-            window.cursor.get()
-        } else {
-            cursor::Cursor::default()
-        };
-        if force || self.applied_cursor != Some(want) {
+    /// Shows the cursor that the surface under the pointer wants, unless it shows.
+    pub(super) fn apply_cursor(&mut self) {
+        let Some((surface, _)) = &self.pointer_focus else { return };
+        let want = self.window_for(surface).map(|w| w.cursor.get()).unwrap_or_default();
+        if let (Some((_, pointer)), Some((_, shown))) = (&self.pointer, &mut self.pointer_focus)
+            && *shown != Some(want)
+        {
             cursor::apply(pointer, &self.conn, want);
-            self.applied_cursor = Some(want);
+            *shown = Some(want);
         }
+    }
+
+    /// Takes the keyboard from the window that has it.
+    pub(super) fn drop_keyboard_focus(&mut self) {
+        if let Some(window) = self.keyboard_focus.take().and_then(|f| self.window_for(&f)) {
+            window.window.dispatch_event(WindowEvent::WindowActiveChanged(false));
+        }
+        self.modifiers = Modifiers::default();
     }
 
     fn key(&mut self, event: &KeyEvent, make: fn(SharedString) -> WindowEvent) {
@@ -83,7 +89,7 @@ impl SeatHandler for Shell {
     fn new_seat(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
         clipboard::bind_seat(&seat, qh);
         input_method::bind_seat(&seat);
-        self.idle.on_seat_added(&seat, qh);
+        idle::bind_seat(&seat);
     }
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, capability: Capability) {
         clipboard::bind_seat(&seat, qh);
@@ -115,15 +121,11 @@ impl SeatHandler for Shell {
             if k.version() >= 3 {
                 k.release();
             }
-            if let Some(window) = self.keyboard_focus.take().and_then(|f| self.window_for(&f)) {
-                window.window.dispatch_event(WindowEvent::WindowActiveChanged(false));
-            }
-            self.modifiers = Modifiers::default();
+            self.drop_keyboard_focus();
         }
         if capability == Capability::Pointer && self.pointer.take_if(|(owner, _)| *owner == seat).is_some() {
             self.pointer_focus = None;
-            self.applied_cursor = None;
-            for s in self.surfaces.iter().filter(|s| s.role.is_some()) {
+            for s in self.surfaces.iter().filter(|s| s.mapped.is_some()) {
                 s.adapter.window.dispatch_event(WindowEvent::PointerExited);
             }
         }
@@ -132,7 +134,7 @@ impl SeatHandler for Shell {
         let replacement = self.seat_state.seats().find(|s| s != &seat);
         clipboard::on_seat_removed(&seat, replacement.as_ref(), qh);
         input_method::on_seat_removed(&seat, replacement.as_ref());
-        self.idle.on_seat_removed(&seat, replacement, qh);
+        idle::on_seat_removed(&seat, replacement.as_ref());
     }
 }
 
@@ -144,12 +146,8 @@ impl KeyboardHandler for Shell {
             window.window.dispatch_event(WindowEvent::WindowActiveChanged(true));
         }
     }
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, surface: &WlSurface, _: u32) {
-        if let Some(window) = self.window_for(surface) {
-            window.window.dispatch_event(WindowEvent::WindowActiveChanged(false));
-        }
-        self.keyboard_focus = None;
-        self.modifiers = Modifiers::default();
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &WlSurface, _: u32) {
+        self.drop_keyboard_focus();
     }
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, serial: u32, event: KeyEvent) {
         self.serial = serial;
@@ -181,23 +179,15 @@ impl KeyboardHandler for Shell {
 impl PointerHandler for Shell {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for event in events {
-            let entered = matches!(event.kind, PointerEventKind::Enter { .. });
-            if entered {
-                self.pointer_focus = Some(event.surface.clone());
-                self.applied_cursor = None;
-            } else if matches!(event.kind, PointerEventKind::Leave { .. }) && self.pointer_focus.as_ref() == Some(&event.surface) {
-                self.pointer_focus = None;
-                self.applied_cursor = None;
-            }
-            if let PointerEventKind::Press { serial, .. } | PointerEventKind::Release { serial, .. } = event.kind {
-                self.serial = serial;
+            match event.kind {
+                PointerEventKind::Enter { .. } => self.pointer_focus = Some((event.surface.clone(), None)),
+                PointerEventKind::Leave { .. } => _ = self.pointer_focus.take_if(|(on, _)| *on == event.surface),
+                PointerEventKind::Press { serial, .. } | PointerEventKind::Release { serial, .. } => self.serial = serial,
+                _ => {}
             }
             if let Some(dim) = &self.dim
                 && dim.layer.wl_surface() == &event.surface
             {
-                if entered {
-                    self.apply_focused_cursor(true);
-                }
                 if let PointerEventKind::Press { .. } = event.kind {
                     event_loop::emit_dim_clicked();
                 }
@@ -224,11 +214,7 @@ impl PointerHandler for Shell {
                 }
             };
             window.window.dispatch_event(slint_event);
-            if entered {
-                self.apply_focused_cursor(true);
-            } else if window.cursor_dirty.get() && self.pointer_focus.as_ref() == Some(&event.surface) {
-                self.apply_focused_cursor(false);
-            }
         }
+        self.apply_cursor();
     }
 }

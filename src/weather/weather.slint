@@ -10,25 +10,27 @@ export struct WeatherDay {
     range-width: float,
 }
 
+export struct WeatherState {
+    enabled: bool,
+    phase: string,
+    ready: bool,
+    busy: bool,
+    location: string,
+    place: string,
+    current-temp: string,
+    current-icon: string,
+    condition: string,
+    feels-like: string,
+    humidity: string,
+    wind: string,
+    sun-icon: string,
+    sun-time: string,
+    sun-label: string,
+}
+
 // Weather state from Open-Meteo for the bar button and WeatherPanel.
 export global Weather {
-    in property <bool> enabled;
-    in property <string> phase;
-    in property <bool> ready;
-    in property <bool> busy;
-    in property <string> location;
-    in property <string> place;
-    in property <string> bar-icon: "weather-cloudy";
-    in property <string> bar-temp;
-    in property <string> current-temp;
-    in property <string> current-icon: "weather-cloudy";
-    in property <string> condition;
-    in property <string> feels-like;
-    in property <string> humidity;
-    in property <string> wind;
-    in property <string> sun-icon: "weather-sunset";
-    in property <string> sun-time: "–";
-    in property <string> sun-label: "Sunset";
+    in property <WeatherState> state;
     in property <[WeatherHour]> hours;
     in property <[WeatherDay]> days;
     in-out property <bool> editing-location;
@@ -39,6 +41,7 @@ export global Weather {
 // Give the next few hours and the week separate space, with current conditions always in view.
 export component WeatherPanel inherits Rectangle {
     preferred-width: Theme.panel-width; min-height: layout.min-height; preferred-height: layout.preferred-height;
+    property <WeatherState> s: Weather.state;
     property <bool> week;
     property <bool> show-days: Weather.hours.length == 0 || (root.week && Weather.days.length > 0);
     m-day := Label { visible: false; text: "Today"; font-weight: 600; }
@@ -50,20 +53,20 @@ export component WeatherPanel inherits Rectangle {
             spacing: Theme.spacing-small; cross-axis-alignment: center;
             Button {
                 max-width: Theme.panel-width - Theme.control-height-small - Theme.spacing-small; kind: ButtonKind.flat; compact: true; icon: "location";
-                text: Weather.place != "" ? Weather.place : (Weather.location != "" ? Weather.location : "Automatic");
+                text: root.s.place != "" ? root.s.place : (root.s.location != "" ? root.s.location : "Automatic");
                 checked: Weather.editing-location;
                 clicked => { Weather.editing-location = !Weather.editing-location; }
             }
             Rectangle { horizontal-stretch: 1; }
             HeaderButton {
-                icon: "refresh"; label: "Refresh the weather"; busy: Weather.busy; enabled: !Weather.busy; tooltip-below: true;
+                icon: "refresh"; label: "Refresh the weather"; busy: root.s.busy; enabled: !root.s.busy; tooltip-below: true;
                 clicked => { Weather.refresh(); }
             }
         }
         if Weather.editing-location: Field {
             placeholder: "A city, or empty to locate by IP address";
             init => {
-                self.text = Weather.location;
+                self.text = root.s.location;
                 self.focus();
             }
             accepted(value) => {
@@ -72,35 +75,35 @@ export component WeatherPanel inherits Rectangle {
             }
             cancelled => { Weather.editing-location = false; }
         }
-        if !Weather.ready: EmptyState {
-            icon: "weather-cloudy"; busy: Weather.phase == "loading" || Weather.phase == "";
-            title: Weather.phase == "unknown" ? "No place called \u{201C}" + Weather.location + "\u{201D}"
-                : Weather.phase == "offline" ? "The weather is unavailable"
+        if !root.s.ready: EmptyState {
+            icon: "weather-cloudy"; busy: root.s.phase == "loading" || root.s.phase == "";
+            title: root.s.phase == "unknown" ? "No place called \u{201C}" + root.s.location + "\u{201D}"
+                : root.s.phase == "offline" ? "The weather is unavailable"
                 : "Looking up the weather";
-            detail: Weather.phase == "unknown" ? "Try the nearest city."
-                : Weather.phase == "offline" ? "Speshell will try again in a few minutes."
+            detail: root.s.phase == "unknown" ? "Try the nearest city."
+                : root.s.phase == "offline" ? "Speshell will try again in a few minutes."
                 : "";
-            action-label: Weather.phase == "unknown" ? (Weather.editing-location ? "" : "Change location")
-                : Weather.phase == "offline" ? "Try again"
+            action-label: root.s.phase == "unknown" ? (Weather.editing-location ? "" : "Change location")
+                : root.s.phase == "offline" ? "Try again"
                 : "";
-            action-icon: Weather.phase == "unknown" ? "location" : "refresh";
+            action-icon: root.s.phase == "unknown" ? "location" : "refresh";
             activated => {
-                if Weather.phase == "unknown" {
+                if root.s.phase == "unknown" {
                     Weather.editing-location = true;
                 } else { Weather.refresh(); }
             }
         }
-        if Weather.ready: VerticalLayout {
+        if root.s.ready: VerticalLayout {
             spacing: Theme.spacing-medium;
             HorizontalLayout {
                 alignment: center; spacing: Theme.spacing-medium; cross-axis-alignment: center;
                 padding-top: Theme.spacing-tiny; padding-bottom: Theme.spacing-small;
-                Icon { name: Weather.current-icon; size: Theme.font-huge * 1.25; tint: Theme.accent; }
-                Label { role: LabelRole.display; text: Weather.current-temp; font-size: Theme.font-huge * 1.15; }
+                Icon { name: root.s.current-icon; size: Theme.font-huge * 1.25; tint: Theme.accent; }
+                Label { role: LabelRole.display; text: root.s.current-temp; font-size: Theme.font-huge * 1.15; }
                 VerticalLayout {
                     alignment: center; spacing: Theme.spacing-micro;
-                    Label { role: LabelRole.heading; text: Weather.condition; wrap: word-wrap; }
-                    Label { text: Weather.feels-like; color: Theme.subtext-bright; font-size: Theme.font-normal; }
+                    Label { role: LabelRole.heading; text: root.s.condition; wrap: word-wrap; }
+                    Label { text: root.s.feels-like; color: Theme.subtext-bright; font-size: Theme.font-normal; }
                 }
             }
             HorizontalLayout {
@@ -110,9 +113,9 @@ export component WeatherPanel inherits Rectangle {
                     selected(i) => { root.week = i == 1; }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                if Weather.sun-time != "–": Icon { name: Weather.sun-icon; size: Theme.icon-medium; tint: Theme.subtext-bright; }
-                if Weather.sun-time != "–": Label {
-                    text: Weather.sun-label + " " + Weather.sun-time; color: Theme.subtext-bright; horizontal-stretch: 0;
+                if root.s.sun-time != "–": Icon { name: root.s.sun-icon; size: Theme.icon-medium; tint: Theme.subtext-bright; }
+                if root.s.sun-time != "–": Label {
+                    text: root.s.sun-label + " " + root.s.sun-time; color: Theme.subtext-bright; horizontal-stretch: 0;
                 }
             }
             if !root.show-days: HorizontalLayout {

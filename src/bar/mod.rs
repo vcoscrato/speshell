@@ -12,12 +12,12 @@ use std::cell::RefCell;
 use slint::ComponentHandle;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer};
 
-use crate::BarWindow;
 use crate::core::{
     settings::{self, BarOutline, BarPosition},
     windows,
 };
 use crate::platform::{self, LayerSpec, with_spec};
+use crate::{BarState, BarWindow};
 
 /// Where the bar sits, as [Bar] has it.
 #[derive(Clone, Copy, PartialEq)]
@@ -73,16 +73,19 @@ fn lay(s: &mut LayerSpec, p: &Place, width: u32) {
 /// The width a bar asks of its surface, 0 for its screen's.
 fn asked(bar: &BarWindow) -> u32 {
     let want = bar.get_want_width();
-    if want >= bar.get_screen_width() { 0 } else { want.round() as u32 }
+    if want >= bar.get_state().screen_width { 0 } else { want.round() as u32 }
 }
 
 fn arrange(bar: &BarWindow, p: &Place) {
     let screen = platform::screen_size(Some(&bar.get_monitor()));
-    crate::slint_set!(bar,
-        set_bar_height => p.height as f32, set_screen_width => screen.0 as f32,
-        set_width_share => p.width as f32 / 100.0, set_at_top => p.top,
-        set_docked => p.margin == 0, set_full_outline => p.full_outline,
-    );
+    bar.set_state(BarState {
+        height: p.height as f32,
+        screen_width: screen.0 as f32,
+        width_share: p.width as f32 / 100.0,
+        at_top: p.top,
+        docked: p.margin == 0,
+        full_outline: p.full_outline,
+    });
     fit(bar, p);
 }
 
@@ -128,7 +131,7 @@ fn make_bar(monitor: &str) -> BarWindow {
 /// One bar per output: new outputs get one, gone ones lose theirs, and the others take their
 /// screen's new width.
 fn follow_outputs() {
-    let names: Vec<String> = platform::outputs().into_iter().map(|o| o.0).collect();
+    let names: Vec<String> = platform::outputs();
     let p = place();
     BARS.with(|bars| {
         bars.borrow_mut().retain(|(monitor, bar)| {

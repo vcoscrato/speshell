@@ -201,8 +201,7 @@ is available.
 | Engine | Runs | `[Tools]` settings |
 | --- | --- | --- |
 | Gemini Transcribe Live | Google's servers | `dictationApiKey` from [AI Studio](https://aistudio.google.com/apikey) |
-| Parakeet TDT v3 | locally, with `onnxruntime-cpu` | `dictationModel = parakeet` and an empty `dictationLanguages` for automatic detection |
-| Whisper large-v3-turbo | locally, with `whisper-cpp` | `dictationModel = whisper` or a local model path. Optionally limit languages with `dictationLanguages = en, pt` |
+| Parakeet TDT v3 | locally, with `onnxruntime-cpu` | none, or `dictationModel = parakeet` with a key set |
 
 Gemini streams your audio while you dictate and sends the words back as you
 say them, cleaned of filler words and false starts once you pause. It also
@@ -210,11 +209,10 @@ follows spoken edits such as "make that a list" or "delete the last sentence".
 Its free tier is enough for one person, but Google may use free-tier audio and
 text to improve its products; a key from a project with billing avoids that.
 
-An empty model setting picks Gemini when a key is set. Otherwise it prefers
-Parakeet (670 MB on first use), and a language list or a machine with only
-`whisper-server` selects Whisper. An explicit model wins. Use
-`dictationVocabulary` for names and uncommon words. A local model unloads
-after `dictationIdleMinutes` of inactivity.
+An empty model setting picks Gemini when a key is set and Parakeet (670 MB on
+first use) otherwise. Both detect the language. Use `dictationVocabulary` for
+names and uncommon words. Parakeet unloads after `dictationIdleMinutes` of
+inactivity.
 
 ## Themes
 
@@ -338,8 +336,8 @@ speshell msg fx-check clock cosmos out=/tmp/speshell-clock
 `outgoing=FILE incoming=FILE`. Both accept `times=0.5,1,2.5` in seconds.
 `fx-shaders` and `fx-check paint` are available in every build.
 
-For a built-in theme, register its module in `src/themes/mod.rs` and effects
-in `src/themes/fx/theme.rs`. The lowercase painting shaders in
+For a built-in theme, list its module in `src/themes/mod.rs`; [AGENTS.md](AGENTS.md#writing-effects)
+shows how its effects are written. The lowercase painting shaders in
 `src/themes/NAME/shaders/` generate the static wallpapers. Run `just paint NAME`
 and commit the shaders and JPEGs together. The launcher, greeter and software
 renderer can then load the same image from `shell/themes/NAME/` without GL.
@@ -352,7 +350,7 @@ Use **Re-run failed jobs** to retry publication without rebuilding.
 
 `just local-package-install` includes uncommitted changes. For offline builds,
 extract a release’s source archive and run
-`SPESHELL_DIR=/usr/share/speshell cargo build --release --locked --offline`
+`SPESHELL_DIR=/usr/share/speshell cargo build --profile dist --locked --offline`
 inside `source/` with the Arch build dependencies installed.
 
 ### Roadmap

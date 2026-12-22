@@ -40,7 +40,7 @@ impl Theme {
         for (key, value, line) in ini.section("Colors") {
             if !palette::known(key) {
                 errors.push(format!("line {line}: unknown color '{key}'"));
-            } else if !palette::valid_hex(value) {
+            } else if palette::parse_hex(value).is_none() {
                 errors.push(format!("line {line}: {key} must be #rrggbb"));
             } else {
                 colors.insert(key.to_owned(), value.to_owned());
@@ -71,6 +71,11 @@ impl Theme {
 
     pub fn fx(&self) -> Option<fx::Theme> {
         fx::Theme::named(&self.effects)
+    }
+
+    /// How its effects look; None without them.
+    pub fn look(&self) -> Option<fx::Look> {
+        self.fx().map(|theme| fx::Look { theme, palette: self.palette })
     }
 }
 
@@ -276,14 +281,12 @@ mod tests {
 
     #[test]
     fn missing_accent_follows_peach_in_the_shell_and_greeter() {
-        let theme = Theme::parse("custom", "[Theme]\neffects = fire\n[Colors]\npeach = #4080ff");
+        let theme = Theme::parse("custom", "[Theme]\neffects = cosmos\n[Colors]\npeach = #4080ff");
         assert!(theme.errors.is_empty());
-        assert_eq!(theme.fx(), Some(fx::Theme::Fire));
+        assert_eq!(theme.fx(), Some(fx::Theme::Cosmos));
         let greeter = palette::from_colors([("peach", "#4080ff")]);
-        let effects = fx::palette::Palette::from(&theme.palette);
-        assert_eq!(theme.palette.get("accent"), slint::Color::from_rgb_u8(64, 128, 255));
-        assert_eq!(effects.accent, effects.peach);
-        assert_eq!(effects, fx::palette::Palette::from(&greeter));
+        assert_eq!(theme.palette.accent, slint::Color::from_rgb_u8(64, 128, 255));
+        assert_eq!(theme.palette, greeter);
     }
 
     #[test]
@@ -291,8 +294,7 @@ mod tests {
         let theme = Theme::parse("custom", "[Colors]\nbase = #ff000000\naccent = #00ff00\naccent = #ff0000\nunknown = #abcdef");
         assert_eq!(theme.errors.len(), 3);
         assert_eq!(theme.colors, BTreeMap::from([("accent".to_string(), "#00ff00".to_string())]));
-        let effects = fx::palette::Palette::from(&theme.palette);
-        assert_eq!(effects.bg, fx::palette::Palette::from(&Theme::fallback().palette).bg);
-        assert_eq!(effects.accent, fx::palette::Color::rgba(0.0, 1.0, 0.0, 1.0));
+        assert_eq!(theme.palette.base, Theme::fallback().palette.base);
+        assert_eq!(theme.palette.accent, slint::Color::from_rgb_u8(0, 255, 0));
     }
 }

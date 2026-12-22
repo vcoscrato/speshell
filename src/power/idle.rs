@@ -9,7 +9,6 @@ use crate::audio::media;
 use crate::core::{
     compositor,
     settings::{self, Idle},
-    windows,
 };
 use crate::platform::{self, IdleWatchId};
 
@@ -53,7 +52,7 @@ pub fn set_keep_awake(on: bool) {
     STATE.with(|s| s.borrow_mut().keep_awake = on);
     platform::set_idle_inhibited(on);
     sync();
-    windows::publish("power.awake", move |w| w.global::<crate::Power>().set_keep_awake(on));
+    super::publish();
 }
 
 pub fn describe() -> String {

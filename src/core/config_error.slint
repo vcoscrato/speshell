@@ -55,7 +55,7 @@ export component ConfigErrorWindow inherits Window {
                         content-height: report-text.preferred-height + Theme.spacing-medium * 2;
                         report-text := TextInput {
                             x: Theme.spacing-medium; y: Theme.spacing-medium; width: parent.width - Theme.spacing-medium * 2;
-                            text: root.report; read-only: true; single-line: false; wrap: word-wrap; font-family: "monospace";
+                            text: root.report; read-only: true; single-line: false; wrap: word-wrap; font-family: Theme.font-mono;
                             font-size: Theme.font-small; color: Theme.text; selection-background-color: Theme.accent;
                             selection-foreground-color: Theme.text-on-accent;
                         }

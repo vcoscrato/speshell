@@ -1,5 +1,5 @@
-//! HTTP/1.1 responses from the local whisper and Tailscale services. The IPN
-//! stream can run indefinitely, so only individual messages are bounded.
+//! HTTP/1.1 responses from tailscaled. The IPN stream can run indefinitely, so only
+//! individual messages are bounded.
 
 use futures_lite::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt};
 use std::io::{self, ErrorKind};

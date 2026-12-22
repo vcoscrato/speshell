@@ -1,13 +1,3 @@
-#version 440
-layout(location = 0) in vec2 qt_TexCoord0;
-layout(location = 0) out vec4 fragColor;
-layout(std140, binding = 0) uniform buf {
-    mat4 qt_Matrix;
-    float qt_Opacity, age, seed, kind, size;
-    vec4 cWind, cLeaf, cLeafBack, cOutline;
-} u;
-#include "../../fx/shaders/common.glsl"
-
 vec4 wisp(vec2 p, float R) {
     float bend = (hash(vec2(u.seed, 1.0)) - 0.5) * 0.9;
     float t = (p.x + R) / (2.0 * R);
@@ -19,8 +9,8 @@ vec4 wisp(vec2 p, float R) {
     float w = 0.6 + 1.7 * sin(3.1415927 * along) * along;
     float dist = abs(p.y - cy);
     float fade = (0.55 + 0.45 * along) * (1.0 - u.age * u.age);
-    vec4 c = over(vec4(0.0), u.cOutline.rgb, cover(w + 1.1 - dist) * fade * 0.7);
-    return over(c, u.cWind.rgb, cover(w - dist + 0.3) * fade);
+    vec4 c = over(vec4(0.0), theme.crust, cover(w + 1.1 - dist) * fade * 0.7);
+    return over(c, theme.text, cover(w - dist + 0.3) * fade);
 }
 
 vec4 leaf(vec2 p, float R) {
@@ -30,9 +20,9 @@ vec4 leaf(vec2 p, float R) {
     float L = R * 0.9;
     float d = sdLeaf(q, L, L * 0.62);
     float rib = cover(0.5 - abs(q.x)) * step(abs(q.y), L * 0.7);
-    vec3 face = flip > 0.0 ? u.cLeaf.rgb : u.cLeafBack.rgb;
-    vec4 c = over(vec4(0.0), u.cOutline.rgb, cover(0.9 - d));
-    c = over(c, mix(face, u.cOutline.rgb, 0.4 * rib), cover(-d));
+    vec3 face = flip > 0.0 ? theme.accent : theme.peach;
+    vec4 c = over(vec4(0.0), theme.crust, cover(0.9 - d));
+    c = over(c, mix(face, theme.crust, 0.4 * rib), cover(-d));
     return c * (1.0 - smoothstep(0.8, 1.0, u.age));
 }
 
@@ -53,20 +43,19 @@ vec4 eddy(vec2 p, float R) {
         float along = 1.0 - th / len;
         float w = 0.8 + 1.8 * along * (1.0 - along * 0.5);
         float fade = (0.6 + 0.4 * along) * (1.0 - u.age * u.age);
-        c = over(c, u.cOutline.rgb, cover(w + 1.1 - abs(r - rs)) * fade * 0.7);
-        c = over(c, u.cWind.rgb, cover(w - abs(r - rs)) * fade);
+        c = over(c, theme.crust, cover(w + 1.1 - abs(r - rs)) * fade * 0.7);
+        c = over(c, theme.text, cover(w - abs(r - rs)) * fade);
     }
     return c;
 }
 
 vec4 speck(vec2 p, float R) {
-    vec4 c = over(vec4(0.0), u.cOutline.rgb, cover(R * 0.5 + 0.8 - length(p)) * 0.6 * (1.0 - u.age));
-    return over(c, u.cWind.rgb, cover(R * 0.5 - length(p)) * 0.85 * (1.0 - u.age));
+    vec4 c = over(vec4(0.0), theme.crust, cover(R * 0.5 + 0.8 - length(p)) * 0.6 * (1.0 - u.age));
+    return over(c, theme.text, cover(R * 0.5 - length(p)) * 0.85 * (1.0 - u.age));
 }
 
-void main() {
-    vec2 p = (qt_TexCoord0 - 0.5) * u.size;
-    float R = u.size * 0.5 - 1.0;
-    vec4 c = u.kind < 0.5 ? wisp(p, R) : u.kind < 1.5 ? leaf(p, R) : u.kind < 2.5 ? eddy(p, R) : speck(p, R);
-    fragColor = c * u.qt_Opacity;
+vec4 draw() {
+    vec2 p = local;
+    float R = u.rect.z * 0.5 - 1.0;
+    return u.kind < 0.5 ? wisp(p, R) : u.kind < 1.5 ? leaf(p, R) : u.kind < 2.5 ? eddy(p, R) : speck(p, R);
 }

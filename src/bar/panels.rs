@@ -184,29 +184,30 @@ fn open_on_focused(name: &str) {
     }
 }
 
-const LABELS: &[(&str, &str)] = &[
-    ("audio", "Speaker"),
-    ("battery", "Battery"),
-    ("bluetooth", "Bluetooth"),
-    ("clock", "Clock"),
-    ("display", "Displays"),
-    ("keyboard", "Keyboard"),
-    ("media", "Now playing"),
-    ("microphone", "Microphone"),
-    ("network", "Network"),
-    ("notifications", "Notifications"),
-    ("power", "Power"),
-    ("timer", "Timer"),
-    ("weather", "Weather"),
+/// Every panel: its name, then what the launcher shows and searches: title, icon, description, more words.
+const CATALOG: &[[&str; 5]] = &[
+    ["audio", "Speaker", "audio-output", "Volume and output devices", "sound volume output headphones speakers"],
+    ["battery", "Battery", "battery", "Battery level and health", "charge health energy"],
+    ["bluetooth", "Bluetooth", "bluetooth", "Connect and pair devices", "pair devices headphones"],
+    ["clock", "Clock", "calendar", "Clock and calendar", "date time calendar"],
+    ["display", "Display settings", "display", "Brightness and display controls", "screen brightness monitors night light"],
+    ["keyboard", "Keyboard", "keyboard", "Switch input layouts", "input language layout"],
+    ["media", "Now playing", "media", "Playback and track controls", "media music video playback"],
+    ["microphone", "Microphone", "audio-input", "Volume and input devices", "input sound mic volume"],
+    ["network", "Network", "wifi", "Wi-Fi and VPN connections", "wifi wi-fi vpn ethernet internet"],
+    ["notifications", "Notifications", "bell", "History and Do Not Disturb", "alerts history do not disturb dnd"],
+    ["power", "Power", "power", "Lock, sign out or shut down", "lock logout restart sleep shutdown session"],
+    ["timer", "Active timers", "timer", "Manage running timers", "active countdown"],
+    ["weather", "Weather", "weather-partly", "Local conditions and forecast", "forecast temperature"],
 ];
 
-pub(crate) fn available() -> impl Iterator<Item = (&'static str, &'static str)> {
-    LABELS.iter().copied().filter(|(name, _)| supported(name))
+pub(crate) fn available() -> impl Iterator<Item = &'static [&'static str; 5]> {
+    CATALOG.iter().filter(|p| supported(p[0]))
 }
 
 /// Check registration and hardware availability before offering a panel.
 fn supported(name: &str) -> bool {
-    LABELS.iter().any(|(n, _)| *n == name)
+    CATALOG.iter().any(|p| p[0] == name)
         && hook(name).is_some()
         && match name {
             "battery" => crate::power::battery::available(),
@@ -222,10 +223,11 @@ fn supported(name: &str) -> bool {
 
 /// `msg panel`, as `speshell panel` asks it; a NAME alone toggles that panel and says
 /// whether it shows.
-fn command(args: &str) -> String {
+fn command(args: &str) -> Option<String> {
     let (verb, name) = args.split_once(' ').map_or((args, ""), |(v, n)| (v, n.trim()));
-    match verb {
-        "" | "list" => available().map(|(n, label)| format!("{n}\t{label}")).collect::<Vec<_>>().join("\n"),
+    Some(match verb {
+        "open" | "toggle" if name.is_empty() => return None,
+        "" | "list" => available().map(|[name, title, ..]| format!("{name}\t{title}")).collect::<Vec<_>>().join("\n"),
         "close" => {
             close();
             String::new()
@@ -244,8 +246,10 @@ fn command(args: &str) -> String {
             toggle_on_focused(name);
             if showing() == name { "open" } else { "closed" }.to_string()
         }
-    }
+    })
 }
+
+pub const COMMAND: ipc::Command = ipc::Command::new("panel", "[list | open NAME | toggle NAME | close | NAME]", command).public("");
 
 pub fn close() {
     let was = OPEN.with(|o| std::mem::take(&mut o.borrow_mut().0));
@@ -293,7 +297,6 @@ pub fn start() {
     });
     publish();
     platform::on_dim_clicked(close);
-    ipc::register("panel", "[list|open NAME|toggle NAME|close|NAME]", command);
     // Its screen went, and its surface with it.
     platform::on_closed(|closed| {
         if self::window().is_some_and(|w| std::ptr::eq(w.window(), closed)) {

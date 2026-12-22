@@ -108,7 +108,7 @@ component DesktopSample inherits Rectangle {
     Rectangle {
         y: 0; height: 14 * root.unit; background: root.item.sample-base;
         if root.item.icon.width > 0: Image { x: 5 * root.unit; width: 11 * root.unit; height: self.width; source: root.item.icon; }
-        Text { text: Clock.date + "   " + Clock.time; color: root.ink; font-size: 7 * root.unit; horizontal-alignment: center; vertical-alignment: center; }
+        Text { text: Clock.state.date + "   " + Clock.state.time; color: root.ink; font-size: 7 * root.unit; horizontal-alignment: center; vertical-alignment: center; }
         HorizontalLayout {
             x: parent.width - self.preferred-width - 6 * root.unit; width: self.preferred-width; spacing: 5 * root.unit;
             for symbol in ["audio-output", "wifi", "bell", "power"]: Icon {
@@ -124,7 +124,7 @@ component DesktopSample inherits Rectangle {
             background: root.item.swatches[0];
             if root.has-face && root.face.width > 0: Image { source: root.face; width: 100%; height: 100%; }
             if !root.has-face || root.face.width == 0: Rectangle {
-                for hand in [{ turn: Clock.hour-turn, size: 0.25, ink: root.ink }, { turn: Clock.minute-turn, size: 0.38, ink: root.accent }]: Rectangle {
+                for hand in [{ turn: Clock.state.hour-turn, size: 0.25, ink: root.ink }, { turn: Clock.state.minute-turn, size: 0.38, ink: root.accent }]: Rectangle {
                     width: max(1px, 2 * root.unit); height: parent.height * hand.size;
                     y: parent.height / 2 - self.height; background: hand.ink;
                     transform-origin: { x: self.width / 2, y: self.height }; transform-rotation: hand.turn * 360deg;
@@ -133,7 +133,7 @@ component DesktopSample inherits Rectangle {
         }
         Text {
             x: 61 * root.unit; width: 74 * root.unit; y: 4 * root.unit; height: 9 * root.unit;
-            text: Clock.month; font-size: 6 * root.unit; color: root.ink; horizontal-alignment: center;
+            text: Clock.state.month; font-size: 6 * root.unit; color: root.ink; horizontal-alignment: center;
         }
         for day[i] in Clock.days: Rectangle {
             x: (63 + mod(i, 7) * 10) * root.unit; y: (14 + floor(i / 7) * 8) * root.unit;

@@ -3,14 +3,19 @@
 
 use std::{
     cell::RefCell,
+    fs::File,
     io::{ErrorKind, Read, Write},
-    os::fd::{AsFd, AsRawFd, OwnedFd},
+    os::{
+        fd::{AsFd, AsRawFd, OwnedFd},
+        unix::fs::FileTypeExt,
+    },
     rc::Rc,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use async_io::Async;
+use futures_lite::{AsyncReadExt, AsyncWriteExt};
 use slint::platform::Clipboard as Kind;
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use wayland_client::{Connection, Proxy, QueueHandle, backend::ObjectData, globals::GlobalList, protocol::wl_seat::WlSeat};
@@ -69,8 +74,8 @@ impl Offer {
 
     /// One format, or None past `max` bytes or when its owner stalls.
     pub async fn read(&self, mime: &str, max: usize) -> Option<Vec<u8>> {
-        let pipe = Async::new(self.request(mime)?).ok()?;
-        crate::core::within(READ_TOTAL, read_async(&pipe, max)).await.flatten()
+        let mut pipe = Async::new(File::from(self.request(mime)?)).ok()?;
+        crate::core::within(READ_TOTAL, read_async(&mut pipe, max)).await.flatten()
     }
 
     /// One format at once, for a paste the shell waits on, so with tight bounds.
@@ -189,7 +194,7 @@ pub fn supported() -> bool {
     with(|_| Some(())).is_some()
 }
 
-/// Tells `f` each new clipboard selection, Speshell's own included, starting with the current one.
+/// Tells `f` each new clipboard selection of another client's, starting with the current one.
 pub fn watch(f: impl Fn(Selection) + 'static) {
     let f: Rc<dyn Fn(Selection)> = Rc::new(f);
     if let Some(current) = with(|c| {
@@ -202,14 +207,7 @@ pub fn watch(f: impl Fn(Selection) + 'static) {
 
 /// Offers `formats` as the clipboard; false when there is no clipboard to set.
 pub fn set(formats: Formats) -> bool {
-    let formats = Arc::new(formats);
-    if !offer(0, formats.clone()) {
-        return false;
-    }
-    if let Some(watcher) = with(|c| c.watcher.clone()) {
-        watcher(Selection::Ours(formats));
-    }
-    true
+    offer(0, Arc::new(formats))
 }
 
 fn offer(slot: usize, formats: Arc<Formats>) -> bool {
@@ -379,44 +377,25 @@ impl Dispatch2<ExtDataControlSourceV1, Shell> for Served {
 /// Writes `data` to a reader's descriptor: on the loop for a pipe or socket, on a thread for a
 /// regular file or character device, which epoll refuses (as with `wl-paste > out.txt`).
 fn send(fd: OwnedFd, data: Arc<[u8]>) {
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    let unpollable = unsafe { libc::fstat(fd.as_raw_fd(), &mut st) == 0 } && matches!(st.st_mode & libc::S_IFMT, libc::S_IFREG | libc::S_IFCHR);
-    if unpollable {
+    let mut file = File::from(fd);
+    if file.metadata().is_ok_and(|m| m.is_file() || m.file_type().is_char_device()) {
         std::thread::spawn(move || {
-            let _ = std::fs::File::from(fd).write_all(&data);
+            let _ = file.write_all(&data);
         });
         return;
     }
-    let Ok(fd) = Async::new(fd) else { return };
+    let Ok(mut pipe) = Async::new(file) else { return };
     let _ = slint::spawn_local(async move {
-        crate::core::within(SEND_TIMEOUT, async {
-            let mut written = 0;
-            while written < data.len() {
-                let rest = &data[written..];
-                match fd.write_with(|fd| syscall(unsafe { libc::write(fd.as_raw_fd(), rest.as_ptr().cast(), rest.len()) })).await {
-                    Ok(0) => break,
-                    Ok(n) => written += n,
-                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                    Err(_) => break,
-                }
-            }
-        })
-        .await;
+        crate::core::within(SEND_TIMEOUT, pipe.write_all(&data)).await;
     });
 }
 
-fn syscall(rc: isize) -> std::io::Result<usize> {
-    if rc < 0 { Err(std::io::Error::last_os_error()) } else { Ok(rc as usize) }
-}
-
-async fn read_async(fd: &Async<OwnedFd>, max: usize) -> Option<Vec<u8>> {
+async fn read_async(pipe: &mut Async<File>, max: usize) -> Option<Vec<u8>> {
     let (mut out, mut buf) = (Vec::new(), [0u8; 8192]);
     loop {
-        let read = fd.read_with(|fd| syscall(unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) }));
-        match crate::core::within(READ_IDLE, read).await? {
+        match crate::core::within(READ_IDLE, pipe.read(&mut buf)).await? {
             Ok(0) => return Some(out),
             Ok(n) if out.len() + n <= max => out.extend_from_slice(&buf[..n]),
-            Err(e) if e.kind() == ErrorKind::Interrupted => {}
             _ => return None,
         }
     }
@@ -429,7 +408,7 @@ fn read_blocking(fd: OwnedFd, idle: Duration, total: Duration, max: usize) -> Op
     if flags < 0 || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } != 0 {
         return None;
     }
-    let mut reader = std::fs::File::from(fd);
+    let mut reader = File::from(fd);
     let end = Instant::now() + total;
     let (mut out, mut buf) = (Vec::new(), [0u8; 8192]);
     loop {

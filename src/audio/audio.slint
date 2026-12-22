@@ -5,21 +5,16 @@ import { DeviceRow, PanelTitle, EmptyState } from "../components/layout.slint";
 
 export struct AudioDevice { name: string, label: string, detail: string }
 
+export struct AudioEndpoint { present: bool, volume: float, muted: bool, label: string }
+
+export struct AudioState { available: bool, step: int, output: AudioEndpoint, input: AudioEndpoint }
+
 export global Audio {
-    in property <bool> available;
-    in property <bool> output-present;
-    in-out property <float> output-volume;
-    in property <bool> output-muted;
+    in property <AudioState> state;
     in property <[AudioDevice]> outputs;
-    in property <bool> input-present;
-    in-out property <float> input-volume;
-    in property <bool> input-muted;
     in property <[AudioDevice]> inputs;
-    in property <string> output-label;
-    in property <string> input-label;
-    in property <int> step: 5;
-    out property <string> output-icon: root.output-muted ? "audio-output-muted" : root.output-volume <= 35 ? "audio-output-low" : "audio-output-high";
-    out property <string> input-icon: root.input-muted ? "audio-input-muted" : "audio-input";
+    out property <string> output-icon: root.state.output.muted ? "audio-output-muted" : root.state.output.volume <= 35 ? "audio-output-low" : "audio-output-high";
+    out property <string> input-icon: root.state.input.muted ? "audio-input-muted" : "audio-input";
     callback set-volume(bool, float);
     callback toggle-mute(bool);
     callback step-volume(bool, int);
@@ -34,7 +29,7 @@ export component AudioButtons inherits HorizontalLayout {
     callback positioned(string, length);
     BarButton {
         size: root.size; icon: Audio.output-icon;
-        label: (Audio.output-label != "" ? Audio.output-label : "Volume") + ": " + round(Audio.output-volume) + "%";
+        label: (Audio.state.output.label != "" ? Audio.state.output.label : "Volume") + ": " + round(Audio.state.output.volume) + "%";
         open: root.open-panel == "audio";
         clicked => { root.toggle("audio", self.center-x); }
         positioned(x) => { root.positioned("audio", x); }
@@ -43,7 +38,7 @@ export component AudioButtons inherits HorizontalLayout {
     }
     BarButton {
         size: root.size; icon: Audio.input-icon;
-        label: (Audio.input-label != "" ? Audio.input-label : "Mic") + ": " + round(Audio.input-volume) + "%";
+        label: (Audio.state.input.label != "" ? Audio.state.input.label : "Mic") + ": " + round(Audio.state.input.volume) + "%";
         open: root.open-panel == "microphone";
         clicked => { root.toggle("microphone", self.center-x); }
         positioned(x) => { root.positioned("microphone", x); }
@@ -54,37 +49,36 @@ export component AudioButtons inherits HorizontalLayout {
 
 export component AudioPanel inherits VerticalLayout {
     in property <bool> output: true;
-    property <bool> present: root.output ? Audio.output-present : Audio.input-present;
-    property <bool> muted: root.output ? Audio.output-muted : Audio.input-muted;
-    property <float> volume: root.output ? Audio.output-volume : Audio.input-volume;
+    property <AudioState> s: Audio.state;
+    property <AudioEndpoint> ep: root.output ? root.s.output : root.s.input;
+    property <float> volume: root.ep.volume;
     property <string> kind: root.output ? "speaker" : "microphone";
     property <string> icon: root.output ? "audio-output" : "audio-input";
-    property <string> device-name: root.output ? Audio.output-label : Audio.input-label;
     property <int> count: root.output ? Audio.outputs.length : Audio.inputs.length;
     property <float> level: root.volume;
     changed volume => { root.level = self.volume; }
     preferred-width: Theme.panel-width + 24px; spacing: Theme.spacing-medium;
-    PanelTitle { title: root.device-name != "" ? root.device-name : root.output ? "Speaker" : "Microphone"; }
-    if !Audio.available: EmptyState {
+    PanelTitle { title: root.ep.label != "" ? root.ep.label : root.output ? "Speaker" : "Microphone"; }
+    if !root.s.available: EmptyState {
         icon: root.icon + "-muted"; title: "Audio service unavailable";
         detail: "Check that pipewire-pulse is running.";
     }
-    if Audio.available && !root.present && root.count == 0: EmptyState {
+    if root.s.available && !root.ep.present && root.count == 0: EmptyState {
         icon: root.icon + "-muted"; title: root.output ? "No speakers" : "No microphones";
         detail: root.output ? "Speakers and headphones show up here when they're plugged in." : "Microphones show up here when they're plugged in.";
     }
-    if Audio.available && root.present: LevelRow {
+    if root.s.available && root.ep.present: LevelRow {
         value <=> root.level;
-        icon: root.icon + (root.muted ? "-muted" : ""); icon-label: (root.muted ? "Unmute " : "Mute ") + root.kind;
-        value-text: !root.present ? "—" : root.muted ? "Muted" : round(root.level) + "%";
-        label: root.output ? "Speaker volume" : "Microphone volume"; enabled: root.present;
-        fill: root.muted ? Theme.overlay : Theme.accent; step: Audio.step;
+        icon: root.icon + (root.ep.muted ? "-muted" : ""); icon-label: (root.ep.muted ? "Unmute " : "Mute ") + root.kind;
+        value-text: !root.ep.present ? "—" : root.ep.muted ? "Muted" : round(root.level) + "%";
+        label: root.output ? "Speaker volume" : "Microphone volume"; enabled: root.ep.present;
+        fill: root.ep.muted ? Theme.overlay : Theme.accent; step: root.s.step;
         changed(percent) => { Audio.set-volume(root.output, percent); }
         icon-clicked => { Audio.toggle-mute(root.output); }
     }
-    if Audio.available && root.count > 0: VerticalLayout {
+    if root.s.available && root.count > 0: VerticalLayout {
         spacing: Theme.spacing-tiny;
-        if root.present: Rectangle { height: Theme.border-width; background: Theme.separator; }
+        if root.ep.present: Rectangle { height: Theme.border-width; background: Theme.separator; }
         for device in root.output ? Audio.outputs : Audio.inputs: DeviceRow {
             simple: true; title: device.label; detail: device.detail; show-detail: false; icon: root.icon;
             show-actions: true; actions: [{ id: "switch", text: "Switch", kind: ButtonKind.secondary }];

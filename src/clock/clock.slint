@@ -4,27 +4,31 @@ import { HeaderButton } from "../components/controls.slint";
 
 export struct Day { number: int, today: bool, weekend: bool }
 
+export struct ClockState {
+    time: string,
+    date: string,
+    long-date: string,
+    month: string,
+    showing-today: bool,
+    hour-turn: float,
+    minute-turn: float,
+    has-calendar: bool,
+    has-face: bool,
+}
+
 // The time and the calendar the bar and the clock panel show.
 export global Clock {
-    in property <string> time;
-    in property <string> date;
-    in property <string> long-date;
-    in property <string> month;
-    in property <[string]> weekdays;
+    in property <ClockState> state;
     in property <[Day]> days;
-    in property <bool> showing-today: true;
-    in property <float> hour-turn;
-    in property <float> minute-turn;
-    in property <bool> has-calendar;
-    in property <image> face;
-    in property <bool> has-face;
-    in-out property <length> face-size;
     callback shift(int);
     callback today();
     callback open-calendar();
 }
 
 export component ClockPanel inherits Rectangle {
+    // The opacity of the panel's parents, for the dial's face.
+    in property <float> fade: 1;
+    property <ClockState> s: Clock.state;
     property <length> cell-height: max(38px, Theme.font-small * 3.4);
     preferred-width: content.preferred-width; preferred-height: content.preferred-height;
     TouchArea {
@@ -39,14 +43,12 @@ export component ClockPanel inherits Rectangle {
         VerticalLayout {
             spacing: Theme.spacing-medium; alignment: start;
             ClockDial {
-                hour-turn: Clock.hour-turn; minute-turn: Clock.minute-turn; face: Clock.face; has-face: Clock.has-face;
+                hour-turn: root.s.hour-turn; minute-turn: root.s.minute-turn; has-face: root.s.has-face; fade: root.fade;
                 width: calendar.preferred-height - date.preferred-height - Theme.spacing-medium; height: self.width;
-                init => { Clock.face-size = self.width; }
-                changed width => { Clock.face-size = self.width; }
             }
             date := Text {
                 cache-rendering-hint: true;
-                horizontal-alignment: center; text: Clock.long-date; font-size: Theme.font-large; font-weight: 600; color: Theme.text;
+                horizontal-alignment: center; text: root.s.long-date; font-size: Theme.font-large; font-weight: 600; color: Theme.text;
             }
         }
         calendar := VerticalLayout {
@@ -54,9 +56,9 @@ export component ClockPanel inherits Rectangle {
             width: 340px; spacing: Theme.spacing-small;
             HorizontalLayout {
                 height: Theme.control-height-small; spacing: Theme.spacing-tiny;
-                Text { vertical-alignment: center; text: Clock.month; font-size: Theme.font-large; font-weight: 600; color: Theme.text; }
+                Text { vertical-alignment: center; text: root.s.month; font-size: Theme.font-large; font-weight: 600; color: Theme.text; }
                 Rectangle { horizontal-stretch: 1; }
-                if !Clock.showing-today: Rectangle {
+                if !root.s.showing-today: Rectangle {
                     width: today-row.preferred-width + Theme.spacing-small * 2; border-radius: Theme.border-radius;
                     background: today-touch.has-hover ? Theme.card-hover : Theme.control-fill; border-width: Theme.border-width;
                     border-color: Theme.control-border;
@@ -69,10 +71,10 @@ export component ClockPanel inherits Rectangle {
                 }
                 HeaderButton { icon: "chevron-left"; label: "Previous month"; clicked => { Clock.shift(-1); } }
                 HeaderButton { icon: "chevron-right"; label: "Next month"; clicked => { Clock.shift(1); } }
-                if Clock.has-calendar: HeaderButton { icon: "calendar"; label: "Open calendar"; clicked => { Clock.open-calendar(); } }
+                if root.s.has-calendar: HeaderButton { icon: "calendar"; label: "Open calendar"; clicked => { Clock.open-calendar(); } }
             }
             HorizontalLayout {
-                for w in Clock.weekdays: Text {
+                for w in ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]: Text {
                     width: 340px / 7; horizontal-alignment: center; text: w; font-size: Theme.font-caption; font-weight: 600;
                     color: Theme.overlay;
                 }

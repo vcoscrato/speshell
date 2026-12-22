@@ -11,11 +11,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use slint::{ModelRc, SharedString, VecModel};
 
-use crate::DisplayTile;
+use crate::components::sync_rows;
 pub use crate::core::compositor::Monitor;
 use crate::core::compositor::{self, mode_key, parse_mode};
 use crate::core::{Coalesce, windows};
 use crate::notifications::osd;
+use crate::{DisplayTile, MonitorsState};
 
 const KEEP: i32 = 15;
 const SCALES: [f64; 8] = [1.0, 1.25, 1.5, 1.6, 1.75, 2.0, 2.5, 3.0];
@@ -145,14 +146,64 @@ fn rotations(m: &Monitor) -> Vec<i64> {
     (0..4).chain((m.transform >= 4).then_some(m.transform)).collect()
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Default)]
 enum Phase {
     #[default]
     Idle,
-    Applying,
-    Confirming(i32),
-    Layout,
-    Reverting,
+    Applying {
+        rollback: Vec<Monitor>,
+    },
+    Layout {
+        rollback: Vec<Monitor>,
+        announce: bool,
+    },
+    Confirming {
+        rollback: Vec<Monitor>,
+        left: i32,
+    },
+    Reverting {
+        rollback: Vec<Monitor>,
+        reason: String,
+    },
+    RetryRevert {
+        rollback: Vec<Monitor>,
+        reason: String,
+    },
+}
+
+impl Phase {
+    fn busy(&self) -> bool {
+        !matches!(self, Self::Idle | Self::RetryRevert { .. })
+    }
+
+    fn running(&self) -> bool {
+        matches!(self, Self::Applying { .. } | Self::Layout { .. } | Self::Reverting { .. })
+    }
+
+    fn seconds_left(&self) -> i32 {
+        if let Self::Confirming { left, .. } = *self { left } else { -1 }
+    }
+
+    fn rollback(&self) -> &[Monitor] {
+        match self {
+            Self::Idle => &[],
+            Self::Applying { rollback }
+            | Self::Layout { rollback, .. }
+            | Self::Confirming { rollback, .. }
+            | Self::Reverting { rollback, .. }
+            | Self::RetryRevert { rollback, .. } => rollback,
+        }
+    }
+
+    fn label(&self) -> String {
+        match self {
+            Self::Idle | Self::RetryRevert { .. } => "Idle".into(),
+            Self::Applying { .. } => "Applying".into(),
+            Self::Layout { .. } => "Layout".into(),
+            Self::Confirming { left, .. } => format!("Confirming({left})"),
+            Self::Reverting { .. } => "Reverting".into(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -163,25 +214,30 @@ struct State {
     summary: String,
     selected: String,
     phase: Phase,
-    rollback: Vec<Monitor>,
-    revert_reason: String,
     change_error: String,
     read_error: String,
-    announce: bool,
     read_coalesce: Coalesce,
+    lists: Lists,
+}
+
+/// The panel's lists.
+#[derive(Clone, Default)]
+struct Lists {
+    tab_names: Rc<VecModel<SharedString>>,
+    tab_icons: Rc<VecModel<SharedString>>,
+    tiles: Rc<VecModel<DisplayTile>>,
+    modes: Rc<VecModel<SharedString>>,
+    scales: Rc<VecModel<SharedString>>,
+    rotations: Rc<VecModel<SharedString>>,
 }
 
 impl State {
     fn busy(&self) -> bool {
-        self.phase != Phase::Idle || self.read_coalesce.busy()
+        self.phase.busy() || self.read_coalesce.busy()
     }
 
     fn pending(&self) -> bool {
         !self.summary.is_empty()
-    }
-
-    fn running(&self) -> bool {
-        matches!(self.phase, Phase::Applying | Phase::Layout | Phase::Reverting)
     }
 
     fn selected(&self) -> Option<&Monitor> {
@@ -267,9 +323,6 @@ thread_local! {
     static COUNTDOWN: slint::Timer = slint::Timer::default();
     static SOON: slint::Timer = slint::Timer::default();
     static HELD: Cell<bool> = const { Cell::new(false) };
-    static TAB_NAMES: Rc<VecModel<SharedString>> = Rc::new(VecModel::default());
-    static TAB_ICONS: Rc<VecModel<SharedString>> = Rc::new(VecModel::default());
-    static TILES: Rc<VecModel<DisplayTile>> = Rc::new(VecModel::default());
 }
 
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
@@ -282,14 +335,14 @@ pub fn holds_lid() -> bool {
 
 fn notice(s: &State) -> String {
     let error = if s.change_error.is_empty() { &s.read_error } else { &s.change_error };
-    match s.phase {
+    match &s.phase {
         _ if !error.is_empty() => error.clone(),
-        Phase::Reverting | Phase::Confirming(_) => String::new(),
-        Phase::Applying | Phase::Layout => "Applying display changes.".into(),
-        Phase::Idle if s.read_coalesce.busy() && !s.loaded => "Reading display state.".into(),
-        Phase::Idle if s.pending() => s.summary.clone(),
-        Phase::Idle if s.loaded && s.monitors.is_empty() => "No displays reported.".into(),
-        Phase::Idle => String::new(),
+        Phase::Reverting { .. } | Phase::Confirming { .. } => String::new(),
+        Phase::Applying { .. } | Phase::Layout { .. } => "Applying display changes.".into(),
+        Phase::Idle | Phase::RetryRevert { .. } if s.read_coalesce.busy() && !s.loaded => "Reading display state.".into(),
+        Phase::Idle | Phase::RetryRevert { .. } if s.pending() => s.summary.clone(),
+        Phase::Idle | Phase::RetryRevert { .. } if s.loaded && s.monitors.is_empty() => "No displays reported.".into(),
+        Phase::Idle | Phase::RetryRevert { .. } => String::new(),
     }
 }
 
@@ -329,66 +382,63 @@ fn position_label(s: &State) -> String {
     format!("{side} {}", anchor.name)
 }
 
+/// Fills the lists and gives the rest of what the panel shows.
+fn view(s: &State, shown: bool) -> MonitorsState {
+    let (tile_rows, map_size) = tiles(s);
+
+    let sel = s.selected();
+    let (on, active) = (sel.is_some_and(|m| m.on), s.active().count());
+    let idx = |i: Option<usize>| i.map_or(-1, |i| i as i32);
+    let mode_keys = sel.filter(|_| on).map(|m| m.modes.as_slice()).unwrap_or_default();
+    let scale_list = sel.map(scales).unwrap_or_default();
+    let rotation_list = sel.map(rotations).unwrap_or_default();
+    let busy = s.busy();
+
+    let lists = &s.lists;
+    sync_rows(&lists.tab_names, s.draft.iter().map(|m| if m.on { m.name.clone() } else { format!("{} · Off", m.name) }.into()).collect());
+    sync_rows(&lists.tab_icons, s.draft.iter().map(|m| if m.on { "display".into() } else { SharedString::new() }).collect());
+    sync_rows(&lists.tiles, tile_rows);
+    sync_rows(&lists.modes, mode_keys.iter().map(|k| mode_label(k).into()).collect());
+    sync_rows(&lists.scales, scale_list.iter().map(|v| format!("{}%", (v * 100.0).round()).into()).collect());
+    sync_rows(&lists.rotations, rotation_list.iter().map(|&t| ROTATIONS[t as usize].into()).collect());
+
+    MonitorsState {
+        shown,
+        compositor: compositor::NAME.into(),
+        selected_index: idx(s.draft.iter().position(|m| m.name == s.selected)),
+        map_width: map_size.0,
+        map_height: map_size.1,
+        layout: idx(LAYOUTS.iter().position(|l| *l == layout_of(&s.draft))).max(0),
+        status: notice(s).into(),
+        status_tone: if !s.change_error.is_empty() || !s.read_error.is_empty() { 2 } else { s.pending() as i32 },
+        pending: s.pending(),
+        busy,
+        restoring: matches!(s.phase, Phase::Reverting { .. }),
+        can_retry: matches!(s.phase, Phase::RetryRevert { .. }),
+        selected_name: sel.map_or("", |m| m.name.as_str()).into(),
+        selected_caption: sel.map_or(SharedString::new(), |m| if m.internal() { "Built-in".into() } else { m.model.as_str().into() }),
+        selected_on: on,
+        can_toggle: sel.is_some() && !busy && (!on || active > 1),
+        can_position: on && s.anchor().is_some() && layout_of(&s.draft) == "extend",
+        position_label: position_label(s).into(),
+        arrange_index: -1,
+        mode_index: idx(sel.and_then(|m| mode_keys.iter().position(|k| *k == m.mode))),
+        mode_text: sel.map_or_else(SharedString::new, |m| if m.on { mode_label(&m.mode).into() } else { "Off".into() }),
+        scale_index: idx(sel.and_then(|m| scale_list.iter().position(|v| (v - m.scale).abs() < 0.001))),
+        rotation_index: idx(sel.and_then(|m| rotation_list.iter().position(|t| *t == m.transform))),
+        selected_brightness_ok: !shown || (on && (sel.is_some_and(Monitor::internal) || active <= 1)),
+    }
+}
+
+fn publish_countdown(seconds: i32) {
+    windows::publish("display.countdown", move |w| w.global::<crate::Display>().set_seconds_left(seconds));
+}
+
 fn publish() {
-    let (tab_names, tab_icons, tile_data, apply_state) = with(|s| {
-        let names = s.draft.iter().map(|m| if m.on { m.name.clone() } else { format!("{} · Off", m.name) }.into()).collect();
-        let icons = s.draft.iter().map(|m| if m.on { "display".into() } else { SharedString::new() }).collect();
-        let tile_data = tiles(s);
-
-        let (shown, sel) = (compositor::available(), s.selected().cloned());
-        let (on, active, index) = (sel.as_ref().is_some_and(|m| m.on), s.active().count(), |i: Option<usize>| i.map_or(-1, |i| i as i32));
-        let (modes, scale_list, rotation_list) = (
-            sel.as_ref().filter(|_| on).map(|m| m.modes.clone()).unwrap_or_default(),
-            sel.as_ref().map(scales).unwrap_or_default(),
-            sel.as_ref().map(rotations).unwrap_or_default(),
-        );
-        let layout = index(LAYOUTS.iter().position(|l| *l == layout_of(&s.draft))).max(0);
-        let status = notice(s);
-        let (status_tone, pending, busy) = (if !s.change_error.is_empty() || !s.read_error.is_empty() { 2 } else { s.pending() as i32 }, s.pending(), s.busy());
-        let (seconds_left, restoring, can_retry) =
-            (if let Phase::Confirming(n) = s.phase { n } else { -1 }, s.phase == Phase::Reverting, s.phase == Phase::Idle && !s.rollback.is_empty());
-        let (selected_index, selected_name, selected_caption) = (
-            index(s.draft.iter().position(|m| m.name == s.selected)),
-            sel.as_ref().map(|m| m.name.clone()).unwrap_or_default(),
-            sel.as_ref().map_or(String::new(), |m| if m.internal() { "Built-in".into() } else { m.model.clone() }),
-        );
-        let (can_toggle, can_position, pos_label) =
-            (sel.is_some() && !busy && (!on || active > 1), on && s.anchor().is_some() && layout_of(&s.draft) == "extend", position_label(s));
-        let (mode_index, mode_labels) = (
-            index(sel.as_ref().and_then(|m| modes.iter().position(|k| *k == m.mode))),
-            modes.iter().map(|k| mode_label(k).into()).collect::<Vec<SharedString>>(),
-        );
-        let mode_text: SharedString = sel.as_ref().map_or_else(SharedString::new, |m| if m.on { mode_label(&m.mode).into() } else { "Off".into() });
-        let (scale_index, scale_labels) = (
-            index(sel.as_ref().and_then(|m| scale_list.iter().position(|v| (v - m.scale).abs() < 0.001))),
-            scale_list.iter().map(|v| format!("{}%", (v * 100.0).round()).into()).collect::<Vec<SharedString>>(),
-        );
-        let (rotation_index, rotation_labels) = (
-            index(sel.as_ref().and_then(|m| rotation_list.iter().position(|t| *t == m.transform))),
-            rotation_list.iter().map(|&t| ROTATIONS[t as usize].into()).collect::<Vec<SharedString>>(),
-        );
-        let (selected_brightness_ok, map_size) = (!shown || (on && (sel.as_ref().is_some_and(Monitor::internal) || active <= 1)), tile_data.1);
-
-        let apply_state = move |w: &windows::Win| {
-            crate::slint_set!(w.global::<crate::Display>(),
-                set_monitors_shown => shown, set_compositor => compositor::NAME.into(), set_selected_index => selected_index, set_map_width => map_size.0, set_map_height => map_size.1,
-                set_layout => layout, set_status => status.as_str().into(), set_status_tone => status_tone, set_pending => pending,
-                set_busy => busy, set_seconds_left => seconds_left, set_restoring => restoring, set_can_retry => can_retry,
-                set_selected_name => selected_name.as_str().into(), set_selected_caption => selected_caption.as_str().into(),
-                set_selected_on => on, set_can_toggle => can_toggle, set_can_position => can_position,
-                set_position_label => pos_label.as_str().into(), set_arrange_index => -1, set_mode_index => mode_index,
-                set_modes => ModelRc::new(VecModel::from(mode_labels.clone())), set_mode_text => mode_text.clone(),
-                set_scale_index => scale_index, set_scales => ModelRc::new(VecModel::from(scale_labels.clone())),
-                set_rotation_index => rotation_index, set_rotations => ModelRc::new(VecModel::from(rotation_labels.clone())),
-                set_selected_brightness_ok => selected_brightness_ok,
-            );
-        };
-        (names, icons, tile_data.0, apply_state)
-    });
-    TAB_NAMES.with(|m| crate::components::sync_rows(m, tab_names));
-    TAB_ICONS.with(|m| crate::components::sync_rows(m, tab_icons));
-    TILES.with(|m| crate::components::sync_rows(m, tile_data));
-    windows::publish("display.monitors", apply_state);
+    let shown = compositor::available();
+    let (state, seconds_left) = with(|s| (view(s, shown), s.phase.seconds_left()));
+    windows::publish("display.monitors", move |w| w.global::<crate::Display>().set_monitors(state.clone()));
+    publish_countdown(seconds_left);
     let holds = holds_lid();
     if HELD.replace(holds) && !holds {
         crate::power::lid::follow();
@@ -425,7 +475,7 @@ fn refresh_soon() {
 }
 
 fn run(monitors: Vec<Monitor>, phase: Phase) -> bool {
-    if monitors.is_empty() || with(|s| s.running()) {
+    if monitors.is_empty() || with(|s| s.phase.running()) {
         return false;
     }
     with(|s| {
@@ -444,15 +494,15 @@ fn finish(result: Result<(), String>) {
     let failure = result.err();
     let (phase, mirrored) = with(|s| (std::mem::replace(&mut s.phase, Phase::Idle), layout_of(&s.draft) == "mirror"));
     match phase {
-        Phase::Reverting => with(|s| match &failure {
-            Some(e) => s.change_error = e.clone(),
-            None => {
-                s.rollback.clear();
-                s.change_error = std::mem::take(&mut s.revert_reason);
-            }
-        }),
-        Phase::Layout => {
-            if with(|s| std::mem::take(&mut s.announce)) {
+        Phase::Reverting { rollback, reason } => match failure {
+            Some(e) => with(|s| {
+                s.change_error = e;
+                s.phase = Phase::RetryRevert { rollback, reason };
+            }),
+            None => with(|s| s.change_error = reason),
+        },
+        Phase::Layout { rollback, announce } => {
+            if announce {
                 let title = if failure.is_some() {
                     "Display change failed"
                 } else if mirrored {
@@ -463,75 +513,82 @@ fn finish(result: Result<(), String>) {
                 osd::show("display", title, failure.as_deref().unwrap_or(""));
             }
             with(|s| s.summary.clear());
-            match failure {
-                Some(e) => undo_failed(e),
-                None => with(|s| s.rollback.clear()),
+            if let Some(e) = failure {
+                start_revert(rollback, e);
             }
         }
-        _ if failure.is_some() => undo_failed(failure.unwrap_or_default()),
-        _ => {
-            with(|s| {
-                s.summary.clear();
-                s.phase = Phase::Confirming(KEEP);
-            });
-            COUNTDOWN.with(|t| t.start(slint::TimerMode::Repeated, Duration::from_secs(1), tick));
-        }
+        Phase::Applying { rollback } => match failure {
+            Some(e) => {
+                start_revert(rollback, e);
+            }
+            None => {
+                with(|s| {
+                    s.summary.clear();
+                    s.phase = Phase::Confirming { rollback, left: KEEP };
+                });
+                COUNTDOWN.with(|t| t.start(slint::TimerMode::Repeated, Duration::from_secs(1), tick));
+            }
+        },
+        _ => {}
     }
     publish();
     refresh();
 }
 
 fn tick() {
-    let left = with(|s| match s.phase {
-        Phase::Confirming(n) => {
-            s.phase = Phase::Confirming(n - 1);
-            n - 1
+    let left = with(|s| match &mut s.phase {
+        Phase::Confirming { left, .. } => {
+            *left -= 1;
+            Some(*left)
         }
-        _ => 1,
+        _ => None,
     });
-    if left <= 0 {
-        revert();
-    } else {
-        publish();
+    match left {
+        Some(n) if n <= 0 => {
+            revert();
+        }
+        Some(n) => publish_countdown(n),
+        None => COUNTDOWN.with(slint::Timer::stop),
     }
 }
 
-fn undo_failed(failure: String) {
-    with(|s| s.revert_reason = failure.clone());
-    if !revert() {
-        with(|s| s.change_error = failure);
-    }
-}
-
-pub fn revert() -> bool {
-    let rollback = with(|s| (!s.rollback.is_empty() && !s.running()).then(|| s.rollback.clone()));
-    let Some(rollback) = rollback else { return false };
+fn start_revert(rollback: Vec<Monitor>, reason: String) -> bool {
     COUNTDOWN.with(slint::Timer::stop);
-    let connected: Vec<Monitor> = with(|s| rollback.into_iter().filter(|m| s.monitors.iter().any(|o| o.name == m.name)).collect());
+    let connected: Vec<Monitor> = with(|s| rollback.iter().filter(|m| s.monitors.iter().any(|o| o.name == m.name)).cloned().collect());
     let failed = if !connected.iter().any(|m| m.on) {
         "Could not revert displays: none of the previous active displays is connected."
-    } else if run(connected, Phase::Reverting) {
+    } else if run(connected, Phase::Reverting { rollback, reason: reason.clone() }) {
         return true;
     } else {
         "Could not start display rollback."
     };
     with(|s| {
         s.phase = Phase::Idle;
-        s.rollback.clear();
-        s.change_error = failed.into();
+        s.change_error = if reason.is_empty() { failed.into() } else { reason };
     });
     publish();
     false
 }
 
+pub fn revert() -> bool {
+    let pending = with(|s| match std::mem::replace(&mut s.phase, Phase::Idle) {
+        Phase::Confirming { rollback, .. } => Some((rollback, String::new())),
+        Phase::RetryRevert { rollback, reason } => Some((rollback, reason)),
+        other => {
+            s.phase = other;
+            None
+        }
+    });
+    pending.is_some_and(|(rollback, reason)| start_revert(rollback, reason))
+}
+
 fn keep() {
-    if !with(|s| matches!(s.phase, Phase::Confirming(_))) {
+    if !with(|s| matches!(s.phase, Phase::Confirming { .. })) {
         return;
     }
     COUNTDOWN.with(slint::Timer::stop);
     with(|s| {
         s.phase = Phase::Idle;
-        s.rollback.clear();
         s.change_error.clear();
     });
     publish();
@@ -542,40 +599,31 @@ fn run_draft(draft: Vec<Monitor>, phase: Phase) -> bool {
     if run(draft, phase) {
         return true;
     }
-    with(|s| {
-        s.rollback.clear();
-        s.reset_draft();
-    });
+    with(State::reset_draft);
     publish();
     false
 }
 
 fn apply_draft() {
-    let draft = with(|s| {
-        (s.pending() && !s.busy()).then(|| {
-            s.rollback = s.monitors.clone();
-            s.draft.clone()
-        })
-    });
-    if let Some(draft) = draft {
-        run_draft(draft, Phase::Applying);
+    let job = with(|s| (s.pending() && !s.busy()).then(|| (s.draft.clone(), s.monitors.clone())));
+    if let Some((draft, rollback)) = job {
+        run_draft(draft, Phase::Applying { rollback });
     }
 }
 
-fn set_layout(mode: &str) -> bool {
+fn set_layout(mode: &str, announce: bool) -> bool {
     if mode == "single" {
         edit(|s| s.draft_layout(mode));
         return true;
     }
-    let draft = with(|s| {
+    let job = with(|s| {
         (!s.busy() && s.monitors.len() > 1).then(|| {
             s.reset_draft();
             s.draft_layout(mode);
-            s.rollback = s.monitors.clone();
-            s.draft.clone()
+            (s.draft.clone(), s.monitors.clone())
         })
     });
-    draft.is_some_and(|d| run_draft(d, Phase::Layout))
+    job.is_some_and(|(draft, rollback)| run_draft(draft, Phase::Layout { rollback, announce }))
 }
 
 pub fn can_mirror() -> bool {
@@ -594,8 +642,7 @@ pub fn toggle_mirror() -> String {
             layout_of(&s.monitors) == "mirror"
         })
     });
-    let started = mirrored.is_some_and(|mirrored| set_layout(if mirrored { "extend" } else { "mirror" }));
-    with(|s| s.announce = started);
+    let started = mirrored.is_some_and(|mirrored| set_layout(if mirrored { "extend" } else { "mirror" }, true));
     match mirrored {
         Some(mirrored) if started => if mirrored { "extending" } else { "mirroring" }.into(),
         _ => {
@@ -730,25 +777,27 @@ pub fn describe() -> String {
         };
         let list: Vec<String> = s.draft.iter().map(one).collect();
         format!(
-            "phase={:?}, layout={}, pending={:?}, selected={}, error={:?}, rollback={}, displays=[{}]",
-            s.phase,
+            "phase={}, layout={}, pending={:?}, selected={}, error={:?}, rollback={}, displays=[{}]",
+            s.phase.label(),
             layout_of(&s.monitors),
             s.summary,
             s.selected,
             notice(s),
-            s.rollback.len(),
+            s.phase.rollback().len(),
             list.join("; ")
         )
     })
 }
 
 pub fn start() {
-    let (names, icons, tiles) = (TAB_NAMES.with(Rc::clone), TAB_ICONS.with(Rc::clone), TILES.with(Rc::clone));
+    let lists = with(|s| s.lists.clone());
     windows::publish("display.monitors.lists", move |w| {
         crate::slint_set!(w.global::<crate::Display>(),
-            set_tab_names => ModelRc::from(names.clone()), set_tab_icons => ModelRc::from(icons.clone()),
-            set_tiles => ModelRc::from(tiles.clone()), on_select => select, on_set_enabled => set_enabled,
-            on_set_layout => |i| { set_layout(LAYOUTS.get(i as usize).copied().unwrap_or("extend")); },
+            set_tab_names => ModelRc::from(lists.tab_names.clone()), set_tab_icons => ModelRc::from(lists.tab_icons.clone()),
+            set_tiles => ModelRc::from(lists.tiles.clone()), set_modes => ModelRc::from(lists.modes.clone()),
+            set_scales => ModelRc::from(lists.scales.clone()), set_rotations => ModelRc::from(lists.rotations.clone()),
+            on_select => select, on_set_enabled => set_enabled,
+            on_set_layout => |i| { set_layout(LAYOUTS.get(i as usize).copied().unwrap_or("extend"), false); },
             on_arrange => arrange, on_set_mode => set_mode, on_set_scale => set_scale, on_set_rotation => set_rotation,
             on_apply => apply_draft, on_reset => || edit(State::reset_draft), on_keep => keep, on_revert => || { revert(); },
         );
@@ -799,7 +848,9 @@ mod tests {
         assert_eq!(layout_of(&m), "mirror");
         assert_eq!(layout_of(&[laptop.clone(), Monitor { mirror_of: String::new(), ..external }]), "extend");
 
-        assert_eq!(Monitor::from_json(&laptop.to_json()), Some(laptop));
+        let json = laptop.to_json();
+        assert!(json.get("on").is_none());
+        assert_eq!(Monitor::from_json(&json), Some(laptop));
         assert_eq!(Monitor::from_json(&Value::Null), None);
     }
 }

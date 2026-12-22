@@ -6,12 +6,14 @@ license = "GPL-3.0-only"
 description = "A desktop shell for Wayland: a bar and its panels, a launcher, and animated themes"
 
 [features]
-diagnostics = []
+diagnostics = ["paint"]
+paint = []
 
 [dependencies]
-slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "renderer-software", "renderer-femtovg"] }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "serde", "renderer-software", "renderer-femtovg"] }
 glow = "0.17"
 i-slint-core = { version = "=1.19.1", features = ["svg", "image-decoders"] }
+i-slint-renderer-femtovg = "=1.19.1"
 smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop", "xkbcommon"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
@@ -25,6 +27,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 shlex = "2"
+# The version Slint's styled text already brings.
+pulldown-cmark = { version = "0.13", default-features = false }
 tempfile = "3"
 libc = "0.2"
 khronos-egl = { version = "6", features = ["dynamic"] }
@@ -50,6 +54,16 @@ slint-build = "=1.19.1"
 lto = "thin"
 strip = true
 panic = "abort"
+
+# What the packages ship: slower to build, a third smaller, and as fast.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+opt-level = "s"
+
+[profile.dist.package."*"]
+opt-level = 3
 
 [workspace]
 members = ["system"]

@@ -1,6 +1,9 @@
-//! Choose the speech engine and stage verified model downloads atomically.
+//! Choose the speech engine and download the local model, verified and staged.
 
-use crate::core::{self, files, launch, paths, settings};
+use crate::core::{
+    self, files, paths,
+    settings::{self, DictationModel},
+};
 use futures_lite::AsyncReadExt;
 use std::{
     path::{Path, PathBuf},
@@ -8,94 +11,52 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/";
-
-fn valid_model_filename(name: &str) -> bool {
-    name.strip_prefix("ggml-")
-        .and_then(|s| s.strip_suffix(".bin"))
-        .is_some_and(|m| !m.is_empty() && m.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')))
-}
-
-const WHISPER: &str = "ggml-large-v3-turbo-q5_0.bin";
-const PARAKEET_URL: &str = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/36f28a2de19134f6ff12d6fe9da639041b92ae7f/";
+const PARAKEET_URL: &str = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/96a516af41686ac16739edcdf3f3292d8cab5789/";
 const PARAKEET: &[(&str, u64, &str)] = &[
     ("encoder-model.int8.onnx", 652183999, "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09"),
     ("decoder_joint-model.int8.onnx", 18202004, "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70"),
     ("vocab.txt", 93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
 ];
 
-#[derive(Clone, PartialEq)]
 pub(super) enum Model {
-    Whisper(PathBuf),
-    Parakeet { dir: PathBuf, vocabulary: String },
     Gemini { key: String, vocabulary: String },
+    Parakeet(Local),
 }
 
-fn model_name<'a>(configured: &'a str, has_key: bool, languages: &str, whisper_only: bool) -> &'a str {
-    match configured.trim() {
-        "" if has_key => "gemini",
-        "" if whisper_only || !languages.is_empty() => "whisper",
-        "" => "parakeet",
-        name => name,
-    }
-}
-
-fn resolve_whisper_path(name: &str, data_dir: &Path, home: &Path) -> PathBuf {
-    if name == "~" {
-        home.to_path_buf()
-    } else if let Some(rest) = name.strip_prefix("~/") {
-        home.join(rest)
-    } else if !name.contains('/') {
-        data_dir.join("whisper").join(name)
-    } else {
-        PathBuf::from(name)
-    }
+/// A Parakeet model on this machine.
+#[derive(Clone, PartialEq)]
+pub(super) struct Local {
+    pub dir: PathBuf,
+    pub vocabulary: String,
 }
 
 impl Model {
     pub(super) fn selected() -> Self {
         let cfg = &settings::get().tools;
-        let whisper_only = !Path::new(super::parakeet::RUNTIME).is_file() && launch::has_command("whisper-server");
-        match model_name(&cfg.dictation_model, !cfg.dictation_api_key.trim().is_empty(), &cfg.dictation_languages, whisper_only) {
-            "gemini" => Self::Gemini { key: cfg.dictation_api_key.trim().into(), vocabulary: cfg.dictation_vocabulary.clone() },
-            "parakeet" => Self::Parakeet { dir: paths::data_dir().join("parakeet/tdt-v3-int8"), vocabulary: cfg.dictation_vocabulary.clone() },
-            "whisper" => Self::Whisper(paths::data_dir().join("whisper").join(WHISPER)),
-            name => Self::Whisper(resolve_whisper_path(name, &paths::data_dir(), &paths::home())),
+        let (key, vocabulary) = (cfg.dictation_api_key.trim().to_string(), cfg.dictation_vocabulary.clone());
+        let default = if key.is_empty() { DictationModel::Parakeet } else { DictationModel::Gemini };
+        match cfg.dictation_model.unwrap_or(default) {
+            DictationModel::Gemini => Self::Gemini { key, vocabulary },
+            DictationModel::Parakeet => Self::Parakeet(Local { dir: paths::data_dir().join("parakeet/tdt-v3-int8"), vocabulary }),
         }
     }
 
     pub(super) fn missing_dependency(&self) -> Option<&'static str> {
-        match self {
-            Self::Parakeet { .. } if !Path::new(super::parakeet::RUNTIME).is_file() => Some("onnxruntime-cpu"),
-            Self::Whisper(_) if !launch::has_command("whisper-server") => Some("whisper-cpp"),
-            _ => None,
-        }
+        (matches!(self, Self::Parakeet(_)) && !Path::new(super::parakeet::RUNTIME).is_file()).then_some("onnxruntime-cpu")
     }
+}
 
+impl Local {
+    /// Downloads what is missing of the model.
     pub(super) async fn ensure(&self, progress: impl Fn(f32)) -> Result<(), String> {
-        match self {
-            Self::Whisper(path) => {
-                if !path.is_file() {
-                    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                    if !valid_model_filename(name) {
-                        return Err(format!("The speech model {} doesn't exist.", path.display()));
-                    }
-                    let hash = (name == WHISPER).then_some("394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2");
-                    download(path, MODEL_URL, hash, progress).await?;
-                }
+        let total = PARAKEET.iter().map(|(_, size, _)| size).sum::<u64>() as f32;
+        let mut done = 0;
+        for &(name, size, hash) in PARAKEET {
+            let path = self.dir.join(name);
+            if !path.is_file() {
+                download(&path, hash, |p| progress((done as f32 + size as f32 * p) / total)).await?;
             }
-            Self::Parakeet { dir, .. } => {
-                let total = PARAKEET.iter().map(|(_, size, _)| size).sum::<u64>() as f32;
-                let mut done = 0;
-                for &(name, size, hash) in PARAKEET {
-                    let path = dir.join(name);
-                    if !path.is_file() {
-                        download(&path, PARAKEET_URL, Some(hash), |p| progress((done as f32 + size as f32 * p) / total)).await?;
-                    }
-                    done += size;
-                }
-            }
-            Self::Gemini { .. } => {}
+            done += size;
         }
         Ok(())
     }
@@ -109,13 +70,13 @@ fn parse_curl_percent(buf: &str) -> Option<f32> {
     })
 }
 
-async fn download(model: &Path, base: &str, hash: Option<&str>, on_progress: impl Fn(f32)) -> Result<(), String> {
+async fn download(model: &Path, hash: &str, on_progress: impl Fn(f32)) -> Result<(), String> {
     let name = model.file_name().unwrap().to_string_lossy();
     on_progress(0.0);
     let fail_dl = || format!("Couldn't download the speech model {name}.");
     let part = files::stage(model, []).map_err(|_| fail_dl())?;
     let mut cmd = Command::new("curl");
-    cmd.args(["-L", "-f", "--connect-timeout", "30", "-#", "-o"]).arg(part.path()).arg(format!("{base}{name}"));
+    cmd.args(["-L", "-f", "--connect-timeout", "30", "-#", "-o"]).arg(part.path()).arg(format!("{PARAKEET_URL}{name}"));
     let mut child =
         crate::core::with_pdeathsig(cmd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn().map_err(|_| fail_dl())?;
     let mut stderr = child.stderr.take().ok_or_else(fail_dl)?;
@@ -139,11 +100,9 @@ async fn download(model: &Path, base: &str, hash: Option<&str>, on_progress: imp
     if !child.status().await.is_ok_and(|s| s.success()) || part.as_file().metadata().map_err(|_| fail_dl())?.len() == 0 {
         return Err(fail_dl());
     }
-    if let Some(hash) = hash {
-        let sum = core::command("sha256sum").arg(part.path()).output().await.map_err(|_| fail_dl())?;
-        if !sum.status.success() || !sum.stdout.starts_with(hash.as_bytes()) {
-            return Err(format!("The download of {name} failed verification. Try again."));
-        }
+    let sum = core::command("sha256sum").arg(part.path()).output().await.map_err(|_| fail_dl())?;
+    if !sum.status.success() || !sum.stdout.starts_with(hash.as_bytes()) {
+        return Err(format!("The download of {name} failed verification. Try again."));
     }
     if let Err(e) = part.persist_noclobber(model)
         && !model.is_file()
@@ -158,30 +117,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_prefers_parakeet_unless_whisper_is_required() {
-        assert_eq!(model_name("", false, "", false), "parakeet");
-        assert_eq!(model_name("", false, "", true), "whisper");
-        assert_eq!(model_name("", false, "en,pt", false), "whisper");
-        assert_eq!(model_name("", true, "en,pt", true), "gemini");
-    }
-
-    #[test]
-    fn explicit_models_override_automatic_selection() {
-        assert_eq!(model_name("whisper", true, "", false), "whisper");
-        assert_eq!(model_name("~/custom.bin", false, "", false), "~/custom.bin");
-        assert_eq!(model_name("parakeet", true, "", true), "parakeet");
-        let (data, home) = (Path::new("/data"), Path::new("/home/u"));
-        assert_eq!(resolve_whisper_path("ggml-small.bin", data, home), PathBuf::from("/data/whisper/ggml-small.bin"));
-        assert_eq!(resolve_whisper_path("~/custom.bin", data, home), PathBuf::from("/home/u/custom.bin"));
-        assert_eq!(resolve_whisper_path("/opt/m.bin", data, home), PathBuf::from("/opt/m.bin"));
-    }
-
-    #[test]
-    fn parses_curl_progress_and_validates_models() {
+    fn parses_curl_progress() {
         assert_eq!(parse_curl_percent("\r### 42.5%"), Some(0.425));
         assert_eq!(parse_curl_percent("\r### 10.0%\r##### 73.2%"), Some(0.732));
         assert_eq!(parse_curl_percent("no percent here"), None);
-        assert!(valid_model_filename("ggml-large-v3-turbo-q5_0.bin"));
-        assert!(!valid_model_filename("../ggml-evil.bin") && !valid_model_filename("custom.bin"));
     }
 }

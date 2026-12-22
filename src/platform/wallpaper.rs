@@ -1,13 +1,12 @@
 //! Background layer surfaces. Each output keeps showing the previous wallpaper
 //! until the replacement has been decoded and committed at the right scale.
 
-use super::{Scaler, Shell, event_loop, output_scale, physical, scale_surface, scaler};
-use smithay_client_toolkit::{
-    shell::{
-        WaylandSurface,
-        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerSurface},
-    },
-    shm::raw::RawPool,
+use std::{fs::File, os::fd::AsFd};
+
+use super::{Noop, Scaler, Shell, event_loop, memfd, output_scale, physical, scale_surface, scaler};
+use smithay_client_toolkit::shell::{
+    WaylandSurface,
+    wlr_layer::{Layer, LayerSurface},
 };
 use wayland_client::{
     Connection, QueueHandle,
@@ -19,7 +18,9 @@ use wayland_client::{
 };
 
 pub type Paint = std::sync::Arc<dyn Fn(u32, u32) -> Option<Vec<u8>> + Send + Sync>;
-pub(super) type Painted = (String, u32, u32, u64, Vec<u8>);
+/// A painted wallpaper: output name, physical size, generation, and the memfd holding its
+/// XRGB8888 rows.
+pub(super) type Painted = (String, u32, u32, u64, File);
 
 pub(super) struct Still {
     pub(super) layer: LayerSurface,
@@ -28,7 +29,6 @@ pub(super) struct Still {
     size: (u32, u32),
     scale: f64,
     scaler: Option<Scaler>,
-    pool: Option<RawPool>,
     buffer: Option<WlBuffer>,
 }
 
@@ -52,12 +52,21 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<WlBuffer, Shell> for StillBuff
 fn paint_on_thread(still: &mut Still, paint: &Paint, generation: u64, sender: &calloop::channel::Sender<Painted>) {
     let (name, paint, (w, h), sender) = (still.name.clone(), paint.clone(), physical(still.size, still.scale), sender.clone());
     std::thread::spawn(move || {
-        if let Some(mut pixels) = paint(w, h).filter(|p| p.len() == (w * h * 4) as usize) {
+        if let Some(mut pixels) = paint(w, h).filter(|p| p.len() == w as usize * h as usize * 4) {
             for px in pixels.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
             }
-            let _ = sender.send((name, w, h, generation, pixels));
+            // Never mapped here: the compositor maps it, and the pages go when its buffer does.
+            let file = memfd(c"speshell-wallpaper", &pixels);
+            drop(pixels);
+            match file {
+                Ok(file) => {
+                    let _ = sender.send((name, w, h, generation, file));
+                }
+                Err(e) => eprintln!("speshell: wallpaper for {name}: {e}"),
+            }
         }
+        // Decoding leaves this thread's arena holding freed pages; give them back.
         unsafe { libc::malloc_trim(0) };
     });
 }
@@ -67,9 +76,6 @@ impl Shell {
         self.wallpaper_generation += 1;
         self.wallpaper = paint.clone();
         let Some(paint) = paint else {
-            for still in &self.stills {
-                self.idle.on_surface_unmapping(still.layer.wl_surface());
-            }
             self.stills.clear();
             self.sync_idle_inhibitor();
             return;
@@ -98,36 +104,38 @@ impl Shell {
         if self.stills.iter().any(|s| s.output == output) {
             return;
         }
-        let surface = self.compositor.create_surface(&self.qh);
-        let scaler = scaler(self.viewporter.as_ref(), self.fractional.as_ref(), &surface, &self.qh);
-        let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Background, Some(String::from("speshell-wallpaper")), Some(&output));
-        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
-        layer.set_exclusive_zone(-1);
-        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        let layer = self.full_screen(Layer::Background, "speshell-wallpaper", Some(&output));
+        let scaler = scaler(self.viewporter.as_ref(), self.fractional.as_ref(), layer.wl_surface(), &self.qh);
         layer.commit();
         let scale = output_scale(&self.output_state, &output, self.viewporter.is_some());
-        self.stills.push(Still { layer, output, name, size: (0, 0), scale, scaler, pool: None, buffer: None });
+        self.stills.push(Still { layer, output, name, size: (0, 0), scale, scaler, buffer: None });
     }
 
-    pub(super) fn paint_still(&mut self, name: &str, w: u32, h: u32, generation: u64, pixels: Vec<u8>) {
+    /// Shows a painted wallpaper. Its memfd closes on return: the compositor holds its own
+    /// copy of the descriptor and mapping for as long as the buffer exists.
+    pub(super) fn paint_still(&mut self, name: &str, w: u32, h: u32, generation: u64, file: File) {
         if generation != self.wallpaper_generation {
             return;
         }
         let Some(still) = self.stills.iter_mut().find(|s| s.name == name && physical(s.size, s.scale) == (w, h)) else { return };
-        let Ok(mut pool) = RawPool::new(pixels.len(), &self.shm) else { return };
-        pool.mmap()[..pixels.len()].copy_from_slice(&pixels);
-        drop(pixels);
-        let buffer = pool.create_buffer(0, w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888, StillBuffer, &self.qh);
+        // wl_shm sizes are i32; within that, so are the width, height and stride.
+        let len = w as u64 * h as u64 * 4;
+        if len == 0 || len > i32::MAX as u64 {
+            return;
+        }
+        let pool = self.shm.wl_shm().create_pool(file.as_fd(), len as i32, &self.qh, Noop);
+        let buffer = pool.create_buffer(0, w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888, &self.qh, StillBuffer);
+        // A buffer outlives its pool's object: the memory stays until the buffer is destroyed.
+        pool.destroy();
+        drop(file);
         let surface = still.layer.wl_surface();
         surface.attach(Some(&buffer), 0, 0);
-        scale_surface(still.scaler.as_ref(), Some(surface), still.size, still.scale);
+        scale_surface(still.scaler.as_ref(), surface, still.size, still.scale);
         surface.damage_buffer(0, 0, w as i32, h as i32);
         still.layer.commit();
         if let Some(old) = still.buffer.replace(buffer) {
             old.destroy();
         }
-        still.pool = Some(pool);
-        unsafe { libc::malloc_trim(0) };
         event_loop::emit_wallpaper_shown(name);
     }
 
@@ -135,7 +143,6 @@ impl Shell {
         if let Some(still) = self.stills.iter_mut().find(|s| s.buffer.as_ref() == Some(buffer)) {
             buffer.destroy();
             still.buffer = None;
-            still.pool = None;
         }
     }
 
@@ -159,7 +166,7 @@ impl Shell {
             if let Some(paint) = &self.wallpaper {
                 paint_on_thread(still, paint, self.wallpaper_generation, &self.still_sender);
             }
-        } else if still.buffer.is_none() && still.pool.is_none() {
+        } else if still.buffer.is_none() {
             still.layer.commit();
         }
         true

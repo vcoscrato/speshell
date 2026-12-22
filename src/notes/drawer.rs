@@ -50,7 +50,7 @@ fn make() -> NotesWindow {
         on_rename => |name| super::rename(&name).err().unwrap_or_default().into(),
         on_delete => |name| { super::delete_note(&name); },
         on_undo_delete => || { super::undo_delete(); },
-        on_edited => |text| super::set_text(text.into()),
+        on_edited => super::set_text,
         on_remember_preview => |preview| super::with(|st| {
             if preview {
                 st.previews.insert(st.current.clone());
@@ -121,9 +121,10 @@ pub(super) fn update(reload: bool) {
     let position = w.invoke_position();
     let (text, saved) = super::with(|st| {
         let saved = POSITIONS.with_borrow_mut(|positions| {
-            if reload && old != st.current.as_str() && st.tabs.iter().any(|n| n == old.as_str()) {
+            if reload && old != st.current.as_str() && st.has(&old) {
                 positions.insert(old.to_string(), position.clone());
             }
+            positions.retain(|name, _| st.has(name));
             positions.remove(&st.current)
         });
         TABS.with(|m| crate::components::sync_rows(m, st.tabs.iter().map(SharedString::from).collect()));
@@ -133,7 +134,7 @@ pub(super) fn update(reload: bool) {
             set_pending_delete => st.pending_delete.as_ref().map_or("", |d| &d.name).into(),
             set_index => st.tabs.iter().position(|n| *n == st.current).unwrap_or(0) as i32,
         );
-        (reload.then(|| (SharedString::from(st.text.as_str()), st.phase == super::Phase::Ready && st.previews.contains(&st.current))), saved)
+        (reload.then(|| (st.text.clone(), st.phase == super::Phase::Ready && st.previews.contains(&st.current))), saved)
     });
     if let Some((text, preview)) = text {
         let pos = if old == w.get_current() { position } else { saved.unwrap_or(NotePosition { caret: i32::MAX, ..Default::default() }) };

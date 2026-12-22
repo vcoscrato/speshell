@@ -130,7 +130,7 @@ export component IconButton inherits Pressable {
     Icon {
         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; name: root.icon; busy: root.busy;
         size: root.icon-size; tint: root.tint;
-        transform-rotation: root.busy ? mod(animation-tick() / 1ms, 900) / 900 * 360deg : root.icon-rotation;
+        transform-rotation: root.busy ? 0deg : root.icon-rotation;
         animate transform-rotation { duration: Theme.anim-fast; }
     }
     FocusRing { shown: root.focused; border-radius: face.border-radius; }
@@ -460,6 +460,10 @@ export component Slider {
     function at(x: length) {
         root.set(root.minimum + (x - root.knob / 2) / max(1px, root.travel) * (root.maximum - root.minimum));
     }
+    function let-go() {
+        root.released(root.value);
+        Fx.release(knob.absolute-position.x + knob.width / 2, knob.absolute-position.y + knob.height / 2);
+    }
     min-height: Theme.control-height; max-height: self.min-height; min-width: Theme.control-height * 2;
     preferred-width: Theme.panel-width / 2; horizontal-stretch: 1; opacity: root.enabled ? 1 : Theme.disabled-opacity;
     forward-focus: focus; accessible-role: slider; accessible-label: root.label; accessible-value: round(root.value);
@@ -498,18 +502,11 @@ export component Slider {
     touch := TouchArea {
         enabled: root.enabled; mouse-cursor: pointer;
         pointer-event(event) => {
-            if event.kind == PointerEventKind.cancel {
-                root.released(root.value);
-                Fx.release(knob.absolute-position.x + knob.width / 2, knob.absolute-position.y + knob.height / 2);
-                return;
-            }
+            if event.kind == PointerEventKind.cancel { root.let-go(); return; }
             if event.button != PointerEventButton.left { return; }
             if event.kind == PointerEventKind.down {
                 root.at(self.mouse-x);
-            } else if event.kind == PointerEventKind.up {
-                root.released(root.value);
-                Fx.release(knob.absolute-position.x + knob.width / 2, knob.absolute-position.y + knob.height / 2);
-            }
+            } else if event.kind == PointerEventKind.up { root.let-go(); }
         }
         moved => { if self.pressed { root.at(self.mouse-x); } }
         scroll-event(event) => {

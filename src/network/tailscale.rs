@@ -5,18 +5,21 @@
 //! while tailscaled isn't there: opening the network panel, or the network changing, looks
 //! again. Switching needs the user to be tailscaled's operator.
 
-use std::{cell::RefCell, io, os::unix::net::UnixStream, path::Path};
+use std::{cell::RefCell, io, os::unix::net::UnixStream, path::Path, time::Duration};
 
 use async_io::Async;
 use futures_lite::{AsyncWriteExt, io::BufReader};
 
+use crate::TailscaleState;
 use crate::core::{
     Task,
     http::{MAX_BODY, Response},
-    launch, windows,
+    launch, windows, within,
 };
 
 const SOCKET: &str = "/var/run/tailscale/tailscaled.sock";
+/// How long tailscaled has to answer a request (its headers) or finish an error reply.
+const TIMEOUT: Duration = Duration::from_secs(10);
 /// The bus's notifications: the initial state (2), without network maps (8192).
 const WATCH: &str = "/localapi/v0/watch-ipn-bus?mask=8194";
 const OPERATOR: &str = "Switching Tailscale needs you as its operator: run sudo tailscale set --operator=$USER once.";
@@ -61,19 +64,27 @@ fn backend() -> u64 {
     with(|s| if let Phase::Up(state) = s.phase { state } else { 0 })
 }
 
+fn silent() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "Tailscale didn't answer.")
+}
+
 async fn error_text(response: Response<impl futures_lite::AsyncBufRead + Unpin>) -> String {
-    match response.body().await {
+    match within(TIMEOUT, response.body()).await.unwrap_or_else(|| Err(silent())) {
         Ok(body) => String::from_utf8_lossy(&body).trim().to_string(),
         Err(e) => e.to_string(),
     }
 }
 
-/// Sends a request to the LocalAPI; the response comes as it is read.
+/// Sends a request to the LocalAPI; the response comes as it is read. A tailscaled that
+/// doesn't answer within `TIMEOUT` fails it.
 async fn request(method: &str, path: &str, body: &str) -> io::Result<Response<BufReader<Async<UnixStream>>>> {
-    let mut stream = Async::<UnixStream>::connect(SOCKET).await?;
-    let head = format!("{method} {path} HTTP/1.1\r\nHost: local-tailscaled.sock\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
-    stream.write_all(head.as_bytes()).await?;
-    Response::read(BufReader::new(stream)).await
+    let sent = async {
+        let mut stream = Async::<UnixStream>::connect(SOCKET).await?;
+        let head = format!("{method} {path} HTTP/1.1\r\nHost: local-tailscaled.sock\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        stream.write_all(head.as_bytes()).await?;
+        Response::read(BufReader::new(stream)).await
+    };
+    within(TIMEOUT, sent).await.unwrap_or_else(|| Err(silent()))
 }
 
 /// What a bus notification says: tailscaled's state, a login page, both when it tells.
@@ -241,28 +252,26 @@ pub fn describe() -> String {
 }
 
 fn publish() {
-    let (visible, connected, busy, detail, url, error) = with(|s| {
+    let state = with(|s| {
         let state = if let Phase::Up(state) = s.phase { state } else { 0 };
-        let detail = if !s.auth_url.is_empty() {
-            "Finish signing in in your browser"
-        } else if let Some(switch) = &s.switch {
-            if switch.up { "Connecting…" } else { "Disconnecting…" }
-        } else {
-            match state {
-                NEEDS_LOGIN => "Signed out",
-                NEEDS_MACHINE_AUTH => "Waiting for admin approval",
-                STARTING => "Connecting…",
-                _ => "",
-            }
+        let detail = match (&s.switch, state) {
+            _ if !s.auth_url.is_empty() => "Finish signing in in your browser",
+            (Some(switch), _) if !switch.up => "Disconnecting…",
+            (Some(_), _) | (None, STARTING) => "Connecting…",
+            (None, NEEDS_LOGIN) => "Signed out",
+            (None, NEEDS_MACHINE_AUTH) => "Waiting for admin approval",
+            _ => "",
         };
-        (s.phase != Phase::Absent, state == RUNNING, s.switch.is_some() || state == STARTING, detail, s.auth_url.clone(), s.error.clone())
+        TailscaleState {
+            visible: s.phase != Phase::Absent,
+            connected: state == RUNNING,
+            busy: s.switch.is_some() || state == STARTING,
+            detail: detail.into(),
+            auth_url: s.auth_url.as_str().into(),
+            error: s.error.as_str().into(),
+        }
     });
-    windows::publish("network.tailscale", move |w| {
-        crate::slint_set!(w.global::<crate::Network>(),
-            set_tailscale_visible => visible, set_tailscale_connected => connected, set_tailscale_busy => busy,
-            set_tailscale_detail => detail.into(), set_tailscale_auth_url => url.as_str().into(), set_tailscale_error => error.as_str().into(),
-        );
-    });
+    windows::publish("network.tailscale", move |w| w.global::<crate::Network>().set_tailscale(state.clone()));
 }
 
 pub fn start() {

@@ -2,9 +2,9 @@
 
 use std::{
     ffi::{CString, OsStr, OsString},
-    io,
+    fs::File,
     os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd},
+        fd::{AsRawFd, FromRawFd},
         unix::ffi::OsStrExt,
     },
     path::{Path, PathBuf},
@@ -13,6 +13,7 @@ use std::{
 };
 
 use async_io::Async;
+use futures_lite::AsyncReadExt;
 
 const MASK: u32 = libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_MOVED_FROM | libc::IN_CREATE | libc::IN_DELETE;
 
@@ -35,23 +36,13 @@ pub fn file(dir: &Path, name: OsString, changed: impl Fn() + 'static) {
 
 fn watch_task(dir: &Path, pred: impl Fn(&OsStr) -> bool + 'static, changed: impl Fn() + 'static) -> Option<super::Task> {
     let dir: PathBuf = dir.to_path_buf();
-    let fd = open_watch(&dir)?;
+    let mut watch = open_watch(&dir)?;
     let changed = Rc::new(changed);
     let settle = Rc::new(slint::Timer::default());
     Some(super::spawn(async move {
         let mut buf = vec![0u8; 4096];
         loop {
-            let n = match fd
-                .read_with(|fd| {
-                    let n = unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
-                    if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
-                })
-                .await
-            {
-                Ok(n) => n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => return,
-            };
+            let Ok(n) = watch.read(&mut buf).await else { return };
             let (mut hit, mut ignored) = (false, false);
             for (mask, name) in events(&buf[..n]) {
                 if mask & libc::IN_Q_OVERFLOW != 0 || name.is_some_and(&pred) {
@@ -65,24 +56,25 @@ fn watch_task(dir: &Path, pred: impl Fn(&OsStr) -> bool + 'static, changed: impl
                 let changed = changed.clone();
                 settle.start(slint::TimerMode::SingleShot, Duration::from_millis(100), move || changed());
             }
-            if ignored && !add_watch(fd.as_raw_fd(), &dir) {
+            if ignored && !add_watch(&watch, &dir) {
                 return;
             }
         }
     }))
 }
 
-fn add_watch(fd: i32, dir: &Path) -> bool {
-    CString::new(dir.as_os_str().as_bytes()).ok().is_some_and(|path| unsafe { libc::inotify_add_watch(fd, path.as_ptr(), MASK) } >= 0)
+fn add_watch(watch: &impl AsRawFd, dir: &Path) -> bool {
+    CString::new(dir.as_os_str().as_bytes()).is_ok_and(|path| unsafe { libc::inotify_add_watch(watch.as_raw_fd(), path.as_ptr(), MASK) } >= 0)
 }
 
-fn open_watch(dir: &Path) -> Option<Async<OwnedFd>> {
+fn open_watch(dir: &Path) -> Option<Async<File>> {
     let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
     if fd < 0 {
         return None;
     }
-    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-    add_watch(fd.as_raw_fd(), dir).then(|| Async::new(fd).ok()).flatten()
+    // SAFETY: inotify_init1 returned a new descriptor that nothing else owns.
+    let watch = unsafe { File::from_raw_fd(fd) };
+    add_watch(&watch, dir).then(|| Async::new(watch).ok())?
 }
 
 fn events(buf: &[u8]) -> impl Iterator<Item = (u32, Option<&OsStr>)> {

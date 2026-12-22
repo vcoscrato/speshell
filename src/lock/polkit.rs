@@ -4,16 +4,16 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
-    io::{self, Write},
-    os::fd::AsRawFd,
+    io,
     os::unix::net::UnixStream,
     path::Path,
     process::Stdio,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use async_io::Async;
-use futures_lite::{AsyncBufReadExt, AsyncRead, StreamExt, io::BufReader};
+use futures_lite::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, StreamExt, io::BufReader};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use zbus::zvariant::{OwnedValue, Value};
@@ -29,6 +29,8 @@ const AUTHORITY_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
 const AGENT_PATH: &str = "/org/speshell/PolicyKit1/AuthenticationAgent";
 const HELPER_SOCKET: &str = "/run/polkit/agent-helper.socket";
 const HELPERS: [&str; 2] = ["/usr/lib/polkit-1/polkit-agent-helper-1", "/usr/libexec/polkit-agent-helper-1"];
+/// How long the helper may take to read a line.
+const WRITE_LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, zbus::DBusError)]
 #[zbus(prefix = "org.freedesktop.PolicyKit1.Error")]
@@ -46,57 +48,30 @@ struct Request {
     done: async_channel::Sender<Result<(), Refusal>>,
 }
 
+/// One attempt's `polkit-agent-helper-1`. Dropping it stops both tasks, which closes the
+/// connection, and kills the helper when it runs as a child.
 struct Helper {
     serial: u64,
-    input: Input,
+    /// Lines for the helper, written in order by `_writing`.
+    lines: async_channel::Sender<Secret>,
+    _writing: Task,
     _reading: Task,
-}
-
-enum Input {
-    Pipe { stdin: std::fs::File, _child: async_process::Child },
-    Socket(UnixStream),
-}
-
-/// Writes all `bytes` to `fd`, polling `POLLOUT` if `O_NONBLOCK` is active on a shared fd.
-fn write_all_blocking<F: Write + AsRawFd>(dst: &mut F, mut data: &[u8]) -> io::Result<()> {
-    while !data.is_empty() {
-        match dst.write(data) {
-            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(n) => data = &data[n..],
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                let mut pfd = libc::pollfd { fd: dst.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
-                let rc = unsafe { libc::poll(&mut pfd, 1, 5000) };
-                if rc <= 0 {
-                    return Err(if rc == 0 { io::ErrorKind::TimedOut.into() } else { io::Error::last_os_error() });
-                }
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    dst.flush()
-}
-
-fn write_line<F: Write + AsRawFd>(dst: &mut F, data: &[u8]) -> io::Result<()> {
-    write_all_blocking(dst, data)?;
-    write_all_blocking(dst, b"\n")
+    _child: Option<async_process::Child>,
 }
 
 impl Helper {
-    fn send(&mut self, answer: &Secret) -> io::Result<()> {
-        match &mut self.input {
-            Input::Pipe { stdin, .. } => write_line(stdin, answer.bytes()),
-            Input::Socket(stream) => write_line(stream, answer.bytes()),
-        }
+    /// Queues a line for the helper; false once writing to it has failed.
+    fn send(&self, line: Secret) -> bool {
+        self.lines.try_send(line).is_ok()
     }
 }
 
-impl Drop for Helper {
-    fn drop(&mut self) {
-        if let Input::Socket(stream) = &self.input {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
-        }
-    }
+/// `text` and a newline, in memory zeroed when it goes.
+fn line(text: &[u8]) -> Secret {
+    let mut bytes = Vec::with_capacity(text.len() + 1);
+    bytes.extend_from_slice(text);
+    bytes.push(b'\n');
+    Secret::from_bytes(bytes)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -332,24 +307,60 @@ fn unescape(line: &str) -> String {
 }
 
 fn spawn_helper(user: &str, cookie: &str, serial: u64) -> io::Result<Helper> {
+    let (lines, queued) = async_channel::unbounded();
     if Path::new(HELPER_SOCKET).exists() {
         match UnixStream::connect(HELPER_SOCKET) {
-            Ok(mut stream) => {
-                write_all_blocking(&mut stream, format!("{user}\n{cookie}\n").as_bytes())?;
+            Ok(stream) => {
                 let reading = read_lines(Async::new(stream.try_clone()?)?, serial);
-                return Ok(Helper { serial, input: Input::Socket(stream), _reading: reading });
+                let writing = write_lines(Async::new(stream)?, queued, serial);
+                let helper = Helper { serial, lines, _writing: writing, _reading: reading, _child: None };
+                helper.send(line(user.as_bytes()));
+                helper.send(line(cookie.as_bytes()));
+                return Ok(helper);
             }
             Err(e) => eprintln!("speshell: polkit helper socket: {e}; running the helper instead"),
         }
     }
     let path = HELPERS.iter().find(|p| Path::new(p).exists()).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no polkit-agent-helper-1"))?;
     let mut child = core::command(path).arg(user).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn()?;
-    let (Some(mut stdin), Some(stdout)) = (child.stdin.take().and_then(core::writer), child.stdout.take()) else {
+    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Err(io::Error::other("no pipes to the polkit helper"));
     };
-    write_all_blocking(&mut stdin, format!("{cookie}\n").as_bytes())?;
-    let reading = read_lines(stdout, serial);
-    Ok(Helper { serial, input: Input::Pipe { stdin, _child: child }, _reading: reading })
+    let helper = Helper { serial, lines, _writing: write_lines(stdin, queued, serial), _reading: read_lines(stdout, serial), _child: Some(child) };
+    helper.send(line(cookie.as_bytes()));
+    Ok(helper)
+}
+
+/// Writes the queued lines to the helper in order, on the loop. A write that fails or stalls
+/// ends the attempt.
+fn write_lines(mut to: impl AsyncWrite + Unpin + 'static, lines: async_channel::Receiver<Secret>, serial: u64) -> Task {
+    core::spawn(async move {
+        while let Ok(next) = lines.recv().await {
+            let wrote = core::within(WRITE_LIMIT, put(&mut to, &next)).await.unwrap_or_else(|| Err(io::ErrorKind::TimedOut.into()));
+            if let Err(e) = wrote {
+                broke(serial, &e);
+                return;
+            }
+        }
+    })
+}
+
+async fn put(to: &mut (impl AsyncWrite + Unpin), line: &Secret) -> io::Result<()> {
+    to.write_all(line.bytes()).await?;
+    to.flush().await
+}
+
+/// Ends the attempt whose helper could not be written to.
+fn broke(serial: u64, error: &io::Error) {
+    let ended = with(|a| {
+        let Some(flow) = a.flow.as_mut().filter(|f| f.helper.as_ref().is_some_and(|h| h.serial == serial)) else { return false };
+        eprintln!("speshell: polkit helper: {error}");
+        (flow.helper, flow.step, flow.note, flow.note_is_error) = (None, Step::Failed, "Could not check the password.".into(), true);
+        true
+    });
+    if ended {
+        publish();
+    }
 }
 
 fn read_lines(from: impl AsyncRead + Unpin + 'static, serial: u64) -> Task {
@@ -417,20 +428,16 @@ fn submit(text: SharedString) {
     if text.is_empty() {
         return;
     }
-    let answer = Secret::new(&text);
+    let answer = line(text.as_bytes());
     drop(text);
     let sent = with(|a| {
         let Some(flow) = a.flow.as_mut().filter(|f| f.step == Step::Asking) else { return false };
-        let Some(helper) = flow.helper.as_mut() else { return false };
-        match helper.send(&answer) {
-            Ok(()) => {
-                (flow.step, flow.answered, flow.note_is_error) = (Step::Checking, true, false);
-                flow.note.clear();
-            }
-            Err(e) => {
-                eprintln!("speshell: polkit helper: {e}");
-                (flow.helper, flow.step, flow.note, flow.note_is_error) = (None, Step::Failed, "Could not check the password.".into(), true);
-            }
+        let Some(helper) = flow.helper.as_ref() else { return false };
+        if helper.send(answer) {
+            (flow.step, flow.answered, flow.note_is_error) = (Step::Checking, true, false);
+            flow.note.clear();
+        } else {
+            (flow.helper, flow.step, flow.note, flow.note_is_error) = (None, Step::Failed, "Could not check the password.".into(), true);
         }
         true
     });
@@ -559,39 +566,43 @@ pub fn describe() -> String {
     })
 }
 
-async fn register(conn: &zbus::Connection) -> zbus::Result<String> {
+/// Registers the agent for this session: the session's id, and the unique name of the polkit
+/// that took it, from its reply, which the bus stamps.
+async fn register(conn: &zbus::Connection) -> zbus::Result<(String, String)> {
     let session = crate::power::session::session_id().await.ok_or_else(|| zbus::Error::Failure("no graphical session".into()))?;
     let subject = ("unix-session", HashMap::from([("session-id", Value::from(session.as_str()))]));
     let locale = std::env::var("LANG").ok().filter(|l| !l.is_empty()).unwrap_or_else(|| "C".into());
-    bus::call::<()>(
-        conn,
-        AUTHORITY,
-        AUTHORITY_PATH,
-        "org.freedesktop.PolicyKit1.Authority",
-        "RegisterAuthenticationAgent",
-        &(subject, locale.as_str(), AGENT_PATH),
-    )
-    .await?;
-    Ok(session)
+    let reply = conn
+        .call_method(
+            Some(AUTHORITY),
+            AUTHORITY_PATH,
+            Some("org.freedesktop.PolicyKit1.Authority"),
+            "RegisterAuthenticationAgent",
+            &(subject, locale.as_str(), AGENT_PATH),
+        )
+        .await?;
+    let authority = reply.header().sender().map(|s| s.to_string()).ok_or_else(|| zbus::Error::Failure("polkit replied without a sender".into()))?;
+    Ok((session, authority))
 }
 
-async fn try_register(conn: &zbus::Connection, owner: &Arc<Mutex<Option<String>>>) {
-    *owner.lock().unwrap() = bus::owner(conn, AUTHORITY).await.ok();
-    let registration = match register(conn).await {
-        Ok(session) => {
+/// Registers with polkit, trusting the requests of the polkit that took the registration only.
+async fn try_register(conn: &zbus::Connection, trusted: &Mutex<Option<String>>) {
+    let (registration, authority) = match register(conn).await {
+        Ok((session, authority)) => {
             eprintln!("speshell: polkit agent registered for session {session}");
-            Registration::Registered(session)
+            (Registration::Registered(session), Some(authority))
         }
         Err(zbus::Error::MethodError(name, _, _))
             if matches!(name.as_str(), "org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.NameHasNoOwner") =>
         {
-            Registration::Waiting
+            (Registration::Waiting, None)
         }
         Err(e) => {
             eprintln!("speshell: polkit agent: {e}");
-            Registration::Refused(e.to_string())
+            (Registration::Refused(e.to_string()), None)
         }
     };
+    *trusted.lock().unwrap() = authority;
     with(|a| a.registration = registration);
 }
 
@@ -599,10 +610,18 @@ async fn follow() -> zbus::Result<()> {
     let conn = bus::system().await?;
     let authority_owner = Arc::new(Mutex::new(None));
     conn.object_server().at(AGENT_PATH, Listener { authority_owner: authority_owner.clone() }).await?;
-    let mut owners = bus::signals(&conn, |r| bus::owners(r)?.arg(0, AUTHORITY)).await?;
+    let (mut authority, mut owners) = bus::Owner::follow(&conn, AUTHORITY).await?;
     try_register(&conn, &authority_owner).await;
     while let Some(msg) = owners.next().await {
-        let Some((_, owner)) = msg.ok().and_then(|m| bus::new_owner(&m)) else { continue };
+        let Ok(msg) = msg else { continue };
+        if !authority.heard(&msg) {
+            continue;
+        }
+        let Some((_, owner)) = bus::new_owner(&msg) else { continue };
+        if authority_owner.lock().unwrap().as_deref() == Some(owner.as_str()) {
+            // The polkit just registered with, as when the registration started it.
+            continue;
+        }
         if owner.is_empty() {
             *authority_owner.lock().unwrap() = None;
             let cookies: Vec<String> = with(|a| {

@@ -176,7 +176,7 @@ fn apply_fn(name: &str, args: &[f64]) -> Result<f64, String> {
     match (name, args) {
         ("sqrt", [x]) => Ok(x.sqrt()),
         ("abs", [x]) => Ok(x.abs()),
-        ("round", [x]) => Ok((*x + 0.5).floor()),
+        ("round", [x]) => Ok(x.round()),
         ("floor", [x]) => Ok(x.floor()),
         ("ceil", [x]) => Ok(x.ceil()),
         ("sin", [x]) => Ok(snap_trig(x.sin())),
@@ -292,6 +292,7 @@ mod tests {
         assert_eq!(ok("=cos(pi / 2)"), "0");
         assert_eq!(ok("=1e-15 * 2"), "2e-15");
         assert_eq!(ok("cos(0) + abs(-4) + floor(2.9) + ceil(2.1) + round(2.5)"), "13");
+        assert_eq!(ok("round(-2.5)"), "-3");
         assert_eq!(ok("log(1000) + ln(e^2)"), "5");
         assert_eq!(ok("min(4, 2, 9) + max(1, 7, 3)"), "9");
         assert_eq!(ok("1e-7 * 2"), "2e-7");

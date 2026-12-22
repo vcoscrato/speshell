@@ -1,0 +1,94 @@
+import { Theme } from "../components/theme.slint";
+import { Label, LabelRole, ScrollView } from "../components/base.slint";
+import { Button, ButtonKind, HeaderButton, ToggleSwitch } from "../components/controls.slint";
+import { PanelTitle, DeviceRow, EmptyState } from "../components/layout.slint";
+
+export struct BtDevice {
+    path: string, name: string, detail: string, icon: string, connected: bool, paired: bool, pairing: bool, busy: bool,
+    failed: bool, battery: int,
+}
+
+export struct BluetoothState { available: bool, enabled: bool, scanning: bool, any-busy: bool }
+
+export global Bluetooth {
+    in property <BluetoothState> state;
+    in property <[BtDevice]> connected;
+    in property <[BtDevice]> paired;
+    in property <[BtDevice]> nearby;
+    callback set-enabled(bool);
+    callback toggle-scan();
+    callback connect(string, bool);
+    callback cancel-pairing();
+}
+
+component BtSection inherits VerticalLayout {
+    in property <string> title;
+    in property <[BtDevice]> devices;
+    spacing: Theme.spacing-tiny;
+    if root.title != "": HorizontalLayout {
+        padding-top: Theme.spacing-small; padding-left: Theme.spacing-medium;
+        Label { text: root.title; color: Theme.subtext; role: LabelRole.title; font-weight: 650; }
+    }
+    for dev in root.devices: DeviceRow {
+        simple: true; show-actions: !dev.connected || dev.pairing; show-detail: dev.failed || dev.busy; battery: dev.battery;
+        title: dev.name; detail: dev.detail; detail-color: dev.failed ? Theme.error : Theme.subtext; icon: dev.icon;
+        current: dev.connected; busy: dev.busy; opacity: Bluetooth.state.any-busy && !dev.busy ? Theme.disabled-opacity : 1.0;
+        animate opacity { duration: Theme.anim; }
+        actions: dev.pairing ? [{ id: "cancel", text: "Cancel", kind: ButtonKind.secondary }]
+            : dev.connected ? [{ id: "disconnect", text: "Disconnect", kind: ButtonKind.secondary, disabled: dev.busy }]
+            : [{ id: "connect", text: dev.paired ? "Connect" : "Pair", kind: ButtonKind.secondary, disabled: Bluetooth.state.any-busy }];
+        clicked => {
+            if !dev.connected && !Bluetooth.state.any-busy { Bluetooth.connect(dev.path, true); }
+        }
+        action(id) => {
+            if id == "cancel" { Bluetooth.cancel-pairing(); }
+            else if id == "connect" { Bluetooth.connect(dev.path, true); }
+            else if id == "disconnect" { Bluetooth.connect(dev.path, false); }
+        }
+    }
+}
+
+export component BluetoothPanel inherits VerticalLayout {
+    property <int> count: Bluetooth.connected.length + Bluetooth.paired.length + Bluetooth.nearby.length;
+    preferred-width: Theme.panel-width + 28px; spacing: Theme.spacing-tiny;
+    PanelTitle {
+        title: "Bluetooth";
+        if Bluetooth.state.enabled && root.count > 0: HeaderButton {
+            icon: "refresh"; busy: Bluetooth.state.scanning; tooltip-below: true;
+            label: Bluetooth.state.scanning ? "Stop Bluetooth scan" : "Scan for Bluetooth devices";
+            clicked => { Bluetooth.toggle-scan(); }
+        }
+        if Bluetooth.state.available: ToggleSwitch {
+            label: "Bluetooth"; controlled: true; checked: Bluetooth.state.enabled;
+            toggled(on) => { Bluetooth.set-enabled(on); }
+        }
+    }
+    if !Bluetooth.state.available: EmptyState {
+        icon: "bluetooth-off"; title: "No Bluetooth adapter"; detail: "Connect a Bluetooth adapter to pair devices.";
+    }
+    if Bluetooth.state.available && !Bluetooth.state.enabled: EmptyState {
+        icon: "bluetooth-off"; title: "Bluetooth is off"; detail: "Turn it on to connect headphones, controllers, and other devices.";
+        action-label: "Turn on Bluetooth"; action-icon: "bluetooth";
+        activated => { Bluetooth.set-enabled(true); }
+    }
+    if Bluetooth.state.enabled && Bluetooth.connected.length > 0: BtSection { devices: Bluetooth.connected; }
+    if Bluetooth.state.enabled && (Bluetooth.paired.length > 0 || Bluetooth.nearby.length > 0): ScrollView {
+        max-height: 360px; spacing: Theme.spacing-small;
+        if Bluetooth.paired.length > 0: BtSection { title: "Paired"; devices: Bluetooth.paired; }
+        if Bluetooth.nearby.length > 0: BtSection { title: "Nearby"; devices: Bluetooth.nearby; }
+    }
+    if Bluetooth.state.enabled && root.count == 0: HorizontalLayout {
+        spacing: Theme.spacing-small;
+        Label {
+            text: Bluetooth.state.scanning ? "Looking for nearby devices…" : "Put your device in pairing mode.";
+            color: Theme.subtext; wrap: word-wrap; horizontal-stretch: 1;
+        }
+        Button {
+            text: Bluetooth.state.scanning ? "Stop" : "Scan"; icon: Bluetooth.state.scanning ? "close" : "refresh";
+            clicked => { Bluetooth.toggle-scan(); }
+        }
+    }
+    if root.count > 0 && Bluetooth.state.enabled && Bluetooth.state.scanning && Bluetooth.nearby.length == 0: Label {
+        text: "Looking for nearby devices…"; color: Theme.subtext;
+    }
+}

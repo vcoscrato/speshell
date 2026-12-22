@@ -1,18 +1,10 @@
-#version 440
-layout(location = 0) in vec2 qt_TexCoord0;
-layout(location = 0) out vec4 fragColor;
-layout(std140, binding = 0) uniform buf {
-    mat4 qt_Matrix;
-    float qt_Opacity, age, seed, kind, size;
-    vec4 cCore, cGlow, cEdge, cPaint, cRubber, cSmoke, cSmokeShade;
-} u;
-#include "../../fx/shaders/common.glsl"
-#include "Star.glsl"
+#define smoke_light mix(theme.subtext0, theme.text, 0.25)
+#define smoke_shade mix(theme.overlay0, theme.base, 0.25)
 
 float ink(float R) { return clamp(R * 0.045, 1.0, 3.5); }
 
 vec4 inked(vec4 under, float d, vec3 fill, float ow, float a) {
-    vec4 c = over(under, u.cRubber.rgb, cover(ow - d) * a);
+    vec4 c = over(under, theme.crust, cover(ow - d) * a);
     return over(c, fill, cover(-d) * a);
 }
 
@@ -25,8 +17,8 @@ vec4 spark(vec2 p, float R) {
     float d = length(p - vec2(mix(xt, xh, t), 0.0)) - mix(0.25, w, t * t * (3.0 - 2.0 * t));
     if (w < 0.2)
         return vec4(0.0);
-    vec3 col = mix(u.cEdge.rgb, u.cGlow.rgb, smoothstep(0.25, 0.6, t));
-    col = mix(col, u.cCore.rgb, step(0.82, t) * (1.0 - u.age));
+    vec3 col = mix(theme.peach, theme.yellow, smoothstep(0.25, 0.6, t));
+    col = mix(col, core, step(0.82, t) * (1.0 - u.age));
     return inked(vec4(0.0), d, col, ink(R) * 0.9, 1.0);
 }
 
@@ -54,9 +46,9 @@ vec4 smoke(vec2 p, float R) {
     if (d > ink(R) * 1.5)
         return vec4(0.0);
     float lit = dot((q - lc) / lr, vec2(-0.4, -0.92));
-    vec3 col = mix(mix(u.cSmokeShade.rgb, u.cSmoke.rgb, 0.4), u.cSmoke.rgb, band(lit, -0.3));
-    col = mix(col, mix(u.cSmoke.rgb, u.cCore.rgb, 0.4), band(lit, 0.55));
-    vec4 c = over(vec4(0.0), mix(u.cSmokeShade.rgb, u.cRubber.rgb, 0.45), cover(ink(R) * 0.8 - d));
+    vec3 col = mix(mix(smoke_shade, smoke_light, 0.4), smoke_light, band(lit, -0.3));
+    col = mix(col, mix(smoke_light, core, 0.4), band(lit, 0.55));
+    vec4 c = over(vec4(0.0), mix(smoke_shade, theme.crust, 0.45), cover(ink(R) * 0.8 - d));
     return over(c, col, cover(-d)) * 0.94;
 }
 
@@ -69,9 +61,9 @@ vec4 starburst(vec2 p, float R, float age, float seed) {
     float d0 = starDist(q, n, R * 0.5, R * 0.98, seed);
     float d1 = starDist(rot(q, 0.5 * TAU / n), n, R * 0.34, R * 0.7, seed + 1.0);
     float d2 = starDist(q, n, R * 0.18, R * 0.36, seed + 2.0);
-    vec4 c = inked(vec4(0.0), d0 * s, u.cPaint.rgb, ink(R), 1.0);
-    c = over(c, u.cGlow.rgb, cover(-d1 * s));
-    return over(c, u.cCore.rgb, cover(-d2 * s));
+    vec4 c = inked(vec4(0.0), d0 * s, theme.accent, ink(R), 1.0);
+    c = over(c, theme.yellow, cover(-d1 * s));
+    return over(c, core, cover(-d2 * s));
 }
 
 vec2 boltKink(float i, float y0, float y1, float amp, float seed, float n) {
@@ -101,9 +93,9 @@ float bolt(vec2 p, float y0, float y1, float amp, float w0, float w1, float seed
 }
 
 vec4 boltOver(vec4 under, float d, float ow, float w, float on) {
-    vec4 c = over(under, u.cRubber.rgb, cover(ow - d) * on);
-    c = over(c, u.cGlow.rgb, cover(-d) * on);
-    return over(c, u.cCore.rgb, cover(-d - w * 0.55) * on);
+    vec4 c = over(under, theme.crust, cover(ow - d) * on);
+    c = over(c, theme.yellow, cover(-d) * on);
+    return over(c, core, cover(-d - w * 0.55) * on);
 }
 
 float flicker(float fadeFrom, float fadeTo) {
@@ -143,7 +135,7 @@ vec4 strike(vec2 p, float R, bool burst) {
         float up = mix(0.45, 1.0, 1.0 - smoothstep(0.6, 1.7, abs(atan(p.x, -p.y))));
         vec4 s = starburst(p / up, min(R * 0.3, 20.0), k, u.seed + 3.0);
         float l = length(p);
-        s = over(s * cover(l - hole), u.cRubber.rgb, cover(ink(R) * 0.5 - abs(l - hole)) * step(0.01, s.a));
+        s = over(s * cover(l - hole), theme.crust, cover(ink(R) * 0.5 - abs(l - hole)) * step(0.01, s.a));
         c = s + c * (1.0 - s.a);
     }
     return c;
@@ -165,15 +157,14 @@ vec4 glint(vec2 p, float R) {
     vec2 q = abs(rot(p, 0.6 * u.age)) / s;
     float f = sqrt(q.x) + sqrt(q.y) - 1.0;
     float d = f * s * 0.45;
-    vec4 c = over(vec4(0.0), u.cGlow.rgb, cover(1.2 - d));
-    return over(c, u.cCore.rgb, cover(-d));
+    vec4 c = over(vec4(0.0), theme.yellow, cover(1.2 - d));
+    return over(c, core, cover(-d));
 }
 
-void main() {
-    vec2 p = (qt_TexCoord0 - 0.5) * u.size;
-    float R = u.size * 0.5 - 1.0;
-    vec4 c = u.kind < 0.5 ? spark(p, R) : u.kind < 1.5 ? smoke(p, R) : u.kind < 2.5 ? starburst(p, R, u.age, u.seed)
+vec4 draw() {
+    vec2 p = local;
+    float R = u.rect.z * 0.5 - 1.0;
+    return u.kind < 0.5 ? spark(p, R) : u.kind < 1.5 ? smoke(p, R) : u.kind < 2.5 ? starburst(p, R, u.age, u.seed)
            : u.kind < 3.5 ? strike(p, R, true) : u.kind < 4.5 ? arc(p, R) : u.kind < 5.5 ? glint(p, R)
            : strike(p, R, false);
-    fragColor = c * u.qt_Opacity;
 }

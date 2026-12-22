@@ -3,58 +3,85 @@
 //! shattering wallpaper transition.
 use std::{f64::consts::PI, rc::Rc};
 
-use crate::{
-    fx_set, fx_with,
-    themes::fx::{
-        clock::EffectClock,
-        gpu::Texture,
-        item::{Rect, ShaderItem},
-        knob::{Hand, KnobEffect, KnobTrail, SimpleKnob},
-        palette::{Color, Palette, mix},
-        particles::{Particles, Spawn},
-        random, rnd,
-        stage::{Face, Launcher, LauncherBody, LauncherStage, Owed, ParticlesOnly, Wallpaper, WallpaperBody, WallpaperStage, switch_thumb},
-        target::{Effect, Frame, InteractionEffect, LauncherEffect},
-    },
+use crate::themes::fx::{
+    Look, Rect, Shader,
+    clock::EffectClock,
+    gpu::{Sampler, Texture},
+    knob::{Hand, KnobEffect, SimpleKnob, Thumb},
+    particles::{Particle, Particles, Spawn},
+    random, rnd,
+    shader::{mix, params, shaders},
+    stage::{Hands, LauncherBody, LauncherStage, Owed, ParticlesOnly, WallpaperBody, WallpaperStage, switch_thumb},
+    target::{Frame, InteractionEffect},
 };
 
-fn tone(color: Color, t: &Palette, warmth: f32) -> Color {
-    mix(color, t.peach, warmth)
+shaders! {
+    // The slab's stone and the stones round it, then the broken wallpaper's cracks and dust.
+    colors(theme) {
+        stone_light = mix(theme.subtext1, theme.peach, 0.2);
+        stone_mid = mix(mix(theme.surface2, theme.subtext0, 0.42), theme.peach, 0.12);
+        stone_dark = mix(theme.surface1, theme.peach, 0.12);
+        stone_edge = mix(theme.crust, theme.peach, 0.1);
+        crevice = mix(theme.crust, theme.peach, 0.15);
+        lip = mix(theme.text, theme.peach, 0.3);
+        dust_light = mix(theme.subtext1, theme.peach, 0.3);
+        dust_shade = mix(theme.subtext0, theme.peach, 0.45);
+    }
+
+    Clock: Hands = "Clock.frag" {}
+    Knob: Thumb = "Knob.frag" {}
+    /// Chips of stone, dust and grit.
+    Bit[many]: Particle = "Bits.frag" {}
+
+    /// The panel as a slab, broken into `columns` by `rows` stones `chunk` px wide.
+    Slab = "Slab.frag" {
+        source: Sampler,
+        chunk: f32,
+        columns: f32,
+        rows: f32,
+        /// How far it is from its place.
+        offset: (f32, f32),
+        /// How far the cracks run, and how far the stones have fallen, 0 to 1.
+        cracks: f32,
+        crumble: f32,
+    }
+    Ground = "Ground.frag" {
+        crack_len: f32,
+        crack_open: f32,
+        /// How long ago the chips flew, below 0 if they have not.
+        burst: f32,
+        dust: f32,
+    }
+    Band: Floating = "Floating.glsl" "Band.frag" {}
+    FarStone: Floating = "Floating.glsl" "FarStone.frag" {}
+    Boulder: Floating = "Floating.glsl" "Boulder.frag" {}
+    Mote: Floating = "Floating.glsl" "Mote.frag" {}
+
+    Cells = "Shatter.glsl" "Cells.frag" {}
+    Chips = "Shatter.glsl" "Chips.frag" { source: Sampler }
+    Rank = "Shatter.glsl" "Cells.glsl" "Rank.frag" { cells: Sampler }
+    Order = "Order.frag" { ranks: Sampler }
+    Map = "Shatter.glsl" "Cells.glsl" "Map.frag" { cells: Sampler, cracks: bool }
+    Standing = "Shatter.glsl" "Cells.glsl" "Standing.frag" { source: Sampler, cells: Sampler, cell_map: Sampler, crack_map: Sampler }
+    Dust = "Shatter.glsl" "Cells.glsl" "Dust.frag" { cells: Sampler }
+    Shard = "Shatter.glsl" "Cells.glsl" "Shard.frag" {
+        source: Sampler,
+        cells: Sampler,
+        cell_map: Sampler,
+        crack_map: Sampler,
+        order: Sampler,
+    }
+    Chip = "Shatter.glsl" "Chip.frag" { chips: Sampler }
+    Crater = "Shatter.glsl" "Crater.frag" {}
 }
 
-// ── Clock face & Knob ──
-
-pub fn clock_face(p: &Palette, x: f32, y: f32, size: f32) -> Face {
-    Face::new(
-        "earth/Clock.frag",
-        [
-            ("cStone", p.card),
-            ("cStoneLight", p.surface2),
-            ("cRock", p.overlay),
-            ("cLight", p.subtext_bright),
-            ("cShade", p.crust),
-            ("cWarm", p.peach),
-            ("cJade", p.accent),
-            ("cGlint", p.text),
-            ("cGold", p.yellow),
-        ],
-        x,
-        y,
-        size,
-    )
+params! {
+    /// How far what hovers round the open launcher has risen, and how far dropped again.
+    Floating { lift: f32, fall: f32 }
 }
 
-pub fn knob(p: &Palette, hand: &Hand) -> impl KnobEffect + use<> {
-    SimpleKnob::new(
-        "earth/Knob.frag",
-        [("cStone", p.overlay), ("cLight", p.subtext_bright), ("cShade", p.crust), ("cJade", p.accent), ("cGlint", p.text)],
-        hand,
-        false,
-        Some(0.15),
-        KnobTrail::None,
-        0.5,
-        |h| (Rect::new(0.0, 0.0, h.size, h.size), None, None),
-    )
+pub fn knob(hand: &Hand) -> impl KnobEffect + use<> {
+    SimpleKnob::new::<Knob>(hand, |h| Rect::new(0.0, 0.0, h.size, h.size)).dims_over(0.15)
 }
 
 // ── Interactions ──
@@ -69,7 +96,7 @@ struct EarthOwed {
     dust: Owed,
 }
 
-impl ParticlesOnly<EarthOwed> {
+impl ParticlesOnly<Bit, EarthOwed> {
     fn chip(&mut self, x: f64, y: f64, vx: f64, vy: f64, floor: f64) {
         self.bits
             .emit(CHIP, Spawn::at(x, y, rnd(0.55, 0.85), rnd(8.0, 12.0).round()).vel(vx, vy).floor(floor).spin(rnd(0.0, 360.0), rnd(-600.0, 600.0)).z(1.0));
@@ -86,7 +113,7 @@ impl ParticlesOnly<EarthOwed> {
     }
 }
 
-impl InteractionEffect for ParticlesOnly<EarthOwed> {
+impl InteractionEffect for ParticlesOnly<Bit, EarthOwed> {
     fn slide(&mut self, at: (f32, f32), dx: f32) {
         let ((x, y, dx), back) = ((at.0 as f64, at.1 as f64, dx as f64), if dx > 0.0 { -1.0 } else { 1.0 });
         for _ in 0..self.state.chip.drain(dx.abs(), 40.0, 9.0) {
@@ -139,10 +166,8 @@ impl InteractionEffect for ParticlesOnly<EarthOwed> {
     }
 }
 
-pub fn interactions(p: &Palette, clock: EffectClock) -> impl InteractionEffect + use<> {
-    let props =
-        vec![("cStone", mix(p.overlay, p.subtext, 0.4).into()), ("cLight", p.subtext_bright.into()), ("cShade", p.crust.into()), ("cDust", p.peach.into())];
-    ParticlesOnly::<EarthOwed>::new(Particles::new("earth/Interactions.frag", props, clock).with_gravity(900.0))
+pub fn interactions(look: Look, clock: EffectClock) -> impl InteractionEffect {
+    ParticlesOnly::<Bit, EarthOwed>::new(look, Particles::new(Bit {}, clock).with_gravity(900.0))
 }
 
 // ── Launcher transition ──
@@ -152,12 +177,8 @@ const EXIT_TIME: f64 = 0.66;
 const TAIL_TIME: f64 = 0.25;
 const PAD: f64 = 30.0;
 const BURST_AT: f64 = 0.08;
-const BOULDERS_MARGIN: f32 = 240.0;
 const CHUNK: f32 = 64.0;
-const CRUMBS: u32 = 2 * 42;
-const GROUND_ROWS: u32 = 4 * (1 + 14);
-const BOULDER_PASSES: [(&str, f32, u32); 3] =
-    [("earth/Boulders.frag", 0.0, 2 * (48 + 3) + 4 * 14), ("earth/Boulders.rock.frag", 1.0, 4 * 7), ("earth/Boulders.frag", 2.0, 4 * 26)];
+const CRUMBS: i32 = 2 * 42;
 
 fn back_out(x: f64) -> f64 {
     let xm1 = x - 1.0;
@@ -166,9 +187,6 @@ fn back_out(x: f64) -> f64 {
 
 struct EarthLauncher {
     burst: f64,
-    slab: ShaderItem,
-    ground_band: ShaderItem,
-    boulders: [ShaderItem; 3],
 }
 
 impl LauncherBody for EarthLauncher {
@@ -182,12 +200,8 @@ impl LauncherBody for EarthLauncher {
         }
     }
 
-    fn render(&mut self, frame: &mut Frame, stage: &LauncherStage, panel: Option<&Texture>, pr: Rect, radius: f32) {
+    fn render(&mut self, frame: &Frame, stage: &LauncherStage, panel: Option<&Texture>, pr: Rect) {
         let ((enter, leave), span) = ((stage.enter, stage.leave), LauncherStage::span);
-        if pr.w <= 0.0 || pr.h <= 0.0 {
-            frame.draw(&mut []);
-            return;
-        }
         let (ground, depth) = (pr.y as f64 + pr.h as f64, pr.h as f64 + 24.0);
         // Strike the ground, lift a solid slab, then let the fault travel through it.
         let lift_s = back_out(span(enter, 0.055, 0.31));
@@ -202,67 +216,56 @@ impl LauncherBody for EarthLauncher {
         let (lift, fall) = (span(enter, 0.25, 0.94), span(leave, 0.0, 0.55));
         let dust = if leave > 0.0 { span(leave, 0.22, 1.0) } else { span(enter, 0.08, 1.0) };
 
-        let capturing = stage.capturing();
-        let slab_y = ground.min(pr.y as f64 + rise - PAD);
-        let slab_rect = Rect::new((pr.x as f64 - PAD) as f32, slab_y as f32, (pr.w as f64 + 2.0 * PAD) as f32, (ground + 1.0 - slab_y) as f32);
-        // One strip per stone, plus the panel and the small chips. Include a ring of
-        // cells outside the slab for stones that overlap its edges.
-        let columns = (pr.w / CHUNK).ceil() as u32 + 2;
-        let count = columns * ((pr.h / CHUNK).ceil() as u32 + 2);
-        let rows = 4 * (1 + count + CRUMBS);
-        self.slab.grid(1, rows - 1);
-        self.slab.visible = capturing && panel.is_some();
-        fx_set!(self.slab.set_source(panel).set_box(slab_rect),
-            "rect" => slab_rect, "panel" => pr, "radius" => radius, "ground" => ground as f32,
-            "columns" => columns as f32, "count" => count as f32, "rows" => rows as f32,
-            "offset" => (jolt as f32, rise as f32), "cracks" => cracks as f32, "crumble" => crumble as f32);
-
-        let g_rect = Rect::new(pr.x - 260.0, ground as f32 - 170.0, pr.w + 520.0, 250.0);
-        self.ground_band.visible = capturing || dust < 1.0;
-        fx_set!(self.ground_band.set_box(g_rect),
-            "rect" => g_rect, "origin" => (pr.x + pr.w / 2.0, ground as f32), "crackLen" => crack_len as f32,
-            "crackOpen" => crack_open as f32, "burst" => if leave > 0.0 { -1.0 } else { self.burst as f32 },
-            "dust" => dust as f32, "spread" => pr.w / 2.0);
-
-        let b_rect = Rect::new(pr.x - BOULDERS_MARGIN, pr.y - BOULDERS_MARGIN, pr.w + 2.0 * BOULDERS_MARGIN, pr.h + 2.0 * BOULDERS_MARGIN);
-        let boulders_visible = lift > 0.0 && fall < 1.0;
-        for item in &mut self.boulders {
-            item.visible = boulders_visible;
-            if boulders_visible {
-                fx_set!(item.set_box(b_rect), "time" => stage.clock.sim_time as f32, "rect" => b_rect, "panel" => pr,
-                    "ground" => ground as f32, "lift" => lift as f32, "fall" => fall as f32);
-            }
+        if let Some(panel) = panel.filter(|_| stage.capturing()) {
+            let top = ground.min(pr.y as f64 + rise - PAD);
+            let area = Rect::new((pr.x as f64 - PAD) as f32, top as f32, (pr.w as f64 + 2.0 * PAD) as f32, (ground + 1.0 - top) as f32);
+            // With a ring of stones outside the slab, which overlap its edges.
+            let stones = |length: f32| (length / CHUNK).ceil() + 2.0;
+            let (columns, rows) = (stones(pr.w), stones(pr.h));
+            let slab = Slab {
+                source: panel.smooth(),
+                chunk: CHUNK,
+                columns,
+                rows,
+                offset: (jolt as f32, rise as f32),
+                cracks: cracks as f32,
+                crumble: crumble as f32,
+            };
+            frame.draw_mesh(slab.at(area), 4, 1 + (columns * rows) as i32 + CRUMBS);
         }
-        let [far, rocks, motes] = &mut self.boulders;
-        frame.draw(&mut [&mut self.slab, &mut self.ground_band, far, rocks, motes]);
+        if stage.capturing() || dust < 1.0 {
+            let burst = if leave > 0.0 { -1.0 } else { self.burst as f32 };
+            let line = Ground { crack_len: crack_len as f32, crack_open: crack_open as f32, burst, dust: dust as f32 };
+            frame.draw_mesh(line.at(Rect::new(pr.x - 260.0, ground as f32 - 170.0, pr.w + 520.0, 250.0)), 4, 1 + 14);
+        }
+        if lift > 0.0 && fall < 1.0 {
+            let (floating, area) = (Floating { lift: lift as f32, fall: fall as f32 }, pr.grown(240.0));
+            // Ribbons of 48 segments.
+            frame.draw_mesh(Band {}.with(floating, area), 2 * (48 + 1), 2);
+            frame.draw_mesh(FarStone {}.with(floating, area), 4, 14);
+            frame.draw_mesh(Boulder {}.with(floating, area), 4, 7);
+            frame.draw_mesh(Mote {}.with(floating, area), 4, 26);
+        }
     }
 }
 
-pub fn launcher_transition(t: &Palette, rect: Rect, radius: f32, clock: EffectClock) -> impl LauncherEffect + use<> {
-    let (slab_light, slab_mid) = (tone(t.subtext_bright, t, 0.2), mix(mix(t.surface2, t.subtext, 0.42), t.peach, 0.12));
-    let slab_colors = [("cLight", slab_light), ("cMid", slab_mid), ("cDark", tone(t.card_hover, t, 0.12)), ("cEdge", tone(t.crust, t, 0.1))];
-    let ground_colors = [("cDust", mix(slab_mid, slab_light, 0.55)), ("cDustShade", slab_mid), ("cRock", slab_mid), ("cDark", tone(t.bg, t, 0.1))];
-    let slab = ShaderItem::new("earth/LauncherTransition.frag").with("chunk", CHUNK).with_colors(slab_colors);
-    let ground_band =
-        ShaderItem::new("earth/LauncherTransition.ground.frag").grid_size(1, GROUND_ROWS - 1).with("rows", GROUND_ROWS as f32).with_colors(ground_colors);
-    let boulders = BOULDER_PASSES
-        .map(|(shader, kind, rows)| ShaderItem::new(shader).grid_size(1, rows - 1).with("kind", kind).with("rows", rows as f32).with_colors(slab_colors));
-    Launcher::new(LauncherStage::new(ENTER_TIME, EXIT_TIME, TAIL_TIME, clock), rect, radius, EarthLauncher { burst: -1.0, slab, ground_band, boulders })
+pub fn launcher_transition(_: Rect, _: f32, clock: EffectClock) -> (LauncherStage, impl LauncherBody) {
+    (LauncherStage::new(ENTER_TIME, EXIT_TIME, TAIL_TIME, clock), EarthLauncher { burst: -1.0 })
 }
 
 // ── Wallpaper transition ──
 
 const WALLPAPER_DURATION: f64 = 2.4;
+/// Cells along a ray and round the impact, and the pixels to a chip: Shatter.glsl's KX, N and CHIP_G.
 const KX: u32 = 32;
 const N: u32 = 30;
-const CELL: u32 = 3;
-const CELL_COUNT: u32 = KX * N;
-const CHIP_G: f64 = 64.0;
-const CHIP_TEXELS: u32 = 3;
+const CHIP_G: f32 = 64.0;
+/// Texels for each cell and each chip: Shatter.glsl's CELL and CHIP.
+const TEXELS: u32 = 3;
 
+/// How the wallpaper breaks, for a frame of `size`. The shaders say what each holds.
 struct Tables {
-    logical: (f32, f32),
-    chip_grid: (u32, u32),
+    size: (f32, f32),
     cells: Texture,
     chips: Texture,
     order: Texture,
@@ -270,112 +273,57 @@ struct Tables {
     crack_map: Texture,
 }
 
+impl Tables {
+    fn new(frame: &Frame, outgoing: &Texture, (width, height): (u32, u32)) -> Tables {
+        let (gpu, chips) = (frame.gpu, |length: f32| (length / CHIP_G).ceil() as u32 + 4);
+        let tables = Tables {
+            size: frame.size,
+            cells: gpu.layer_f32(KX * TEXELS, N),
+            chips: gpu.layer_f32(chips(frame.size.0) * TEXELS, chips(frame.size.1)),
+            order: gpu.layer_f32(KX * N, 1),
+            cell_map: gpu.layer(width, height, true),
+            crack_map: gpu.layer(width, height, true),
+        };
+        let (cells, ranks) = (tables.cells.nearest(), gpu.layer_f32(KX * N, 1));
+        frame.fill(&tables.cells, Cells {});
+        frame.fill(&tables.chips, Chips { source: outgoing.smooth() });
+        frame.fill(&ranks, Rank { cells });
+        frame.fill(&tables.order, Order { ranks: ranks.nearest() });
+        frame.fill(&tables.cell_map, Map { cells, cracks: false });
+        frame.fill(&tables.crack_map, Map { cells, cracks: true });
+        tables
+    }
+}
+
 struct EarthWallpaper {
     outgoing: Texture,
     tables: Option<Tables>,
-    cells_pass: ShaderItem,
-    chips_pass: ShaderItem,
-    order_pass: ShaderItem,
-    map_pass: ShaderItem,
-    standing: ShaderItem,
-    dust: ShaderItem,
-    shard: ShaderItem,
-    chip: ShaderItem,
-    crater: ShaderItem,
-}
-
-impl EarthWallpaper {
-    fn ensure_tables(&mut self, frame: &mut Frame, center: (f32, f32), reach: f32) {
-        let (w, h) = frame.size;
-        let (pw, ph) = ((w * frame.scale).round().max(1.0) as u32, (h * frame.scale).round().max(1.0) as u32);
-        if self.tables.as_ref().is_some_and(|t| t.logical == (w, h) && (t.cell_map.width, t.cell_map.height) == (pw, ph)) {
-            return;
-        }
-        let chip_grid = ((w as f64 / CHIP_G).ceil().max(0.0) as u32 + 4, (h as f64 / CHIP_G).ceil().max(0.0) as u32 + 4);
-        self.chip.grid(1, 3 * chip_grid.0 * chip_grid.1 - 1);
-        let gpu = frame.gpu;
-
-        let (cells_w, cells_h) = (KX * CELL, N);
-        let cells = gpu.layer_f32(cells_w, cells_h);
-        fx_set!(self.cells_pass.set_rect(0.0, 0.0, cells_w as f32, cells_h as f32), "center" => center, "reach" => reach);
-        frame.draw_into(&cells, (cells_w as f32, cells_h as f32), &mut [&mut self.cells_pass]);
-
-        let (chips_w, chips_h) = (chip_grid.0 * CHIP_TEXELS, chip_grid.1);
-        let chips = gpu.layer_f32(chips_w, chips_h);
-        fx_set!(self.chips_pass.set_texture("source", &self.outgoing, true).set_rect(0.0, 0.0, chips_w as f32, chips_h as f32),
-            "resolution" => (w, h), "center" => center, "reach" => reach, "grid" => (chip_grid.0 as f32, chip_grid.1 as f32));
-        frame.draw_into(&chips, (chips_w as f32, chips_h as f32), &mut [&mut self.chips_pass]);
-
-        let rank = gpu.layer_f32(CELL_COUNT, 1);
-        self.order_pass.set_texture("cells", &cells, false).set_texture("ranks", &cells, false).set_rect(0.0, 0.0, CELL_COUNT as f32, 1.0).set("which", 0.0f32);
-        frame.draw_into(&rank, (CELL_COUNT as f32, 1.0), &mut [&mut self.order_pass]);
-
-        let order = gpu.layer_f32(CELL_COUNT, 1);
-        self.order_pass.set_texture("cells", &cells, false).set_texture("ranks", &rank, false).set("which", 1.0f32);
-        frame.draw_into(&order, (CELL_COUNT as f32, 1.0), &mut [&mut self.order_pass]);
-
-        let cell_map = gpu.layer(pw, ph, true);
-        fx_set!(self.map_pass.set_texture("cells", &cells, false).set_rect(0.0, 0.0, w, h), "resolution" => (w, h), "center" => center, "reach" => reach, "which" => 0.0f32);
-        frame.draw_into(&cell_map, (w, h), &mut [&mut self.map_pass]);
-
-        let crack_map = gpu.layer(pw, ph, true);
-        self.map_pass.set("which", 1.0f32);
-        frame.draw_into(&crack_map, (w, h), &mut [&mut self.map_pass]);
-
-        self.tables = Some(Tables { logical: (w, h), chip_grid, cells, chips, order, cell_map, crack_map });
-    }
 }
 
 impl WallpaperBody for EarthWallpaper {
-    fn render(&mut self, frame: &mut Frame, stage: &WallpaperStage) {
+    fn render(&mut self, frame: &Frame, stage: &WallpaperStage) {
         let ((w, h), elapsed) = (frame.size, stage.clock.clock);
-        let (cx, cy) = (w as f64 * 0.5, h as f64 * 0.56);
-        let (center, reach, time) = ((cx as f32, cy as f32), cx.hypot(cy).max(1.0) as f32, elapsed as f32);
-        self.ensure_tables(frame, center, reach);
-        let Some(tables) = &self.tables else { return };
-
-        for item in [&mut self.standing, &mut self.shard] {
-            fx_set!(item.set_texture("source", &self.outgoing, true).set_texture("cells", &tables.cells, false)
-                .set_texture("cellMap", &tables.cell_map, false).set_texture("crackMap", &tables.crack_map, true).set_rect(0.0, 0.0, w, h),
-                "resolution" => (w, h), "center" => center, "time" => time);
+        let pixels = |length: f32| (length * frame.scale).round().max(1.0) as u32;
+        let physical = (pixels(w), pixels(h));
+        let tables = match self.tables.take().filter(|t| t.size == frame.size && (t.cell_map.width, t.cell_map.height) == physical) {
+            Some(tables) => tables,
+            None => Tables::new(frame, &self.outgoing, physical),
+        };
+        let t = self.tables.insert(tables);
+        let (full, shards) = (Rect::new(0.0, 0.0, w, h), (KX * N) as i32);
+        let (source, cells, cell_map, crack_map) = (self.outgoing.smooth(), t.cells.nearest(), t.cell_map.nearest(), t.crack_map.smooth());
+        frame.draw(Standing { source, cells, cell_map, crack_map }.at(full));
+        frame.draw_mesh(Dust { cells }.at(full), 4, shards);
+        frame.draw_mesh(Shard { source, cells, cell_map, crack_map, order: t.order.nearest() }.at(full), 4, shards);
+        if elapsed < 1.6 {
+            frame.draw_mesh(Chip { chips: t.chips.nearest() }.at(full), 4, (t.chips.width / TEXELS * t.chips.height) as i32);
         }
-        self.shard.set_texture("order", &tables.order, false);
-        fx_set!(self.dust.set_texture("cells", &tables.cells, false).set_rect(0.0, 0.0, w, h), "center" => center, "time" => time);
-
-        self.chip.visible = elapsed < 1.6;
-        if self.chip.visible {
-            fx_set!(self.chip.set_texture("chips", &tables.chips, false).set_rect(0.0, 0.0, w, h),
-                "time" => time, "slots" => (tables.chip_grid.0 * tables.chip_grid.1) as f32, "chipGrid" => (tables.chip_grid.0 as f32, tables.chip_grid.1 as f32));
+        if elapsed < 0.9 {
+            frame.draw(Crater {}.at(Rect::new(w * 0.5 - 152.0, h * 0.56 - 176.0, 304.0, 328.0)));
         }
-
-        let crater_rect = Rect::new((cx - 152.0) as f32, (cy - 176.0) as f32, 304.0, 328.0);
-        self.crater.visible = elapsed < 0.9;
-        if self.crater.visible {
-            fx_set!(self.crater.set_box(crater_rect), "rect" => crater_rect, "center" => center, "time" => time);
-        }
-        frame.draw(&mut [&mut self.standing, &mut self.dust, &mut self.shard, &mut self.chip, &mut self.crater]);
     }
 }
 
-pub fn wallpaper_transition(t: &Palette, _width: f32, _height: f32, outgoing: Texture, _incoming: &Rc<Texture>, clock: EffectClock) -> impl Effect + use<> {
-    let (c_crack, c_lip, c_dust, c_dust_shade) = (tone(t.crust, t, 0.15), tone(t.text, t, 0.3), tone(t.subtext_bright, t, 0.3), tone(t.subtext, t, 0.45));
-    Wallpaper::new(
-        WALLPAPER_DURATION,
-        clock,
-        EarthWallpaper {
-            outgoing,
-            tables: None,
-            cells_pass: ShaderItem::new("earth/WallpaperTransition.cells.frag").blending(false),
-            chips_pass: ShaderItem::new("earth/WallpaperTransition.chips.frag").blending(false),
-            order_pass: ShaderItem::new("earth/WallpaperTransition.order.frag").blending(false),
-            map_pass: ShaderItem::new("earth/WallpaperTransition.map.frag").blending(false),
-            standing: fx_with!(ShaderItem::new("earth/WallpaperTransition.frag"), "cCrack" => c_crack, "cLip" => c_lip),
-            dust: fx_with!(ShaderItem::new("earth/WallpaperTransition.dust.frag").grid_size(1, 3 * CELL_COUNT - 1),
-                "kind" => 0.0f32, "slots" => CELL_COUNT as f32, "cDust" => c_dust, "cDustShade" => c_dust_shade),
-            shard: fx_with!(ShaderItem::new("earth/WallpaperTransition.shard.frag").grid_size(1, 3 * CELL_COUNT - 1),
-                "kind" => 1.0f32, "slots" => CELL_COUNT as f32, "cCrack" => c_crack, "cLip" => c_lip),
-            chip: fx_with!(ShaderItem::new("earth/WallpaperTransition.chip.frag"), "kind" => 2.0f32, "cCrack" => c_crack),
-            crater: fx_with!(ShaderItem::new("earth/WallpaperTransition.crater.frag"), "cDust" => c_dust, "cDustShade" => c_dust_shade),
-        },
-    )
+pub fn wallpaper_transition(_: (f32, f32), outgoing: Texture, _: &Rc<Texture>, clock: EffectClock) -> (WallpaperStage, impl WallpaperBody + use<>) {
+    (WallpaperStage::new(WALLPAPER_DURATION, clock), EarthWallpaper { outgoing, tables: None })
 }

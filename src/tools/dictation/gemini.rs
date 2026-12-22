@@ -2,15 +2,18 @@
 //! what it hears as it is spoken, and the cleaned-up text at each pause. Smart mode also takes
 //! spoken edits ("make that a list"), so each final text replaces the last.
 
-use std::time::{Duration, Instant};
+use std::{
+    cell::RefCell,
+    time::{Duration, Instant},
+};
 
+use async_channel::Receiver;
 use async_tungstenite::{WebSocketStream, tungstenite::Message};
 use data_encoding::BASE64;
 use futures_lite::{StreamExt, future};
 use serde_json::{Value, json};
 
-use super::{Phase, finish_with_text, joined, stop, with};
-use crate::core::{self, Task};
+use super::audio::Audio;
 
 const HOST: &str = "generativelanguage.googleapis.com";
 const PATH: &str = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
@@ -85,101 +88,68 @@ fn heard(message: &Value) -> Heard {
     }
 }
 
-async fn send_audio(socket: &mut Socket, pcm: &[u8]) -> Result<(), String> {
-    let message = json!({ "realtimeInput": { "audio": { "data": BASE64.encode(pcm), "mimeType": "audio/pcm;rate=16000" } } });
+async fn send(socket: &mut Socket, input: Value) -> Result<(), String> {
+    let message = json!({ "realtimeInput": input });
     socket.send(Message::text(message.to_string())).await.map_err(|e| format!("Lost the connection to Gemini: {e}"))
 }
 
-async fn end_audio(socket: &mut Socket) -> Result<(), String> {
-    let message = json!({ "realtimeInput": { "audioStreamEnd": true } });
-    socket.send(Message::text(message.to_string())).await.map_err(|e| format!("Lost the connection to Gemini: {e}"))
+/// Streams `audio` to Gemini until the recording is `over` and its last words have come.
+pub(super) async fn transcribe(audio: &RefCell<Audio>, over: &Receiver<()>, key: &str, vocabulary: &str) -> Result<String, String> {
+    let mut socket = open(key, vocabulary).await?;
+    let (mut text, mut draft) = (String::new(), String::new());
+    let outcome = converse(&mut socket, audio, over, &mut text, &mut draft).await;
+    let _ = socket.close(None).await;
+    let words = [text, draft].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+    if let Err(error) = outcome {
+        if words.is_empty() {
+            return Err(error);
+        }
+        crate::notifications::notice("dictation", "Dictation stopped early", &error, false, false);
+        super::stop();
+    }
+    Ok(words)
 }
 
-/// Streams dictation `generation` to Gemini until its text is final.
-pub(super) fn run(generation: u64, key: String, vocabulary: String) -> Task {
-    core::spawn(async move {
-        let current = move || with(|s| s.generation == generation && matches!(s.phase, Phase::Listening | Phase::Finishing));
-        let mut socket = match open(&key, &vocabulary).await {
-            Ok(socket) => socket,
-            Err(err) => {
-                if current() {
-                    super::fail(err);
-                }
-                return;
-            }
-        };
-        let (mut sent, mut text, mut draft, mut speaking) = (0, String::new(), String::new(), false);
-        let mut ended: Option<Instant> = None;
-        let outcome = loop {
-            // Audio recorded since the last chunk, and whether the recording is over.
-            let Some((pcm, over)) = with(|s| {
-                let ses = s.session.as_ref().filter(|ses| ses.generation == generation)?;
-                let end = ses.recording.pcm.len() & !1;
-                let pcm = ses.recording.pcm[sent.min(end)..end].to_vec();
-                Some((pcm, s.phase == Phase::Finishing && ses.recording.eof))
-            }) else {
-                return;
-            };
-            if !pcm.is_empty() {
-                if let Err(err) = send_audio(&mut socket, &pcm).await {
-                    break Err(err);
-                }
-                sent += pcm.len();
-            }
-            if over && ended.is_none() {
-                if let Err(err) = end_audio(&mut socket).await {
-                    break Err(err);
-                }
-                ended = Some(Instant::now());
-                // A pause already brought the final text, and nothing more will come.
-                if !speaking && draft.is_empty() {
-                    break Ok(());
-                }
-            }
-            if ended.is_some_and(|at| at.elapsed() >= LAST_WORDS) {
-                break Ok(());
-            }
-            let message = future::or(async { Some(receive(&mut socket).await) }, async {
-                async_io::Timer::after(CHUNK).await;
-                None
-            })
-            .await;
-            let Some(message) = message else { continue };
-            let news = match message {
-                Ok(message) => heard(&message),
-                Err(err) => break Err(err),
-            };
-            if let Some(words) = news.draft {
-                draft = words;
-            }
-            let finals = news.text.is_some();
-            speaking = news.speaking.unwrap_or(speaking);
-            if let Some(words) = news.text {
-                (text, draft) = (words, String::new());
-            }
-            if !current() {
-                return;
-            }
-            with(|s| (s.settled, s.pending) = (text.clone(), draft.clone()));
-            super::publish();
-            if news.going_away && with(|s| s.phase == Phase::Listening) {
-                stop();
-            }
-            if ended.is_some() && (news.turn_done || (finals && draft.is_empty())) {
-                break Ok(());
-            }
-        };
-        let _ = socket.close(None).await;
-        let words = joined(&text, &draft);
-        match outcome {
-            Ok(()) => finish_with_text(generation, words),
-            Err(err) if !current() => drop(err),
-            Err(err) if words.is_empty() => super::fail(err),
-            Err(err) => {
-                crate::notifications::notice("dictation", "Dictation stopped early", &err, false, false);
-                stop();
-                finish_with_text(generation, words);
+async fn converse(socket: &mut Socket, audio: &RefCell<Audio>, over: &Receiver<()>, text: &mut String, draft: &mut String) -> Result<(), String> {
+    let (mut speaking, mut ended) = (false, None::<Instant>);
+    loop {
+        let over = over.is_closed();
+        let pcm = audio.borrow_mut().take_new(over);
+        if !pcm.is_empty() {
+            send(socket, json!({ "audio": { "data": BASE64.encode(&pcm), "mimeType": "audio/pcm;rate=16000" } })).await?;
+        }
+        if over && ended.is_none() {
+            send(socket, json!({ "audioStreamEnd": true })).await?;
+            ended = Some(Instant::now());
+            // A pause already brought the final text, and nothing more will come.
+            if !speaking && draft.is_empty() {
+                return Ok(());
             }
         }
-    })
+        if ended.is_some_and(|at| at.elapsed() >= LAST_WORDS) {
+            return Ok(());
+        }
+        let message = future::or(async { Some(receive(socket).await) }, async {
+            async_io::Timer::after(CHUNK).await;
+            None
+        })
+        .await;
+        let Some(message) = message else { continue };
+        let news = heard(&message?);
+        speaking = news.speaking.unwrap_or(speaking);
+        let finals = news.text.is_some();
+        if let Some(words) = news.draft {
+            *draft = words;
+        }
+        if let Some(words) = news.text {
+            (*text, *draft) = (words, String::new());
+        }
+        super::show_words(text, draft);
+        if news.going_away {
+            super::stop();
+        }
+        if ended.is_some() && (news.turn_done || (finals && draft.is_empty())) {
+            return Ok(());
+        }
+    }
 }

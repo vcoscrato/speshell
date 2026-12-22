@@ -15,14 +15,14 @@ use std::{
     time::Duration,
 };
 
-use chrono::Timelike;
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, SharedString};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
+use crate::clock;
 use crate::core::{compositor, windows};
 use crate::platform::{self, IdleWatchId, LayerSpec};
 use crate::themes::{self, fx};
-use crate::{GateRole, GateWindow};
+use crate::{Gate, GateRole, GateState, GateWindow};
 
 /// How long the gate waits without input before its field rests: it gives up the keyboard, so
 /// no cursor blinks. The clock runs on, as the power mode lets it.
@@ -64,6 +64,7 @@ struct Timers {
 
 thread_local! {
     static ROLE: Cell<Role> = const { Cell::new(Role::Lock) };
+    static STATE: RefCell<GateState> = RefCell::new(GateState { user: -1, session: -1, phase: "idle".into(), ..Default::default() });
     static SHOWN: Cell<bool> = const { Cell::new(false) };
     static SCREENS: RefCell<Vec<Screen>> = const { RefCell::new(Vec::new()) };
     static PICTURES: RefCell<Vec<Picture>> = const { RefCell::new(Vec::new()) };
@@ -71,6 +72,21 @@ thread_local! {
     static RESTING: Cell<bool> = const { Cell::new(false) };
     static TIMERS: RefCell<Timers> = RefCell::default();
 }
+
+/// Changes what every gate window shows.
+pub fn set(change: impl FnOnce(&mut GateState)) {
+    let state = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        change(&mut s);
+        s.clone()
+    });
+    windows::publish("gate", move |w| {
+        if let windows::Win::Gate(w) = w {
+            w.global::<Gate>().set_state(state.clone());
+        }
+    });
+}
+
 fn screens<T>(f: impl FnOnce(&mut Vec<Screen>) -> T) -> T {
     SCREENS.with(|s| f(&mut s.borrow_mut()))
 }
@@ -83,7 +99,7 @@ fn timers<T>(f: impl FnOnce(&mut Timers) -> T) -> T {
 fn clear_face(screen: &Screen) {
     if let Some((face, _)) = &screen.face {
         let mut p = face.borrow_mut();
-        p.effect = None;
+        p.effect.clear();
         p.release();
     }
 }
@@ -97,29 +113,20 @@ fn physical_size(output: &str) -> (u32, u32) {
 pub fn start(role: Role) {
     ROLE.set(role);
     let shown_role = if role == Role::Login { GateRole::Login } else { GateRole::Lock };
-    windows::publish("gate.role", move |w| {
-        if let windows::Win::Gate(w) = w {
-            w.global::<crate::GateState>().set_role(shown_role);
-        }
+    set(|s| {
+        s.role = shown_role;
+        s.leaving = false;
+        s.caps_lock = platform::caps_lock();
     });
     windows::publish("gate.actions", |w| {
         if let windows::Win::Gate(w) = w {
             // Called from the window's key handling, so the windows change after it returns.
-            w.global::<crate::GateState>().on_claim(|o, t| {
+            w.global::<Gate>().on_claim(|o, t| {
                 let _ = slint::invoke_from_event_loop(move || claim(&o, &t));
             });
         }
     });
-    publish_leaving(false);
-    let caps = |on: bool| {
-        windows::publish("gate.caps", move |w| {
-            if let windows::Win::Gate(w) = w {
-                w.global::<crate::GateState>().set_caps_lock(on);
-            }
-        })
-    };
-    caps(platform::caps_lock());
-    platform::on_caps_lock(caps);
+    platform::on_caps_lock(|on| set(|s| s.caps_lock = on));
     platform::on_outputs_changed(follow_outputs);
     platform::on_closed(|window| drop_screens(|screen| std::ptr::eq(screen.window.window(), window)));
     compositor::on_focus_changed(|| claim(&compositor::focused_output(), ""));
@@ -136,7 +143,7 @@ pub fn start(role: Role) {
 /// Covers every output, newly attached ones too, until `release_all`.
 pub fn show() {
     SHOWN.set(true);
-    for (name, _) in platform::outputs() {
+    for name in platform::outputs() {
         if !screens(|s| s.iter().any(|s| s.output == name)) {
             let screen = make(&name);
             screens(|s| s.push(screen));
@@ -170,12 +177,12 @@ pub fn release_all() {
         platform::unwatch_idle(watch);
     }
     RESTING.set(false);
-    publish_leaving(false);
+    set(|s| s.leaving = false);
 }
 
 /// Fades the prompt and clock out (at once without effects), then runs `then`.
 pub fn leave(then: impl FnOnce() + 'static) {
-    publish_leaving(true);
+    set(|s| s.leaving = true);
     let fade = if fx::host::frame_rate().is_some() { Duration::from_millis(320) } else { Duration::ZERO };
     let then = Cell::new(Some(then));
     timers(|t| {
@@ -190,16 +197,8 @@ pub fn leave(then: impl FnOnce() + 'static) {
 /// Brings the prompt back after `leave`, as when the session lock is asked for again.
 pub fn stay() {
     timers(|t| t.leave.stop());
-    publish_leaving(false);
+    set(|s| s.leaving = false);
     focus_prompt();
-}
-
-fn publish_leaving(leaving: bool) {
-    windows::publish("gate.leaving", move |w| {
-        if let windows::Win::Gate(w) = w {
-            w.global::<crate::GateState>().set_leaving(leaving);
-        }
-    });
 }
 
 pub fn describe() -> String {
@@ -266,7 +265,7 @@ fn take_draft(from: impl Fn(&Screen) -> bool) -> Option<SharedString> {
 }
 
 fn follow_outputs() {
-    let names: Vec<String> = platform::outputs().into_iter().map(|o| o.0).collect();
+    let names: Vec<String> = platform::outputs();
     drop_screens(|screen| !names.contains(&screen.output));
     if SHOWN.get() {
         show();
@@ -378,19 +377,13 @@ fn rest(resting: bool) {
 
 fn tick() {
     let now = chrono::Local::now();
-    let minutes = now.minute() as f32;
-    let hour_turn = ((now.hour() % 12) as f32 + minutes / 60.0) / 12.0;
-    let ms_into_min = (now.second() as u64) * 1000 + (now.timestamp_subsec_millis() as u64);
-    let next = Duration::from_millis(60_000u64.saturating_sub(ms_into_min % 60_000) + 20);
-    let date: SharedString = now.format("%A, %-d %B").to_string().into();
-    windows::publish("gate.time", move |w| {
-        if let windows::Win::Gate(w) = w {
-            crate::slint_set!(w.global::<crate::GateState>(), set_hour_turn => hour_turn, set_minute_turn => minutes / 60.0, set_date => date.clone());
-        }
+    set(|s| {
+        (s.hour_turn, s.minute_turn) = clock::hands(&now);
+        s.date = now.format("%A, %-d %B").to_string().into();
     });
     // Slint doesn't see the themed face's hands, which only move as it's drawn.
     screens(|s| s.iter().filter(|s| s.window.get_gate()).for_each(|s| s.window.window().request_redraw()));
-    timers(|t| t.minute.start(slint::TimerMode::SingleShot, next, tick));
+    timers(|t| t.minute.start(slint::TimerMode::SingleShot, clock::until_next_minute(&now), tick));
 }
 
 fn show_wallpaper(output: &str, window: &GateWindow) {
@@ -430,13 +423,7 @@ fn show_wallpaper(output: &str, window: &GateWindow) {
 }
 
 fn attach_face(window: &GateWindow) -> (Rc<RefCell<fx::host::ClockFace>>, fx::host::HostHandle) {
-    fx::host::attach_clock_face(
-        window,
-        |w, img| w.set_face(img),
-        |w| {
-            let a = themes::active();
-            Some((a.effects?, a.fx_palette, w.get_face_size()))
-        },
-        |w| w.get_gate(),
-    )
+    let (face, handle) = fx::host::attach_dial(window, |w| w.get_gate());
+    window.global::<crate::Fx>().on_dial(face.borrow().effect.reporter());
+    (face, handle)
 }

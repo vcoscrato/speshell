@@ -5,13 +5,13 @@
 use std::{
     cell::RefCell,
     fs,
+    hash::{DefaultHasher, Hasher},
     io::Cursor,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Stdio,
     rc::Rc,
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -34,9 +34,8 @@ const SEARCHED_CHARS: usize = 16 << 10;
 const SECRET: &str = "x-kde-passwordManagerHint";
 /// Picture encodings by preference. A copy keeps one of those its app offers.
 const PICTURES: [&str; 5] = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"];
-const USAGE: &str = "[open|close|toggle|list|copy ID|text TEXT|delete ID|clear]";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     Text,
     Link,
@@ -45,7 +44,8 @@ pub enum Kind {
     Data,
 }
 
-/// A copy in the history.
+/// A copy in the history, as index.json keeps it. Its formats are files named by its id and their place.
+#[derive(Serialize, Deserialize)]
 pub struct Entry {
     pub id: u64,
     pub kind: Kind,
@@ -67,23 +67,8 @@ pub struct Entry {
 impl Entry {
     /// What it is, how big, and how long ago it was copied.
     pub fn about(&self) -> String {
-        let secs = now().saturating_sub(self.copied);
-        let ago = match secs {
-            0..60 => "just now".to_string(),
-            60..3600 => format!("{} min ago", secs / 60),
-            3600..86400 => format!("{} h ago", secs / 3600),
-            _ => format!("{} d ago", secs / 86400),
-        };
-        format!("{} · {ago}", self.detail)
+        format!("{} · {}", self.detail, crate::notifications::ago(UNIX_EPOCH + Duration::from_secs(self.copied)))
     }
-}
-
-/// An entry in index.json; its formats are files named by its id and their place.
-#[derive(Serialize, Deserialize)]
-struct Stored {
-    id: u64,
-    copied: u64,
-    formats: Vec<String>,
 }
 
 #[derive(Default)]
@@ -118,8 +103,10 @@ fn index_path() -> PathBuf {
     dir().join("index.json")
 }
 
-fn fnv1a(data: &[u8]) -> u64 {
-    data.iter().fold(0xcbf29ce484222325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3))
+fn hash(data: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hasher.write(data);
+    hasher.finish()
 }
 
 fn format_bytes(b: usize) -> String {
@@ -155,28 +142,14 @@ fn keep(mimes: &[String]) -> Vec<String> {
 
 /// The paths of a `text/uri-list` of local files; None when it lists anything else.
 fn file_paths(list: &[u8]) -> Option<Vec<String>> {
-    let paths = std::str::from_utf8(list)
+    let found = std::str::from_utf8(list)
         .ok()?
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|uri| {
-            let rest = uri.strip_prefix("file://")?;
-            Some(decode_percents(&rest[rest.find('/')?..]))
-        })
+        .map(|uri| paths::from_file_url(uri).map(|path| path.to_string_lossy().into_owned()))
         .collect::<Option<Vec<_>>>()?;
-    (!paths.is_empty()).then_some(paths)
-}
-
-fn decode_percents(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let (mut out, mut i) = (Vec::with_capacity(bytes.len()), 0);
-    while i < bytes.len() {
-        let escaped = (bytes[i] == b'%').then(|| text.get(i + 1..i + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok())).flatten();
-        out.push(escaped.unwrap_or(bytes[i]));
-        i += if escaped.is_some() { 3 } else { 1 };
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    (!found.is_empty()).then_some(found)
 }
 
 fn first_line(text: &str) -> String {
@@ -217,7 +190,7 @@ fn describe(id: u64, copied: u64, formats: &Formats) -> Option<Entry> {
         entry.title = if paths.len() == 1 { name } else { format!("{name} and {} more", paths.len() - 1) }.into();
         entry.body = paths.join("\n").into();
         entry.detail = plural(paths.len(), "file");
-        entry.hash = fnv1a(list);
+        entry.hash = hash(list);
     } else if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
         let link = text.trim();
         if (link.starts_with("http://") || link.starts_with("https://")) && !link.contains(char::is_whitespace) {
@@ -231,7 +204,7 @@ fn describe(id: u64, copied: u64, formats: &Formats) -> Option<Entry> {
         }
         entry.title = first_line(text).into();
         entry.body = shown(text);
-        entry.hash = fnv1a(text.as_bytes());
+        entry.hash = hash(text.as_bytes());
     } else if let Some(n) = formats.iter().position(|(mime, _)| is_picture(mime)) {
         let (mime, data) = &formats[n];
         let format = mime.trim_start_matches("image/").split(';').next().unwrap_or_default().to_ascii_uppercase();
@@ -240,17 +213,17 @@ fn describe(id: u64, copied: u64, formats: &Formats) -> Option<Entry> {
         entry.title = size.map_or_else(|| "Image".into(), |(w, h)| format!("Image · {w} × {h}")).into();
         entry.detail = format!("{format} · {}", format_bytes(data.len()));
         entry.picture = Some(data_path(id, n));
-        entry.hash = fnv1a(data);
+        entry.hash = hash(data);
     } else if let Some(text) = text {
         entry.title = "Whitespace".into();
         entry.detail = format!("Text · {}", plural(text.chars().count(), "character"));
-        entry.hash = fnv1a(text.as_bytes());
+        entry.hash = hash(text.as_bytes());
     } else {
         let (mime, data) = formats.first()?;
         entry.kind = Kind::Data;
         entry.title = mime.as_str().into();
         entry.detail = format_bytes(data.len());
-        entry.hash = fnv1a(data);
+        entry.hash = hash(data);
     }
     entry.search = match text {
         Some(text) if entry.kind != Kind::Files => text.chars().take(SEARCHED_CHARS).collect(),
@@ -271,25 +244,16 @@ fn remove_files(entry: &Entry) {
 }
 
 fn save(entries: &[Entry]) {
-    let stored: Vec<Stored> = entries.iter().map(|e| Stored { id: e.id, copied: e.copied, formats: e.formats.clone() }).collect();
     if ensure_dir().is_ok()
-        && let Ok(bytes) = serde_json::to_vec(&stored)
+        && let Ok(bytes) = serde_json::to_vec(entries)
     {
         let _ = files::write_atomic(&index_path(), bytes);
     }
 }
 
 fn load() -> Vec<Entry> {
-    let stored: Vec<Stored> = fs::read(index_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let entries: Vec<Entry> = stored
-        .into_iter()
-        .take(MAX_ENTRIES)
-        .filter_map(|s| {
-            let formats =
-                s.formats.into_iter().enumerate().map(|(n, mime)| Some((mime, fs::read(data_path(s.id, n)).ok()?.into()))).collect::<Option<Formats>>()?;
-            describe(s.id, s.copied, &formats)
-        })
-        .collect();
+    let mut entries: Vec<Entry> = fs::read(index_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    entries.retain(|e| (0..e.formats.len()).all(|n| data_path(e.id, n).is_file()));
     // Clear out what no entry holds, such as files an older Speshell left.
     for path in fs::read_dir(dir()).into_iter().flatten().flatten().map(|e| e.path()) {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
@@ -304,33 +268,20 @@ fn load() -> Vec<Entry> {
     entries
 }
 
-/// Puts a copy at the top of the history. The same content copied again moves up, taking
-/// the formats of the newer copy.
+/// Puts a copy at the top of the history, in place of an older one of the same content.
 fn record(formats: &Formats) {
     let id = with(|h| {
         h.last_id += 1;
         h.last_id
     });
     let Some(entry) = describe(id, now(), formats) else { return };
-    let same = with(|h| h.entries.iter().position(|e| e.kind == entry.kind && e.hash == entry.hash));
-    if let Some(i) = same
-        && with(|h| h.entries[i].formats == entry.formats)
-    {
-        with(|h| {
-            let mut again = h.entries.remove(i);
-            again.copied = entry.copied;
-            h.entries.insert(0, again);
-            save(&h.entries);
-        });
-        return crate::launcher::clipboard_changed();
-    }
     let written = ensure_dir().is_ok() && formats.iter().enumerate().all(|(n, (_, data))| files::write_atomic(&data_path(id, n), data).is_ok());
     if !written {
         return remove_files(&entry);
     }
     with(|h| {
-        if let Some(i) = same {
-            remove_files(&h.entries.remove(i));
+        for old in h.entries.extract_if(.., |e| e.kind == entry.kind && e.hash == entry.hash) {
+            remove_files(&old);
         }
         h.entries.insert(0, entry);
         while h.entries.len() > MAX_ENTRIES || (h.entries.len() > 1 && h.entries.iter().map(|e| e.size).sum::<usize>() > MAX_TOTAL_BYTES) {
@@ -367,11 +318,10 @@ fn on_selection(selection: Selection) {
         h.generation
     });
     match selection {
-        Selection::Ours(formats) => record(&formats),
         Selection::Theirs(offer) if !offer.mimes().iter().any(|mime| mime == SECRET) => {
             let _ = slint::spawn_local(capture(offer, generation));
         }
-        Selection::Theirs(_) => {}
+        Selection::Theirs(_) | Selection::Ours(_) => {}
         Selection::Empty => {
             if let Some(newest) = with(|h| h.entries.first().map(|e| e.id)) {
                 copy(newest);
@@ -389,19 +339,45 @@ pub fn with_entries<T>(f: impl FnOnce(&[Entry]) -> T) -> T {
     HISTORY.with(|h| f(&h.borrow().entries))
 }
 
-/// Puts an entry back on the clipboard, in all its formats.
+/// Puts an entry back on the clipboard, in all its formats, and at the top of the history.
 pub fn copy(id: u64) -> bool {
     let Some(mimes) = with(|h| h.entries.iter().find(|e| e.id == id).map(|e| e.formats.clone())) else { return false };
     let formats = mimes.into_iter().enumerate().map(|(n, mime)| Some((mime, fs::read(data_path(id, n)).ok()?.into()))).collect::<Option<Formats>>();
-    formats.is_some_and(wayland::set)
+    if !formats.is_some_and(offer) {
+        return false;
+    }
+    with(|h| {
+        if let Some(i) = h.entries.iter().position(|e| e.id == id) {
+            h.entries[..=i].rotate_right(1);
+            h.entries[0].copied = now();
+            save(&h.entries);
+        }
+    });
+    crate::launcher::clipboard_changed();
+    true
+}
+
+/// Takes the clipboard, over any copy still being read.
+fn offer(formats: Formats) -> bool {
+    with(|h| h.generation += 1);
+    wayland::set(formats)
+}
+
+fn copy_new(mime: &str, data: &[u8]) -> bool {
+    let formats: Formats = vec![(mime.into(), data.into())];
+    let offered = offer(formats.clone());
+    if offered {
+        record(&formats);
+    }
+    offered
 }
 
 pub fn copy_text(text: &str) -> bool {
-    wayland::set(vec![(TEXT[0].into(), Arc::from(text.as_bytes()))])
+    copy_new(TEXT[0], text.as_bytes())
 }
 
 pub fn copy_image(png: &[u8]) -> bool {
-    wayland::set(vec![("image/png".into(), Arc::from(png))])
+    copy_new("image/png", png)
 }
 
 pub fn remove(id: u64) -> bool {
@@ -439,11 +415,11 @@ pub fn paste_into_focused(terminal: bool) {
     let _ = core::command("wtype").args(keys).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
 }
 
-fn command(args: &str) -> String {
+fn command(args: &str) -> Option<String> {
     let (verb, rest) = args.trim().split_once(char::is_whitespace).map_or((args.trim(), ""), |(verb, rest)| (verb, rest.trim()));
     let id = rest.parse::<u64>().ok();
     let done = |ok: bool, error: &str| if ok { "ok".to_string() } else { format!("error: {error}") };
-    match verb {
+    Some(match verb {
         "" => crate::launcher::picker(LauncherScope::Clipboard, "toggle"),
         "open" | "close" | "toggle" => crate::launcher::picker(LauncherScope::Clipboard, verb),
         "list" => with_entries(|entries| {
@@ -463,9 +439,12 @@ fn command(args: &str) -> String {
             clear();
             "ok".into()
         }
-        _ => format!("clipboard {USAGE}"),
-    }
+        _ => return None,
+    })
 }
+
+pub const COMMAND: ipc::Command =
+    ipc::Command::new("clipboard", "[list | open | close | toggle | copy ID | text TEXT | delete ID | clear]", command).public("list");
 
 pub fn start() {
     if !available() {
@@ -477,11 +456,12 @@ pub fn start() {
         h.entries = entries;
     });
     wayland::watch(on_selection);
-    ipc::register("clipboard", USAGE, command);
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     fn mimes(list: &[&str]) -> Vec<String> {
@@ -532,5 +512,16 @@ mod tests {
 
         assert!(describe(&[(TEXT[0], b" \n")]).title == "Whitespace");
         assert!(describe(&[("application/x-thing", b"..")]).kind == Kind::Data);
+    }
+
+    #[test]
+    fn file_lists_name_local_files_only() {
+        assert_eq!(file_paths(b"file:///tmp/a%20b.txt?x=1#top\r\nfile://localhost/srv/c%23d"), Some(vec!["/tmp/a b.txt".to_string(), "/srv/c#d".to_string()]));
+        assert_eq!(file_paths(b"file:///tmp/a\nfile://remote/share/b"), None);
+        assert_eq!(file_paths(b"https://example.org/a"), None);
+        assert_eq!(file_paths(b"# nothing\n"), None);
+
+        let remote = describe(1, now(), &formats(&[("text/uri-list", b"file://remote/share/b"), (TEXT[0], b"file://remote/share/b")])).unwrap();
+        assert!(remote.kind == Kind::Text && remote.title == "file://remote/share/b");
     }
 }

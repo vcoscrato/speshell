@@ -1,7 +1,9 @@
 //! Callbacks, batched refreshes and cancellation on the Slint event loop.
 use std::{
     cell::{Cell, RefCell},
+    future::poll_fn,
     rc::Rc,
+    task::{Poll, Waker},
     time::Duration,
 };
 
@@ -89,19 +91,19 @@ pub struct Task(Rc<Stop>);
 #[derive(Default)]
 struct Stop {
     stopped: Cell<bool>,
-    waker: Cell<Option<std::task::Waker>>,
+    waker: Cell<Option<Waker>>,
 }
 
 /// Runs `f` on the loop until it ends or the handle it returns drops.
 pub fn spawn(f: impl Future<Output = ()> + 'static) -> Task {
     let stop = Rc::new(Stop::default());
     let watch = stop.clone();
-    let stopped = futures_lite::future::poll_fn(move |cx| {
+    let stopped = poll_fn(move |cx| {
         if watch.stopped.get() {
-            return std::task::Poll::Ready(());
+            return Poll::Ready(());
         }
         watch.waker.set(Some(cx.waker().clone()));
-        std::task::Poll::Pending
+        Poll::Pending
     });
     // `or` polls the first future first. A dropped task must not process another ready event.
     let _ = slint::spawn_local(futures_lite::future::or(stopped, f));
@@ -115,6 +117,23 @@ impl Drop for Task {
             waker.wake();
         }
     }
+}
+
+/// Awaits all of `work` at once; the results keep its order.
+pub async fn all<F: Future>(work: impl IntoIterator<Item = F>) -> Vec<F::Output> {
+    let mut work: Vec<_> = work.into_iter().map(|f| (Box::pin(f), None)).collect();
+    poll_fn(move |cx| {
+        for (f, done) in work.iter_mut().filter(|(_, done)| done.is_none()) {
+            if let Poll::Ready(value) = f.as_mut().poll(cx) {
+                *done = Some(value);
+            }
+        }
+        if work.iter().any(|(_, done)| done.is_none()) {
+            return Poll::Pending;
+        }
+        Poll::Ready(work.iter_mut().filter_map(|(_, done)| done.take()).collect())
+    })
+    .await
 }
 
 /// Awaits `f`, giving up after `limit`.

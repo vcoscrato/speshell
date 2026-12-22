@@ -1,49 +1,48 @@
 //! Fixed input sequences for the slider, switch and pick reference frames.
-use super::{Color, EffectClock, Frame, Palette, Path, Rect, Texture, Theme, capture, frames, gpu, premul, render, timed};
-use crate::themes::fx::{InteractionEffect, item::ShaderItem, knob::KnobEffect};
-/// fx-check's mock controls: rounded rectangles, filled and outlined, drawn in groups
-/// between the knobs as the scenes stack them.
-#[derive(Default)]
-struct Rects {
-    items: Vec<ShaderItem>,
-    used: usize,
+use super::{Color, EffectClock, Frame, Look, Path, Rect, Texture, capture, frames, gpu, pixel, render, timed};
+use crate::themes::fx::{
+    InteractionEffect, Shader,
+    knob::KnobEffect,
+    shader::{Sprite, shaders},
+};
+
+shaders! {
+    /// A mock control: a rounded rectangle, filled and outlined.
+    Mock = "Mock.frag" { corner: f32, border: f32, fill: [f32; 4], stroke: [f32; 4] }
 }
 
-/// A mock control's rectangle: its place, radius, border width, fill, and border color.
-type Mock = (Rect, f32, f32, Color, Color);
+const CLEAR: [f32; 4] = [0.0; 4];
 
-impl Rects {
-    fn draw(&mut self, frame: &mut Frame, list: &[Mock]) {
-        while self.items.len() < self.used + list.len() {
-            self.items.push(ShaderItem::new("rect.frag"));
-        }
-        let start = self.used;
-        self.used += list.len();
-        let mut items: Vec<&mut ShaderItem> = Vec::new();
-        for (item, (r, radius, border, fill, stroke)) in self.items[start..self.used].iter_mut().zip(list) {
-            item.set_rect(r.x, r.y, r.w, r.h).set("size", (r.w, r.h)).set("radius", *radius).set("border", *border).set("fill", *fill).set("stroke", *stroke);
-            items.push(item);
-        }
-        frame.draw(&mut items);
-    }
+/// `c` at `opacity`, as the shaders blend it.
+fn tint(c: Color, opacity: f32) -> [f32; 4] {
+    [c.red() as f32 / 255.0 * opacity, c.green() as f32 / 255.0 * opacity, c.blue() as f32 / 255.0 * opacity, opacity]
+}
+
+fn solid(c: Color) -> [f32; 4] {
+    tint(c, 1.0)
+}
+
+fn mock(rect: Rect, corner: f32, border: f32, fill: [f32; 4], stroke: [f32; 4]) -> Sprite<Mock> {
+    Mock { corner, border, fill, stroke }.at(rect)
 }
 
 /// One frame of a controls scene: the mock in groups, a knob after each of the first ones
 /// (its square's top-left on the frame), and the interactions over everything.
 struct ControlsFrame<'a> {
-    rects: &'a mut Rects,
-    groups: Vec<Vec<Mock>>,
+    look: &'a Look,
+    groups: Vec<Vec<Sprite<Mock>>>,
     knobs: Vec<(&'a mut dyn KnobEffect, (f32, f32))>,
     fx: &'a mut dyn InteractionEffect,
 }
 
 impl ControlsFrame<'_> {
-    fn render(&mut self, frame: &mut Frame) {
-        self.rects.used = 0;
-        for (i, group) in self.groups.iter().enumerate() {
-            self.rects.draw(frame, group);
-            if let Some((knob, at)) = self.knobs.get_mut(i) {
-                knob.render(frame, *at);
+    fn render(self, frame: &Frame) {
+        let mut knobs = self.knobs.into_iter();
+        for group in self.groups {
+            frame.draw_all(group);
+            if let Some((knob, at)) = knobs.next() {
+                frame.scene(self.look, knob.time(), Rect::default(), 0.0);
+                knob.render(frame, at);
             }
         }
         self.fx.render(frame);
@@ -51,8 +50,8 @@ impl ControlsFrame<'_> {
 }
 
 /// What the shell draws for the controls each frame, on the GPU: each live knob into its own
-/// texture and the interactions into their window's picture (a 1920 × 1080 one, the most a
-/// window takes at 1080p), each turned into straight alpha after.
+/// texture, in straight alpha, and the interactions over their cleared window (a 1920 × 1080
+/// one, the most a window takes at 1080p).
 struct ShellCost {
     knob_textures: Vec<Option<Texture>>,
     overlay: Texture,
@@ -60,10 +59,10 @@ struct ShellCost {
 
 impl ShellCost {
     fn new() -> ShellCost {
-        Self { knob_textures: Vec::new(), overlay: gpu().layer(1920, 1080, true) }
+        Self { knob_textures: Vec::new(), overlay: gpu().layer(1920, 1080, false) }
     }
 
-    fn draw(&mut self, knobs: &mut [&mut dyn KnobEffect], fx: &mut dyn InteractionEffect, offset: (f32, f32)) -> Option<std::time::Duration> {
+    fn draw(&mut self, look: &Look, knobs: &mut [&mut dyn KnobEffect], fx: &mut dyn InteractionEffect, offset: (f32, f32)) -> Option<std::time::Duration> {
         use crate::themes::controls;
         let gpu = gpu();
         self.knob_textures.resize_with(knobs.len(), || None);
@@ -79,16 +78,11 @@ impl ShellCost {
         timed(|| {
             for ((knob, tex), at) in knobs.iter_mut().zip(textures.iter()).zip(sized) {
                 let t = tex.as_ref().expect("made above");
-                controls::render_knob(&mut **knob, t, (t.width as f32, t.height as f32), 1.0, at, true);
+                controls::render_knob(look, &mut **knob, t, (t.width as f32, t.height as f32), 1.0, at);
             }
             let saved = gpu.save();
-            let size = (overlay.width as f32, overlay.height as f32);
-            let mut frame = Frame::new(&gpu, overlay, size, 1.0);
-            frame.draw(&mut []);
-            frame.size = (size.0 - offset.0 * 2.0, size.1 - offset.1 * 2.0);
-            fx.render(&mut frame);
-            frame.size = size;
-            gpu.unpremultiply(&mut frame, overlay, size);
+            let size = (overlay.width as f32 - offset.0 * 2.0, overlay.height as f32 - offset.1 * 2.0);
+            fx.render(&Frame::new(&gpu, overlay, size, 1.0).cleared());
             gpu.restore(saved);
         })
     }
@@ -139,17 +133,15 @@ fn ease(a: f32, b: f32, t0: f32, t1: f32, t: f32) -> f32 {
 /// segment picked, a switch turned on and off, and a square button picked, the theme's
 /// knobs on the thumbs and its interactions over all; the frames at the preview's strip
 /// times, and the GPU's time for every frame, by phase.
-pub(super) fn controls_scene(theme: Theme, p: &Palette, out: &Path, speed: f32) -> Result<String, String> {
+pub(super) fn controls_scene(look: &Look, out: &Path, speed: f32) -> Result<String, String> {
     use crate::themes::fx::knob::Hand;
-    use crate::themes::fx::palette::alpha;
-    let (w, h) = (420, 420);
+    let (w, h, p) = (420, 420, look.palette);
     let target = gpu().layer(w, h, false);
-    let base = premul(p.bg).repeat((w * h) as usize);
-    let clear = alpha(p.bg, 0.0);
+    let base = pixel(p.base).repeat((w * h) as usize);
     let wanted = frames(&[0.6, 1.0, 1.25, 1.6, 2.15, 2.45, 2.95, 3.45, 4.05, 4.45]);
     let end = 4.4 + 0.6 / speed.max(0.01);
     let fx_clock = EffectClock::new(0, speed);
-    let mut fx = theme.interactions(p, fx_clock);
+    let mut fx = look.interactions(fx_clock);
     let hand = |size: f32, travel: f32, hovered: bool, pressed: bool, pointer: (f32, f32)| Hand {
         size,
         travel,
@@ -177,8 +169,8 @@ pub(super) fn controls_scene(theme: Theme, p: &Palette, out: &Path, speed: f32) 
         }
     };
     let (size0, x0) = volume_knob(0.0);
-    let mut volume = theme.knob(p, &hand(size0, x0, true, false, (volume_pointer(0.0, x0) - x0, 10.0 - (10.0 - size0 / 2.0))));
-    let mut brightness = theme.knob(p, &hand(18.0, brightness_at(0.0) * 282.0, false, false, (230.0 - brightness_at(0.0) * 282.0, 9.0)));
+    let mut volume = look.theme.knob(&hand(size0, x0, true, false, (volume_pointer(0.0, x0) - x0, 10.0 - (10.0 - size0 / 2.0))));
+    let mut brightness = look.theme.knob(&hand(18.0, brightness_at(0.0) * 282.0, false, false, (230.0 - brightness_at(0.0) * 282.0, 9.0)));
     let switch_hand = |on: bool, x: f32, hovered: bool| Hand {
         size: 14.0,
         travel: x,
@@ -188,11 +180,10 @@ pub(super) fn controls_scene(theme: Theme, p: &Palette, out: &Path, speed: f32) 
         pointer: (18.0 - x, 7.0),
         switch_area: Some(Rect::new(-x, -3.0, 36.0, 20.0)),
     };
-    let mut switch = theme.knob(p, &switch_hand(false, 3.0, false));
+    let mut switch = look.theme.knob(&switch_hand(false, 3.0, false));
     for k in [&mut volume, &mut brightness, &mut switch] {
         k.set_frame_rate(0);
     }
-    let mut rects = Rects::default();
     let mut cost = ShellCost::new();
     let mut phases = Phases::new(&[
         ("drag", 0.25, 1.15),
@@ -268,39 +259,39 @@ pub(super) fn controls_scene(theme: Theme, p: &Palette, out: &Path, speed: f32) 
             k.advance(1.0 / 60.0);
         }
         fx.advance(1.0 / 60.0);
-        phases.add(t, cost.draw(&mut [&mut *volume, &mut *switch, &mut *brightness], &mut *fx, (16.0, 16.0)));
+        phases.add(t, cost.draw(look, &mut [&mut *volume, &mut *switch, &mut *brightness], &mut *fx, (16.0, 16.0)));
         if n % 2 == 1 || !wanted.contains(&(n / 2)) {
             continue;
         }
         let picked = t >= 4.3;
         let groups = vec![
             vec![
-                (
+                mock(
                     Rect::new(11.0, 330.0, 38.0, 38.0),
                     3.0,
                     1.0,
-                    alpha(p.accent, if picked { 0.12 } else { 0.0 }),
-                    alpha(p.accent, if picked { 0.45 } else { 0.0 }),
+                    tint(p.accent, if picked { 0.12 } else { 0.0 }),
+                    tint(p.accent, if picked { 0.45 } else { 0.0 }),
                 ),
-                (Rect::new(21.0, 340.0, 18.0, 18.0), 4.0, 2.0, clear, if picked { p.accent } else { p.subtext }),
-                (Rect::new(80.0, 46.0, 300.0, 8.0), 4.0, 0.0, alpha(p.surface2, 0.5), clear),
-                (Rect::new(80.0, 46.0, volume_at(t) * 300.0, 8.0), 4.0, 0.0, p.accent, clear),
+                mock(Rect::new(21.0, 340.0, 18.0, 18.0), 4.0, 2.0, CLEAR, if picked { solid(p.accent) } else { solid(p.subtext0) }),
+                mock(Rect::new(80.0, 46.0, 300.0, 8.0), 4.0, 0.0, tint(p.surface2, 0.5), CLEAR),
+                mock(Rect::new(80.0, 46.0, volume_at(t) * 300.0, 8.0), 4.0, 0.0, solid(p.accent), CLEAR),
             ],
             vec![
-                (Rect::new(88.0, 84.0, 14.0, 14.0), 7.0, 2.0, if t < 2.3 { p.accent } else { clear }, p.accent),
-                (Rect::new(88.0, 114.0, 14.0, 14.0), 7.0, 2.0, if t >= 2.3 { p.accent } else { clear }, p.accent),
-                (Rect::new(80.0, 160.0, 300.0, 30.0), 5.0, 1.0, alpha(p.overlay, 0.08), alpha(p.overlay, 0.24)),
-                (Rect::new(82.0 + if t >= 2.8 { 148.0 } else { 0.0 }, 162.0, 74.0, 26.0), 3.0, 1.0, alpha(p.accent, 0.2), p.accent),
-                (Rect::new(80.0, 220.0, 36.0, 20.0), 10.0, 0.0, if switch_on { p.accent } else { alpha(p.surface2, 0.4) }, clear),
+                mock(Rect::new(88.0, 84.0, 14.0, 14.0), 7.0, 2.0, if t < 2.3 { solid(p.accent) } else { CLEAR }, solid(p.accent)),
+                mock(Rect::new(88.0, 114.0, 14.0, 14.0), 7.0, 2.0, if t >= 2.3 { solid(p.accent) } else { CLEAR }, solid(p.accent)),
+                mock(Rect::new(80.0, 160.0, 300.0, 30.0), 5.0, 1.0, tint(p.overlay0, 0.08), tint(p.overlay0, 0.24)),
+                mock(Rect::new(82.0 + if t >= 2.8 { 148.0 } else { 0.0 }, 162.0, 74.0, 26.0), 3.0, 1.0, tint(p.accent, 0.2), solid(p.accent)),
+                mock(Rect::new(80.0, 220.0, 36.0, 20.0), 10.0, 0.0, if switch_on { solid(p.accent) } else { tint(p.surface2, 0.4) }, CLEAR),
             ],
             vec![
-                (Rect::new(80.0, 286.0, 300.0, 8.0), 4.0, 0.0, alpha(p.surface2, 0.5), clear),
-                (Rect::new(80.0, 286.0, brightness_at(t) * 300.0, 8.0), 4.0, 0.0, p.yellow, clear),
+                mock(Rect::new(80.0, 286.0, 300.0, 8.0), 4.0, 0.0, tint(p.surface2, 0.5), CLEAR),
+                mock(Rect::new(80.0, 286.0, brightness_at(t) * 300.0, 8.0), 4.0, 0.0, solid(p.yellow), CLEAR),
             ],
         ];
         let knobs: Vec<(&mut dyn KnobEffect, (f32, f32))> =
             vec![(&mut *volume, (80.0 + vx, 50.0 - vs / 2.0)), (&mut *switch, (80.0 + thumb_x, 223.0)), (&mut *brightness, (80.0 + bx, 281.0))];
-        render(&target, &base, |frame| ControlsFrame { rects: &mut rects, groups, knobs, fx: &mut *fx }.render(frame));
+        render(&target, &base, |frame| ControlsFrame { look, groups, knobs, fx: &mut *fx }.render(frame));
         log.push(capture(&target, out, n)?);
     }
     log.push(phases.report());
@@ -311,23 +302,20 @@ pub(super) fn controls_scene(theme: Theme, p: &Palette, out: &Path, speed: f32) 
 /// near its end, a bar icon, a panel's row clicked on its label, and a square button, the
 /// theme's pick effect from each click; the frames at the preview's strip times and around
 /// each later pick, and the GPU's time for every frame, by phase.
-pub(super) fn picks_scene(theme: Theme, p: &Palette, out: &Path, speed: f32) -> Result<String, String> {
-    use crate::themes::fx::palette::alpha;
-    let (w, h) = (420, 300);
+pub(super) fn picks_scene(look: &Look, out: &Path, speed: f32) -> Result<String, String> {
+    let (w, h, p) = (420, 300, look.palette);
     let target = gpu().layer(w, h, false);
-    let mut base = premul(p.bg).repeat((w * h) as usize);
-    fill_bar(&mut base, w, 40, premul(p.mantle));
-    let clear = alpha(p.bg, 0.0);
+    let mut base = pixel(p.base).repeat((w * h) as usize);
+    fill_bar(&mut base, w, 40, pixel(p.mantle));
     let wanted = frames(&[0.33, 0.37, 0.42, 0.5, 0.6, 0.75, 0.95, 1.3, 1.5, 2.2, 2.4, 3.1, 3.3]);
     let end = 3.0 + 0.9 / speed.max(0.01);
-    let mut fx = theme.interactions(p, EffectClock::new(0, speed));
+    let mut fx = look.interactions(EffectClock::new(0, speed));
     let clock = Rect::new(112.0, 5.0, 168.0, 30.0);
     let bell = Rect::new(338.0, 5.0, 30.0, 30.0);
     let row = Rect::new(70.0, 120.0, 320.0, 30.0);
     let button = Rect::new(9.0, 200.0, 38.0, 38.0);
     let script = [(0.3, clock, 0.82, 0.5), (1.2, bell, 0.4, 0.6), (2.1, row, 0.22, 0.5), (3.0, button, 0.5, 0.5)];
     let mut done = [false; 4];
-    let mut rects = Rects::default();
     let mut cost = ShellCost::new();
     let mut phases = Phases::new(&[("clock picked", 0.3, 1.2), ("bar icon picked", 1.2, 2.1), ("row picked", 2.1, 3.0), ("button picked", 3.0, 5.0)]);
     let mut log = Vec::new();
@@ -340,30 +328,30 @@ pub(super) fn picks_scene(theme: Theme, p: &Palette, out: &Path, speed: f32) -> 
             }
         }
         fx.advance(1.0 / 60.0);
-        phases.add(t, cost.draw(&mut [], &mut *fx, (0.0, 0.0)));
+        phases.add(t, cost.draw(look, &mut [], &mut *fx, (0.0, 0.0)));
         if n % 2 == 1 || !wanted.contains(&(n / 2)) {
             continue;
         }
-        let lit = |at: f32| if t >= at { alpha(p.accent, 0.14) } else { clear };
+        let lit = |at: f32| if t >= at { tint(p.accent, 0.14) } else { CLEAR };
         let on = |i: usize| if t >= 2.1 { i == 1 } else { i == 0 };
         let mut group = vec![
-            (Rect::new(12.0, 16.0, 8.0, 8.0), 4.0, 0.0, p.surface2, clear),
-            (Rect::new(26.0, 16.0, 22.0, 8.0), 4.0, 0.0, p.accent, clear),
-            (Rect::new(54.0, 16.0, 8.0, 8.0), 4.0, 0.0, p.surface2, clear),
-            (Rect::new(68.0, 16.0, 8.0, 8.0), 4.0, 0.0, p.surface2, clear),
-            (clock, 4.0, if t >= 0.3 { 1.0 } else { 0.0 }, lit(0.3), alpha(p.accent, 0.5)),
-            (bell, 4.0, 0.0, lit(1.2), clear),
-            (Rect::new(346.0, 13.0, 14.0, 14.0), 7.0, 2.0, clear, p.text),
-            (Rect::new(384.0, 13.0, 14.0, 14.0), 3.0, 2.0, clear, p.subtext),
-            (button, 3.0, 1.0, alpha(p.accent, if t >= 3.0 { 0.12 } else { 0.0 }), alpha(p.accent, if t >= 3.0 { 0.45 } else { 0.0 })),
-            (Rect::new(19.0, 210.0, 18.0, 18.0), 4.0, 2.0, clear, if t >= 3.0 { p.accent } else { p.subtext }),
+            mock(Rect::new(12.0, 16.0, 8.0, 8.0), 4.0, 0.0, solid(p.surface2), CLEAR),
+            mock(Rect::new(26.0, 16.0, 22.0, 8.0), 4.0, 0.0, solid(p.accent), CLEAR),
+            mock(Rect::new(54.0, 16.0, 8.0, 8.0), 4.0, 0.0, solid(p.surface2), CLEAR),
+            mock(Rect::new(68.0, 16.0, 8.0, 8.0), 4.0, 0.0, solid(p.surface2), CLEAR),
+            mock(clock, 4.0, if t >= 0.3 { 1.0 } else { 0.0 }, lit(0.3), tint(p.accent, 0.5)),
+            mock(bell, 4.0, 0.0, lit(1.2), CLEAR),
+            mock(Rect::new(346.0, 13.0, 14.0, 14.0), 7.0, 2.0, CLEAR, solid(p.text)),
+            mock(Rect::new(384.0, 13.0, 14.0, 14.0), 3.0, 2.0, CLEAR, solid(p.subtext0)),
+            mock(button, 3.0, 1.0, tint(p.accent, if t >= 3.0 { 0.12 } else { 0.0 }), tint(p.accent, if t >= 3.0 { 0.45 } else { 0.0 })),
+            mock(Rect::new(19.0, 210.0, 18.0, 18.0), 4.0, 2.0, CLEAR, if t >= 3.0 { solid(p.accent) } else { solid(p.subtext0) }),
         ];
         for i in 0..3 {
             let y = 84.0 + i as f32 * 36.0;
-            group.push((Rect::new(70.0, y, 320.0, 30.0), 4.0, 0.0, if on(i) { alpha(p.accent, 0.1) } else { clear }, clear));
-            group.push((Rect::new(80.0, y + 8.0, 14.0, 14.0), 7.0, 2.0, if on(i) { p.accent } else { clear }, p.accent));
+            group.push(mock(Rect::new(70.0, y, 320.0, 30.0), 4.0, 0.0, if on(i) { tint(p.accent, 0.1) } else { CLEAR }, CLEAR));
+            group.push(mock(Rect::new(80.0, y + 8.0, 14.0, 14.0), 7.0, 2.0, if on(i) { solid(p.accent) } else { CLEAR }, solid(p.accent)));
         }
-        render(&target, &base, |frame| ControlsFrame { rects: &mut rects, groups: vec![group], knobs: Vec::new(), fx: &mut *fx }.render(frame));
+        render(&target, &base, |frame| ControlsFrame { look, groups: vec![group], knobs: Vec::new(), fx: &mut *fx }.render(frame));
         log.push(capture(&target, out, n)?);
     }
     log.push(phases.report());

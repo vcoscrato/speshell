@@ -375,9 +375,13 @@ click "$(x_of "$(other_output)")" 360
 keys 'def' -k Return
 wait_for 'the unlock after a click' state_is unlocked
 
-# Sleep the shell asks for waits for the confirmed lock; logind's Unlock opens it.
+# Sleep the shell asks for waits for the confirmed lock; logind's Unlock opens it, and not
+# another client's, sent straight to the shell.
 shell msg power sleep >/dev/null
 wait_for 'the suspend' slept_with 'ab 1 true'
+shell_name=$(system list --json=short | jq -r '.[] | select(.process == "speshell" and (.name | startswith(":"))) | .name')
+system emit --destination="$shell_name" /org/freedesktop/login1/session/c1 org.freedesktop.login1.Session Unlock
+sleep 0.5
 state_is locked
 system call org.freedesktop.login1 /org/freedesktop/login1/session/c1 org.freedesktop.login1.Session Unlock
 wait_for 'the logind unlock' state_is unlocked

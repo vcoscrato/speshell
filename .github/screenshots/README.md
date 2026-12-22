@@ -8,7 +8,7 @@ Each theme has its own wallpaper, palette and clock face.
 
 ## Fire
 
-![A ring of fire around the clock beside December’s calendar, with a tea timer in the bar](fire.jpg)
+![A ring of fire around the clock beside December’s calendar](fire.jpg)
 
 ## Air
 
@@ -16,7 +16,7 @@ Each theme has its own wallpaper, palette and clock face.
 
 ## Water
 
-![The launcher’s Tools section showing a screenshot selection above an icy bay under the northern lights](water.jpg)
+![The launcher finding the screen tools, a stream of water around it, above an igloo village under the northern lights](water.jpg)
 
 ## Earth
 
@@ -24,7 +24,7 @@ Each theme has its own wallpaper, palette and clock face.
 
 ## Relâmpago
 
-![Three recent notifications with Do Not Disturb enabled above a desert thunderstorm](relampago.jpg)
+![Three recent notifications above a desert thunderstorm](relampago.jpg)
 
 ## Sugar
 

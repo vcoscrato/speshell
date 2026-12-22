@@ -1,17 +1,20 @@
-//! Battery state through UPower: DisplayDevice properties, low/critical notices, and
-//! peripheral device charge while the Battery panel is open.
+//! Battery state through UPower: the display device's charge, low and critical notices, and
+//! the charge of other devices while the Battery panel is open.
 
 use std::{cell::RefCell, rc::Rc};
 
-use futures_lite::StreamExt;
-use slint::{ModelRc, SharedString, VecModel};
-use zbus::{Connection, Message, zvariant::OwnedObjectPath};
+use slint::{ModelRc, VecModel};
+use zbus::zvariant::OwnedObjectPath;
 
-use crate::PeripheralBattery;
-use crate::core::{Task, bus, settings, windows};
+use crate::core::{
+    Task,
+    bus::{self, Follow, Mirror, News, Part},
+    settings, windows,
+};
+use crate::{BatteryState, PeripheralBattery};
 
 const UPOWER: &str = "org.freedesktop.UPower";
-const UPOWER_PATH: &str = "/org/freedesktop/UPower";
+const ROOT: &str = "/org/freedesktop/UPower";
 const DISPLAY: &str = "/org/freedesktop/UPower/devices/DisplayDevice";
 const DEVICE: &str = "org.freedesktop.UPower.Device";
 
@@ -36,7 +39,6 @@ const KINDS: [(u32, &str, &str); 12] = [
     (26, "Wearable", "device-watch"),
 ];
 
-#[derive(Clone, Default)]
 struct Device {
     kind: u32,
     power_supply: bool,
@@ -51,21 +53,28 @@ struct Device {
 }
 
 impl Device {
-    fn update(&mut self, props: &bus::Props) {
-        self.kind = bus::get(props, "Type").unwrap_or(self.kind);
-        self.power_supply = bus::get(props, "PowerSupply").unwrap_or(self.power_supply);
-        self.present = bus::get(props, "IsPresent").unwrap_or(self.present);
-        self.state = bus::get(props, "State").unwrap_or(self.state);
-        self.percent = bus::get(props, "Percentage").unwrap_or(self.percent);
-        self.to_empty = bus::get(props, "TimeToEmpty").unwrap_or(self.to_empty);
-        self.to_full = bus::get(props, "TimeToFull").unwrap_or(self.to_full);
-        self.rate = bus::get(props, "EnergyRate").unwrap_or(self.rate);
-        self.capacity = bus::get(props, "Capacity").unwrap_or(self.capacity);
-        self.model = bus::get(props, "Model").unwrap_or_else(|| std::mem::take(&mut self.model));
+    fn at(path: &str) -> Device {
+        let props = upower().props(path, DEVICE);
+        Device {
+            kind: bus::get(&props, "Type").unwrap_or_default(),
+            power_supply: bus::get(&props, "PowerSupply").unwrap_or_default(),
+            present: bus::get(&props, "IsPresent").unwrap_or_default(),
+            state: bus::get(&props, "State").unwrap_or_default(),
+            percent: bus::get(&props, "Percentage").unwrap_or_default(),
+            to_empty: bus::get(&props, "TimeToEmpty").unwrap_or_default(),
+            to_full: bus::get(&props, "TimeToFull").unwrap_or_default(),
+            rate: bus::get(&props, "EnergyRate").unwrap_or_default(),
+            capacity: bus::get(&props, "Capacity").unwrap_or_default(),
+            model: bus::get(&props, "Model").unwrap_or_default(),
+        }
     }
 
     fn laptop_battery(&self) -> bool {
         self.kind == BATTERY && self.power_supply && self.present
+    }
+
+    fn rounded(&self) -> i64 {
+        self.percent.clamp(0.0, 100.0).round() as i64
     }
 }
 
@@ -77,32 +86,45 @@ enum Warned {
     Critical,
 }
 
+/// The open panel's: it follows each device, over again when one comes or goes.
+struct Panel {
+    _listed: Follow,
+    devices: Option<Follow>,
+    reading: Option<Task>,
+}
+
 #[derive(Default)]
 struct State {
-    known: bool,
-    on_battery: bool,
-    display: Device,
+    follow: Option<Follow>,
+    /// Whether the system was on battery, and had one, when last heard; None before UPower answered.
+    was: Option<(bool, bool)>,
     warned: Warned,
-    devices: Vec<(String, Device)>,
-    panel: Option<Task>,
+    /// As the panel last showed them, to open with.
+    devices: Vec<Device>,
+    panel: Option<Panel>,
 }
 
 thread_local! {
+    static MIRROR: Mirror = Mirror::new(UPOWER, "");
     static STATE: RefCell<State> = RefCell::default();
     static PERIPHERALS: Rc<VecModel<PeripheralBattery>> = Rc::new(VecModel::default());
+}
+fn upower() -> Mirror {
+    MIRROR.with(Clone::clone)
 }
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
 
 pub fn available() -> bool {
-    with(|s| s.display.laptop_battery())
+    Device::at(DISPLAY).laptop_battery()
 }
+/// Without UPower the system counts as plugged in.
 pub fn on_battery() -> bool {
-    with(|s| s.on_battery)
+    upower().get(ROOT, UPOWER, "OnBattery").unwrap_or(false)
 }
 pub fn known() -> bool {
-    with(|s| s.known)
+    with(|s| s.was.is_some())
 }
 
 fn minutes(seconds: i64) -> String {
@@ -120,17 +142,15 @@ fn minutes(seconds: i64) -> String {
 fn publish() {
     let cfg = settings::get();
     let (low, critical) = (cfg.battery.low_level, cfg.battery.critical_level);
-    let (available, on_battery, d) = with(|s| (s.display.laptop_battery(), s.on_battery, s.display.clone()));
-    let percent = d.percent.clamp(0.0, 100.0).round() as i64;
+    let (d, on_battery) = (Device::at(DISPLAY), on_battery());
+    let (available, percent) = (d.laptop_battery(), d.rounded());
     let tone = match (on_battery, percent) {
         (false, _) => "success",
         (_, p) if p <= critical => "error",
         (_, p) if p <= low => "warning",
         _ => "accent",
     };
-    let alert: SharedString = if available && matches!(tone, "warning" | "error") { tone.into() } else { SharedString::new() };
     let resting = !on_battery && matches!(d.state, FULL | PENDING_CHARGE);
-    let bar: SharedString = if available && !resting { format!("{percent}%").into() } else { SharedString::new() };
     let icon = match percent {
         _ if !available => "battery",
         _ if !on_battery => "battery-charging",
@@ -140,38 +160,46 @@ fn publish() {
         11.. => "battery-low",
         _ => "battery-empty",
     };
-    let detail: SharedString = match d.state {
+    let detail = match d.state {
         FULL => "Fully charged".into(),
-        CHARGING if d.to_full > 0 => format!("Charging · full in {}", minutes(d.to_full)).into(),
+        CHARGING if d.to_full > 0 => format!("Charging · full in {}", minutes(d.to_full)),
         CHARGING => "Charging".into(),
         _ if !on_battery => "Plugged in, not charging".into(),
-        _ if d.to_empty > 0 => format!("{} left", minutes(d.to_empty)).into(),
+        _ if d.to_empty > 0 => format!("{} left", minutes(d.to_empty)),
         _ => "On battery".into(),
     };
-    let watts: SharedString = match d.rate.abs() {
-        w if w < 0.1 => SharedString::new(),
-        w if d.state == CHARGING => format!("Charging at {w:.1} W").into(),
-        w => format!("Using {w:.1} W").into(),
+    let watts = match d.rate.abs() {
+        w if w < 0.1 => String::new(),
+        w if d.state == CHARGING => format!("Charging at {w:.1} W"),
+        w => format!("Using {w:.1} W"),
     };
-    windows::publish("power.battery", move |w| {
-        crate::slint_set!(w.global::<crate::Power>(),
-            set_battery_available => available, set_on_battery => on_battery, set_percent => percent as i32,
-            set_battery_icon => icon.into(), set_tone => tone.into(), set_battery_alert_tone => alert.clone(),
-            set_battery_bar_text => bar.clone(), set_detail => detail.clone(), set_watts => watts.clone(), set_low_level => low as i32,
-        );
-    });
+    let health = with(|s| s.devices.iter().find(|d| d.laptop_battery() && d.capacity > 0.0).map_or(-1, |d| d.capacity.round() as i32));
+    let state = BatteryState {
+        available,
+        on_battery,
+        percent: percent as i32,
+        icon: icon.into(),
+        tone: tone.into(),
+        alert_tone: if available && matches!(tone, "warning" | "error") { tone.into() } else { "".into() },
+        bar_text: if available && !resting { format!("{percent}%").into() } else { "".into() },
+        detail: detail.into(),
+        watts: watts.into(),
+        low_level: low as i32,
+        health,
+    };
+    windows::publish("power.battery", move |w| w.global::<crate::Power>().set_battery(state.clone()));
 }
 
 fn warn() {
     let cfg = settings::get();
     let (low, critical) = (cfg.battery.low_level, cfg.battery.critical_level);
-    let (was, d, on_battery) = with(|s| (s.warned, s.display.clone(), s.on_battery));
+    let (was, d) = (with(|s| s.warned), Device::at(DISPLAY));
     if !d.laptop_battery() {
         return;
     }
-    let percent = d.percent.clamp(0.0, 100.0).round() as i64;
+    let percent = d.rounded();
     let now = match was {
-        _ if !on_battery => Warned::None,
+        _ if !on_battery() => Warned::None,
         Warned::Critical => Warned::Critical,
         _ if percent <= critical => Warned::Critical,
         Warned::None if percent <= low => Warned::Low,
@@ -190,150 +218,72 @@ fn warn() {
     }
 }
 
-/// What a reading changed: the power source, and whether there is a battery.
-struct Changed {
-    source: bool,
-    available: bool,
+/// Whether the power source changed, and whether a battery came or left, since last asked.
+fn changed() -> (bool, bool) {
+    let now = (on_battery(), available());
+    let was = with(|s| s.was.replace(now));
+    (was.map(|w| w.0) != Some(now.0), was.is_some_and(|w| w.1) != now.1)
 }
 
-fn update(change: impl FnOnce(&mut State)) -> Changed {
-    with(|s| {
-        let (on_battery, available, known) = (s.on_battery, s.display.laptop_battery(), s.known);
-        change(s);
-        s.known = true;
-        Changed { source: !known || s.on_battery != on_battery, available: s.display.laptop_battery() != available }
-    })
-}
-
-fn react(changed: Changed) {
+fn heard() {
+    let (source, battery) = changed();
     warn();
     publish();
-    if changed.source {
+    if source {
         super::on_battery_changed();
     }
-    if changed.available {
+    if battery {
         super::lid::follow();
     }
 }
 
-async fn read(conn: &Connection) -> Changed {
-    let on_battery = bus::property::<bool>(conn, UPOWER, UPOWER_PATH, UPOWER, "OnBattery").await.unwrap_or(false);
-    let props = bus::properties(conn, UPOWER, DISPLAY, DEVICE).await.unwrap_or_default();
-    update(|s| {
-        s.on_battery = on_battery;
-        s.display = Device::default();
-        s.display.update(&props);
-    })
+fn panel_shown(shown: bool) {
+    let panel = shown.then(|| {
+        let listed = |signal| Part::Signal(ROOT, UPOWER, signal);
+        let follow = upower().follow(vec![listed("DeviceAdded"), listed("DeviceRemoved")], |_| {
+            let reading = crate::core::spawn(follow_devices());
+            with(|s| s.panel.as_mut().map(|panel| panel.reading.replace(reading)));
+        });
+        Panel { _listed: follow, devices: None, reading: None }
+    });
+    drop(with(|s| std::mem::replace(&mut s.panel, panel)));
 }
 
-fn properties(msg: &Message) -> Option<(String, bus::Props)> {
-    let (_, props) = bus::changed(msg)?;
-    Some((msg.header().path()?.to_string(), props))
-}
-
-async fn follow(react: fn(Changed)) -> zbus::Result<()> {
-    let conn = bus::system().await?;
-    let upower = bus::signals(&conn, |r| bus::changes(r.sender(UPOWER)?.path(UPOWER_PATH)?)).await?;
-    let display = bus::signals(&conn, |r| bus::changes(r.sender(UPOWER)?.path(DISPLAY)?)).await?;
-    let (mut owner, mut owner_changes) = bus::Owner::follow(&conn, UPOWER).await?;
-    react(read(&conn).await);
-    let mut streams = [upower, display];
-    while let Some(msg) = bus::next_owned(&mut owner_changes, &mut streams).await {
-        if !owner.heard(&msg) {
-            continue;
-        }
-        if bus::owner_changed(&msg) {
-            react(read(&conn).await);
-        } else if let Some((path, props)) = properties(&msg) {
-            react(update(|s| match path.as_str() {
-                DISPLAY => s.display.update(&props),
-                _ => s.on_battery = bus::get(&props, "OnBattery").unwrap_or(s.on_battery),
-            }));
-        }
-    }
-    Ok(())
+async fn follow_devices() {
+    // Asking would start a UPower that was stopped.
+    let running = !upower().props(ROOT, UPOWER).is_empty();
+    let listed = if running { upower().call::<Vec<OwnedObjectPath>>(ROOT, UPOWER, "EnumerateDevices", &()).await } else { Ok(Vec::new()) };
+    let paths: Vec<String> = listed.unwrap_or_default().iter().map(|p| p.to_string()).collect();
+    let parts = paths.iter().map(|path| Part::Object(path.clone(), DEVICE)).collect();
+    let follow = upower().follow(parts, move |_: News| {
+        with(|s| s.devices = paths.iter().map(|path| Device::at(path)).collect());
+        publish_devices();
+    });
+    with(|s| s.panel.as_mut().map(|panel| panel.devices.replace(follow)));
 }
 
 fn publish_devices() {
-    let (health, items) = with(|s| {
-        let health = s.devices.iter().map(|(_, d)| d).find(|d| d.laptop_battery() && d.capacity > 0.0).map_or(-1, |d| d.capacity.round() as i32);
-        let items: Vec<PeripheralBattery> = s
-            .devices
-            .iter()
-            .map(|(_, d)| d)
-            .filter(|d| !d.power_supply && d.kind != LINE_POWER && d.percent > 0.0)
-            .map(|d| {
-                let (_, kind, icon) = KINDS.iter().find(|(k, ..)| *k == d.kind).copied().unwrap_or((0, "Device", "battery"));
-                let name = if d.model.trim().is_empty() { kind } else { d.model.trim() };
-                PeripheralBattery { name: name.into(), icon: icon.into(), percent: d.percent.round() as i32 }
-            })
-            .collect();
-        (health, items)
+    let others = |d: &&Device| !d.power_supply && d.kind != LINE_POWER && d.percent > 0.0;
+    let items = with(|s| {
+        let row = |d: &Device| {
+            let (_, kind, icon) = KINDS.iter().find(|(k, ..)| *k == d.kind).copied().unwrap_or((0, "Device", "battery"));
+            let name = if d.model.trim().is_empty() { kind } else { d.model.trim() };
+            PeripheralBattery { name: name.into(), icon: icon.into(), percent: d.percent.round() as i32 }
+        };
+        s.devices.iter().filter(others).map(row).collect()
     });
     PERIPHERALS.with(|m| crate::components::sync_rows(m, items));
-    windows::publish("power.devices", move |w| w.global::<crate::Power>().set_health(health));
-}
-
-async fn read_device(conn: &Connection, path: &str) -> Option<Device> {
-    let props = bus::properties(conn, UPOWER, path, DEVICE).await.ok()?;
-    let mut device = Device::default();
-    device.update(&props);
-    Some(device)
-}
-
-async fn follow_devices() -> zbus::Result<()> {
-    let conn = bus::system().await?;
-    let changes = bus::signals(&conn, |r| bus::changes(r.sender(UPOWER)?.path_namespace("/org/freedesktop/UPower/devices")?)).await?;
-    let added = bus::signals(&conn, |r| r.sender(UPOWER)?.path(UPOWER_PATH)?.interface(UPOWER)?.member("DeviceAdded")).await?;
-    let removed = bus::signals(&conn, |r| r.sender(UPOWER)?.path(UPOWER_PATH)?.interface(UPOWER)?.member("DeviceRemoved")).await?;
-    let mut devices = Vec::new();
-    for path in bus::call::<Vec<OwnedObjectPath>>(&conn, UPOWER, UPOWER_PATH, UPOWER, "EnumerateDevices", &()).await? {
-        if let Some(device) = read_device(&conn, &path).await {
-            devices.push((path.to_string(), device));
-        }
-    }
-    with(|s| s.devices = devices);
-    publish_devices();
-    let mut signals = changes.or(added).or(removed);
-    while let Some(Ok(msg)) = signals.next().await {
-        match msg.header().member().map_or("", |m| m.as_str()) {
-            "PropertiesChanged" => {
-                let Some((path, props)) = properties(&msg) else { continue };
-                with(|s| s.devices.iter_mut().filter(|(p, _)| *p == path).for_each(|(_, d)| d.update(&props)));
-            }
-            member => {
-                let Ok(path) = msg.body().deserialize::<OwnedObjectPath>() else { continue };
-                let device = if member == "DeviceAdded" { read_device(&conn, &path).await } else { None };
-                with(|s| {
-                    s.devices.retain(|(p, _)| p != path.as_str());
-                    s.devices.extend(device.map(|d| (path.to_string(), d)));
-                });
-            }
-        }
-        publish_devices();
-    }
-    Ok(())
-}
-
-fn panel_shown(shown: bool) {
-    let task = shown.then(|| {
-        crate::core::spawn(async {
-            if let Err(e) = follow_devices().await {
-                eprintln!("speshell: UPower devices: {e}");
-            }
-        })
-    });
-    drop(with(|s| std::mem::replace(&mut s.panel, task)));
+    publish();
 }
 
 pub fn describe() -> String {
+    let d = Device::at(DISPLAY);
     with(|s| {
-        let d = &s.display;
-        let devices: Vec<String> = s.devices.iter().map(|(_, d)| format!("{}:{}", d.model, d.percent.round())).collect();
+        let devices: Vec<String> = s.devices.iter().map(|d| format!("{}:{}", d.model, d.percent.round())).collect();
         format!(
             "available={}, on_battery={}, percent={}, state={}, to_empty={}, to_full={}, rate={:.1}, warned={:?}, following_devices={}, devices=[{}]",
             d.laptop_battery(),
-            s.on_battery,
+            on_battery(),
             d.percent.round(),
             d.state,
             d.to_empty,
@@ -346,23 +296,15 @@ pub fn describe() -> String {
     })
 }
 
-/// Follows UPower, or takes the system as plugged in without it.
-fn run(react: fn(Changed)) {
-    if !bus::system_enabled() {
-        return react(update(|_| {}));
-    }
-    let _ = slint::spawn_local(async move {
-        if let Err(e) = follow(react).await {
-            eprintln!("speshell: UPower: {e}");
-            react(update(|_| {}));
-        }
-    });
+fn follow(heard: fn()) {
+    let follow = upower().follow(vec![Part::Object(ROOT.into(), UPOWER), Part::Object(DISPLAY.into(), DEVICE)], move |_: News| heard());
+    with(|s| s.follow = Some(follow));
 }
 
 /// For the login: no notices, panel or lid, only the power source.
 pub fn start_login() {
-    run(|changed| {
-        if changed.source {
+    follow(|| {
+        if changed().0 {
             super::apply();
             super::idle::sync();
         }
@@ -371,11 +313,12 @@ pub fn start_login() {
 
 pub fn start() {
     let model = PERIPHERALS.with(Rc::clone);
-    windows::publish("power.devices.model", move |w| w.global::<crate::Power>().set_peripherals(ModelRc::from(model.clone())));
+    windows::publish("power.devices", move |w| w.global::<crate::Power>().set_peripherals(ModelRc::from(model.clone())));
     settings::on_change(|_| {
         warn();
         publish();
     });
     crate::bar::panels::register("battery", panel_shown);
-    run(react);
+    publish();
+    follow(heard);
 }

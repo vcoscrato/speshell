@@ -3,12 +3,16 @@
 
 use std::{cell::RefCell, time::Duration};
 
+use futures_lite::future::zip;
 use zbus::{
-    Connection,
+    Connection, Message,
     zvariant::{OwnedFd, OwnedObjectPath},
 };
 
-use crate::core::{Listeners, bus, windows};
+use crate::core::{
+    Listeners,
+    bus::{self, Follow, Mirror, News, Part},
+};
 
 const LOGIN: &str = "org.freedesktop.login1";
 const LOGIN_PATH: &str = "/org/freedesktop/login1";
@@ -17,25 +21,34 @@ const SESSION: &str = "org.freedesktop.login1.Session";
 
 #[derive(Default)]
 struct State {
+    follow: Option<Follow>,
     session: String,
     can_hibernate: bool,
+    /// As last heard, to tell a change of the lid from others.
     lid_closed: Option<bool>,
     inhibitor: Option<OwnedFd>,
-    /// How long logind waits on a delay inhibitor (`InhibitDelayMaxUSec`).
-    sleep_delay: Option<Duration>,
 }
 
 thread_local! {
+    static MIRROR: Mirror = Mirror::new(LOGIN, "");
     static STATE: RefCell<State> = RefCell::default();
     static RESUME: Listeners = Listeners::new();
+}
+
+fn logind() -> Mirror {
+    MIRROR.with(Clone::clone)
 }
 
 pub fn session() -> String {
     STATE.with(|s| s.borrow().session.clone())
 }
 
+pub fn can_hibernate() -> bool {
+    STATE.with(|s| s.borrow().can_hibernate)
+}
+
 pub fn lid_closed() -> Option<bool> {
-    STATE.with(|s| s.borrow().lid_closed)
+    logind().get(LOGIN_PATH, MANAGER, "LidClosed")
 }
 
 /// Lets logind go on to sleep, closing the delay inhibitor.
@@ -48,9 +61,14 @@ pub fn holds_sleep() -> bool {
     STATE.with(|s| s.borrow().inhibitor.is_some())
 }
 
+/// How long logind waits on a delay inhibitor.
+fn sleep_delay() -> Option<Duration> {
+    logind().get(LOGIN_PATH, MANAGER, "InhibitDelayMaxUSec").map(Duration::from_micros)
+}
+
 /// How long the lock may hold sleep: logind's delay, less a margin to report failure in.
 fn sleep_budget() -> Duration {
-    let delay = STATE.with(|s| s.borrow().sleep_delay).unwrap_or(Duration::from_secs(5));
+    let delay = sleep_delay().unwrap_or(Duration::from_secs(5));
     delay.saturating_sub(Duration::from_millis(500)).max(Duration::from_millis(500))
 }
 
@@ -66,9 +84,9 @@ pub fn describe() -> String {
             "session={:?}, can_hibernate={}, lid_closed={:?}, inhibitor={}, sleep_delay={:?}",
             s.session,
             s.can_hibernate,
-            s.lid_closed,
+            lid_closed(),
             s.inhibitor.is_some(),
-            s.sleep_delay
+            sleep_delay()
         )
     })
 }
@@ -79,16 +97,14 @@ pub fn set_locked_hint(locked: bool) {
         return;
     }
     let _ = slint::spawn_local(async move {
-        let told = async { bus::call::<()>(&bus::system().await?, LOGIN, &path, SESSION, "SetLockedHint", &(locked,)).await };
-        if let Err(e) = told.await {
+        if let Err(e) = logind().call::<()>(&path, SESSION, "SetLockedHint", &(locked,)).await {
             eprintln!("speshell: logind SetLockedHint: {e}");
         }
     });
 }
 
 pub async fn manager(method: &str) -> Result<(), String> {
-    let conn = bus::system().await.map_err(|_| String::new())?;
-    bus::call::<()>(&conn, LOGIN, LOGIN_PATH, MANAGER, method, &(true,)).await.map_err(|e| message(&e))
+    logind().call(LOGIN_PATH, MANAGER, method, &(true,)).await.map_err(|e| message(&e))
 }
 
 pub async fn terminate() -> Result<(), String> {
@@ -96,144 +112,112 @@ pub async fn terminate() -> Result<(), String> {
     if path.is_empty() {
         return Err("No logind session.".into());
     }
-    let conn = bus::system().await.map_err(|_| String::new())?;
-    bus::call::<()>(&conn, LOGIN, &path, SESSION, "Terminate", &()).await.map_err(|e| message(&e))
+    logind().call(&path, SESSION, "Terminate", &()).await.map_err(|e| message(&e))
 }
 
 fn message(e: &zbus::Error) -> String {
     bus::reason(e).and_then(|text| text.lines().next()).unwrap_or("").trim().to_string()
 }
 
-/// Resolves this user's graphical logind session ID (`XDG_SESSION_ID`, `GetSessionByPID`, or `User.Display`).
+/// Resolves this user's graphical logind session ID from the same lookup as `session_path`.
 pub async fn session_id() -> Option<String> {
-    if let Ok(id) = std::env::var("XDG_SESSION_ID")
-        && !id.is_empty()
-    {
-        return Some(id);
-    }
     let conn = bus::system().await.ok()?;
-    if let Ok(path) = bus::call::<OwnedObjectPath>(&conn, LOGIN, LOGIN_PATH, MANAGER, "GetSessionByPID", &(std::process::id(),)).await
-        && let Ok(id) = bus::property::<String>(&conn, LOGIN, &path, SESSION, "Id").await
-        && !id.is_empty()
-    {
-        return Some(id);
-    }
-    let user: OwnedObjectPath = bus::call(&conn, LOGIN, LOGIN_PATH, MANAGER, "GetUser", &(unsafe { libc::getuid() },)).await.ok()?;
-    let (id, display): (String, OwnedObjectPath) = bus::property(&conn, LOGIN, &user, "org.freedesktop.login1.User", "Display").await.ok()?;
-    (!id.is_empty() && display.as_str() != "/").then_some(id)
+    let path = session_path(&conn).await?;
+    bus::property::<String>(&conn, LOGIN, &path, SESSION, "Id").await.ok().filter(|id| !id.is_empty())
 }
 
+/// This user's graphical logind session object: `XDG_SESSION_ID`, then `GetSessionByPID`, then `User.Display`.
 async fn session_path(conn: &Connection) -> Option<String> {
+    let real = |path: OwnedObjectPath| Some(path.to_string()).filter(|p| !p.is_empty() && p != "/");
     let id = std::env::var("XDG_SESSION_ID").unwrap_or_default();
-    let path: OwnedObjectPath = if !id.is_empty() {
-        bus::call(conn, LOGIN, LOGIN_PATH, MANAGER, "GetSession", &(id.as_str(),)).await.ok()?
-    } else {
-        let user: OwnedObjectPath = bus::call(conn, LOGIN, LOGIN_PATH, MANAGER, "GetUser", &(unsafe { libc::getuid() },)).await.ok()?;
-        let (_, display): (String, OwnedObjectPath) = bus::property(conn, LOGIN, &user, "org.freedesktop.login1.User", "Display").await.ok()?;
-        display
-    };
-    let s = path.to_string();
-    (!s.is_empty() && s != "/").then_some(s)
+    if !id.is_empty()
+        && let Some(path) = bus::call(conn, LOGIN, LOGIN_PATH, MANAGER, "GetSession", &(id.as_str(),)).await.ok().and_then(real)
+    {
+        return Some(path);
+    }
+    if let Some(path) = bus::call(conn, LOGIN, LOGIN_PATH, MANAGER, "GetSessionByPID", &(std::process::id(),)).await.ok().and_then(real) {
+        return Some(path);
+    }
+    let user: OwnedObjectPath = bus::call(conn, LOGIN, LOGIN_PATH, MANAGER, "GetUser", &(unsafe { libc::getuid() },)).await.ok()?;
+    let (_, display): (String, OwnedObjectPath) = bus::property(conn, LOGIN, &user, "org.freedesktop.login1.User", "Display").await.ok()?;
+    real(display)
 }
 
-async fn inhibit(conn: &Connection) -> Option<OwnedFd> {
-    let held = bus::call(conn, LOGIN, LOGIN_PATH, MANAGER, "Inhibit", &("sleep", "Speshell", "Locking the screen first", "delay")).await;
-    held.map_err(|e| eprintln!("speshell: logind Inhibit: {e}")).ok()
+async fn inhibit() {
+    let held = logind().call(LOGIN_PATH, MANAGER, "Inhibit", &("sleep", "Speshell", "Locking the screen first", "delay")).await;
+    let inhibitor = held.map_err(|e| eprintln!("speshell: logind Inhibit: {e}")).ok();
+    STATE.with(|s| s.borrow_mut().inhibitor = inhibitor);
 }
 
-async fn sync(conn: &Connection) {
-    let session = session_path(conn).await.unwrap_or_default();
-    let can_hibernate = bus::call::<String>(conn, LOGIN, LOGIN_PATH, MANAGER, "CanHibernate", &()).await.is_ok_and(|s| s == "yes");
-    let lid_closed = bus::property::<bool>(conn, LOGIN, LOGIN_PATH, MANAGER, "LidClosed").await.ok();
-    let sleep_delay = bus::property::<u64>(conn, LOGIN, LOGIN_PATH, MANAGER, "InhibitDelayMaxUSec").await.ok().map(Duration::from_micros);
-    let inhibitor = inhibit(conn).await;
-    STATE.with(|s| *s.borrow_mut() = State { session, can_hibernate, lid_closed, inhibitor, sleep_delay });
-    windows::publish("power.hibernate", move |w| w.global::<crate::Power>().set_can_hibernate(can_hibernate));
+/// Asks logind for what its properties don't tell, and has sleep wait for the lock.
+async fn sync() {
+    let Ok(conn) = bus::system().await else { return };
+    let mirror = logind();
+    let asked = zip(session_path(&conn), mirror.call::<String>(LOGIN_PATH, MANAGER, "CanHibernate", &()));
+    let ((session, hibernate), ()) = zip(asked, inhibit()).await;
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.session = session.unwrap_or_default();
+        s.can_hibernate = hibernate.is_ok_and(|answer| answer == "yes");
+    });
+    super::publish();
     // logind may have restarted without the hint.
     set_locked_hint(crate::lock::confirmed());
-    super::lid::follow();
 }
 
-async fn follow() -> zbus::Result<()> {
-    let conn = bus::system().await?;
-    let sleep = bus::signals(&conn, |r| r.sender(LOGIN)?.path(LOGIN_PATH)?.interface(MANAGER)?.member("PrepareForSleep")).await?;
-    let lid = bus::signals(&conn, |r| bus::changes(r.sender(LOGIN)?.path(LOGIN_PATH)?)?.arg(0, MANAGER)).await?;
-    let sessions = bus::signals(&conn, |r| r.sender(LOGIN)?.path_namespace("/org/freedesktop/login1/session")?.interface(SESSION)).await?;
-    let (mut login, mut owner) = bus::Owner::follow(&conn, LOGIN).await?;
-    sync(&conn).await;
-    let mut streams = [sleep, lid, sessions];
-    while let Some(msg) = bus::next_owned(&mut owner, &mut streams).await {
-        if !login.heard(&msg) {
-            continue;
-        }
-        if bus::owner_changed(&msg) {
-            sync(&conn).await;
-            continue;
-        }
-        let header = msg.header();
-        let mine = header.path().is_some_and(|p| !session().is_empty() && p.as_str() == session());
-        match header.member().map_or("", |m| m.as_str()) {
-            "PrepareForSleep" => match msg.body().deserialize::<bool>() {
-                Ok(true) => {
-                    super::idle::about_to_sleep();
-                    crate::lock::before_sleep(sleep_budget());
-                }
-                Ok(false) => {
-                    crate::lock::resumed();
-                    RESUME.with(|r| r.notify());
-                    let inhibitor = inhibit(&conn).await;
-                    STATE.with(|s| s.borrow_mut().inhibitor = inhibitor);
-                }
-                Err(_) => {}
-            },
-            "PropertiesChanged" => {
-                if let Some((_, changed)) = bus::changed(&msg)
-                    && let Some(closed) = bus::get::<bool>(&changed, "LidClosed")
-                {
-                    STATE.with(|s| s.borrow_mut().lid_closed = Some(closed));
-                    super::lid::follow();
-                }
+fn heard(news: News) {
+    match news {
+        News::Signal(msg) => return signal(msg),
+        News::Loaded => drop(slint::spawn_local(sync())),
+        News::Changed => {}
+    }
+    let lid = lid_closed();
+    if STATE.with(|s| std::mem::replace(&mut s.borrow_mut().lid_closed, lid)) != lid {
+        super::lid::follow();
+    }
+}
+
+fn signal(msg: &Message) {
+    let header = msg.header();
+    let mine = header.path().is_some_and(|p| p.as_str() == session());
+    match header.member().map_or("", |m| m.as_str()) {
+        "Lock" if mine => crate::lock::lock(),
+        "Unlock" if mine => crate::lock::release_from_logind(),
+        "PrepareForSleep" => match msg.body().deserialize() {
+            Ok(true) => {
+                super::idle::about_to_sleep();
+                crate::lock::before_sleep(sleep_budget());
             }
-            "Lock" if mine => crate::lock::lock(),
-            "Unlock" if mine => crate::lock::release_from_logind(),
-            _ => {}
-        }
+            Ok(false) => {
+                crate::lock::resumed();
+                RESUME.with(|r| r.notify());
+                let _ = slint::spawn_local(inhibit());
+            }
+            Err(_) => {}
+        },
+        _ => {}
     }
-    Ok(())
 }
 
-async fn follow_resume() -> zbus::Result<()> {
-    let conn = bus::system().await?;
-    let sleep = bus::signals(&conn, |r| r.sender(LOGIN)?.path(LOGIN_PATH)?.interface(MANAGER)?.member("PrepareForSleep")).await?;
-    let (mut login, mut owner) = bus::Owner::follow(&conn, LOGIN).await?;
-    let mut streams = [sleep];
-    while let Some(msg) = bus::next_owned(&mut owner, &mut streams).await {
-        if login.heard(&msg) && matches!(msg.body().deserialize::<bool>(), Ok(false)) {
-            RESUME.with(|r| r.notify());
-        }
-    }
-    Ok(())
+fn follow(parts: Vec<Part>, heard: fn(News)) {
+    let follow = logind().follow(parts, heard);
+    STATE.with(|s| s.borrow_mut().follow = Some(follow));
 }
+
+const SLEEP: Part = Part::Signal(LOGIN_PATH, MANAGER, "PrepareForSleep");
 
 /// For the login: only `on_resume`, as there is no session to lock before sleep.
 pub fn start_login() {
-    if !bus::system_enabled() {
-        return;
-    }
-    let _ = slint::spawn_local(async {
-        if let Err(e) = follow_resume().await {
-            eprintln!("speshell: logind: {e}");
+    follow(vec![SLEEP], |news| {
+        if let News::Signal(msg) = news
+            && matches!(msg.body().deserialize(), Ok(false))
+        {
+            RESUME.with(|r| r.notify());
         }
     });
 }
 
 pub fn start() {
-    if !bus::system_enabled() {
-        return;
-    }
-    let _ = slint::spawn_local(async {
-        if let Err(e) = follow().await {
-            eprintln!("speshell: logind: {e}");
-        }
-    });
+    let session = |signal| Part::Signal("/org/freedesktop/login1/session", SESSION, signal);
+    follow(vec![Part::Object(LOGIN_PATH.into(), MANAGER), SLEEP, session("Lock"), session("Unlock")], heard);
 }

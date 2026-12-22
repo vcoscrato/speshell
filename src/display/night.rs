@@ -5,7 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use crate::core::{settings, windows};
+use crate::core::{ipc, settings, windows};
 use crate::notifications::osd;
 use crate::platform;
 
@@ -40,7 +40,7 @@ fn set_enabled(on: bool) -> Result<(), String> {
 }
 
 fn error() -> String {
-    let outputs: Vec<String> = platform::outputs().into_iter().map(|o| o.0).collect();
+    let outputs: Vec<String> = platform::outputs();
     let failed: Vec<String> = FAILED.with(|f| f.borrow().iter().filter(|n| outputs.contains(n)).cloned().collect());
     match failed.len() {
         0 => ERROR.with(|e| e.borrow().clone()),
@@ -64,25 +64,15 @@ pub fn toggle() {
 }
 
 /// `msg nightlight`, for a key: a switch shows the OSD.
-pub fn command(args: &str) -> String {
+pub fn command(args: &str) -> Option<String> {
     if !platform::gamma_supported() {
-        return "error: no nightlight switch here".into();
+        return Some("error: no nightlight switch here".into());
     }
-    let state = |on: bool| if on { "on" } else { "off" }.to_string();
-    match args {
-        "" | "get" => state(enabled()),
-        "on" | "off" | "toggle" => {
-            let on = if args == "toggle" { !enabled() } else { args == "on" };
-            match set_enabled(on) {
-                Ok(()) => {
-                    osd::show("night-light", if on { "Night light on" } else { "Night light off" }, "");
-                    state(on)
-                }
-                Err(e) => format!("error: could not change nightlight: {e}"),
-            }
-        }
-        other => format!("error: nightlight takes on, off, or toggle, not {other}"),
-    }
+    ipc::switch(args, enabled(), |on| {
+        set_enabled(on)?;
+        osd::show("night-light", if on { "Night light on" } else { "Night light off" }, "");
+        Ok(())
+    })
 }
 
 pub fn describe() -> String {

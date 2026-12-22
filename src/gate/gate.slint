@@ -52,25 +52,29 @@ export component GatePassword inherits VerticalLayout {
 
 export enum GateRole { lock, login }
 
+export struct GateState {
+    role: GateRole,
+    user: int,
+    session: int,
+    date: string,
+    hour-turn: float,
+    minute-turn: float,
+    phase: string,
+    prompt: string,
+    prompt-visible: bool,
+    message: string,
+    message-is-error: bool,
+    failures: int,
+    caps-lock: bool,
+    leaving: bool,
+}
+
 // The state of the session lock's or the greetd login's gate. The account, session and power
 // controls belong to the login.
-export global GateState {
-    in property <GateRole> role;
+export global Gate {
+    in property <GateState> state;
     in property <[string]> users;
-    in property <int> user: -1;
     in property <[string]> sessions;
-    in property <int> session: -1;
-    in property <string> date;
-    in property <float> hour-turn;
-    in property <float> minute-turn;
-    in property <string> phase: "idle";
-    in property <string> prompt;
-    in property <bool> prompt-visible;
-    in property <string> message;
-    in property <bool> message-is-error;
-    in property <int> failures;
-    in property <bool> caps-lock;
-    in property <bool> leaving;
     callback submit(string, string);
     callback cancel(string);
     callback claim(string, string);
@@ -84,14 +88,14 @@ export component GateWindow inherits Window {
     in property <string> output;
     in property <bool> gate;
     in property <image> wallpaper;
-    in property <image> face;
     in property <bool> has-face;
-    out property <length> face-size: round(min(Theme.panel-width, root.height * 0.32) / 1px) * 1px;
+    property <length> face-size: round(min(Theme.panel-width, root.height * 0.32) / 1px) * 1px;
     in-out property <string> draft;
     in property <bool> resting;
+    property <GateState> s: Gate.state;
     property <duration> fade: Theme.anim * 1.5;
-    property <bool> login: GateState.role == GateRole.login;
-    property <bool> interactive: root.gate && GateState.phase != "unlocking";
+    property <bool> login: root.s.role == GateRole.login;
+    property <bool> interactive: root.gate && root.s.phase != "unlocking";
     public function take-keys() {
         if root.gate && !root.resting {
             password.focus-field();
@@ -101,7 +105,7 @@ export component GateWindow inherits Window {
     function escape() {
         if root.draft != "" {
             root.draft = "";
-        } else { GateState.cancel(root.output); }
+        } else { Gate.cancel(root.output); }
     }
     background: Theme.crust; default-font-family: Theme.font-family; forward-focus: keys;
     changed resting => {
@@ -112,9 +116,10 @@ export component GateWindow inherits Window {
     keys := FocusScope {
         x: 0; y: 0; width: 100%; height: 100%;
         focus-gained(reason) => {
-            if root.gate && !root.resting {
-                password.focus-field();
-            } else if !root.gate && reason == FocusReason.window-activation { GateState.claim(root.output, ""); }
+            if reason == FocusReason.window-activation {
+                // Slint panics if the focus moves while it activates the window; a claim moves it right after.
+                if !root.gate || !root.resting { Gate.claim(root.output, ""); }
+            } else if root.gate && !root.resting { password.focus-field(); }
         }
         key-pressed(event) => {
             if root.gate && !root.resting {
@@ -122,81 +127,81 @@ export component GateWindow inherits Window {
             }
             if root.gate && root.resting {
                 if event.text == Key.Return {
-                    GateState.claim(root.output, "");
-                    GateState.submit(root.output, root.draft);
+                    Gate.claim(root.output, "");
+                    Gate.submit(root.output, root.draft);
                     return accept;
                 }
                 if event.text == Key.Escape {
-                    GateState.claim(root.output, "");
+                    Gate.claim(root.output, "");
                     root.escape();
                     return accept;
                 }
                 if event.text == Key.Tab {
-                    GateState.claim(root.output, "");
+                    Gate.claim(root.output, "");
                     return reject;
                 }
             }
-            GateState.claim(root.output, event.text);
+            Gate.claim(root.output, event.text);
             accept
         }
-        TouchArea { enabled: !root.gate; clicked => { GateState.claim(root.output, ""); } }
+        TouchArea { enabled: !root.gate; clicked => { Gate.claim(root.output, ""); } }
         Image { width: 100%; height: 100%; source: root.wallpaper; image-fit: cover; }
         Rectangle {
-            background: Theme.crust.with-alpha(0.5); opacity: GateState.leaving ? 0 : 1;
+            background: Theme.crust.with-alpha(0.5); opacity: root.s.leaving ? 0 : 1;
             animate opacity { duration: root.fade; }
         }
         VerticalLayout {
             visible: root.gate; alignment: center; spacing: Theme.spacing-xl;
-            VerticalLayout {
-                spacing: Theme.spacing-medium; opacity: GateState.leaving ? 0 : 1;
+            clock := VerticalLayout {
+                spacing: Theme.spacing-medium; opacity: root.s.leaving ? 0 : 1;
                 animate opacity { duration: root.fade; }
                 HorizontalLayout {
                     alignment: center;
                     ClockDial {
-                        width: root.face-size; height: self.width; hour-turn: GateState.hour-turn; minute-turn: GateState.minute-turn;
-                        face: root.face; has-face: root.has-face;
+                        width: root.face-size; height: self.width; hour-turn: root.s.hour-turn; minute-turn: root.s.minute-turn;
+                        has-face: root.has-face; fade: clock.opacity;
                     }
                 }
-                Label { role: LabelRole.heading; horizontal-alignment: center; text: GateState.date; }
+                Label { role: LabelRole.heading; horizontal-alignment: center; text: root.s.date; }
             }
             Shaker {
-                count: GateState.failures;
+                count: root.s.failures;
                 Rectangle {
                     cache-rendering-hint: true;
                     width: Theme.panel-width; height: card.preferred-height; border-radius: Theme.surface-radius; background: Theme.bg;
-                    border-width: Theme.outline-width; border-color: Theme.frame; opacity: GateState.leaving ? 0 : 1;
+                    border-width: Theme.outline-width; border-color: Theme.frame; opacity: root.s.leaving ? 0 : 1;
                     animate opacity { duration: root.fade; }
                     card := VerticalLayout {
                         padding: Theme.spacing-large; spacing: Theme.spacing-small;
-                        if root.login && GateState.users.length > 1: HorizontalLayout {
+                        if root.login && Gate.users.length > 1: HorizontalLayout {
                             alignment: center;
                             SelectMenu {
-                                options: GateState.users; current: GateState.user; enabled: root.interactive;
+                                options: Gate.users; current: root.s.user; enabled: root.interactive;
                                 max-width: Theme.panel-width - Theme.spacing-large * 2;
                                 selected(index) => {
-                                    GateState.pick-user(index);
+                                    Gate.pick-user(index);
                                     password.focus-field();
                                 }
                             }
                         }
-                        if !root.login || GateState.users.length <= 1: Label {
+                        if !root.login || Gate.users.length <= 1: Label {
                             role: LabelRole.title; horizontal-alignment: center;
-                            text: GateState.user >= 0 && GateState.user < GateState.users.length ? GateState.users[GateState.user] : "";
+                            text: root.s.user >= 0 && root.s.user < Gate.users.length ? Gate.users[root.s.user] : "";
                         }
                         password := GatePassword {
                             draft <=> root.draft;
-                            phase: GateState.phase; prompt: GateState.prompt; prompt-visible: GateState.prompt-visible;
-                            checking-text: root.login ? "Logging in…" : "Checking…"; message: GateState.message;
-                            message-is-error: GateState.message-is-error; caps-lock: GateState.caps-lock;
-                            accepted => { GateState.submit(root.output, root.draft); }
+                            phase: root.s.phase; prompt: root.s.prompt; prompt-visible: root.s.prompt-visible;
+                            checking-text: root.login ? "Logging in…" : "Checking…"; message: root.s.message;
+                            message-is-error: root.s.message-is-error; caps-lock: root.s.caps-lock;
+                            accepted => { Gate.submit(root.output, root.draft); }
                             cancelled => { root.escape(); }
                         }
                         if root.login: HorizontalLayout {
                             spacing: Theme.spacing-tiny;
-                            if GateState.sessions.length > 1: SelectMenu {
-                                options: GateState.sessions; current: GateState.session; enabled: root.interactive;
+                            if Gate.sessions.length > 1: SelectMenu {
+                                options: Gate.sessions; current: root.s.session; enabled: root.interactive;
                                 selected(index) => {
-                                    GateState.pick-session(index);
+                                    Gate.pick-session(index);
                                     password.focus-field();
                                 }
                             }
@@ -208,7 +213,7 @@ export component GateWindow inherits Window {
                             ]: IconButton {
                                 enabled: root.interactive; icon: act.icon; label: act.label;
                                 clicked => {
-                                    GateState.power(act.id);
+                                    Gate.power(act.id);
                                     password.focus-field();
                                 }
                             }
@@ -217,7 +222,7 @@ export component GateWindow inherits Window {
                 }
             }
             if Input.layouts.length > 1: HorizontalLayout {
-                alignment: center; spacing: Theme.spacing-tiny; opacity: GateState.leaving ? 0 : 1;
+                alignment: center; spacing: Theme.spacing-tiny; opacity: root.s.leaving ? 0 : 1;
                 animate opacity { duration: root.fade; }
                 Icon { cross-axis-self-alignment: center; name: "keyboard"; size: Theme.icon-small; tint: Theme.subtext-bright; }
                 Label { text: Input.active-code; color: Theme.subtext-bright; }

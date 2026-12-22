@@ -36,8 +36,6 @@ export component PanelHeader {
 export component SectionHeader {
     in property <string> title;
     in property <int> count;
-    in property <string> status;
-    in property <bool> status-active;
     min-height: Theme.icon-medium + Theme.spacing-tiny * 3; max-height: self.min-height;
     HorizontalLayout {
         padding-bottom: Theme.spacing-tiny * 2; spacing: Theme.spacing-small;
@@ -46,10 +44,6 @@ export component SectionHeader {
             cross-axis-self-alignment: center; text: root.count; tone: Theme.overlay; text-color: Theme.subtext;
         }
         Rectangle { horizontal-stretch: 1; }
-        if root.status != "": Label {
-            role: LabelRole.caption; text: root.status; color: root.status-active ? Theme.accent : Theme.overlay;
-            horizontal-stretch: 0;
-        }
     }
     Rectangle { y: parent.height - Theme.spacing-tiny - self.height; height: Theme.border-width; background: Theme.control-fill; }
 }

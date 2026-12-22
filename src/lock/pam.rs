@@ -1,5 +1,5 @@
 //! Checking a password with PAM, as a login does, on a thread of its own. The conversation
-//! answers PAM's first question with the password typed; any other question (a one-time
+//! answers PAM's first hidden question with the password typed; any other question (a one-time
 //! code, a new password) goes to the screen, and the thread waits for its answer. What PAM
 //! says comes back as it says it. libpam is called directly: six functions and two structs,
 //! where a crate would wrap the same calls in a password-only conversation.
@@ -89,7 +89,7 @@ const PAM_MAX_NUM_MSG: c_int = 32;
 
 /// The conversation's side of a check, on its thread.
 struct Conversation {
-    /// The password typed before PAM started, for its first question.
+    /// The password typed before PAM started, for its first hidden question.
     first: Option<Secret>,
     answers: mpsc::Receiver<Secret>,
     tell: Box<dyn Fn(Event) + Send>,
@@ -125,7 +125,9 @@ unsafe extern "C" fn converse(n: c_int, msgs: *mut *const PamMessage, resp: *mut
             let text = if msg.msg.is_null() { String::new() } else { CStr::from_ptr(msg.msg).to_string_lossy().into_owned() };
             match msg.msg_style {
                 PAM_PROMPT_ECHO_OFF | PAM_PROMPT_ECHO_ON => {
-                    let reply = match conv.first.take() {
+                    // The password typed ahead answers a hidden question only, never one shown as typed.
+                    let first = if msg.msg_style == PAM_PROMPT_ECHO_OFF { conv.first.take() } else { None };
+                    let reply = match first {
                         Some(first) => Some(first),
                         None => {
                             (conv.tell)(Event::Asks { prompt: text, visible: msg.msg_style == PAM_PROMPT_ECHO_ON });
@@ -177,7 +179,7 @@ unsafe fn drop_replies(replies: *mut PamResponse, n: usize) {
     }
 }
 
-/// Checks `user` through PAM's `service`, answering its first prompt with `first` if given.
+/// Checks `user` through PAM's `service`, answering its first hidden prompt with `first` if given.
 pub fn check(service: &str, user: &str, first: Option<Secret>, tell: impl Fn(Event) + Send + 'static) -> Check {
     let (answers, receiver) = mpsc::channel();
     let (service, user) = (CString::new(service).unwrap_or_default(), CString::new(user).unwrap_or_default());

@@ -1,176 +1,51 @@
-//! Dictation service, recording lifecycle and floating editor.
+//! Dictation: the microphone's words, shown as they are heard, then typed into the focused field.
 
+mod audio;
 mod gemini;
 mod model;
 mod parakeet;
 mod transcript;
 mod view;
-mod whisper;
 
+use std::cell::RefCell;
+
+use async_process::{Child, ChildStdout};
+use futures_lite::future;
+
+use crate::core::{self, Listeners, Task, compositor};
+use crate::{DictationPhase as Phase, DictationState, SpeechModel, platform};
 use model::Model;
 pub(crate) use parakeet::worker;
-use transcript::{Pass, StreamState, closest_language, speech_seconds, speech_threshold};
-use view::{publish, publish_level};
+use view::publish;
 
-use std::{
-    cell::RefCell,
-    io,
-    process::{Command, Stdio},
-    time::{Duration, Instant},
-};
-
-use crate::core::{self, Listeners, Task, compositor, settings};
-use crate::platform;
-use async_process::Child;
-use futures_lite::AsyncReadExt;
-
-const RATE: usize = 16_000;
-const SECOND: usize = RATE * 2;
-const FRAME: usize = 480; // 30 ms loudness frames
-/// Asks `child` to stop with `sig`, and kills it if it hasn't within `grace`.
-fn stop_child_async(child: Option<Child>, sig: libc::c_int, grace: Duration) {
-    let Some(mut child) = child else { return };
-    if child.try_status().ok().flatten().is_some() {
-        return;
-    }
-    unsafe {
-        libc::kill(child.id() as libc::pid_t, sig);
-    }
-    let _ = slint::spawn_local(async move {
-        if core::within(grace, child.status()).await.is_none() {
-            let _ = child.kill();
-        }
-    });
-}
-
-// ── Service & window state ───────────────────────────────────────────────────
-
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-enum Phase {
-    #[default]
-    Idle,
-    Listening,
-    Finishing,
-    Ready,
-    Typing,
-}
-
-impl Phase {
-    fn wanted(self) -> bool {
-        !matches!(self, Self::Idle | Self::Typing)
-    }
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Idle => "idle",
-            Self::Listening => "listening",
-            Self::Finishing => "finishing",
-            Self::Ready => "ready",
-            Self::Typing => "typing",
-        }
-    }
-}
-
-#[derive(Default)]
-enum ServerState {
-    #[default]
-    Stopped,
-    Downloading(f32),
-    Starting,
-    Ready(Engine),
-}
-
-impl ServerState {
-    fn engine(&self) -> Option<&Engine> {
-        if let Self::Ready(engine) = self { Some(engine) } else { None }
-    }
-}
-
-#[derive(Clone)]
-enum Engine {
-    Whisper(u16),
-    Parakeet(parakeet::Client),
-}
-
-impl Engine {
-    async fn start(model: &Model) -> Result<(Child, Self), String> {
-        match model {
-            Model::Whisper(path) => whisper::start(path).await.map(|(c, port)| (c, Self::Whisper(port))),
-            Model::Parakeet { dir, vocabulary } => parakeet::Client::start(dir, vocabulary).await.map(|(c, client)| (c, Self::Parakeet(client))),
-            Model::Gemini { .. } => Err("Gemini runs no local engine.".into()),
-        }
-    }
-
-    fn dead(&self) -> bool {
-        matches!(self, Self::Parakeet(client) if client.is_closed())
-    }
-
-    async fn transcribe(&self, pcm: Vec<u8>, language: &str, prompt: &str, allowed: &[String]) -> Result<Pass, String> {
-        match self {
-            Self::Whisper(port) => {
-                let result = whisper::transcribe(*port, &pcm, language, prompt).await?;
-                if language == "auto" && !allowed.is_empty() && !allowed.iter().any(|l| l == result.language) {
-                    whisper::transcribe(*port, &pcm, &closest_language(result.language, allowed), prompt).await
-                } else {
-                    Ok(result)
-                }
-            }
-            Self::Parakeet(client) => Ok(Pass { language: "", words: client.transcribe(pcm).await? }),
-        }
-    }
-}
-
-pub(super) fn missing_dependency() -> Option<&'static str> {
-    Model::selected().missing_dependency()
-}
-
-#[derive(Default)]
-struct Server {
-    state: ServerState,
-    model: Option<Model>,
-    child: Option<Child>,
-    prepare_task: Option<Task>,
-    exit_watch: Option<Task>,
-    idle_timer: slint::Timer,
-}
-
-struct Recording {
-    pcm: Vec<u8>,
-    loudness: Vec<f64>,
-    child: Option<Child>,
-    eof: bool,
-    _reader_task: Option<Task>,
-}
-struct ActiveSession {
-    generation: u64,
-    recording: Recording,
-    stream: StreamState,
-    step_task: Option<Task>,
-    /// Streams to Gemini, when Gemini transcribes.
-    gemini: Option<Task>,
-}
 #[derive(Default)]
 struct State {
-    phase: Phase,
-    settled: String,
-    pending: String,
-    text: String,
-    level: f32,
+    shown: DictationState,
+    /// From the microphone to the final text. Dropping it cancels whatever it waits for.
+    session: Option<Task>,
+    recorder: Option<Child>,
+    /// The key came again while the last words were on their way: type them when they are here.
     type_request: bool,
-    editing: bool,
-    edit_epoch: i32,
-    generation: u64,
-    server: Server,
-    session: Option<ActiveSession>,
-    view: view::View,
+    level: f32,
     output: String,
+    view: view::View,
 }
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::default();
     static LISTENERS: Listeners = Listeners::default();
 }
+
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
     STATE.with(|s| f(&mut s.borrow_mut()))
+}
+
+fn listening() -> bool {
+    with(|s| s.shown.phase == Phase::Listening)
+}
+
+pub(super) fn missing_dependency() -> Option<&'static str> {
+    Model::selected().missing_dependency()
 }
 
 // ── Bar chip & launcher row ────────────────────────────────────────────────
@@ -184,434 +59,137 @@ pub struct Status {
 }
 
 pub fn status() -> Option<Status> {
-    with(|s| {
-        let prep = |idle| match s.server.state {
-            ServerState::Downloading(_) => "Downloading the speech model…",
-            ServerState::Starting => "Loading the speech model…",
-            _ => idle,
-        };
-        let (doing, icon, busy, next) = match s.phase {
-            Phase::Idle => return None,
-            Phase::Listening => (prep("Listening…"), "audio-input", false, "Stop"),
-            Phase::Finishing => (prep("Transcribing…"), "loader", true, "Type it out when ready"),
-            Phase::Ready => ("Ready to type", "keyboard", false, "Type it out"),
-            Phase::Typing => ("Typing…", "loader", true, ""),
-        };
-        Some(Status { doing, icon, busy, next })
-    })
+    let (phase, model) = with(|s| (s.shown.phase, s.shown.model));
+    let once_ready = |doing| match model {
+        SpeechModel::Downloading => "Downloading the speech model…",
+        SpeechModel::Loading => "Loading the speech model…",
+        SpeechModel::Ready => doing,
+    };
+    let (doing, icon, busy, next) = match phase {
+        Phase::Idle => return None,
+        Phase::Listening => (once_ready("Listening…"), "audio-input", false, "Stop"),
+        Phase::Finishing => (once_ready("Transcribing…"), "loader", true, "Type it out when ready"),
+        Phase::Ready => ("Ready to type", "keyboard", false, "Type it out"),
+        Phase::Typing => ("Typing…", "loader", true, ""),
+    };
+    Some(Status { doing, icon, busy, next })
 }
 
 pub fn on_change(f: impl Fn() + 'static) {
     LISTENERS.with(|l| l.push(f));
 }
 
-// ── Speech model lifecycle ─────────────────────────────────────────────────
+// ── A dictation ──────────────────────────────────────────────────────────────
 
-fn take_server() -> Option<Child> {
+pub fn toggle() {
+    match with(|s| s.shown.phase) {
+        Phase::Idle => begin(),
+        Phase::Listening => stop(),
+        Phase::Finishing => with(|s| s.type_request = true),
+        Phase::Ready => type_out(),
+        Phase::Typing => {}
+    }
+}
+
+fn begin() {
+    let model = Model::selected();
+    if matches!(&model, Model::Gemini { key, .. } if key.is_empty()) {
+        return fail("Add a Gemini API key as dictationApiKey in config.ini.");
+    }
+    let (recorder, microphone) = match audio::record() {
+        Ok(started) => started,
+        Err(error) => return fail(&error),
+    };
     with(|s| {
-        s.server.idle_timer.stop();
-        (s.server.prepare_task, s.server.exit_watch, s.server.state, s.server.model) = (None, None, ServerState::Stopped, None);
-        s.server.child.take()
-    })
-}
-
-fn stop_server_now() {
-    stop_child_async(take_server(), libc::SIGTERM, Duration::from_secs(2));
-}
-
-fn schedule_idle_unload() {
-    if with(|s| matches!(s.server.state, ServerState::Stopped) || s.server.idle_timer.running()) {
-        return;
-    }
-    let mins = settings::get().tools.dictation_idle_minutes;
-    if mins <= 0 {
-        return stop_server_now();
-    }
-    with(|s| {
-        s.server.idle_timer.start(slint::TimerMode::SingleShot, Duration::from_secs(mins as u64 * 60), || {
-            if !with(|s| matches!(s.phase, Phase::Listening | Phase::Finishing)) {
-                stop_server_now();
-            }
-        })
+        s.shown.phase = Phase::Listening;
+        (s.recorder, s.output) = (Some(recorder), compositor::focused_output());
     });
-}
-
-fn prepare_server(model: Model) {
-    let reuse = with(|s| {
-        s.server.idle_timer.stop();
-        s.server.model.as_ref() == Some(&model)
-            && s.server.state.engine().is_some_and(|e| !e.dead())
-            && s.server.child.as_mut().is_some_and(|c| c.try_status().is_ok_and(|exit| exit.is_none()))
-    });
-    if reuse {
-        return on_server_ready();
-    }
-    stop_server_now();
-    with(|s| s.server.model = Some(model.clone()));
-    let task = core::spawn(async move {
-        let progress = |p| {
-            with(|s| s.server.state = ServerState::Downloading(p));
-            publish();
-        };
-        if let Err(err) = model.ensure(progress).await {
-            return server_failed(err);
-        }
-        with(|s| s.server.state = ServerState::Starting);
-        publish();
-        let (mut child, engine) = match core::within(Duration::from_secs(120), Engine::start(&model)).await {
-            Some(Ok(pair)) => pair,
-            Some(Err(err)) => return server_failed(err),
-            None => return server_failed("Loading the speech model timed out.".into()),
-        };
-        let (pid, exit) = (child.id(), child.status());
-        with(|s| (s.server.child, s.server.state, s.server.prepare_task) = (Some(child), ServerState::Ready(engine), None));
-        watch_server_exit(exit, pid);
-        on_server_ready();
-    });
-    with(|s| s.server.prepare_task = Some(task));
-}
-
-/// Fails what waits on the server should it stop: `exit` resolves as server `pid` ends.
-fn watch_server_exit(exit: impl std::future::Future<Output = io::Result<std::process::ExitStatus>> + 'static, pid: u32) {
-    let task = core::spawn(async move {
-        let _ = exit.await;
-        if with(|s| s.server.child.as_ref().is_some_and(|c| c.id() == pid)) {
-            server_failed("The speech engine stopped.".into());
-        }
-    });
-    with(|s| s.server.exit_watch = Some(task));
-}
-
-fn server_failed(msg: String) {
-    if let Some(mut c) = take_server() {
-        let _ = c.kill();
-    }
-    if with(|s| matches!(s.phase, Phase::Listening | Phase::Finishing)) {
-        fail(msg);
-    }
-}
-
-fn on_server_ready() {
-    let (phase, generation, rec_done) = with(|s| (s.phase, s.generation, s.session.as_ref().is_some_and(|ses| ses.recording.eof)));
     publish();
-    if phase == Phase::Listening {
-        start_live_steps(generation);
-    } else if phase == Phase::Finishing && rec_done {
-        run_final_pass(generation);
-    }
-}
-
-// ── Microphone capture via pw-record ─────────────────────────────────────────
-
-fn start_recorder(generation: u64) -> Result<Recording, String> {
-    let err = || "Couldn't record the microphone.".to_string();
-    let mut cmd = Command::new("pw-record");
-    cmd.args(["--raw", &format!("--rate={RATE}"), "--channels=1", "--format=s16", "-P", r#"{ application.name = "Speshell dictation" }"#, "-"]);
-    let mut child = core::with_pdeathsig(cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| err())?;
-    let mut stdout = child.stdout.take().ok_or_else(err)?;
-    let reader_task = core::spawn(async move {
-        let (mut buf, mut last_level) = ([0u8; 1600], Instant::now() - Duration::from_secs(1));
-        while let Ok(n) = stdout.read(&mut buf).await {
-            if n == 0 {
-                break;
-            }
-            let lv = with(|s| {
-                let ses = s.session.as_mut().filter(|ses| ses.generation == generation)?;
-                ses.recording.pcm.extend_from_slice(&buf[..n]);
-                while (ses.recording.loudness.len() + 1) * FRAME * 2 <= ses.recording.pcm.len() {
-                    let start = ses.recording.loudness.len() * FRAME * 2;
-                    let sum: f64 = ses.recording.pcm[start..start + FRAME * 2]
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|&b| {
-                            let v = i16::from_le_bytes(b) as f64;
-                            v * v
-                        })
-                        .sum();
-                    ses.recording.loudness.push((sum / FRAME as f64).sqrt());
-                }
-                if last_level.elapsed() >= Duration::from_millis(80) {
-                    last_level = Instant::now();
-                    let recent = ses.recording.loudness.iter().rev().take(3).copied().fold(0.0f64, f64::max);
-                    Some((((recent / 3000.0).min(1.0).sqrt() * 100.0).round() / 100.0) as f32)
-                } else {
-                    None
-                }
-            });
-            if let Some(lv) = lv {
-                publish_level(lv);
-            }
-        }
-        let (empty, finish_now) = with(|s| {
-            let Some(ses) = s.session.as_mut().filter(|ses| ses.generation == generation) else { return (false, false) };
-            ses.recording.eof = true;
-            ses.recording._reader_task = None;
-            (s.phase == Phase::Listening && ses.recording.pcm.is_empty(), s.phase == Phase::Finishing && s.server.state.engine().is_some())
-        });
-        if empty {
-            fail("Couldn't record the microphone.".into());
-        } else if finish_now {
-            run_final_pass(generation);
+    let session = core::spawn(async move {
+        match transcribe(model, microphone).await {
+            Ok(text) => finish(text),
+            Err(error) => fail(&error),
         }
     });
-    Ok(Recording { pcm: Vec::new(), loudness: Vec::new(), child: Some(child), eof: false, _reader_task: Some(reader_task) })
+    with(|s| s.session = Some(session));
 }
 
-// ── Live streaming passes & final pass ───────────────────────────────────────
-
-fn handle_transcribe_err(engine: &Engine, generation: u64, phase: Phase, err: String) {
-    if engine.dead() && with(|s| s.server.state.engine().is_some_and(Engine::dead)) {
-        server_failed(err);
-    } else if with(|s| s.phase == phase && s.generation == generation) {
-        fail(err);
-    }
+/// Records until `stop`, showing the words as they come, and returns the final text.
+async fn transcribe(model: Model, microphone: ChildStdout) -> Result<String, String> {
+    let audio = RefCell::default();
+    // `over` closes with the end of the recording.
+    let (open, over) = async_channel::bounded(1);
+    let words = async {
+        match model {
+            Model::Gemini { key, vocabulary } => gemini::transcribe(&audio, &over, &key, &vocabulary).await,
+            Model::Parakeet(model) => parakeet::transcribe(&audio, &over, model).await,
+        }
+    };
+    future::try_zip(audio::listen(microphone, &audio, open), words).await.map(|(_, text)| text)
 }
 
-fn start_live_steps(generation: u64) {
-    if with(|s| s.session.as_ref().is_some_and(|ses| ses.generation == generation && ses.step_task.is_some())) {
+fn preparing(model: SpeechModel, progress: f32) {
+    with(|s| (s.shown.model, s.shown.download_progress) = (model, progress));
+    publish();
+}
+
+/// Shows the words so far: those that will stay, and those still being heard.
+fn show_words(settled: &str, pending: &str) {
+    with(|s| (s.shown.settled, s.shown.pending) = (settled.into(), pending.into()));
+    publish();
+}
+
+/// Ends the recording. The session goes on to the last words.
+pub fn stop() {
+    if !listening() {
         return;
     }
-    let task = core::spawn(async move {
-        loop {
-            let job = with(|s| {
-                if s.phase != Phase::Listening {
-                    return None;
-                }
-                let ses = s.session.as_mut().filter(|ses| ses.generation == generation)?;
-                let engine = s.server.state.engine()?;
-                let native = matches!(engine, Engine::Parakeet(_));
-                let interval = Duration::from_millis(if native { 400 } else { 600 });
-                let (length, now) = (ses.recording.pcm.len() as f64 / SECOND as f64, Instant::now());
-                if ses.stream.passed_at.is_some_and(|t| now.duration_since(t) < interval) || length - ses.stream.heard < 0.4 {
-                    return None;
-                }
-                let threshold = speech_threshold(&ses.recording.loudness);
-                if ses.stream.pending.is_empty() && speech_seconds(&ses.recording.loudness, threshold, ses.stream.heard) < 0.1 {
-                    ses.stream.trim(&ses.recording.loudness, threshold, length);
-                    return None;
-                }
-                let heard_speech = speech_seconds(&ses.recording.loudness, threshold, ses.stream.offset);
-                if heard_speech < if native { 0.5 } else { 1.0 } {
-                    return None;
-                }
-                ses.stream.passed_at = Some(now);
-                ses.stream.heard = length;
-                let end = ses.recording.pcm.len() & !1;
-                let start_byte = ((ses.stream.offset * RATE as f64) as usize * 2).min(end);
-                let lang = if ses.stream.language.is_empty() { "auto".into() } else { ses.stream.language.clone() };
-                Some((engine.clone(), ses.recording.pcm[start_byte..end].to_vec(), lang, ses.stream.prompt(), heard_speech, length))
-            });
-            let Some((engine, pcm_slice, lang, prompt, heard_speech, length)) = job else {
-                if with(|s| s.phase != Phase::Listening || s.generation != generation) {
-                    return;
-                }
-                async_io::Timer::after(Duration::from_millis(100)).await;
-                continue;
-            };
-            match engine.transcribe(pcm_slice, &lang, &prompt, &[]).await {
-                Ok(result) => {
-                    let changed = with(|s| {
-                        if s.phase != Phase::Listening || s.generation != generation {
-                            return false;
-                        }
-                        let Some((st, pd)) = s.session.as_mut().and_then(|ses| ses.stream.apply_pass(result, heard_speech, length)) else { return false };
-                        s.settled = st;
-                        s.pending = pd;
-                        true
-                    });
-                    if changed {
-                        publish();
-                    }
-                }
-                Err(err) => {
-                    handle_transcribe_err(&engine, generation, Phase::Listening, err);
-                    return;
-                }
-            }
-        }
+    let recorder = with(|s| {
+        s.shown.phase = Phase::Finishing;
+        s.recorder.take()
     });
-    with(|s| {
-        if let Some(ses) = s.session.as_mut().filter(|ses| ses.generation == generation) {
-            ses.step_task = Some(task);
-        }
-    });
+    publish();
+    if let Some(recorder) = recorder {
+        let _ = slint::spawn_local(audio::end(recorder));
+    }
 }
 
-fn run_final_pass(generation: u64) {
-    let job = with(|s| {
-        if s.phase != Phase::Finishing || s.generation != generation {
-            return None;
-        }
-        let ses = s.session.as_mut().filter(|ses| ses.step_task.is_none() && ses.gemini.is_none())?;
-        let engine = s.server.state.engine()?.clone();
-        let stream = &ses.stream;
-        let start = ((stream.offset * RATE as f64) as usize * 2).min(ses.recording.pcm.len());
-        let mut pcm = std::mem::take(&mut ses.recording.pcm);
-        pcm.drain(..start);
-        pcm.truncate(pcm.len() & !1);
-        let loudness = &ses.recording.loudness;
-        let spoken = speech_seconds(loudness, speech_threshold(loudness), stream.offset);
-        let language = if stream.language.is_empty() { "auto".into() } else { stream.language.clone() };
-        Some((engine, pcm, spoken, language, stream.languages.clone(), stream.prompt(), stream.committed().to_owned()))
-    });
-    let Some((engine, pcm, spoken, language, languages, prompt, prefix)) = job else { return };
-    let task = core::spawn(async move {
-        if spoken < 0.3 {
-            return finish_with_text(generation, transcript::text_of(&prefix));
-        }
-        match engine.transcribe(pcm, &language, &prompt, &languages).await {
-            Ok(pass) => finish_with_text(generation, transcript::finish(prefix, &pass.words)),
-            Err(err) => handle_transcribe_err(&engine, generation, Phase::Finishing, err),
-        }
-    });
-    with(|s| {
-        if let Some(ses) = s.session.as_mut().filter(|ses| ses.generation == generation) {
-            ses.step_task = Some(task);
-        }
-    });
-}
-
-fn finish_with_text(generation: u64, text: String) {
-    let request = with(|s| {
-        if s.phase != Phase::Finishing || s.generation != generation {
-            return None;
-        }
-        s.session = None;
-        Some(std::mem::take(&mut s.type_request))
-    });
-    let Some(request) = request else { return };
+fn finish(text: String) {
     if text.is_empty() {
         return end();
     }
-    with(|s| (s.editing, s.edit_epoch, s.text, s.phase) = (false, s.edit_epoch.wrapping_add(1), text, Phase::Ready));
+    let type_now = with(|s| {
+        reset(s);
+        (s.shown.phase, s.shown.text, s.shown.edit_epoch) = (Phase::Ready, text.into(), s.shown.edit_epoch.wrapping_add(1));
+        std::mem::take(&mut s.type_request)
+    });
     publish();
-    schedule_idle_unload();
-    if request {
+    parakeet::unload_later();
+    if type_now {
         type_out();
     }
 }
 
-// ── Public actions ───────────────────────────────────────────────────────────
-
-pub fn toggle() {
-    match with(|s| {
-        if s.phase == Phase::Finishing {
-            s.type_request = true;
-        }
-        s.phase
-    }) {
-        Phase::Idle => start_dictation(),
-        Phase::Listening => stop(),
-        Phase::Ready => type_out(),
-        _ => {}
-    }
-}
-
-fn start_dictation() {
-    if with(|s| s.phase != Phase::Idle) {
-        return;
-    }
-    let cfg = settings::get().tools.clone();
-    let model = Model::selected();
-    if matches!(&model, Model::Gemini { key, .. } if key.is_empty()) {
-        return fail("Add a Gemini API key as dictationApiKey in config.ini.".into());
-    }
-    if matches!(model, Model::Parakeet { .. }) && !cfg.dictation_languages.is_empty() {
-        return fail("Parakeet detects the language automatically. Clear dictationLanguages or select whisper.".into());
-    }
-    let languages: Vec<String> = cfg.dictation_languages.split(',').filter(|c| !c.is_empty()).map(str::to_string).collect();
-    let generation = with(|s| {
-        (s.generation, s.output, s.editing) = (s.generation.wrapping_add(1), compositor::focused_output(), false);
-        s.generation
-    });
-    let recording = match start_recorder(generation) {
-        Ok(r) => r,
-        Err(err) => return fail(err),
-    };
-    with(|s| {
-        [&mut s.settled, &mut s.pending, &mut s.text].into_iter().for_each(String::clear);
-        (s.session, s.level, s.type_request, s.phase) = (
-            Some(ActiveSession { generation, recording, stream: StreamState::new(languages, cfg.dictation_vocabulary), step_task: None, gemini: None }),
-            0.0,
-            false,
-            Phase::Listening,
-        );
-    });
-    publish();
-    if let Model::Gemini { key, vocabulary } = model {
-        let task = gemini::run(generation, key, vocabulary);
-        with(|s| s.session.as_mut().map(|ses| ses.gemini = Some(task)));
-    } else {
-        prepare_server(model);
-    }
-}
-
-pub fn stop() {
-    let (generation, rec_child, rec_eof, server_ready) = with(|s| {
-        if s.phase != Phase::Listening {
-            return (0, None, false, false);
-        }
-        (s.phase, s.type_request) = (Phase::Finishing, false);
-        let (child, eof) = match s.session.as_mut() {
-            Some(ses) => {
-                ses.step_task = None;
-                (ses.recording.child.take(), ses.recording.eof)
-            }
-            None => (None, true),
-        };
-        (s.generation, child, eof, s.server.state.engine().is_some())
-    });
-    if generation == 0 {
-        return;
-    }
-    publish();
-    stop_child_async(rec_child, libc::SIGINT, Duration::from_secs(1));
-    if rec_eof && server_ready {
-        run_final_pass(generation);
-    }
-}
-
-fn abort(error: Option<&str>) {
-    let (rec_child, cancel_prepare) = with(|s| {
-        (s.session.take().and_then(|mut ses| ses.recording.child.take()), matches!(s.server.state, ServerState::Downloading(_) | ServerState::Starting))
-    });
-    stop_child_async(rec_child, libc::SIGINT, Duration::from_secs(1));
-    if cancel_prepare {
-        stop_server_now();
-    }
-    if let Some(msg) = error {
-        crate::notifications::notice("dictation", "Dictation failed", msg, false, false);
-    }
-    end();
-}
-
-pub fn cancel() {
-    if with(|s| s.phase != Phase::Idle) {
-        abort(None);
-    }
-}
-
 /// Puts the text into the focused field, once the card lets go of the keyboard.
-pub fn type_out() {
-    let Some((text, generation)) = with(|s| {
-        if s.phase != Phase::Ready || s.text.trim().is_empty() {
+fn type_out() {
+    let Some(text) = with(|s| {
+        if s.shown.phase != Phase::Ready || s.shown.text.trim().is_empty() {
             return None;
         }
-        (s.editing, s.phase) = (false, Phase::Typing);
-        Some((s.text.clone(), s.generation))
+        (s.shown.editing, s.shown.phase) = (false, Phase::Typing);
+        Some(s.shown.text.to_string())
     }) else {
         return;
     };
     publish();
-    platform::input_method::insert(text, move |typed| {
-        if !with(|s| s.phase == Phase::Typing && s.generation == generation) {
+    platform::input_method::insert(text, |typed| {
+        if with(|s| s.shown.phase != Phase::Typing) {
             return;
         }
         if typed {
             return end();
         }
-        with(|s| s.phase = Phase::Ready);
+        with(|s| s.shown.phase = Phase::Ready);
         let why = if platform::input_method::supported() {
             "No text field has focus. Click one, then try again."
         } else {
@@ -623,35 +201,37 @@ pub fn type_out() {
 }
 
 fn copy_text() {
-    let Some(text) = with(|s| (s.phase == Phase::Ready).then(|| s.text.clone())) else { return };
+    let Some(text) = with(|s| (s.shown.phase == Phase::Ready).then(|| s.shown.text.clone())) else { return };
     crate::clipboard::copy_text(&text);
     end();
 }
 
-/// Settled words followed by those still being heard.
-fn joined(settled: &str, pending: &str) -> String {
-    [settled, pending].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+pub fn cancel() {
+    if with(|s| s.shown.phase != Phase::Idle) {
+        end();
+    }
 }
 
-fn fail(message: String) {
-    abort(Some(&message));
+fn fail(error: &str) {
+    crate::notifications::notice("dictation", "Dictation failed", error, false, false);
+    end();
 }
 
 fn end() {
     with(|s| {
-        [&mut s.settled, &mut s.pending, &mut s.text].into_iter().for_each(String::clear);
-        (s.session, s.editing, s.type_request, s.level, s.phase) = (None, false, false, 0.0, Phase::Idle);
+        reset(s);
+        s.type_request = false;
     });
     platform::input_method::release();
     publish();
-    schedule_idle_unload();
+    parakeet::unload_later();
+}
+
+fn reset(s: &mut State) {
+    s.shown = DictationState { edit_epoch: s.shown.edit_epoch, ..Default::default() };
+    (s.session, s.recorder) = (None, None);
 }
 
 pub fn start() {
     view::start();
-    platform::on_exit(|| {
-        for mut c in [with(|s| s.session.take().and_then(|mut ses| ses.recording.child.take())), take_server()].into_iter().flatten() {
-            let _ = c.kill();
-        }
-    });
 }

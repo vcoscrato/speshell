@@ -2,22 +2,27 @@ import { Theme } from "../components/theme.slint";
 import { Icon, Label, LabelRole, IconDisc } from "../components/base.slint";
 import { LevelRow } from "../components/controls.slint";
 
+export struct OsdState {
+    level: bool,
+    header: string,
+    header-icon: string,
+    icon: string,
+    title: string,
+    detail: string,
+    value: float,
+    maximum: float,
+    value-text: string,
+}
+
 export global Osd {
-    in property <bool> level;
-    in property <string> header;
-    in property <string> header-icon;
-    in property <string> icon;
-    in property <string> title;
-    in property <string> detail;
-    in-out property <float> value;
-    in property <float> maximum: 100;
-    in property <string> value-text;
+    in-out property <OsdState> state;
     callback set(float);
     callback hovered(bool);
 }
 
 export component OsdWindow inherits Window {
     in property <bool> shown;
+    property <OsdState> s: Osd.state;
     background: transparent; default-font-family: Theme.font-family; preferred-width: Theme.panel-width + Theme.spacing-medium * 2;
     preferred-height: layout.preferred-height;
     Rectangle {
@@ -31,26 +36,26 @@ export component OsdWindow inherits Window {
             changed has-hover => { Osd.hovered(self.has-hover); }
             layout := VerticalLayout {
                 padding: Theme.spacing-medium; spacing: Theme.spacing-small;
-                if Osd.level && Osd.header != "": HorizontalLayout {
+                if root.s.level && root.s.header != "": HorizontalLayout {
                     spacing: Theme.spacing-small; min-height: Theme.control-height-small;
-                    if Osd.header-icon != "": Icon {
-                        cross-axis-self-alignment: center; name: Osd.header-icon; size: Theme.icon-small; tint: Theme.subtext;
+                    if root.s.header-icon != "": Icon {
+                        cross-axis-self-alignment: center; name: root.s.header-icon; size: Theme.icon-small; tint: Theme.subtext;
                     }
-                    Label { role: LabelRole.section; text: Osd.header; }
+                    Label { role: LabelRole.section; text: root.s.header; }
                 }
-                if Osd.level: LevelRow {
-                    icon: Osd.icon;
-                    value <=> Osd.value;
-                    maximum: Osd.maximum; value-text: Osd.value-text; label: Osd.header;
+                if root.s.level: LevelRow {
+                    icon: root.s.icon;
+                    value <=> Osd.state.value;
+                    maximum: root.s.maximum; value-text: root.s.value-text; label: root.s.header;
                     changed(v) => { Osd.set(v); }
                 }
-                if !Osd.level: HorizontalLayout {
+                if !root.s.level: HorizontalLayout {
                     spacing: Theme.spacing-medium; min-height: Theme.control-height;
-                    IconDisc { cross-axis-self-alignment: center; icon: Osd.icon; lit: true; }
+                    IconDisc { cross-axis-self-alignment: center; icon: root.s.icon; lit: true; }
                     VerticalLayout {
                         alignment: center; spacing: Theme.spacing-micro; horizontal-stretch: 1;
-                        Label { role: LabelRole.title; text: Osd.title; }
-                        if Osd.detail != "": Label { role: LabelRole.caption; text: Osd.detail; }
+                        Label { role: LabelRole.title; text: root.s.title; }
+                        if root.s.detail != "": Label { role: LabelRole.caption; text: root.s.detail; }
                     }
                     Icon { cross-axis-self-alignment: center; name: "check"; size: Theme.icon-small; tint: Theme.accent; }
                 }

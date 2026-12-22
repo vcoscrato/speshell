@@ -8,14 +8,14 @@ mod preview;
 mod search;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, RefCell, RefMut},
     rc::Rc,
 };
 
 use slint::{ComponentHandle, ModelRc, SharedString};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
-use crate::core::{compositor, icon_theme, launch, paths, settings, windows};
+use crate::core::{Task, compositor, icon_theme, launch, paths, settings, windows};
 use crate::platform::{self, LayerSpec, with_spec};
 use crate::themes::{self, fx};
 use crate::{LauncherScope, LauncherWindow};
@@ -27,15 +27,17 @@ type Picture = fx::Picture<Option<Box<dyn fx::LauncherEffect>>>;
 
 struct Launcher {
     window: LauncherWindow,
-    shown: Rc<Cell<bool>>,
+    shown: Cell<bool>,
     screen: RefCell<Option<String>>,
     search: RefCell<Search>,
     preview: RefCell<Preview>,
     _preview_face: Option<fx::host::HostHandle>,
     stage: Cell<bool>,
     fx: Option<(Rc<RefCell<Picture>>, fx::host::HostHandle)>,
-    need_capture: Rc<Cell<bool>>,
-    open_gen: Cell<u64>,
+    /// Whether the panel changed since the transition last took its picture.
+    need_capture: Cell<bool>,
+    /// Lists the open windows, while the launcher shows.
+    listing: RefCell<Option<Task>>,
 }
 
 thread_local! {
@@ -153,6 +155,11 @@ pub(super) fn icons_ready(decoded: Vec<(String, Option<icon_theme::Decoded>)>) {
     }
 }
 
+fn size(window: &LauncherWindow, s: &settings::Settings) {
+    window.set_compact_width(s.launcher.width as f32);
+    window.set_visible_rows(s.launcher.visible_rows as i32);
+}
+
 impl Launcher {
     fn publish(&self) {
         let open = self.shown.get();
@@ -162,106 +169,102 @@ impl Launcher {
         });
     }
 
-    fn set_open(&self, open: bool, screen: &str) {
-        let window = &self.window;
-        if open == self.shown.get() {
+    /// The opening and closing transition, where effects can draw.
+    fn transition(&self) -> Option<RefMut<'_, Picture>> {
+        self.fx.as_ref().map(|(picture, _)| picture.borrow_mut())
+    }
+
+    fn show(&self, screen: &str) {
+        if self.shown.replace(true) {
             return;
         }
-        self.shown.set(open);
-        let screen = if open { screen_or_focused(screen) } else { None };
+        let window = &self.window;
+        let screen = screen_or_focused(screen);
         *self.screen.borrow_mut() = screen.clone();
-        if open {
-            window.set_scope(LauncherScope::All);
-            self.search.borrow_mut().open(window);
-            let epoch = self.open_gen.get().wrapping_add(1);
-            self.open_gen.set(epoch);
-            if compositor::available() {
-                let _ = slint::spawn_local(async move {
-                    let windows = compositor::open_windows().await;
-                    let Some(l) = launcher().filter(|l| l.shown.get() && l.open_gen.get() == epoch) else { return };
-                    l.search.borrow_mut().update_windows(windows, &l.window);
-                    l.need_capture.set(true);
-                });
+        window.set_scope(LauncherScope::All);
+        self.search.borrow_mut().open(window);
+        if compositor::available() {
+            *self.listing.borrow_mut() = Some(crate::core::spawn(async {
+                let windows = compositor::open_windows().await;
+                let Some(l) = launcher() else { return };
+                l.search.borrow_mut().update_windows(windows, &l.window);
+                l.need_capture.set(true);
+            }));
+        }
+        let (width, height) = platform::screen_size(screen.as_deref());
+        place_stage(window, width as f32, height as f32);
+        let top = window.get_panel_y() as i32;
+        let mut moved = false;
+        let stage = self.stage.get();
+        platform::update_spec(window.window(), |s| {
+            moved = s.output != screen;
+            s.output = screen.clone();
+            s.margin.0 = if stage { 0 } else { top };
+            s.keyboard = KeyboardInteractivity::Exclusive;
+            s.input = true;
+        });
+        window.invoke_reset();
+        window.set_dimmed(true);
+        if let (true, Some(mut p), Some(look)) = (stage, self.transition(), themes::active().look()) {
+            let speed = settings::get().appearance.launcher_transition_speed;
+            let rate = fx::host::frame_rate().filter(|_| speed > 0.0);
+            if moved || rate.is_none() {
+                end_transition(window, &mut p);
             }
-            let (width, height) = platform::screen_size(screen.as_deref());
-            place_stage(window, width as f32, height as f32);
-            let top = window.get_panel_y() as i32;
-            let mut moved = false;
-            let stage = self.stage.get();
-            platform::update_spec(window.window(), |s| {
-                moved = s.output != screen;
-                s.output = screen.clone();
-                s.margin.0 = if stage { 0 } else { top };
-                s.keyboard = KeyboardInteractivity::Exclusive;
-                s.input = true;
-            });
-            window.invoke_reset();
-            window.set_dimmed(true);
-            if let (true, Some((picture, _)), Some(theme)) = (stage, &self.fx, themes::active().effects) {
-                let mut p = picture.borrow_mut();
-                if moved && p.effect.is_some() {
-                    end_transition(window, &mut p);
-                }
-                if fx::host::frame_rate().is_none() || settings::get().appearance.launcher_transition_speed <= 0.0 {
-                    end_transition(window, &mut p);
-                } else {
-                    let radius = window.global::<crate::Theme>().get_surface_radius();
-                    let rect = panel_rect(window);
-                    let fx_palette = themes::active().fx_palette;
-                    p.effect
-                        .get_or_insert_with(|| {
-                            theme.launcher_transition(
-                                &fx_palette,
-                                rect,
-                                radius,
-                                fx::clock::EffectClock::new(fx::host::frame_rate().unwrap_or(0), settings::get().appearance.launcher_transition_speed as f32),
-                            )
-                        })
-                        .set_active(true);
-                    self.need_capture.set(true);
-                    window.set_panel_hidden(true);
-                    window.window().request_redraw();
-                }
+            if let Some(rate) = rate {
+                let radius = window.global::<crate::Theme>().get_surface_radius();
+                let clock = fx::clock::EffectClock::new(rate, speed as f32);
+                p.effect.get_or_insert_with(|| look.launcher_transition(panel_rect(window), radius, clock)).set_active(true);
+                self.need_capture.set(true);
+                window.set_panel_hidden(true);
+                window.window().request_redraw();
             }
-            let _ = window.show();
-            if !stage {
-                let c = themes::palette::alpha(themes::active().palette.get("crust"), 0.30);
-                let a = c.alpha() as f32 / 255.0;
-                let dim = [c.red() as f32 / 255.0 * a, c.green() as f32 / 255.0 * a, c.blue() as f32 / 255.0 * a, a];
-                platform::set_dim(Some((dim, screen, None)));
-            }
-        } else {
-            crate::bar::tooltip::hide_for(window.window());
-            window.set_dimmed(false);
-            match self.fx.as_ref().map(|(p, ..)| p.borrow_mut()) {
-                Some(mut p) if p.effect.is_some() => {
-                    let t = p.effect.as_mut().unwrap();
-                    self.need_capture.set(!capture_panel(window, t.as_mut()));
-                    t.set_active(false);
-                    window.set_panel_hidden(true);
-                    window.window().request_redraw();
-                    platform::update_spec(window.window(), |s| {
-                        s.keyboard = KeyboardInteractivity::None;
-                        s.input = false;
-                    });
-                }
-                _ => {
-                    let _ = window.hide();
-                }
-            }
-            platform::set_dim(None);
-            self.preview.borrow_mut().clear(self);
+        }
+        let _ = window.show();
+        if !stage {
+            let c = themes::palette::alpha(themes::active().palette.crust, 0.30);
+            let a = c.alpha() as f32 / 255.0;
+            let dim = [c.red() as f32 / 255.0 * a, c.green() as f32 / 255.0 * a, c.blue() as f32 / 255.0 * a, a];
+            platform::set_dim(Some((dim, screen, None)));
         }
         self.publish();
     }
 
+    fn hide(&self) {
+        if !self.shown.replace(false) {
+            return;
+        }
+        let window = &self.window;
+        *self.screen.borrow_mut() = None;
+        *self.listing.borrow_mut() = None;
+        crate::bar::tooltip::hide_for(window.window());
+        window.set_dimmed(false);
+        if let Some(mut p) = self.transition()
+            && let Some(t) = &mut p.effect
+        {
+            self.need_capture.set(!capture_panel(window, t.as_mut()));
+            t.set_active(false);
+            window.set_panel_hidden(true);
+            window.window().request_redraw();
+            platform::update_spec(window.window(), |s| {
+                s.keyboard = KeyboardInteractivity::None;
+                s.input = false;
+            });
+        } else {
+            let _ = window.hide();
+        }
+        platform::set_dim(None);
+        self.search.borrow_mut().close();
+        self.preview.borrow_mut().clear(self);
+        self.publish();
+    }
+
+    /// Hides without the closing transition, or ends the one that plays.
     fn hide_immediately(&self) {
-        if self.shown.get() {
-            self.set_open(false, "");
+        if let Some(mut p) = self.transition() {
+            end_transition(&self.window, &mut p);
         }
-        if let Some((picture, _)) = &self.fx {
-            end_transition(&self.window, &mut picture.borrow_mut());
-        }
+        self.hide();
         let _ = self.window.hide();
     }
 
@@ -282,7 +285,7 @@ pub fn open(screen: &str) {
     if let Some(l) = launcher() {
         crate::bar::panels::close();
         crate::notes::close();
-        l.set_open(true, screen);
+        l.show(screen);
     }
 }
 
@@ -302,73 +305,59 @@ pub(crate) fn tools_changed() {
 
 pub fn close() {
     if let Some(l) = launcher() {
-        l.set_open(false, "");
+        l.hide();
     }
 }
 
 pub fn toggle(screen: &str) {
     let Some(l) = launcher() else { return };
-    if l.shown.get() {
-        let target = screen_or_focused(screen);
-        if !screen.is_empty() && *l.screen.borrow() != target {
-            l.set_open(false, "");
-            open(screen);
-        } else {
-            close();
-        }
-    } else {
+    let elsewhere = !screen.is_empty() && l.screen.borrow().as_deref() != Some(screen);
+    let shown = l.shown.get();
+    l.hide();
+    if !shown || elsewhere {
         open(screen);
     }
 }
 
-fn attach_transition(window: &LauncherWindow, shown: Rc<Cell<bool>>, need_capture: Rc<Cell<bool>>) -> (Rc<RefCell<Picture>>, fx::host::HostHandle) {
+fn attach_transition(window: &LauncherWindow) -> (Rc<RefCell<Picture>>, fx::host::HostHandle) {
     let picture = Rc::new(RefCell::new(Picture::overlay(None)));
-    let timer = fx::host::attach(
-        window.window(),
-        picture.clone(),
-        {
-            let window = window.as_weak();
-            let need_capture = need_capture.clone();
-            move |p| {
-                let Some(window) = window.upgrade() else { return };
-                if p.effect.is_none() {
-                    return;
-                }
-                if fx::host::frame_rate().is_none() {
-                    end_transition(&window, p);
-                    if !shown.get() {
-                        let _ = window.hide();
-                    }
-                    return;
-                }
-                let scale = window.window().scale_factor();
-                let size = window.window().size().to_logical(scale);
-                place_stage(&window, size.width, size.height);
-                if p.fit(size.width, size.height, scale) {
-                    need_capture.set(true);
-                }
-                if let Some(t) = p.effect.as_mut() {
-                    t.set_panel_rect(panel_rect(&window));
-                }
+    let prepare = |p: &mut Picture| {
+        let Some(l) = launcher() else { return };
+        if p.effect.is_none() {
+            return;
+        }
+        let window = &l.window;
+        if fx::host::frame_rate().is_none() {
+            end_transition(window, p);
+            if !l.shown.get() {
+                let _ = window.hide();
             }
-        },
-        {
-            let window = window.as_weak();
-            move |p| {
-                let Some(window) = window.upgrade() else { return };
-                let Some(t) = p.effect.as_mut() else { return };
-                if need_capture.get() && t.capturing() && capture_panel(&window, t.as_mut()) {
-                    need_capture.set(false);
-                }
-                window.set_panel_hidden(t.capturing());
-                if t.closing_finished() {
-                    end_transition(&window, p);
-                    let _ = window.hide();
-                }
-            }
-        },
-        fx::host::redraw_visible(window.as_weak()),
-    );
+            return;
+        }
+        let scale = window.window().scale_factor();
+        let size = window.window().size().to_logical(scale);
+        place_stage(window, size.width, size.height);
+        if p.fit(size.width, size.height, scale) {
+            l.need_capture.set(true);
+        }
+        if let Some(t) = p.effect.as_mut() {
+            t.set_panel_rect(panel_rect(window));
+        }
+    };
+    let follow = |p: &mut Picture| {
+        let Some(l) = launcher() else { return };
+        let Some(t) = p.effect.as_mut() else { return };
+        let window = &l.window;
+        if l.need_capture.get() && t.capturing() && capture_panel(window, t.as_mut()) {
+            l.need_capture.set(false);
+        }
+        window.set_panel_hidden(t.capturing());
+        if t.closing_finished() {
+            end_transition(window, p);
+            let _ = window.hide();
+        }
+    };
+    let timer = fx::host::attach(window.window(), picture.clone(), prepare, follow);
     (picture, timer)
 }
 
@@ -381,9 +370,7 @@ fn activate(i: i32, secondary: bool) {
     match action {
         Action::NonActivatable => return,
         Action::Complete(text) => return complete_to(&l, &text),
-        Action::Command("theme") => return browse(LauncherScope::Themes),
-        Action::Command("tools") => return browse(LauncherScope::Tools),
-        Action::Command("clipboard") => return browse(LauncherScope::Clipboard),
+        Action::Browse(scope) => return browse(scope),
         Action::Tool { id, mode, secondary: alternate, busy } => {
             if (secondary && alternate.is_empty()) || (!secondary && busy) {
                 return;
@@ -432,14 +419,13 @@ fn activate(i: i32, secondary: bool) {
         Action::CalcCopy(text) => {
             crate::clipboard::copy_text(&text);
         }
-        Action::Command(cmd @ ("apply" | "update")) => {
+        Action::System(verb) => {
             let engine = paths::system_manager().display().to_string();
-            launch::in_terminal("speshell-system", &[engine, cmd.into(), "--hold".into()], None);
+            launch::in_terminal("speshell-system", &[engine, verb.into(), "--hold".into()], None);
         }
         Action::Note(name) => crate::notes::open(&screen(), &name),
-        Action::Command("timer") => crate::clock::timers::create_and_open(&screen()),
+        Action::NewTimer => crate::clock::timers::create_and_open(&screen()),
         Action::Panel(id) => crate::bar::panels::open_at(id, &screen(), None),
-        Action::Command("wallpaper") => return browse(LauncherScope::Wallpapers),
         Action::Wallpaper(path) => {
             if let Err(error) = themes::set_wallpaper(&path, false) {
                 crate::notifications::toast("Couldn’t apply wallpaper", &error, &[], None);
@@ -450,16 +436,26 @@ fn activate(i: i32, secondary: bool) {
                 launch::in_terminal("launcher", &args, None);
             }
         }
-        Action::Command("mirror") => {
+        Action::Mirror => {
             crate::display::monitors::toggle_mirror();
         }
-        Action::Command(_) => return,
         Action::Web(url) => {
             launch::run("xdg-open", &["xdg-open".into(), url], None);
         }
     }
     close();
 }
+
+pub const COMMAND: crate::core::ipc::Command = crate::core::ipc::Command::new("launcher", "[open | close | toggle]", |args| {
+    match args {
+        "" | "toggle" => toggle(""),
+        "open" => open(""),
+        "close" => close(),
+        _ => return None,
+    }
+    Some("ok".into())
+})
+.public("open");
 
 pub fn start() {
     let stage = themes::effects_can_draw() && themes::active().effects.is_some();
@@ -475,41 +471,30 @@ pub fn start() {
         || LauncherWindow::new().expect("launcher"),
     );
     windows::add("launcher", windows::Win::Launcher(window.clone_strong()));
-    let size = |window: &LauncherWindow, s: &settings::Settings| {
-        window.set_compact_width(s.launcher.width as f32);
-        window.set_visible_rows(s.launcher.visible_rows as i32);
-    };
     size(&window, &settings::get());
-    settings::on_change({
-        let window = window.as_weak();
-        move |s| {
-            if let Some(w) = window.upgrade() {
-                size(&w, s);
-            }
-        }
-    });
     window.set_stage(stage);
-    let shown = Rc::new(Cell::new(false));
-    let need_capture = Rc::new(Cell::new(false));
     let search = Search::default();
     window.set_results(ModelRc::from(search.model.clone()));
-    let fx = themes::effects_can_draw().then(|| attach_transition(&window, shown.clone(), need_capture.clone()));
+    let fx = themes::effects_can_draw().then(|| attach_transition(&window));
     let part = Rc::new(Launcher {
         window: window.clone_strong(),
-        shown,
-        screen: RefCell::new(None),
+        shown: Cell::new(false),
+        screen: RefCell::default(),
         search: RefCell::new(search),
         preview: RefCell::default(),
         _preview_face: themes::effects_can_draw().then(|| preview::attach_face(&window)),
         stage: Cell::new(stage),
         fx,
-        need_capture: need_capture.clone(),
-        open_gen: Cell::new(0),
+        need_capture: Cell::new(false),
+        listing: RefCell::default(),
     });
-    let (nc1, nc2) = (need_capture.clone(), need_capture.clone());
     crate::slint_set!(window,
-        on_edited => move |text| { if let Some(l) = launcher() { edited(&l, &text); } nc1.set(true); },
-        on_panel_changed => move || nc2.set(true),
+        on_edited => |text| {
+            let Some(l) = launcher() else { return };
+            edited(&l, &text);
+            l.need_capture.set(true);
+        },
+        on_panel_changed => || { if let Some(l) = launcher() { l.need_capture.set(true); } },
         on_complete => |i| {
             let Some(l) = launcher() else { return };
             let text = l.search.borrow().shown.get(i as usize).and_then(|e| e.completion.clone());
@@ -536,34 +521,25 @@ pub fn start() {
         launcher.on_toggle(|screen| toggle(&screen));
     });
     platform::on_closed(|closed| {
-        let Some(l) = launcher().filter(|l| std::ptr::eq(l.window.window(), closed)) else { return };
-        if let Some((picture, ..)) = &l.fx {
-            let mut p = picture.borrow_mut();
-            if p.effect.is_some() {
-                end_transition(&l.window, &mut p);
-            }
+        if let Some(l) = launcher().filter(|l| std::ptr::eq(l.window.window(), closed)) {
+            l.hide_immediately();
         }
-        l.set_open(false, "");
     });
     platform::on_dim_clicked(close);
-    crate::core::ipc::register("launcher", "[open|close|toggle]", |args| {
-        match args {
-            "" | "toggle" => toggle(""),
-            "open" => open(""),
-            "close" => close(),
-            _ => return "launcher [open|close|toggle]".to_string(),
-        }
-        "ok".to_string()
-    });
-    settings::on_change(|_| {
-        if let Some(l) = launcher().filter(|l| l.shown.get()) {
+    settings::on_change(|s| {
+        let Some(l) = launcher() else { return };
+        size(&l.window, s);
+        if l.shown.get() {
             l.search.borrow_mut().refresh(&l.window);
         }
+        preview::warm_faces();
     });
     themes::on_change(|| {
         if let Some(l) = launcher() {
             l.wear_theme();
         }
     });
+    fx::host::on_resumed(preview::warm_faces);
     LAUNCHER.set(Some(part));
+    preview::warm_faces();
 }

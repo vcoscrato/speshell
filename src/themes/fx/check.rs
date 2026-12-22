@@ -1,11 +1,9 @@
-//! Offscreen shader compilation check (`fx-shaders`), GL renderer info (`gl`), and
-//! wallpaper painting. The diagnostics feature adds animated reference scenes.
-
-use std::path::Path;
+//! Offscreen shader compilation check (`fx-shaders`), GL renderer info (`gl`), and, with the
+//! paint feature, wallpaper painting. The diagnostics feature adds animated reference scenes.
 
 use glow::HasContext;
 
-use crate::themes::fx::{Frame, Theme, gpu, is_painting, item::ShaderItem};
+use crate::themes::fx::{Theme, gpu};
 
 /// The GL renderer and version the shell drew with.
 pub fn renderer() -> String {
@@ -14,25 +12,18 @@ pub fn renderer() -> String {
     unsafe { format!("{} | {}", gl.get_parameter_string(glow::RENDERER), gl.get_parameter_string(glow::VERSION)) }
 }
 
-/// Builds every theme's effect shaders on this driver and reflects their uniforms.
+/// Builds every theme's effect shaders on this driver.
 pub fn all_shaders() -> String {
     crate::platform::gl::make_current();
-    let gpu = gpu();
-    let t = std::time::Instant::now();
-    let mut failed = Vec::new();
-    let mut built = 0;
-    for (name, _) in crate::themes::fx::SHADERS.iter().filter(|s| s.0.ends_with(".frag") && !is_painting(s.0)) {
-        match gpu.program(name) {
-            Some(p) if !p.members.is_empty() => built += 1,
-            Some(_) => failed.push(format!("{name}: no uniform block")),
-            None => failed.push(name.to_string()),
-        }
-    }
+    let (gpu, start) = (gpu(), std::time::Instant::now());
+    let shaders: std::collections::BTreeMap<&str, _> = Theme::ALL.iter().flat_map(|t| t.shaders()).map(|s| (s.name, gpu.program(s).is_some())).collect();
+    let failed: Vec<&str> = shaders.iter().filter(|s| !s.1).map(|s| *s.0).collect();
     gpu.collect();
-    format!("{built} built in {:?}; failed: {failed:?}", t.elapsed())
+    format!("{} built in {:?}; failed: {failed:?}", shaders.len() - failed.len(), start.elapsed())
 }
 
-pub(super) fn save_png(px: &[u8], w: u32, h: u32, path: &Path) -> Result<(), String> {
+#[cfg(feature = "paint")]
+pub(super) fn save_png(px: &[u8], w: u32, h: u32, path: &std::path::Path) -> Result<(), String> {
     let mut straight = px.to_vec();
     for p in straight.as_chunks_mut::<4>().0 {
         let a = p[3] as u32;
@@ -47,35 +38,49 @@ pub(super) fn save_png(px: &[u8], w: u32, h: u32, path: &Path) -> Result<(), Str
     image::ImageEncoder::write_image(png, &straight, w, h, image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())
 }
 
-/// `fx-check SCENE THEME out=DIR [key=value ...]`: renders each of `theme`'s paintings to PNG.
-fn paint_scene(theme: Theme, out: &Path, (w, h): (u32, u32)) -> Result<String, String> {
+/// `fx-check paint THEME out=DIR [size=WxH]`: renders `theme`'s painting to PNG.
+#[cfg(feature = "paint")]
+fn paint_scene<'a>(theme: Theme, get: impl Fn(&str) -> Option<&'a str>) -> Result<String, String> {
+    let out = std::path::Path::new(get("out").ok_or("out= is missing")?);
+    let size = get("size").map_or(Some((3840, 2160)), |s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))));
+    let (w, h): (u32, u32) = size.filter(|&(w, h)| w > 0 && h > 0).ok_or("size= is WIDTHxHEIGHT")?;
     crate::platform::gl::make_current();
-    let prefix = format!("{}/", theme.id());
-    let paintings: Vec<&str> = crate::themes::fx::SHADERS.iter().map(|s| s.0).filter(|n| n.starts_with(&prefix) && is_painting(n)).collect();
-    if paintings.is_empty() {
-        return Err(format!("{} has no paintings", theme.id()));
-    }
-    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let (name, text) = theme.painting();
+    let text = text
+        .replace("#include \"../../fx/shaders/common.glsl\"", include_str!("shaders/common.glsl"))
+        .replace("#include \"../../fx/shaders/landscape.glsl\"", include_str!("shaders/landscape.glsl"));
     let gpu = gpu();
+    let program = gpu.link(include_str!("shaders/painting.vert"), &text)?;
     let target = gpu.layer(w, h, false);
-    let mut px = vec![0u8; (w as usize) * (h as usize) * 4];
-    let mut written = Vec::new();
-    for name in paintings {
-        let mut item = ShaderItem::new(name);
-        item.set_rect(0.0, 0.0, w as f32, h as f32).set("resolution", (w as f32, h as f32));
-        let saved = gpu.save();
-        let mut frame = Frame::new(&gpu, &target, (w as f32, h as f32), 1.0);
-        frame.draw(&mut [&mut item]);
-        gpu.restore(saved);
-        gpu.read_rgba(&target, &mut px);
-        let file = name.trim_start_matches(&prefix).trim_end_matches(".frag");
-        let path = out.join(format!("{file}.png"));
-        save_png(&px, w, h, &path)?;
-        written.push(path.display().to_string());
+    // The paintings' block: a matrix and an opacity from their Qt days, then the size.
+    let mut block = [0.0f32; 20];
+    (block[16], block[18], block[19]) = (1.0, w as f32, h as f32);
+    let saved = gpu.save();
+    target.surface().bind(&gpu.gl);
+    gpu.send(glow::UNIFORM_BUFFER, 0, &block.map(f32::to_bits));
+    unsafe {
+        for state in [glow::BLEND, glow::CULL_FACE, glow::SCISSOR_TEST, glow::STENCIL_TEST, glow::DEPTH_TEST] {
+            gpu.gl.disable(state);
+        }
+        gpu.gl.use_program(Some(program));
+        gpu.gl.bind_vertex_array(Some(gpu.vertices));
+        gpu.gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+        gpu.gl.delete_program(program);
     }
+    gpu.restore(saved);
+    let mut px = vec![0u8; (w as usize) * (h as usize) * 4];
+    gpu.read_rgba(&target, &mut px);
     drop(target);
     gpu.collect();
-    Ok(written.join("\n"))
+    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let path = out.join(format!("{name}.png"));
+    save_png(&px, w, h, &path)?;
+    Ok(path.display().to_string())
+}
+
+#[cfg(not(feature = "paint"))]
+fn paint_scene<'a>(_: Theme, _: impl Fn(&str) -> Option<&'a str>) -> Result<String, String> {
+    Err("built without the `paint` feature; rebuild with `--features paint`".into())
 }
 
 /// Runs `fx-check SCENE THEME out=DIR [key=value ...]`.
@@ -92,18 +97,13 @@ pub fn run(args: &str) -> String {
     };
     let opts: Vec<(&str, &str)> = words.filter_map(|w| w.split_once('=')).collect();
     let get = |k: &str| opts.iter().find(|o| o.0 == k).map(|o| o.1);
-    let result = (|| match scene {
-        "paint" => {
-            let out = Path::new(get("out").ok_or("out= is missing")?);
-            let size = get("size").map_or(Some((3840, 2160)), |s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))));
-            let (w, h) = size.filter(|&(w, h)| w > 0 && h > 0).ok_or("size= is WIDTHxHEIGHT")?;
-            paint_scene(theme, out, (w, h))
-        }
+    let result = match scene {
+        "paint" => paint_scene(theme, get),
         #[cfg(feature = "diagnostics")]
         _ => super::scenes::run(scene, theme, get),
         #[cfg(not(feature = "diagnostics"))]
         _ => Err(format!("scene {scene} unavailable. Build with --features diagnostics for animated scenes")),
-    })();
+    };
     match result {
         Ok(log) => log,
         Err(e) => format!("error: {e}"),

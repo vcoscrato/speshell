@@ -38,8 +38,7 @@ impl Shell {
     /// surface of `window`; without xdg-activation, there is none.
     pub(super) fn request_token(&mut self, id: u64, window: Option<Rc<LayerWindow>>) {
         let Some(activation) = &self.activation else { return finish(id, None) };
-        let surface =
-            window.and_then(|w| self.surfaces.iter().find(|s| Rc::ptr_eq(&s.adapter, &w))).and_then(|s| s.role.as_ref()).map(|r| r.wl_surface().clone());
+        let surface = window.and_then(|w| self.surfaces.iter().find(|s| Rc::ptr_eq(&s.adapter, &w))?.surface().cloned());
         let seat_and_serial = self.seat_state.seats().next().zip((self.serial != 0).then_some(self.serial));
         activation.request_token(&self.qh, RequestData { app_id: None, seat_and_serial, surface, udata: id });
     }

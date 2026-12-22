@@ -1,27 +1,65 @@
-//! Default Bluetooth adapter through BlueZ: power, discovery with timeout, pairing/trust,
-//! and battery reporting.
+//! Bluetooth through BlueZ, on its first adapter: power, a scan that ends by itself, pairing that
+//! goes on to trust and connect, and the devices' charge.
 
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, HashMap},
-    rc::Rc,
-    time::Duration,
-};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
 use slint::VecModel;
-use zbus::{Connection, zvariant::OwnedObjectPath};
 
-use crate::BtDevice;
 use crate::bar::panels;
-use crate::core::{Task, bus, ipc, windows};
+use crate::core::{
+    bus::{self, Follow, Mirror, Part},
+    ipc, windows,
+};
+use crate::{BluetoothState, BtDevice};
 
-const BLUEZ: &str = "org.bluez";
 const ADAPTER: &str = "org.bluez.Adapter1";
 const DEVICE: &str = "org.bluez.Device1";
 const BATTERY: &str = "org.bluez.Battery1";
 
+/// What a device was asked to do and hasn't answered.
+#[derive(Clone, Copy, PartialEq)]
+enum Busy {
+    Pairing,
+    Connecting,
+    Disconnecting,
+}
+
 #[derive(Default)]
+struct State {
+    busy: HashMap<String, Busy>,
+    pair_failed: Option<String>,
+    follow: Option<Follow>,
+}
+
+thread_local! {
+    static BLUEZ: Mirror = Mirror::new("org.bluez", "/");
+    static STATE: RefCell<State> = RefCell::default();
+    static LISTS: [Rc<VecModel<BtDevice>>; 3] = Default::default();
+    static SCAN_END: slint::Timer = slint::Timer::default();
+}
+
+fn bluez() -> Mirror {
+    BLUEZ.with(Clone::clone)
+}
+
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    STATE.with(|s| f(&mut s.borrow_mut()))
+}
+
+struct Adapter {
+    path: String,
+    powered: bool,
+    discovering: bool,
+}
+
+fn adapter() -> Option<Adapter> {
+    let (path, props) = bluez().each(ADAPTER).into_iter().next()?;
+    let on = |name| bus::get(&props, name).unwrap_or(false);
+    Some(Adapter { path, powered: on("Powered"), discovering: on("Discovering") })
+}
+
 struct Device {
+    path: String,
     name: String,
     address: String,
     icon: String,
@@ -30,181 +68,40 @@ struct Device {
     battery: Option<u8>,
 }
 
-impl Device {
-    fn take(&mut self, iface: &str, props: &bus::Props) {
-        if iface == BATTERY {
-            self.battery = bus::get(props, "Percentage").or(self.battery);
-            return;
+/// The adapter's devices.
+fn devices() -> Vec<Device> {
+    let (bluez, adapter) = (bluez(), adapter().map(|a| a.path));
+    let mine = bluez.each(DEVICE).into_iter().filter(|(_, props)| adapter.is_some() && bus::text(props, "Adapter") == adapter);
+    mine.map(|(path, props)| {
+        let text = |name| bus::text(&props, name).filter(|t| !t.is_empty());
+        let address = text("Address").unwrap_or_default();
+        Device {
+            name: text("Alias").or_else(|| text("Name")).unwrap_or_else(|| address.clone()),
+            address,
+            icon: text("Icon").unwrap_or_default(),
+            paired: bus::get(&props, "Paired").unwrap_or(false),
+            connected: bus::get(&props, "Connected").unwrap_or(false),
+            battery: bluez.get(&path, BATTERY, "Percentage"),
+            path,
         }
-        let text = |key| bus::get::<String>(props, key);
-        self.name = text("Alias").or_else(|| text("Name")).unwrap_or_else(|| std::mem::take(&mut self.name));
-        self.address = text("Address").unwrap_or_else(|| std::mem::take(&mut self.address));
-        self.icon = text("Icon").unwrap_or_else(|| std::mem::take(&mut self.icon));
-        self.paired = bus::get(props, "Paired").unwrap_or(self.paired);
-        self.connected = bus::get(props, "Connected").unwrap_or(self.connected);
-    }
-}
-
-#[derive(PartialEq)]
-enum Busy {
-    Connecting,
-    Disconnecting,
-}
-
-#[derive(Default)]
-struct State {
-    conn: Option<Connection>,
-    adapter: Option<String>,
-    powered: bool,
-    discovering: bool,
-    devices: BTreeMap<String, Device>,
-    busy: HashMap<String, Busy>,
-    pairing: Option<String>,
-    pair_failed: Option<String>,
-    following: Vec<Task>,
-}
-
-impl State {
-    fn clear_adapter(&mut self) {
-        (self.adapter, self.powered, self.discovering, self.pairing, self.pair_failed) = (None, false, false, None, None);
-        self.devices.clear();
-        self.busy.clear();
-    }
-
-    fn owns_path(&self, path: &str) -> bool {
-        self.adapter.as_deref().is_some_and(|a| path.strip_prefix(a).is_some_and(|r| r.starts_with('/')))
-    }
-}
-
-thread_local! {
-    static STATE: RefCell<State> = RefCell::default();
-    static LISTS: [Rc<VecModel<BtDevice>>; 3] = Default::default();
-    static TIMEOUT: slint::Timer = slint::Timer::default();
-}
-
-pub fn models() -> [Rc<VecModel<BtDevice>>; 3] {
-    LISTS.with(Clone::clone)
-}
-
-fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    STATE.with(|s| f(&mut s.borrow_mut()))
-}
-
-fn on_bus<F: Future<Output = ()> + 'static>(f: impl FnOnce(Connection) -> F) {
-    if let Some(conn) = with(|s| s.conn.clone()) {
-        let _ = slint::spawn_local(f(conn));
-    }
+    })
+    .collect()
 }
 
 pub fn available() -> bool {
-    with(|s| s.adapter.is_some())
+    adapter().is_some()
 }
 
-fn take(s: &mut State, path: &str, ifaces: &HashMap<String, bus::Props>, filter_adapter: bool) {
-    if let Some(props) = ifaces.get(ADAPTER).filter(|_| s.adapter.is_none() || s.adapter.as_deref() == Some(path)) {
-        s.adapter = Some(path.into());
-        s.powered = bus::get(props, "Powered").unwrap_or(false);
-        s.discovering = bus::get(props, "Discovering").unwrap_or(false);
-    }
-    if filter_adapter && !s.owns_path(path) {
-        return;
-    }
-    for iface in [DEVICE, BATTERY] {
-        if let Some(props) = ifaces.get(iface) {
-            s.devices.entry(path.into()).or_default().take(iface, props);
-        }
-    }
-}
-
-fn read() {
-    let _ = slint::spawn_local(async {
-        let Ok(conn) = bus::system().await else { return };
-        if with(|s| s.following.is_empty()) {
-            follow(&conn);
-        }
-        let objects = bus::objects(&conn, BLUEZ, "/").await.unwrap_or_default();
-        with(|s| {
-            s.conn = Some(conn);
-            s.clear_adapter();
-            for (path, ifaces) in &objects {
-                take(s, path.as_str(), ifaces, false);
-            }
-            let adapter = s.adapter.clone();
-            s.devices.retain(|p, _| adapter.as_deref().is_some_and(|a| p.strip_prefix(a).is_some_and(|r| r.starts_with('/'))));
-        });
-        update();
+fn heard() {
+    let devices = devices();
+    let paired: Vec<String> = with(|s| {
+        s.busy.retain(|path, _| devices.iter().any(|d| d.path == *path));
+        s.pair_failed.take_if(|path| !devices.iter().any(|d| d.path == *path));
+        devices.into_iter().filter(|d| d.paired && s.busy.get(&d.path) == Some(&Busy::Pairing)).map(|d| d.path).collect()
     });
-}
-
-fn follow(conn: &Connection) {
-    let following = vec![
-        bus::follow(
-            conn,
-            |r| r.sender(BLUEZ)?.interface("org.freedesktop.DBus.ObjectManager"),
-            |msg| {
-                let header = msg.header();
-                let member = header.member().map(|m| m.as_str()).unwrap_or("");
-                if member == "InterfacesAdded" {
-                    let Ok((path, ifaces)) = msg.body().deserialize::<(OwnedObjectPath, HashMap<String, bus::Props>)>() else { return };
-                    with(|s| take(s, path.as_str(), &ifaces, true));
-                } else if member == "InterfacesRemoved"
-                    && let Ok((path, ifaces)) = msg.body().deserialize::<(OwnedObjectPath, Vec<String>)>()
-                {
-                    with(|s| {
-                        if s.adapter.as_deref() == Some(path.as_str()) && ifaces.iter().any(|i| i == ADAPTER) {
-                            s.clear_adapter();
-                        } else if ifaces.iter().any(|i| i == DEVICE) {
-                            s.devices.remove(path.as_str());
-                            s.busy.remove(path.as_str());
-                            if s.pairing.as_deref() == Some(path.as_str()) {
-                                s.pairing = None;
-                            }
-                        } else if ifaces.iter().any(|i| i == BATTERY)
-                            && let Some(d) = s.devices.get_mut(path.as_str())
-                        {
-                            d.battery = None;
-                        }
-                    });
-                }
-                update();
-            },
-        ),
-        bus::follow(conn, |r| bus::changes(r.sender(BLUEZ)?.path_namespace("/org/bluez")?), changed),
-        bus::follow(conn, |r| bus::owners(r)?.arg(0, BLUEZ), |_| read()),
-    ];
-    with(|s| s.following = following);
-}
-
-fn changed(msg: zbus::Message) {
-    let (Some(path), Some((iface, props))) = (msg.header().path().map(|p| p.to_string()), bus::changed(&msg)) else { return };
-    let relevant = with(|s| {
-        if iface == ADAPTER && s.adapter.as_deref() == Some(path.as_str()) {
-            s.powered = bus::get(&props, "Powered").unwrap_or(s.powered);
-            s.discovering = bus::get(&props, "Discovering").unwrap_or(s.discovering);
-            true
-        } else if let Some(device) = s.devices.get_mut(&path) {
-            device.take(&iface, &props);
-            true
-        } else {
-            false
-        }
-    });
-    if relevant {
-        update();
-    }
-}
-
-fn update() {
-    let paired = with(|s| {
-        if !s.discovering || !s.powered {
-            TIMEOUT.with(slint::Timer::stop);
-        }
-        let path = s.pairing.clone().filter(|p| s.devices.get(p).is_some_and(|d| d.paired))?;
-        s.pairing = None;
-        Some(path)
-    });
-    if let Some(path) = paired {
-        trust_and_connect(path);
+    for path in paired {
+        bluez().put(&path, DEVICE, "Trusted", true);
+        run(path, "Connect", Busy::Connecting);
     }
     publish();
 }
@@ -223,216 +120,177 @@ fn device_icon(icon: &str) -> &'static str {
     }
 }
 
+fn row(s: &State, d: &Device) -> BtDevice {
+    let (busy, failed) = (s.busy.get(&d.path), s.pair_failed.as_ref() == Some(&d.path));
+    let detail = match busy {
+        Some(Busy::Pairing) => "Pairing…".into(),
+        _ if failed => "Could not pair".into(),
+        Some(Busy::Connecting) => "Connecting…".into(),
+        Some(Busy::Disconnecting) => "Disconnecting…".into(),
+        None => {
+            let state = match (d.connected, d.paired) {
+                (true, _) => "Connected",
+                (_, true) => "Paired",
+                _ => "Available",
+            };
+            d.battery.map_or(state.into(), |b| format!("{state} · Battery {b}%"))
+        }
+    };
+    BtDevice {
+        path: d.path.as_str().into(),
+        name: d.name.as_str().into(),
+        detail: detail.into(),
+        icon: device_icon(&d.icon).into(),
+        battery: d.battery.map_or(-1, i32::from),
+        connected: d.connected,
+        paired: d.paired,
+        pairing: busy == Some(&Busy::Pairing),
+        busy: busy.is_some(),
+        failed,
+    }
+}
+
 fn publish() {
-    let (rows, available, powered, discovering, busy) = with(|s| {
-        let mut rows: [Vec<BtDevice>; 3] = Default::default();
-        for (path, d) in &s.devices {
-            let pairing = s.pairing.as_deref() == Some(path.as_str());
-            let busy = s.busy.get(path);
-            let failed = s.pair_failed.as_deref() == Some(path.as_str());
-            let detail = match busy {
-                _ if pairing => "Pairing…".into(),
-                _ if failed => "Could not pair".into(),
-                Some(Busy::Connecting) => "Connecting…".into(),
-                Some(Busy::Disconnecting) => "Disconnecting…".into(),
-                None => {
-                    let state = if d.connected {
-                        "Connected"
-                    } else if d.paired {
-                        "Paired"
-                    } else {
-                        "Available"
-                    };
-                    d.battery.map_or(state.into(), |b| format!("{state} · Battery {b}%"))
-                }
-            };
-            let row = BtDevice {
-                path: path.as_str().into(),
-                name: if d.name.is_empty() { d.address.as_str() } else { d.name.as_str() }.into(),
-                detail: detail.into(),
-                icon: device_icon(&d.icon).into(),
-                battery: d.battery.map_or(-1, i32::from),
-                connected: d.connected,
-                paired: d.paired,
-                pairing,
-                busy: pairing || busy.is_some(),
-                failed,
-            };
-            rows[if row.connected {
-                0
-            } else if row.paired {
-                1
-            } else {
-                2
-            }]
-            .push(row);
-        }
-        for list in &mut rows {
-            list.sort_by_key(|d| d.name.to_lowercase());
-        }
-        (rows, s.adapter.is_some(), s.powered, s.discovering, s.pairing.is_some() || !s.busy.is_empty())
-    });
-    LISTS.with(|lists| {
-        for (list, rows) in lists.iter().zip(rows) {
-            crate::components::sync_rows(list, rows);
-        }
-    });
-    windows::publish("network.bt", move |w| {
-        crate::slint_set!(w.global::<crate::Network>(),
-            set_bt_available => available, set_bt_enabled => powered, set_bt_scanning => discovering, set_bt_any_busy => busy,
-        );
-    });
+    let mut devices = devices();
+    devices.sort_by_key(|d| d.name.to_lowercase());
+    let rows = |list: fn(&Device) -> bool| with(|s| devices.iter().filter(|d| list(d)).map(|d| row(s, d)).collect());
+    let lists = [rows(|d| d.connected), rows(|d| !d.connected && d.paired), rows(|d| !d.connected && !d.paired)];
+    LISTS.with(|models| models.iter().zip(lists).for_each(|(model, rows)| crate::components::sync_rows(model, rows)));
+    let adapter = adapter();
+    let state = BluetoothState {
+        available: adapter.is_some(),
+        enabled: adapter.as_ref().is_some_and(|a| a.powered),
+        scanning: adapter.as_ref().is_some_and(|a| a.discovering),
+        any_busy: with(|s| !s.busy.is_empty()),
+    };
+    windows::publish("bluetooth", move |w| w.global::<crate::Bluetooth>().set_state(state.clone()));
 }
 
-fn adapter_call(method: &'static str) {
-    let Some(adapter) = with(|s| s.adapter.clone()) else { return };
-    on_bus(|conn| async move {
-        let _ = bus::call::<()>(&conn, BLUEZ, &adapter, ADAPTER, method, &()).await;
-    });
-}
-
-pub fn set_enabled(on: bool) {
+fn set_enabled(on: bool) {
     if !on {
-        stop_discovery();
+        stop_scan();
     }
-    let Some(adapter) = with(|s| s.adapter.clone()) else { return };
-    on_bus(|conn| async move {
-        let _ = bus::set(&conn, BLUEZ, &adapter, ADAPTER, "Powered", on).await;
-    });
-}
-
-pub fn start_discovery() {
-    if with(|s| s.powered && !s.discovering) {
-        adapter_call("StartDiscovery");
-        TIMEOUT.with(|t| t.start(slint::TimerMode::SingleShot, Duration::from_secs(20), stop_discovery));
+    if let Some(adapter) = adapter() {
+        bluez().put(&adapter.path, ADAPTER, "Powered", on);
     }
 }
 
-pub fn stop_discovery() {
-    TIMEOUT.with(slint::Timer::stop);
-    if with(|s| s.discovering) {
-        adapter_call("StopDiscovery");
+fn start_scan() {
+    if let Some(adapter) = adapter().filter(|a| a.powered && !a.discovering) {
+        bluez().tell(&adapter.path, ADAPTER, "StartDiscovery", ());
+        SCAN_END.with(|t| t.start(slint::TimerMode::SingleShot, Duration::from_secs(20), stop_scan));
     }
 }
 
-pub fn toggle_discovery() {
-    if with(|s| s.discovering) { stop_discovery() } else { start_discovery() }
+fn stop_scan() {
+    SCAN_END.with(slint::Timer::stop);
+    if let Some(adapter) = adapter().filter(|a| a.discovering) {
+        bluez().tell(&adapter.path, ADAPTER, "StopDiscovery", ());
+    }
 }
 
-pub fn connect(path: &str, on: bool) {
-    let (paired, pairing_active) = with(|s| {
+fn toggle_scan() {
+    if adapter().is_some_and(|a| a.discovering) { stop_scan() } else { start_scan() }
+}
+
+fn connect(path: &str, on: bool) {
+    let Some(device) = devices().into_iter().find(|d| d.path == path) else { return };
+    let pairing = with(|s| {
         s.pair_failed = None;
-        (s.devices.get(path).map(|d| d.paired), s.pairing.is_some())
+        s.busy.values().any(|b| *b == Busy::Pairing)
     });
-    match (on, paired) {
-        (_, None) => {}
-        (false, _) => call(path, "Disconnect", Some(Busy::Disconnecting)),
-        (true, Some(true)) => call(path, "Connect", Some(Busy::Connecting)),
-        (true, Some(false)) if pairing_active => {}
-        (true, Some(false)) => {
-            with(|s| s.pairing = Some(path.into()));
-            let path = path.to_string();
-            on_bus(|conn| async move {
-                let paired = bus::call::<()>(&conn, BLUEZ, &path, DEVICE, "Pair", &()).await.is_ok();
-                let settle = with(|s| {
-                    if s.pairing.as_deref() != Some(path.as_str()) {
-                        return false;
-                    }
-                    s.pairing = None;
-                    if !paired {
-                        s.pair_failed = Some(path.clone());
-                    }
-                    paired
-                });
-                if settle {
-                    trust_and_connect(path);
-                }
-                update();
-            });
-        }
+    match (on, device.paired) {
+        (false, _) => run(device.path, "Disconnect", Busy::Disconnecting),
+        (true, true) => run(device.path, "Connect", Busy::Connecting),
+        (true, false) if pairing => publish(),
+        (true, false) => run(device.path, "Pair", Busy::Pairing),
     }
+}
+
+/// Calls a device's method, showing it busy until the answer. A device that says it is paired
+/// goes on to connect before that.
+fn run(path: String, method: &'static str, busy: Busy) {
+    with(|s| s.busy.insert(path.clone(), busy));
     publish();
-}
-
-fn trust_and_connect(path: String) {
-    on_bus(|conn| async move {
-        let _ = bus::set(&conn, BLUEZ, &path, DEVICE, "Trusted", true).await;
-        call(&path, "Connect", Some(Busy::Connecting));
-    });
-}
-
-fn call(path: &str, method: &'static str, busy: Option<Busy>) {
-    if let Some(busy) = busy {
-        with(|s| s.busy.insert(path.into(), busy));
+    let _ = slint::spawn_local(async move {
+        let done = bluez().call::<()>(&path, DEVICE, method, &()).await;
+        with(|s| {
+            if s.busy.get(&path) == Some(&busy) {
+                s.busy.remove(&path);
+                s.pair_failed = (busy == Busy::Pairing && done.is_err()).then_some(path);
+            }
+        });
         publish();
-    }
-    let path = path.to_string();
-    on_bus(|conn| async move {
-        let _ = bus::call::<()>(&conn, BLUEZ, &path, DEVICE, method, &()).await;
-        with(|s| s.busy.remove(&path));
-        update();
     });
 }
 
-pub fn cancel_pairing() {
-    if let Some(path) = with(|s| s.pairing.clone()) {
-        call(&path, "CancelPairing", None);
+fn cancel_pairing() {
+    if let Some(path) = with(|s| s.busy.iter().find(|(_, b)| **b == Busy::Pairing).map(|(path, _)| path.clone())) {
+        bluez().tell(&path, DEVICE, "CancelPairing", ());
     }
 }
 
-fn find(query: &str) -> Option<String> {
-    let q = query.to_lowercase();
-    with(|s| s.devices.iter().find(|(p, d)| d.address.to_lowercase() == q || d.name.to_lowercase() == q || p.to_lowercase() == q).map(|(p, _)| p.clone()))
-}
-
-fn command(args: &str) -> String {
+fn command(args: &str) -> Option<String> {
     let (verb, rest) = args.trim().split_once(' ').unwrap_or((args.trim(), ""));
     let rest = rest.trim();
-    if !matches!(verb, "" | "panel" | "status") && !available() {
-        return "error: no bluetooth adapter here".into();
+    let adapter = adapter();
+    if !matches!(verb, "" | "panel" | "status") && adapter.is_none() {
+        return Some("error: no bluetooth adapter here".into());
     }
     match verb {
-        "" | "panel" if available() => panels::toggle_on_focused("bluetooth"),
-        "" | "panel" => return "error: no bluetooth panel here".into(),
+        "" | "panel" if adapter.is_some() => panels::toggle_on_focused("bluetooth"),
+        "" | "panel" => return Some("error: no bluetooth panel here".into()),
         "status" => {
-            return with(|s| {
-                let connected = s.devices.values().filter(|d| d.connected).count();
-                format!(
-                    "adapter={}, powered={}, discovering={}, devices={}, connected={connected}",
-                    s.adapter.is_some(),
-                    s.powered,
-                    s.discovering,
-                    s.devices.len()
-                )
-            });
+            let (devices, on) = (devices(), |f: fn(&Adapter) -> bool| adapter.as_ref().is_some_and(f));
+            return Some(format!(
+                "adapter={}, powered={}, discovering={}, devices={}, connected={}",
+                adapter.is_some(),
+                on(|a| a.powered),
+                on(|a| a.discovering),
+                devices.len(),
+                devices.iter().filter(|d| d.connected).count()
+            ));
         }
         "on" => set_enabled(true),
         "off" => set_enabled(false),
-        "toggle" => set_enabled(!with(|s| s.powered)),
+        "toggle" => set_enabled(!adapter.is_some_and(|a| a.powered)),
         "scan" => match rest {
-            "on" | "start" => start_discovery(),
-            "off" | "stop" => stop_discovery(),
-            "" | "toggle" => toggle_discovery(),
-            other => return format!("error: bluetooth scan takes on, off, or toggle, not {other}"),
+            "on" | "start" => start_scan(),
+            "off" | "stop" => stop_scan(),
+            "" | "toggle" => toggle_scan(),
+            _ => return None,
         },
-        "connect" | "disconnect" => match find(rest) {
-            Some(path) => connect(&path, verb == "connect"),
-            None => return format!("error: no bluetooth device matching {rest}"),
-        },
+        "connect" | "disconnect" => {
+            let named = |d: &Device| [&d.address, &d.name, &d.path].iter().any(|t| t.to_lowercase() == rest.to_lowercase());
+            match devices().into_iter().find(named) {
+                Some(device) => connect(&device.path, verb == "connect"),
+                None => return Some(format!("error: no bluetooth device matching {rest}")),
+            }
+        }
         "cancel" => cancel_pairing(),
-        other => return format!("error: unknown bluetooth command: {other}"),
+        _ => return None,
     }
-    "ok".into()
+    Some("ok".into())
 }
 
+pub const COMMAND: ipc::Command =
+    ipc::Command::new("bluetooth", "[panel | status | on | off | toggle | scan [on|off|toggle] | connect DEV | disconnect DEV | cancel]", command);
+
 pub fn start() {
-    ipc::register("bluetooth", "[panel|status|on|off|toggle|scan [on|off|toggle]|connect DEV|disconnect DEV|cancel]", command);
+    windows::publish("bluetooth.actions", |w| {
+        let [connected, paired, nearby] = LISTS.with(Clone::clone);
+        crate::slint_set!(w.global::<crate::Bluetooth>(),
+            set_connected => connected.into(), set_paired => paired.into(), set_nearby => nearby.into(),
+            on_set_enabled => set_enabled, on_toggle_scan => toggle_scan,
+            on_connect => |path, on| connect(&path, on), on_cancel_pairing => cancel_pairing,
+        );
+    });
     panels::register("bluetooth", |shown| {
-        if shown {
-            read();
-        } else {
-            stop_discovery();
+        if !shown {
+            stop_scan();
         }
     });
-    read();
+    let parts = [ADAPTER, DEVICE, BATTERY].map(|iface| Part::Under("/org/bluez", iface)).into();
+    let follow = bluez().follow(parts, |_| heard());
+    with(|s| s.follow = Some(follow));
 }

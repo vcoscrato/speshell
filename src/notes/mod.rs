@@ -4,9 +4,12 @@
 
 mod drawer;
 mod markdown;
+mod tex;
 
 pub(crate) use drawer::{close, open, placed};
 use std::{cell::RefCell, collections::BTreeSet, fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
+
+use slint::SharedString;
 
 use crate::core::{files, ipc, paths, watch};
 use crate::platform;
@@ -25,7 +28,7 @@ enum Phase {
 
 struct PendingDelete {
     name: String,
-    content: String,
+    content: Vec<u8>,
     preview: bool,
     idx: usize,
 }
@@ -36,8 +39,8 @@ struct State {
     tabs: Vec<String>,
     previews: BTreeSet<String>,
     current: String,
-    text: String,
-    saved_text: String,
+    text: SharedString,
+    saved_text: SharedString,
     error: String,
     pending_delete: Option<PendingDelete>,
     save_timer: slint::Timer,
@@ -48,8 +51,13 @@ impl State {
     fn dirty(&self) -> bool {
         self.text != self.saved_text
     }
-    fn management_enabled(&self) -> bool {
-        matches!(self.phase, Phase::Ready | Phase::Unreadable)
+    fn has(&self, name: &str) -> bool {
+        self.tabs.iter().any(|t| t == name)
+    }
+
+    fn add(&mut self, name: &str) {
+        self.tabs.push(name.into());
+        self.tabs.sort_by_key(|n| n.to_lowercase());
     }
 
     fn save_previews(&self) {
@@ -74,6 +82,12 @@ thread_local! {
 
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
     STATE.with(|s| f(&mut s.borrow_mut()))
+}
+/// Shows `error` in the drawer. False, for the caller to return.
+fn fail(error: String) -> bool {
+    with(|st| st.error = error);
+    drawer::update(false);
+    false
 }
 fn notes_dir() -> PathBuf {
     paths::data_dir().join("notes")
@@ -149,12 +163,12 @@ fn load_note(name: &str, remember: bool) {
         st.current = name.into();
         match read {
             Ok(content) => {
-                (st.text, st.saved_text, st.phase) = (content.clone(), content, Phase::Ready);
+                st.text = content.into();
+                (st.saved_text, st.phase) = (st.text.clone(), Phase::Ready);
                 st.error.clear();
             }
             Err(_) => {
-                st.text.clear();
-                st.saved_text.clear();
+                (st.text, st.saved_text) = Default::default();
                 (st.phase, st.error) = (Phase::Unreadable, format!("Could not read {name}. Your other notes were not changed."));
             }
         }
@@ -162,9 +176,10 @@ fn load_note(name: &str, remember: bool) {
     drawer::update(true);
 }
 
-fn ensure_loaded() {
+/// Loads the notes on first use. False when their directory can't be used.
+fn ensure_loaded() -> bool {
     if with(|st| st.phase != Phase::Idle) {
-        return;
+        return true;
     }
     match prepare_dir() {
         Ok(list) => {
@@ -177,11 +192,9 @@ fn ensure_loaded() {
             });
             load_note(&pref, pref != rem);
             watch::matching(&notes_dir(), |n| n.as_encoded_bytes().ends_with(b".txt"), on_fs_change);
+            true
         }
-        Err(e) => {
-            with(|st| st.error = format!("Could not prepare the notes directory. {e}"));
-            drawer::update(false);
-        }
+        Err(e) => fail(format!("Could not prepare the notes directory. {e}")),
     }
 }
 
@@ -191,7 +204,7 @@ fn on_fs_change() {
         None,
         Publish,
         Switch(String),
-        Reload(String),
+        Reload(SharedString),
     }
     let act = with(|st| {
         if st.phase == Phase::Idle {
@@ -215,9 +228,7 @@ fn on_fs_change() {
             }
             return Act::Switch(st.tabs[0].clone());
         }
-        if matches!(st.phase, Phase::Ready | Phase::Unreadable)
-            && let Ok(disk) = fs::read_to_string(note_path(&st.current))
-        {
+        if let Ok(disk) = fs::read_to_string(note_path(&st.current)).map(SharedString::from) {
             if st.phase == Phase::Unreadable {
                 return Act::Reload(disk);
             }
@@ -264,11 +275,7 @@ fn save() -> bool {
             drawer::update(false);
             true
         }
-        Err(_) => {
-            with(|st| st.error = format!("Could not save {name}. Your text remains open."));
-            drawer::update(false);
-            false
-        }
+        Err(_) => fail(format!("Could not save {name}. Your text remains open.")),
     }
 }
 
@@ -277,31 +284,29 @@ fn flush() -> bool {
     save()
 }
 
-fn set_text(next: String) {
-    let changed = with(|st| {
-        if st.phase != Phase::Ready || st.text == next {
+// Runs on every keystroke, so it compares the whole note only once.
+fn set_text(next: SharedString) {
+    let dirty = with(|st| {
+        if st.phase != Phase::Ready {
             return false;
         }
         st.text = next;
-        if st.dirty() {
+        let dirty = st.dirty();
+        if dirty {
             st.save_timer.start(slint::TimerMode::SingleShot, SAVE_DELAY, || {
                 save();
             });
         } else {
             st.save_timer.stop();
         }
-        true
+        dirty
     });
-    if changed {
-        drawer::dirty(with(|st| st.dirty()));
-    }
+    drawer::dirty(dirty);
 }
 
 fn select_note(name: &str) -> bool {
     ensure_loaded();
-    let ok =
-        with(|st| st.management_enabled() && !name.is_empty() && (name != st.current || st.phase == Phase::Unreadable) && st.tabs.iter().any(|t| t == name));
-    if !ok || !flush() {
+    if !with(|st| st.has(name) && (name != st.current || st.phase == Phase::Unreadable)) || !flush() {
         return false;
     }
     load_note(name, true);
@@ -309,20 +314,17 @@ fn select_note(name: &str) -> bool {
 }
 
 fn create_note(raw: &str) -> Option<String> {
-    ensure_loaded();
-    if !with(|st| st.management_enabled()) || !flush() {
+    if !ensure_loaded() || !flush() {
         return None;
     }
     let name = with(|st| unique_note_name(raw, &st.tabs, st.pending_delete.as_ref().map(|d| d.name.as_str())));
     if let Err(e) = files::write_new(&note_path(&name), "") {
-        with(|st| st.error = format!("Could not create {name}. {e}"));
-        drawer::update(false);
+        fail(format!("Could not create {name}. {e}"));
         return None;
     }
     with(|st| {
-        if !st.tabs.iter().any(|t| t == &name) {
-            st.tabs.push(name.clone());
-            st.tabs.sort_by_key(|a| a.to_lowercase());
+        if !st.has(&name) {
+            st.add(&name);
         }
     });
     load_note(&name, true);
@@ -343,12 +345,15 @@ fn rename_file(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<
 }
 
 fn rename(raw: &str) -> Result<(), String> {
+    if !ensure_loaded() {
+        return Err("The notes directory can't be used.".into());
+    }
     let name = raw.trim();
     let old = with(|st| st.current.clone());
     if name == old {
         return Ok(());
     }
-    if !with(|st| st.management_enabled()) || !flush() {
+    if !flush() {
         return Err("Could not save the current note.".into());
     }
     if name.is_empty() || matches!(name, "." | "..") || name.contains('/') || name.chars().any(char::is_control) || name.chars().count() > MAX_NAME_CHARS {
@@ -368,8 +373,7 @@ fn rename(raw: &str) -> Result<(), String> {
             st.save_previews();
         }
         st.current = name.into();
-        st.tabs.push(name.into());
-        st.tabs.sort_by_key(|n| n.to_lowercase());
+        st.add(name);
         if st.phase == Phase::Ready {
             st.error.clear();
         }
@@ -389,21 +393,19 @@ fn purge_pending() {
 
 fn delete_note(name: &str) -> bool {
     ensure_loaded();
-    let Some((idx, is_cur)) =
-        with(|st| (st.management_enabled() && st.tabs.len() > 1).then(|| st.tabs.iter().position(|t| t == name).map(|i| (i, st.current == name))).flatten())
-    else {
-        return false;
+    let (idx, is_cur) = match with(|st| (st.tabs.iter().position(|t| t == name), st.tabs.len(), st.current == name)) {
+        (Some(idx), 2.., is_cur) => (idx, is_cur),
+        _ => return false,
     };
     if is_cur && !flush() {
         return false;
     }
     let path = note_path(name);
-    let content = fs::read_to_string(&path).unwrap_or_else(|_| with(|st| if is_cur { st.text.clone() } else { String::new() }));
-    if let Err(e) = fs::remove_file(&path) {
-        with(|st| st.error = format!("Could not delete {name}. {e}"));
-        drawer::update(false);
-        return false;
-    }
+    // Undo has to bring back exactly what goes, so what can't be read isn't deleted.
+    let content = match fs::read(&path).and_then(|content| fs::remove_file(&path).map(|()| content)) {
+        Ok(content) => content,
+        Err(e) => return fail(format!("Could not delete {name}. {e}")),
+    };
     let next = with(|st| {
         st.tabs.retain(|t| t != name);
         let preview = st.previews.remove(name);
@@ -449,24 +451,18 @@ fn undo_delete() -> bool {
     true
 }
 
-fn handle_ipc(args: &str) -> String {
+fn handle_ipc(args: &str) -> Option<String> {
     let (cmd, rest) = args.trim().split_once(char::is_whitespace).map_or((args.trim(), ""), |(c, r)| (c, r.trim()));
-    match cmd {
+    Some(match cmd {
         "" | "toggle" | "open" | "close" | "new" if rest.is_empty() => {
             if cmd == "close" || (matches!(cmd, "" | "toggle") && drawer::shown()) {
                 close();
-                return "closed".into();
+                return Some("closed".into());
             }
             open("", "");
-            if cmd == "new" && create_note("").is_none() {
-                return "error: cannot create note".into();
-            }
-            "open".into()
+            if cmd == "new" && create_note("").is_none() { "error: cannot create note" } else { "open" }.into()
         }
-        "rename" if !rest.is_empty() => {
-            ensure_loaded();
-            rename(rest).map_or_else(|e| format!("error: {e}"), |_| "ok".into())
-        }
+        "rename" if !rest.is_empty() => rename(rest).map_or_else(|e| format!("error: {e}"), |()| "ok".into()),
         "list" => {
             ensure_loaded();
             with(|st| st.tabs.iter().map(|t| if t == &st.current { format!("*{t}") } else { t.clone() }).collect::<Vec<_>>().join("\n"))
@@ -474,8 +470,8 @@ fn handle_ipc(args: &str) -> String {
         "get" => {
             ensure_loaded();
             if rest.is_empty() || with(|st| st.current == rest && st.phase == Phase::Ready) {
-                with(|st| st.text.clone())
-            } else if !with(|st| st.tabs.iter().any(|name| name == rest)) {
+                with(|st| st.text.to_string())
+            } else if !with(|st| st.has(rest)) {
                 format!("error: no such note: {rest}")
             } else {
                 fs::read_to_string(note_path(rest)).unwrap_or_else(|_| format!("error: no such note: {rest}"))
@@ -484,7 +480,7 @@ fn handle_ipc(args: &str) -> String {
         "set" => {
             ensure_loaded();
             if with(|st| st.phase != Phase::Ready) {
-                return "error: note is not editable".into();
+                return Some("error: note is not editable".into());
             }
             set_text(rest.into());
             drawer::update(true);
@@ -494,18 +490,22 @@ fn handle_ipc(args: &str) -> String {
         "create" if !rest.is_empty() => create_note(rest).unwrap_or_else(|| "error: cannot create note".into()),
         "delete" if !rest.is_empty() => if delete_note(rest) { "ok" } else { "error: cannot delete note" }.into(),
         "undo" => if undo_delete() { "ok" } else { "error: nothing to undo" }.into(),
-        _ => format!("notes {USAGE}"),
-    }
+        _ => return None,
+    })
 }
 
-const USAGE: &str = "[open|close|toggle|new|list|get [NAME]|set TEXT|select NAME|create NAME|rename NAME|delete NAME|undo]";
+pub const COMMAND: ipc::Command = ipc::Command::new(
+    "notes",
+    "[open | close | toggle | new | list | get [NAME] | set TEXT | select NAME | create NAME | rename NAME | delete NAME | undo]",
+    handle_ipc,
+)
+.public("open");
 
 pub fn start() {
     drawer::start();
     platform::on_exit(|| {
         let _ = flush();
     });
-    ipc::register("notes", USAGE, handle_ipc);
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
+use slint::{ComponentHandle, Image};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer};
 
 use crate::core::{
@@ -16,12 +16,11 @@ use crate::core::{
 };
 use crate::platform::{self, LayerSpec, LayerWindow, gl};
 use crate::themes::fx::{
-    self, Frame, InteractionEffect, Rect, Texture,
+    self, Frame, InteractionEffect, Look, Rect, Texture,
     clock::EffectClock,
     gpu,
-    host::{HostHandle, Pacer, redraw_visible},
+    host::{HostHandle, Pacer},
     knob::{Hand, KnobEffect},
-    palette::Palette,
 };
 use crate::{FxWindow, KnobPicture, KnobState};
 
@@ -61,10 +60,13 @@ struct Live {
     quiet: u32,
 }
 
+/// A knob at rest, kept as drawn. Its texture outlives its image in every window: dropped
+/// stills are retired, and windows asked for their knobs again.
 struct Still {
     generation: u64,
     hand: Hand,
     scale: f32,
+    texture: Texture,
     image: Image,
     at: (f32, f32),
     size: (f32, f32),
@@ -87,6 +89,7 @@ struct Knobs {
     drivers: Vec<Driver>,
     retired: Vec<(Texture, Instant)>,
     retire_timer: slint::Timer,
+    asked_again: Option<Instant>,
 }
 
 type Overlay = Rc<RefCell<fx::Picture<Option<Box<dyn InteractionEffect>>>>>;
@@ -103,15 +106,11 @@ thread_local! {
     static STAGE: RefCell<Option<Rc<Stage>>> = const { RefCell::new(None) };
 }
 
-fn effects() -> Option<(fx::Theme, Palette)> {
-    if !super::effects_can_draw() {
-        return None;
-    }
-    let active = super::active();
-    active.effects.map(|t| (t, active.fx_palette))
+fn effects() -> Option<Look> {
+    super::active().look().filter(|_| super::effects_can_draw())
 }
 
-fn moving() -> Option<(fx::Theme, Palette)> {
+fn moving() -> Option<Look> {
     effects().filter(|_| fx::host::frame_rate().is_some())
 }
 
@@ -142,18 +141,14 @@ pub(super) fn frame_for(bounds: Rect, scale: f32) -> ((f32, f32), (u32, u32)) {
     ((-left / scale, -top / scale), ((right - left).max(1.0) as u32, (bottom - top).max(1.0) as u32))
 }
 
-pub(super) fn render_knob(knob: &mut dyn KnobEffect, target: &Texture, size: (f32, f32), scale: f32, at: (f32, f32), unpremul: bool) {
+/// Draws `knob` into `target` for Slint, in straight alpha: a knob is one draw.
+pub(super) fn render_knob(look: &Look, knob: &mut dyn KnobEffect, target: &Texture, size: (f32, f32), scale: f32, at: (f32, f32)) {
     let gpu = gpu();
     gpu.collect();
     let saved = gpu.save();
-    let mut frame = Frame::new(&gpu, target, size, scale);
-    knob.render(&mut frame, at);
-    if !frame.cleared {
-        frame.draw(&mut []);
-    }
-    if unpremul {
-        gpu.unpremultiply(&mut frame, target, size);
-    }
+    let frame = Frame::new(&gpu, target, size, scale).cleared().straight();
+    frame.scene(look, knob.time(), Rect::default(), 0.0);
+    knob.render(&frame, at);
     gpu.restore(saved);
 }
 
@@ -209,7 +204,7 @@ impl Knobs {
         }
     }
 
-    fn picture(&mut self, (theme, palette): (fx::Theme, Palette), win: &Win, key: &WinKey, state: &KnobState, tick: i32) -> KnobPicture {
+    fn picture(&mut self, look: &Look, win: &Win, key: &WinKey, state: &KnobState, tick: i32) -> KnobPicture {
         let (id, hand, origin) = (state.id, hand_of(state), (state.x, state.y));
         self.free_retired();
         let scale = win.window().scale_factor();
@@ -225,7 +220,7 @@ impl Knobs {
                 (l.hand, l.quiet, l.drawn) = (hand, 0, false);
             }
             if !l.drawn || l.scale != scale {
-                self.draw_live(&mut l, scale);
+                self.draw_live(look, &mut l, scale);
             }
             let picture = place(&l.image, l.at, l.size, origin, scale);
             self.live.push(l);
@@ -233,7 +228,7 @@ impl Knobs {
         }
         let rest = at_rest(&hand);
         if id > 0 && (hand.hovered || hand.pressed || prev.is_some_and(|p| at_rest(&p) != rest)) {
-            let mut knob = theme.knob(&palette, &prev.map_or(rest, |p| at_rest(&p)));
+            let mut knob = look.theme.knob(&prev.map_or(rest, |p| at_rest(&p)));
             knob.set_frame_rate(fx::host::frame_rate().unwrap_or(0));
             knob.set(&hand);
             let mut l = Live {
@@ -250,7 +245,7 @@ impl Knobs {
                 seen: tick,
                 quiet: 0,
             };
-            self.draw_live(&mut l, scale);
+            self.draw_live(look, &mut l, scale);
             let picture = place(&l.image, l.at, l.size, origin, scale);
             self.live.push(l);
             win.window().request_redraw();
@@ -259,32 +254,54 @@ impl Knobs {
         let generation = self.generation;
         let still = match self.stills.iter().position(|s| s.generation == generation && s.hand == rest && s.scale == scale) {
             Some(i) => self.stills.remove(i),
-            None => draw_still(&mut *theme.knob(&palette, &rest), rest, generation, scale),
+            None => draw_still(look, &mut *look.theme.knob(&rest), rest, generation, scale),
         };
         let picture = place(&still.image, still.at, still.size, origin, scale);
         self.stills.push(still);
         if self.stills.len() > STILLS {
-            self.stills.remove(0);
+            let old = self.stills.remove(0);
+            self.retire(old.texture);
+            self.ask_again_soon();
         }
         picture
     }
 
-    fn draw_live(&mut self, l: &mut Live, scale: f32) {
+    /// A window may still show a retired still: after this frame, have every window ask for
+    /// its knobs again, before the texture goes. At most once a second, should more knobs at
+    /// rest show at once than are kept.
+    fn ask_again_soon(&mut self) {
+        if self.asked_again.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        self.asked_again = Some(Instant::now());
+        slint::Timer::single_shot(Duration::ZERO, || KNOBS.with(|k| k.borrow_mut().ask_again()));
+    }
+
+    /// Has every window ask for its knobs again; live ones carry on.
+    fn ask_again(&mut self) {
+        for win in windows::all() {
+            let Some(key) = WinKey::of(win.window()) else { continue };
+            let d = self.driver(&key);
+            d.tick += 1;
+            let tick = d.tick;
+            self.live.iter_mut().filter(|l| l.window.matches(&key)).for_each(|l| l.seen = tick);
+            win.global::<crate::Fx>().set_tick(tick);
+        }
+    }
+
+    fn draw_live(&mut self, look: &Look, l: &mut Live, scale: f32) {
         let (at, (w, h)) = frame_for(l.knob.bounds(), scale);
         if !(l.scale == scale && l.texture.as_ref().is_some_and(|t| t.width >= w && t.height >= h)) {
             if let Some(old) = l.texture.take() {
                 self.retire(old);
             }
+            // Half floats keep a knob's glow brighter than its coverage; retired after the window swaps.
             let t = gpu().layer(w.next_multiple_of(16), h.next_multiple_of(16), true);
-            // SAFETY: texture belongs to the shell's GL context and is retired after the window swaps.
-            l.image = unsafe { slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(t.id.0, (t.width, t.height).into()) }
-                .origin(slint::BorrowedOpenGLTextureOrigin::TopLeft)
-                .build();
-            (l.texture, l.scale) = (Some(t), scale);
+            (l.image, l.texture, l.scale) = (t.image(), Some(t), scale);
         }
         let Some(t) = &l.texture else { return };
         (l.at, l.size) = (at, (t.width as f32 / scale, t.height as f32 / scale));
-        render_knob(&mut *l.knob, t, l.size, scale, l.at, true);
+        render_knob(look, &mut *l.knob, t, l.size, scale, l.at);
         l.drawn = true;
     }
 
@@ -325,15 +342,17 @@ impl Knobs {
         let d = self.driver(key);
         d.tick += 1;
         let tick_out = d.tick;
-        let key_cb = key.clone();
-        let want_frame = d.pacer.update(any, rate, move || match key_cb.find() {
-            Some(w) if w.window().is_visible() => {
-                w.window().request_redraw();
-                true
-            }
-            _ => {
-                KNOBS.with(|k| k.borrow_mut().retire_window(&key_cb));
-                false
+        let want_frame = d.pacer.update(any, rate, || {
+            let key = key.clone();
+            move || match key.find() {
+                Some(w) if w.window().is_visible() => {
+                    w.window().request_redraw();
+                    true
+                }
+                _ => {
+                    KNOBS.with(|k| k.borrow_mut().retire_window(&key));
+                    false
+                }
             }
         });
         (want_frame, Some(tick_out))
@@ -351,29 +370,27 @@ impl Knobs {
 
     fn reset(&mut self) {
         self.generation += 1;
-        self.stills.clear();
+        for still in std::mem::take(&mut self.stills) {
+            self.retire(still.texture);
+        }
         self.last.clear();
         self.drain_live(|_| true);
     }
 }
 
-fn draw_still(knob: &mut dyn KnobEffect, hand: Hand, generation: u64, scale: f32) -> Still {
+/// A knob at rest, drawn once into a texture Slint shows as is.
+fn draw_still(look: &Look, knob: &mut dyn KnobEffect, hand: Hand, generation: u64, scale: f32) -> Still {
     let (at, (w, h)) = frame_for(knob.bounds(), scale);
     let size = (w as f32 / scale, h as f32 / scale);
-    let gpu = gpu();
-    let target = gpu.layer(w, h, false);
-    render_knob(knob, &target, size, scale, at, false);
-    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
-    gpu.read_rgba(&target, pixels.make_mut_bytes());
-    drop(target);
-    gpu.collect();
-    Still { generation, hand, scale, image: Image::from_rgba8_premultiplied(pixels), at, size }
+    let texture = gpu().layer(w, h, false);
+    render_knob(look, knob, &texture, size, scale, at);
+    Still { generation, hand, scale, image: texture.image(), texture, at, size }
 }
 
 fn knob(key: &WinKey, state: KnobState, tick: i32) -> KnobPicture {
-    let (Some(effects), Some(win)) = (moving(), key.find()) else { return KnobPicture::default() };
+    let (Some(look), Some(win)) = (moving(), key.find()) else { return KnobPicture::default() };
     gl::make_current();
-    KNOBS.with(|k| k.borrow_mut().picture(effects, &win, key, &state, tick))
+    KNOBS.with(|k| k.borrow_mut().picture(&look, &win, key, &state, tick))
 }
 
 fn frame(key: &WinKey) -> bool {
@@ -406,12 +423,8 @@ fn stage() -> Rc<Stage> {
         ..Default::default()
     };
     let window = platform::with_spec(spec, || FxWindow::new().expect("fx window"));
-    let (shows, fits, ends) = (window.as_weak(), window.as_weak(), window.as_weak());
-    let picture: Overlay = Rc::new(RefCell::new(fx::Picture::new(None, move |img| {
-        if let Some(w) = shows.upgrade() {
-            w.set_picture(img);
-        }
-    })));
+    let (fits, ends) = (window.as_weak(), window.as_weak());
+    let picture: Overlay = Rc::new(RefCell::new(fx::Picture::overlay(None)));
     let handle = fx::host::attach(
         window.window(),
         picture.clone(),
@@ -435,7 +448,6 @@ fn stage() -> Rc<Stage> {
                 }
             }
         },
-        redraw_visible(window.as_weak()),
     );
     let stage = Rc::new(Stage { window, picture, screen: RefCell::default(), _handle: handle });
     STAGE.with(|s| s.replace(Some(stage.clone())));
@@ -452,7 +464,7 @@ fn stop(stage: &Stage) {
 
 fn interact(key: &WinKey, event: impl FnOnce(&mut dyn InteractionEffect, (f32, f32))) {
     let speed = settings::get().appearance.control_effects_speed as f32;
-    let (Some((theme, palette)), Some(win)) = (moving().filter(|_| speed > 0.0), key.find()) else { return };
+    let (Some(look), Some(win)) = (moving().filter(|_| speed > 0.0), key.find()) else { return };
     let (screen, origin) = match &*win {
         Win::Bar(bar) => {
             let m = bar.get_monitor().to_string();
@@ -478,7 +490,7 @@ fn interact(key: &WinKey, event: impl FnOnce(&mut dyn InteractionEffect, (f32, f
     }
     {
         let mut p = stage.picture.borrow_mut();
-        let eff = p.effect.get_or_insert_with(|| theme.interactions(&palette, EffectClock::new(fx::host::frame_rate().unwrap_or(0), speed)));
+        let eff = p.effect.get_or_insert_with(|| look.interactions(EffectClock::new(fx::host::frame_rate().unwrap_or(0), speed)));
         event(eff.as_mut(), origin);
     }
     if !stage.window.window().is_visible() {
@@ -496,13 +508,7 @@ fn changed() {
     KNOBS.with(|k| {
         let mut k = k.borrow_mut();
         k.reset();
-        for win in windows::all() {
-            if let Some(key) = WinKey::of(win.window()) {
-                let d = k.driver(&key);
-                d.tick += 1;
-                win.global::<crate::Fx>().set_tick(d.tick);
-            }
-        }
+        k.ask_again();
     });
     if let Some(stage) = STAGE.with(|s| s.borrow().clone()) {
         stop(&stage);

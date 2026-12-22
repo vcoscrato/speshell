@@ -16,7 +16,7 @@ use std::{
 };
 
 use async_process::Child;
-use slint::{Color, ModelRc, SharedString, VecModel};
+use slint::{Color, ModelRc, VecModel};
 
 use crate::ActivityChipData;
 use crate::bar::panels;
@@ -26,19 +26,85 @@ use crate::{launcher::apps, notifications};
 
 struct ToolSpec {
     id: &'static str,
+    /// Its short name, for toasts and `msg tool`.
     label: &'static str,
     icon: &'static str,
     requires: &'static [&'static str],
     screen_mode: bool,
+    /// The launcher's row: its title, what it does, what Enter does and more words that find it.
+    title: &'static str,
+    about: &'static str,
+    primary: &'static str,
+    keywords: &'static str,
 }
 
 const CATALOG: &[ToolSpec] = &[
-    ToolSpec { id: "dictate", label: "Dictation", icon: "dictation", requires: &["pw-record"], screen_mode: false },
-    ToolSpec { id: "ocr", label: "Copy text", icon: "text-scan", requires: &["grim", "slurp", "tesseract"], screen_mode: false },
-    ToolSpec { id: "screenshot", label: "Screenshot", icon: "screenshot", requires: &["grim", "slurp"], screen_mode: true },
-    ToolSpec { id: "record", label: "Record", icon: "record", requires: &["wf-recorder", "slurp"], screen_mode: true },
-    ToolSpec { id: "qr", label: "Scan code", icon: "qrcode", requires: &["grim", "slurp", "zbarimg"], screen_mode: false },
-    ToolSpec { id: "color", label: "Pick color", icon: "color-picker", requires: &["hyprpicker"], screen_mode: false },
+    ToolSpec {
+        id: "dictate",
+        label: "Dictation",
+        icon: "dictation",
+        requires: &["pw-record"],
+        screen_mode: false,
+        title: "Dictation",
+        about: "Speak, then type the transcript into the focused app.",
+        primary: "Start dictation",
+        keywords: "dictate voice speech stop",
+    },
+    ToolSpec {
+        id: "ocr",
+        label: "Copy text",
+        icon: "text-scan",
+        requires: &["grim", "slurp", "tesseract"],
+        screen_mode: false,
+        title: "Copy text from screen",
+        about: "Select an area to read its text into the clipboard.",
+        primary: "Select area",
+        keywords: "ocr recognize scan",
+    },
+    ToolSpec {
+        id: "screenshot",
+        label: "Screenshot",
+        icon: "screenshot",
+        requires: &["grim", "slurp"],
+        screen_mode: true,
+        title: "Screenshot",
+        about: "Save to Pictures and copy to the clipboard.",
+        primary: "Select area",
+        keywords: "capture print screen snapshot snip",
+    },
+    ToolSpec {
+        id: "record",
+        label: "Record",
+        icon: "record",
+        requires: &["wf-recorder", "slurp"],
+        screen_mode: true,
+        title: "Record screen",
+        about: "Record video with sound and save it to Videos.",
+        primary: "Select area",
+        keywords: "capture video recording screencast stop",
+    },
+    ToolSpec {
+        id: "qr",
+        label: "Scan code",
+        icon: "qrcode",
+        requires: &["grim", "slurp", "zbarimg"],
+        screen_mode: false,
+        title: "Scan code",
+        about: "Select a QR code or barcode to copy its contents.",
+        primary: "Select area",
+        keywords: "qr barcode scan",
+    },
+    ToolSpec {
+        id: "color",
+        label: "Pick color",
+        icon: "color-picker",
+        requires: &["hyprpicker"],
+        screen_mode: false,
+        title: "Pick screen color",
+        about: "Copy a pixel’s color to the clipboard.",
+        primary: "Pick color",
+        keywords: "eyedropper colour hex",
+    },
 ];
 
 struct ActiveRecording {
@@ -55,7 +121,6 @@ struct State {
     /// The chips shown, each with when it appeared, and the ticker that counts their time.
     chips: Vec<(SystemTime, ActivityChipData)>,
     ticker: slint::Timer,
-    launch_timer: slint::Timer,
 }
 
 thread_local! {
@@ -169,18 +234,20 @@ fn chip_clicked(id: &str, right: bool) {
     };
 }
 
-#[derive(Default)]
+/// A tool as the launcher shows it now.
+#[derive(Clone, Copy, Default)]
 pub(crate) struct ToolRow {
     pub id: &'static str,
-    pub label: SharedString,
-    pub primary_label: SharedString,
-    pub icon: SharedString,
-    pub active: bool,
-    pub busy: bool,
-    pub secondary_icon: SharedString,
-    pub secondary_label: SharedString,
+    pub title: &'static str,
+    pub about: &'static str,
+    pub icon: &'static str,
+    pub primary: &'static str,
+    pub secondary_icon: &'static str,
+    pub secondary_label: &'static str,
     pub mode: &'static str,
     pub secondary_mode: &'static str,
+    pub busy: bool,
+    pub keywords: &'static str,
 }
 
 pub(crate) fn rows() -> Vec<ToolRow> {
@@ -189,29 +256,38 @@ pub(crate) fn rows() -> Vec<ToolRow> {
     CATALOG
         .iter()
         .filter(|s| is_installed(s))
-        .map(|spec| match (spec.id, &dictating) {
-            ("record", _) if recording => ToolRow { id: spec.id, icon: "record-stop".into(), active: true, mode: "stop", ..Default::default() },
-            ("dictate", Some(d)) => ToolRow {
+        .map(|spec| {
+            let row = ToolRow {
                 id: spec.id,
-                label: d.doing.into(),
-                primary_label: d.next.into(),
-                icon: d.icon.into(),
-                active: true,
-                busy: d.busy,
-                secondary_icon: "close".into(),
-                secondary_label: "Discard".into(),
-                secondary_mode: "cancel",
+                title: spec.title,
+                about: spec.about,
+                icon: spec.icon,
+                primary: spec.primary,
+                keywords: spec.keywords,
                 ..Default::default()
-            },
-            _ => ToolRow {
-                id: spec.id,
-                label: spec.label.into(),
-                icon: spec.icon.into(),
-                secondary_icon: if spec.screen_mode { "display" } else { "" }.into(),
-                secondary_label: if spec.screen_mode { "Whole screen" } else { "" }.into(),
-                secondary_mode: if spec.screen_mode { "screen" } else { "" },
-                ..Default::default()
-            },
+            };
+            match (spec.id, &dictating) {
+                ("record", _) if recording => ToolRow {
+                    title: "Stop recording",
+                    about: "Save the screen recording to Videos.",
+                    icon: "record-stop",
+                    primary: "Stop and save",
+                    mode: "stop",
+                    ..row
+                },
+                ("dictate", Some(d)) => ToolRow {
+                    about: d.doing,
+                    icon: d.icon,
+                    primary: if d.busy { "Working…" } else { d.next },
+                    secondary_icon: "close",
+                    secondary_label: "Discard",
+                    secondary_mode: "cancel",
+                    busy: d.busy,
+                    ..row
+                },
+                _ if spec.screen_mode => ToolRow { secondary_icon: "display", secondary_label: "Entire screen", secondary_mode: "screen", ..row },
+                _ => row,
+            }
         })
         .collect()
 }
@@ -278,21 +354,6 @@ pub(super) fn track_recording(pid: libc::pid_t, started_at: SystemTime, file: Op
     sync_all();
 }
 
-fn detect_recording() {
-    let Some((pid, started_at, file)) = read_running_recorder_pid() else {
-        if with(|s| {
-            s.recording.as_ref().is_some_and(|r| !is_wf_recorder(r.pid)) && {
-                s.recording = None;
-                true
-            }
-        }) {
-            sync_all();
-        }
-        return;
-    };
-    track_recording(pid, started_at, file, None);
-}
-
 fn stop_recording() -> bool {
     let pid = with(|s| s.recording.as_ref().map(|r| r.pid)).or_else(|| read_running_recorder_pid().map(|(p, ..)| p));
     if let Some(pid) = pid
@@ -338,14 +399,19 @@ fn follow_shares() {
         if with(|s| s.sharing.as_ref().map(|(raw, _)| raw) == watchers.as_ref()) {
             return;
         }
-        let named = watchers.map(|raw| {
-            let mut names: Vec<String> = raw.iter().map(|app| apps::entry_for(app).map_or_else(|| app.clone(), |entry| entry.name)).collect();
-            names.sort();
-            names.dedup();
-            (raw, names.join(", "))
-        });
-        with(|s| s.sharing = named);
+        with(|s| s.sharing = watchers.clone().map(|raw| (raw, String::new())));
         publish_chips();
+        let Some(raw) = watchers.filter(|raw| !raw.is_empty()) else { return };
+        let _ = slint::spawn_local(async move {
+            let apps = apps::current().await;
+            let mut names: Vec<&str> = raw.iter().map(|app| apps::match_entry(&apps, app).map_or(app.as_str(), |i| &apps[i].name)).collect();
+            names.sort_unstable();
+            names.dedup();
+            let named = with(|s| s.sharing.as_mut().filter(|(watching, _)| *watching == raw).map(|(_, shown)| *shown = names.join(", ")));
+            if named.is_some() {
+                publish_chips();
+            }
+        });
     });
 }
 
@@ -400,14 +466,7 @@ pub fn run(id: &str, mode: &str, close_panels: bool) -> Result<(), String> {
         if stopping_record {
             exec();
         } else {
-            let mut exec = Some(exec);
-            with(|s| {
-                s.launch_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(180), move || {
-                    if let Some(f) = exec.take() {
-                        f();
-                    }
-                })
-            });
+            slint::Timer::single_shot(Duration::from_millis(180), exec);
         }
     } else {
         exec();
@@ -415,18 +474,15 @@ pub fn run(id: &str, mode: &str, close_panels: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn handle_ipc(args: &str) -> String {
-    let mut parts = args.split_whitespace();
-    match (parts.next(), parts.next()) {
-        (None | Some("list"), None) => CATALOG.iter().filter(|s| is_installed(s)).map(|s| format!("{}\t{}", s.id, s.label)).collect::<Vec<_>>().join("\n"),
-        (Some("list"), Some(extra)) => format!("error: unexpected argument for tool list: {extra}"),
-        (Some(name), mode) => match run(name, mode.unwrap_or(""), false) {
-            Ok(()) => "ok".into(),
-            Err(e) => format!("error: {e}"),
-        },
-        (None, Some(_)) => unreachable!(),
+fn handle_ipc(args: &str) -> Option<String> {
+    let (name, mode) = args.split_once(' ').unwrap_or((args, ""));
+    match name {
+        "" | "list" => Some(CATALOG.iter().filter(|s| is_installed(s)).map(|s| format!("{}\t{}", s.id, s.label)).collect::<Vec<_>>().join("\n")),
+        _ => Some(run(name, mode, false).map_or_else(|e| format!("error: {e}"), |()| "ok".into())),
     }
 }
+
+pub const COMMAND: ipc::Command = ipc::Command::new("tool", "[list | NAME [MODE]]", handle_ipc).public("");
 
 pub fn start() {
     let chips = CHIPS.with(Rc::clone);
@@ -435,8 +491,9 @@ pub fn start() {
     });
     dictation::on_change(sync_all);
     dictation::start();
-    ipc::register("tool", "[list|NAME [MODE]]", handle_ipc);
-    detect_recording();
+    if let Some((pid, started_at, file)) = read_running_recorder_pid() {
+        track_recording(pid, started_at, file, None);
+    }
     follow_shares();
     sync_all();
 }

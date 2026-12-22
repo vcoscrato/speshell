@@ -18,4 +18,4 @@ pub mod watch;
 pub mod windows;
 
 pub use process::{adopt, command, exited, pss_kb, with_pdeathsig, writer};
-pub use tasks::{Coalesce, Listeners, Task, spawn, within};
+pub use tasks::{Coalesce, Listeners, Task, all, spawn, within};

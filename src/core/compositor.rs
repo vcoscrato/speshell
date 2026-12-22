@@ -13,11 +13,12 @@ use std::{
     path::PathBuf,
     process::Stdio,
     rc::Rc,
+    time::Duration,
 };
 
 use async_io::Async;
 use futures_lite::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, io::BufReader};
-use serde_json::Value;
+use serde::{Deserialize, de::DeserializeOwned};
 use slint::{ModelRc, VecModel};
 
 use crate::Workspace;
@@ -58,8 +59,84 @@ async fn request(command: &str) -> Option<String> {
     Some(out)
 }
 
-async fn json(what: &str) -> Value {
-    request(&format!("j/{what}")).await.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
+async fn json<T: DeserializeOwned>(what: &str) -> Option<T> {
+    let text = request(&format!("j/{what}")).await?;
+    serde_json::from_str(&text).ok()
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct WorkspaceRef {
+    id: i32,
+    name: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawMonitor {
+    id: Option<i64>,
+    name: Option<String>,
+    model: String,
+    disabled: bool,
+    focused: bool,
+    width: i64,
+    height: i64,
+    refresh_rate: f64,
+    available_modes: Vec<String>,
+    scale: f64,
+    transform: i64,
+    x: i64,
+    y: i64,
+    mirror_of: String,
+    active_workspace: WorkspaceRef,
+    special_workspace: WorkspaceRef,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawWorkspace {
+    id: i32,
+    name: String,
+    monitor: String,
+    windows: i64,
+    lastwindowtitle: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawClient {
+    address: Option<String>,
+    mapped: Option<bool>,
+    workspace: WorkspaceRef,
+    class: Option<String>,
+    #[serde(rename = "initialClass")]
+    initial_class: String,
+    title: String,
+    #[serde(rename = "focusHistoryID")]
+    focus_history_id: Option<i64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawMouse {
+    name: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawKeyboard {
+    main: bool,
+    layout: String,
+    variant: String,
+    active_layout_index: i64,
+    active_keymap: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawDevices {
+    mice: Vec<RawMouse>,
+    keyboards: Vec<RawKeyboard>,
 }
 
 /// Runs a dispatcher, written in Lua as Hyprland's Lua config takes it.
@@ -126,7 +203,7 @@ pub fn on_devices_changed(f: impl Fn() + 'static) {
 /// The screen with the focus, or the first screen while the compositor hasn't said.
 pub fn focused_output() -> String {
     let focused = FOCUSED.with(|f| f.borrow().clone());
-    if !focused.is_empty() { focused } else { crate::platform::outputs().into_iter().next().map_or_default(|o| o.0) }
+    if !focused.is_empty() { focused } else { crate::platform::outputs().into_iter().next().unwrap_or_default() }
 }
 
 fn set_focused(name: &str) {
@@ -141,30 +218,24 @@ fn model(monitor: &str) -> Rc<VecModel<Workspace>> {
     MODELS.with(|m| m.borrow_mut().entry(monitor.to_string()).or_default().clone())
 }
 
-fn workspaces(monitors: &Value, workspaces: &Value) -> HashMap<String, Vec<Workspace>> {
+fn workspaces(monitors: &[RawMonitor], all: &[RawWorkspace]) -> HashMap<String, Vec<Workspace>> {
     let mut out = HashMap::new();
-    for m in monitors.as_array().into_iter().flatten() {
-        let Some(monitor) = m["name"].as_str() else { continue };
-        let active = m["activeWorkspace"]["id"].as_i64().unwrap_or(-1) as i32;
-        let mut list: Vec<Workspace> = workspaces
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|w| w["monitor"] == monitor && w["id"].as_i64().unwrap_or(0) > 0)
-            .map(|w| {
-                let id = w["id"].as_i64().unwrap_or(0) as i32;
-                Workspace {
-                    id,
-                    name: w["name"].as_str().unwrap_or("").into(),
-                    active: id == active,
-                    occupied: w["windows"].as_i64().unwrap_or(0) > 0,
-                    title: w["lastwindowtitle"].as_str().unwrap_or("").into(),
-                }
+    for m in monitors {
+        let Some(monitor) = &m.name else { continue };
+        let mut list: Vec<Workspace> = all
+            .iter()
+            .filter(|w| w.monitor == *monitor && w.id > 0)
+            .map(|w| Workspace {
+                id: w.id,
+                name: w.name.as_str().into(),
+                active: w.id == m.active_workspace.id,
+                occupied: w.windows > 0,
+                title: w.lastwindowtitle.as_str().into(),
             })
             .filter(|w| w.occupied || w.active)
             .collect();
         list.sort_by_key(|w| w.id);
-        out.insert(monitor.to_string(), list);
+        out.insert(monitor.clone(), list);
     }
     out
 }
@@ -176,11 +247,17 @@ fn workspaces_changed() {
 }
 
 async fn read_workspaces() {
-    let (monitors, all) = futures_lite::future::zip(json("monitors"), json("workspaces")).await;
+    let (Some(monitors), Some(all)) = futures_lite::future::zip(json::<Vec<RawMonitor>>("monitors"), json::<Vec<RawWorkspace>>("workspaces")).await else {
+        return;
+    };
     for (monitor, list) in workspaces(&monitors, &all) {
         crate::components::sync_rows(&model(&monitor), list);
     }
-    if let Some(name) = monitors.as_array().and_then(|ms| ms.iter().find(|m| m["focused"] == true)).and_then(|m| m["name"].as_str()) {
+    focus_from(&monitors);
+}
+
+fn focus_from(monitors: &[RawMonitor]) {
+    if let Some(name) = monitors.iter().find(|m| m.focused).and_then(|m| m.name.as_deref()) {
         set_focused(name);
     }
 }
@@ -214,37 +291,19 @@ pub struct Window {
     shown: bool,
 }
 
-fn parse_windows(monitors: &Value, clients: &Value) -> Vec<Window> {
-    let shown_specials: Vec<&str> =
-        monitors.as_array().into_iter().flatten().filter_map(|m| m["specialWorkspace"]["name"].as_str()).filter(|s| !s.is_empty()).collect();
+fn parse_windows(monitors: &[RawMonitor], clients: &[RawClient]) -> Vec<Window> {
+    let shown_specials: Vec<&str> = monitors.iter().map(|m| m.special_workspace.name.as_str()).filter(|s| !s.is_empty()).collect();
     let mut list: Vec<(i64, Window)> = clients
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|c| {
-            c["mapped"].as_bool() != Some(false)
-                && c["workspace"].is_object()
-                && (c["workspace"]["id"].as_i64().unwrap_or(0) > 0 || c["workspace"]["name"].as_str().is_some_and(|n| n.starts_with("special:")))
-        })
+        .iter()
+        .filter(|c| c.mapped != Some(false) && (c.workspace.id > 0 || c.workspace.name.starts_with("special:")))
         .map(|c| {
-            let name = c["workspace"]["name"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .unwrap_or_else(|| c["workspace"]["id"].as_i64().unwrap_or(0).to_string());
+            let name = if c.workspace.name.is_empty() { c.workspace.id.to_string() } else { c.workspace.name.clone() };
             let scratchpad = name.starts_with("special:");
             let shown = scratchpad && shown_specials.contains(&name.as_str());
-            let app_id = c["class"].as_str().filter(|s| !s.is_empty()).or_else(|| c["initialClass"].as_str()).unwrap_or("").to_string();
+            let app_id = c.class.as_deref().filter(|s| !s.is_empty()).unwrap_or(&c.initial_class).to_string();
             (
-                c["focusHistoryID"].as_i64().unwrap_or(i64::MAX),
-                Window {
-                    id: c["address"].as_str().unwrap_or("").to_string(),
-                    app_id,
-                    title: c["title"].as_str().unwrap_or("").to_string(),
-                    workspace: name,
-                    scratchpad,
-                    shown,
-                },
+                c.focus_history_id.unwrap_or(i64::MAX),
+                Window { id: c.address.clone().unwrap_or_default(), app_id, title: c.title.clone(), workspace: name, scratchpad, shown },
             )
         })
         .collect();
@@ -257,8 +316,8 @@ pub async fn open_windows() -> Vec<Window> {
     if !available() {
         return Vec::new();
     }
-    let (monitors, clients) = futures_lite::future::zip(json("monitors"), json("clients")).await;
-    parse_windows(&monitors, &clients)
+    let (monitors, clients) = futures_lite::future::zip(json::<Vec<RawMonitor>>("monitors"), json::<Vec<RawClient>>("clients")).await;
+    parse_windows(&monitors.unwrap_or_default(), &clients.unwrap_or_default())
 }
 
 /// Brings a window forward, showing its scratchpad or leaving an open one.
@@ -278,14 +337,12 @@ pub async fn focus_app(app_ids: &[String]) -> bool {
     if !available() {
         return false;
     }
-    let clients = json("clients").await;
+    let clients = json::<Vec<RawClient>>("clients").await.unwrap_or_default();
     let window = clients
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|c| c["class"].as_str().is_some_and(|class| app_ids.iter().any(|w| w.eq_ignore_ascii_case(class))))
-        .min_by_key(|c| c["focusHistoryID"].as_i64().unwrap_or(i64::MAX));
-    let Some(address) = window.and_then(|c| c["address"].as_str()) else { return false };
+        .iter()
+        .filter(|c| c.class.as_deref().is_some_and(|class| app_ids.iter().any(|w| w.eq_ignore_ascii_case(class))))
+        .min_by_key(|c| c.focus_history_id.unwrap_or(i64::MAX));
+    let Some(address) = window.and_then(|c| c.address.as_deref()) else { return false };
     let addr = format!("address:{address}");
     dispatch_one(&format!("hl.dsp.focus({{ window = {} }})", lua_quote(&addr))).await
 }
@@ -323,41 +380,38 @@ pub fn mode_key((w, h, r): (i64, i64, f64)) -> String {
     format!("{w}x{h}@{r:.2}")
 }
 
-fn parse_monitor(m: &Value, names: &HashMap<i64, String>) -> Option<Monitor> {
-    let int = |key: &str| m.get(key).and_then(Value::as_i64).unwrap_or(0);
-    let rate = m.get("refreshRate").and_then(Value::as_f64).unwrap_or(0.0);
-    let current = (int("width") > 0 && int("height") > 0 && rate > 0.0).then_some((int("width"), int("height"), rate));
-    let mut modes: Vec<_> =
-        m.get("availableModes").and_then(Value::as_array).into_iter().flatten().filter_map(|v| parse_mode(v.as_str()?)).chain(current).collect();
+fn parse_monitor(m: &RawMonitor, names: &HashMap<i64, String>) -> Option<Monitor> {
+    let name = m.name.clone()?;
+    let current = (m.width > 0 && m.height > 0 && m.refresh_rate > 0.0).then_some((m.width, m.height, m.refresh_rate));
+    let mut modes: Vec<_> = m.available_modes.iter().filter_map(|v| parse_mode(v)).chain(current).collect();
     modes.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(b.2.total_cmp(&a.2)));
     let mut keys: Vec<String> = modes.into_iter().map(mode_key).collect();
     keys.dedup();
     Some(Monitor {
-        name: m.get("name")?.as_str()?.to_string(),
-        model: m.get("model").and_then(Value::as_str).unwrap_or_default().to_string(),
-        on: !m.get("disabled").and_then(Value::as_bool).unwrap_or(false),
-        focused: m.get("focused").and_then(Value::as_bool).unwrap_or(false),
-        width: int("width").max(1),
-        height: int("height").max(1),
+        name,
+        model: m.model.clone(),
+        on: !m.disabled,
+        focused: m.focused,
+        width: m.width.max(1),
+        height: m.height.max(1),
         mode: current.map_or_else(|| "preferred".into(), mode_key),
         modes: keys,
-        scale: m.get("scale").and_then(Value::as_f64).filter(|s| *s > 0.0).unwrap_or(1.0),
-        transform: int("transform").clamp(0, 7),
-        x: int("x"),
-        y: int("y"),
-        mirror_of: m.get("mirrorOf").and_then(|v| v.as_str()?.parse().ok()).and_then(|id: i64| names.get(&id).cloned()).unwrap_or_default(),
+        scale: if m.scale > 0.0 { m.scale } else { 1.0 },
+        transform: m.transform.clamp(0, 7),
+        x: m.x,
+        y: m.y,
+        mirror_of: m.mirror_of.parse().ok().and_then(|id| names.get(&id).cloned()).unwrap_or_default(),
     })
 }
 
-fn parse_monitors(raw: &Value) -> Option<Vec<Monitor>> {
-    let all = raw.as_array()?;
-    let names: HashMap<i64, String> = all.iter().filter_map(|m| Some((m.get("id")?.as_i64()?, m.get("name")?.as_str()?.to_string()))).collect();
-    Some(all.iter().filter_map(|m| parse_monitor(m, &names)).collect())
+fn parse_monitors(all: &[RawMonitor]) -> Vec<Monitor> {
+    let names: HashMap<i64, String> = all.iter().filter_map(|m| Some((m.id?, m.name.clone()?))).collect();
+    all.iter().filter_map(|m| parse_monitor(m, &names)).collect()
 }
 
 /// Every display, those turned off included; None when the compositor didn't answer.
 pub async fn monitors() -> Option<Vec<Monitor>> {
-    parse_monitors(&json("monitors all").await)
+    json::<Vec<RawMonitor>>("monitors all").await.map(|raw| parse_monitors(&raw))
 }
 
 fn monitor_rule(m: &Monitor) -> String {
@@ -405,33 +459,24 @@ pub struct Devices {
     pub touchpads: Vec<String>,
 }
 
-fn parse_devices(parsed: &Value) -> Devices {
-    let touchpads: Vec<String> = parsed["mice"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|m| m["name"].as_str())
-        .filter(|n| n.to_ascii_lowercase().contains("touchpad"))
-        .map(String::from)
-        .collect();
-    let Some(kb) = parsed["keyboards"].as_array().and_then(|ks| ks.iter().find(|k| k["main"] == true).or(ks.first())) else {
+fn parse_devices(parsed: &RawDevices) -> Devices {
+    let touchpads: Vec<String> = parsed.mice.iter().filter(|m| m.name.to_ascii_lowercase().contains("touchpad")).map(|m| m.name.clone()).collect();
+    let Some(kb) = parsed.keyboards.iter().find(|k| k.main).or(parsed.keyboards.first()) else {
         return Devices { touchpads, ..Default::default() };
     };
-    let raw = kb["layout"].as_str().unwrap_or("");
-    if raw.trim().is_empty() {
+    if kb.layout.trim().is_empty() {
         return Devices { touchpads, ..Default::default() };
     }
-    let variants: Vec<&str> = kb["variant"].as_str().unwrap_or("").split(',').map(str::trim).collect();
+    let variants: Vec<&str> = kb.variant.split(',').map(str::trim).collect();
     let layouts: Vec<(String, String)> =
-        raw.split(',').map(str::trim).enumerate().map(|(i, layout)| (layout.to_string(), variants.get(i).copied().unwrap_or("").to_string())).collect();
-    let active = (kb["active_layout_index"].as_u64().unwrap_or(0) as usize).min(layouts.len().saturating_sub(1));
-    Devices { touchpads, active, active_name: kb["active_keymap"].as_str().unwrap_or("").to_string(), layouts }
+        kb.layout.split(',').map(str::trim).enumerate().map(|(i, layout)| (layout.to_string(), variants.get(i).copied().unwrap_or("").to_string())).collect();
+    let active = usize::try_from(kb.active_layout_index).unwrap_or(0).min(layouts.len().saturating_sub(1));
+    Devices { touchpads, active, active_name: kb.active_keymap.clone(), layouts }
 }
 
 /// The keyboard layouts and touchpads; None when the compositor didn't answer.
 pub async fn devices() -> Option<Devices> {
-    let raw = json("devices").await;
-    raw.is_object().then(|| parse_devices(&raw))
+    json::<RawDevices>("devices").await.map(|raw| parse_devices(&raw))
 }
 
 /// Switches every keyboard to its layout at `index`.
@@ -474,7 +519,6 @@ pub fn start() {
         return;
     }
     TRACKS_WORKSPACES.set(true);
-    workspaces_changed();
     listen();
 }
 
@@ -483,27 +527,35 @@ pub fn follow() {
     if !available() {
         return;
     }
-    let _ = slint::spawn_local(async {
-        let monitors = json("monitors").await;
-        if let Some(name) = monitors.as_array().and_then(|ms| ms.iter().find(|m| m["focused"] == true)).and_then(|m| m["name"].as_str()) {
-            set_focused(name);
-        }
-    });
     listen();
 }
 
+/// Reads the state each time it connects to the compositor's events, then follows them.
 fn listen() {
     let Some(path) = socket(".socket2.sock") else { return };
     let _ = slint::spawn_local(async move {
-        let stream = match Async::<UnixStream>::connect(path).await {
-            Ok(stream) => stream,
-            Err(e) => return eprintln!("speshell: Hyprland events: {e}"),
-        };
-        let mut events = BufReader::new(stream);
-        let mut line = Vec::new();
-        while events.read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
-            on_event(&line);
-            line.clear();
+        let mut retry = 1;
+        loop {
+            match Async::<UnixStream>::connect(&path).await {
+                Ok(stream) => {
+                    retry = 1;
+                    if TRACKS_WORKSPACES.get() {
+                        workspaces_changed();
+                    } else if let Some(monitors) = json::<Vec<RawMonitor>>("monitors").await {
+                        focus_from(&monitors);
+                    }
+                    let mut events = BufReader::new(stream);
+                    let mut line = Vec::new();
+                    while events.read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
+                        on_event(&line);
+                        line.clear();
+                    }
+                }
+                Err(e) if retry == 1 => eprintln!("speshell: Hyprland events: {e}"),
+                Err(_) => {}
+            }
+            async_io::Timer::after(Duration::from_secs(retry)).await;
+            retry = (retry * 2).min(30);
         }
     });
 }
@@ -530,7 +582,7 @@ mod tests {
 
     #[test]
     fn reads_monitors() {
-        let raw: Value = serde_json::from_str(
+        let raw: Vec<RawMonitor> = serde_json::from_str(
             r#"[{"id": 0, "name": "eDP-1", "width": 1920, "height": 1200, "refreshRate": 60.00200, "x": 0, "y": 0, "scale": 1.25,
                  "transform": 1, "disabled": false, "mirrorOf": "none", "availableModes": ["1920x1200@60.00Hz", "1280x800@59.81Hz"]},
                 {"id": 1, "name": "DP-2", "width": 2560, "height": 1440, "refreshRate": 143.99800, "x": 960, "y": 0, "scale": 1.00,
@@ -538,17 +590,17 @@ mod tests {
                 {"id": 2, "name": "HDMI-A-1", "width": 0, "height": 0, "refreshRate": 0, "x": 0, "y": 0, "scale": 1, "disabled": true}]"#,
         )
         .unwrap();
-        let m = parse_monitors(&raw).unwrap();
+        let m = parse_monitors(&raw);
         assert_eq!(m.iter().map(|m| (m.name.as_str(), m.on)).collect::<Vec<_>>(), [("eDP-1", true), ("DP-2", true), ("HDMI-A-1", false)]);
         assert_eq!((m[0].mode.as_str(), m[0].scale, m[0].transform, m[1].x, m[2].mode.as_str()), ("1920x1200@60.00", 1.25, 1, 960, "preferred"));
         assert_eq!((m[0].modes.clone(), m[1].mode.as_str()), (vec!["1920x1200@60.00".to_string(), "1280x800@59.81".into()], "2560x1440@144.00"));
         assert_eq!((m[0].mirror_of.as_str(), m[1].mirror_of.as_str()), ("", "eDP-1"));
-        assert_eq!(parse_monitors(&Value::Null), None);
+        assert!(serde_json::from_str::<Vec<RawMonitor>>("null").is_err());
     }
 
     #[test]
     fn reads_devices() {
-        let raw: Value = serde_json::from_str(r#"{
+        let raw: RawDevices = serde_json::from_str(r#"{
             "mice": [{"name":"logitech-mouse"},{"name":"elan0678-Touchpad"}],
             "keyboards": [
                 {"name":"power-button","main":false,"layout":"us","variant":"","active_keymap":"English (US)","active_layout_index":0},
@@ -559,6 +611,6 @@ mod tests {
         assert_eq!(d.touchpads, vec!["elan0678-Touchpad"]);
         assert_eq!((d.active, d.active_name.as_str()), (1, "Portuguese (Brazil, no dead keys)"));
         assert_eq!(d.layouts, [("us", ""), ("br", "nodeadkeys"), ("de", "")].map(|(l, v)| (l.to_string(), v.to_string())));
-        assert!(parse_devices(&Value::Null).layouts.is_empty());
+        assert!(parse_devices(&RawDevices::default()).layouts.is_empty());
     }
 }

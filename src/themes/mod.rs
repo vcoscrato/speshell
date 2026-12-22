@@ -7,15 +7,6 @@ pub mod library;
 pub mod palette;
 pub mod wallpaper;
 
-pub mod air;
-pub mod christmas;
-pub mod cosmos;
-pub mod earth;
-pub mod fire;
-pub mod relampago;
-pub mod sugar;
-pub mod water;
-
 use slint::Image;
 use std::{
     cell::{Cell, RefCell},
@@ -24,33 +15,52 @@ use std::{
     time::Duration,
 };
 
-use crate::core::{Listeners, launch, paths, settings, watch, windows};
-use crate::platform::gl;
+use crate::core::{Listeners, ipc::Command, launch, paths, settings, watch, windows};
+use crate::platform::{self, gl};
 use library::{Library, Saved};
 use wallpaper::Source;
 
+mod air;
+mod christmas;
+mod cosmos;
+mod earth;
+mod fire;
+mod relampago;
+mod sugar;
+mod water;
+
+fx::theme::themes! {
+    Air => air, "cloud-sea";
+    Christmas => christmas, "fir-village";
+    Cosmos => cosmos, "spiral-galaxy";
+    Earth => earth, "jade-valley";
+    Fire => fire, "ember-dusk";
+    Relampago => relampago, "thunder-road";
+    Sugar => sugar, "macaron-rain";
+    Water => water, "polar-night";
+}
+
+/// A built-in theme's mark, and nothing for others.
 pub(crate) fn emblem(id: &str) -> Image {
     thread_local! {
-        static EMBLEMS: [(&'static str, Image); 8] = [
-            ("air", Image::load_from_svg_data(include_bytes!("air/emblem.svg")).expect("built-in emblem")),
-            ("christmas", Image::load_from_svg_data(include_bytes!("christmas/emblem.svg")).expect("built-in emblem")),
-            ("cosmos", Image::load_from_svg_data(include_bytes!("cosmos/emblem.svg")).expect("built-in emblem")),
-            ("earth", Image::load_from_svg_data(include_bytes!("earth/emblem.svg")).expect("built-in emblem")),
-            ("fire", Image::load_from_svg_data(include_bytes!("fire/emblem.svg")).expect("built-in emblem")),
-            ("relampago", Image::load_from_svg_data(include_bytes!("relampago/emblem.svg")).expect("built-in emblem")),
-            ("sugar", Image::load_from_svg_data(include_bytes!("sugar/emblem.svg")).expect("built-in emblem")),
-            ("water", Image::load_from_svg_data(include_bytes!("water/emblem.svg")).expect("built-in emblem")),
-        ];
+        static EMBLEMS: Vec<Image> = Theme::ALL.iter().map(|t| Image::load_from_svg_data(t.emblem()).expect("built-in emblem")).collect();
     }
-    EMBLEMS.with(|icons| icons.iter().find(|(name, _)| *name == id).map(|(_, image)| image.clone()).unwrap_or_default())
+    let index = Theme::ALL.iter().position(|t| t.id() == id);
+    index.map(|i| EMBLEMS.with(|e| e[i].clone())).unwrap_or_default()
 }
 
 pub struct Active {
     pub id: String,
     pub palette: palette::Palette,
-    pub fx_palette: fx::palette::Palette,
     pub effects: Option<fx::Theme>,
     pub wallpaper: Option<PathBuf>,
+}
+
+impl Active {
+    /// How its effects look; None without them.
+    pub fn look(&self) -> Option<Look> {
+        self.effects.map(|theme| Look { theme, palette: self.palette })
+    }
 }
 
 #[derive(Default)]
@@ -61,6 +71,7 @@ struct Export {
 
 thread_local! {
     static ACTIVE: RefCell<Option<Rc<Active>>> = const { RefCell::new(None) };
+    static GENERATION: Cell<u64> = const { Cell::new(0) };
     static ASKED: RefCell<Option<String>> = const { RefCell::new(None) };
     static SAVED: RefCell<Saved> = RefCell::new(Saved::default());
     static LISTENERS: Listeners = Listeners::new();
@@ -73,6 +84,16 @@ thread_local! {
 
 pub fn active() -> Rc<Active> {
     ACTIVE.with(|a| a.borrow().clone()).expect("themes::start")
+}
+
+/// Changes whenever `active` does, for what follows the theme every frame.
+pub fn generation() -> u64 {
+    GENERATION.get()
+}
+
+fn set_active(active: Active) {
+    ACTIVE.set(Some(Rc::new(active)));
+    GENERATION.set(GENERATION.get() + 1);
 }
 
 pub fn saved() -> Saved {
@@ -150,11 +171,7 @@ fn keep(library: &Library, s: Saved) {
 
 fn notify_switched() {
     LISTENERS.with(|l| l.notify());
-    if effects_can_draw() {
-        gl::make_current();
-        let freed = fx::gpu().forget_unused();
-        eprintln!("speshell: wearing {}; {freed} effect programs freed", active().id);
-    }
+    eprintln!("speshell: wearing {}", active().id);
     windows::redraw_all();
 }
 
@@ -166,15 +183,14 @@ fn wear(instant: bool, again: bool) {
         return;
     }
     let theme = library.theme(&id);
-    let palette = theme.palette.clone();
-    let fx_palette = fx::palette::Palette::from(&palette);
+    let palette = theme.palette;
     let effects = theme.fx().filter(|_| effects_can_draw());
     wear_palette(&palette);
     let mark = emblem(&id);
     windows::publish("theme.emblem", move |w| w.global::<crate::Theme>().set_emblem(mark.clone()));
     let switched = worn.as_ref().is_some_and(|w| w.0 != id) || again;
     let first = worn.is_none();
-    ACTIVE.set(Some(Rc::new(Active { id, palette, fx_palette, effects, wallpaper })));
+    set_active(Active { id, palette, effects, wallpaper });
     show_wallpaper(instant || first, again);
     if selected {
         export_palette();
@@ -188,7 +204,7 @@ fn wear(instant: bool, again: bool) {
 }
 
 pub fn wear_palette(p: &palette::Palette) {
-    let shown = p.clone();
+    let shown = *p;
     windows::publish("theme", move |w| palette::apply(&w.global::<crate::Theme>(), &shown));
 }
 
@@ -245,7 +261,7 @@ pub fn shuffle(id: &str) -> Result<(), String> {
 pub fn put_on(active: Active) {
     wear_palette(&active.palette);
     let switched = ACTIVE.with(|a| a.borrow().is_some());
-    ACTIVE.set(Some(Rc::new(active)));
+    set_active(active);
     if switched {
         notify_switched();
     }
@@ -254,7 +270,7 @@ pub fn put_on(active: Active) {
 pub fn ask(name: &str) -> String {
     let library = Library::scan();
     if !library.has(name) {
-        return format!("no such theme; themes: {}", library.ids().join(", "));
+        return format!("error: no such theme; themes: {}", library.ids().join(", "));
     }
     ASKED.set(Some(name.to_string()));
     wear(false, false);
@@ -272,13 +288,14 @@ pub fn describe() -> String {
     format!("{} ({effects}; {wallpaper}{}{playing})", a.id, if DRAWN.get() { "" } else { ", not drawn" })
 }
 
-fn theme_verb(args: &str) -> String {
+fn theme_verb(args: &str) -> Option<String> {
     let (verb, rest) = args.split_once(' ').map_or((args, ""), |(v, r)| (v, r.trim()));
     let reply = |r: Result<(), String>| r.err().map_or(String::new(), |e| format!("error: {e}"));
-    match verb {
+    Some(match verb {
         "" => describe(),
         "get" => saved().theme,
         "list" => Library::scan().themes.iter().map(|t| format!("{}\t{}", t.id, t.name)).collect::<Vec<_>>().join("\n"),
+        "set" if rest.is_empty() => return None,
         "set" => reply(set_theme(rest, false)),
         "shuffle" => reply(shuffle(rest)),
         "rescan" => {
@@ -287,19 +304,20 @@ fn theme_verb(args: &str) -> String {
         }
         "open" | "close" | "toggle" => crate::launcher::picker(crate::LauncherScope::Themes, verb),
         name => ask(name),
-    }
+    })
 }
 
-fn wallpaper_verb(args: &str) -> String {
+fn wallpaper_verb(args: &str) -> Option<String> {
     let (verb, rest) = args.split_once(' ').map_or((args, ""), |(v, r)| (v, r.trim()));
-    match verb {
+    Some(match verb {
         "" | "get" => saved().wallpaper,
+        "set" if rest.is_empty() => return None,
         "set" if !draws_wallpaper() => NO_WALLPAPER.into(),
         "set" => set_wallpaper(Path::new(rest), false).err().map_or(String::new(), |e| format!("error: {e}")),
         "open" | "toggle" if !draws_wallpaper() => NO_WALLPAPER.into(),
         "open" | "toggle" => crate::launcher::picker(crate::LauncherScope::Wallpapers, verb),
-        _ => "usage: wallpaper [get | set PATH | open | toggle]".into(),
-    }
+        _ => return None,
+    })
 }
 
 pub fn rescan() {
@@ -308,16 +326,22 @@ pub fn rescan() {
     wear(true, true);
 }
 
+fn drawn(answer: impl FnOnce() -> String) -> Option<String> {
+    Some(if effects_can_draw() { answer() } else { "error: effects need the GL renderer".into() })
+}
+
+pub const THEME: Command =
+    Command::new("theme", "[get | list | set ID | shuffle [ID] | rescan | open | close | toggle | NAME]", theme_verb).public("get").early();
+pub const WALLPAPER: Command = Command::new("wallpaper", "[get | set PATH | open | toggle]", wallpaper_verb).public("").early();
+pub const FX_SHADERS: Command = Command::new("fx-shaders", "", |_| drawn(fx::check::all_shaders)).early();
+pub const GL: Command = Command::new("gl", "", |_| drawn(fx::check::renderer)).early();
+pub const FX_CHECK: Command = Command::new("fx-check", "SCENE THEME key=value...", |args| drawn(|| fx::check::run(args))).early();
+
 pub fn start() {
-    crate::core::ipc::register("theme", "[get | list | set ID | shuffle [ID] | rescan | open | close | toggle | NAME]", theme_verb);
-    crate::core::ipc::register("wallpaper", "[get | set PATH | open | toggle]", wallpaper_verb);
-    let gl_only = |answer: fn(&str) -> String| move |args: &str| if effects_can_draw() { answer(args) } else { "effects need the GL renderer".to_string() };
-    crate::core::ipc::register("fx-shaders", "", gl_only(|_| fx::check::all_shaders()));
-    crate::core::ipc::register("gl", "", gl_only(|_| fx::check::renderer()));
-    crate::core::ipc::register("fx-check", "SCENE THEME key=value...", gl_only(fx::check::run));
     let library = Library::scan();
     keep(&library, reconcile(&library, library::read_saved(Saved::default()), true));
     wear(false, false);
+    fx::host::on_resumed(prewarm);
     show_text_scale(&settings::get());
     settings::on_change(|s| {
         show_text_scale(s);
@@ -353,7 +377,7 @@ fn show_wallpaper(instant: bool, force: bool) {
     let draw = draws_wallpaper();
     DRAWN.set(draw);
     let active = active();
-    wallpaper::show(draw.then(|| wallpaper_source(&active)), active.effects, &active.fx_palette, instant, force);
+    wallpaper::show(draw.then(|| wallpaper_source(&active)), active.look(), instant, force);
 }
 
 fn export_palette() {
@@ -444,17 +468,32 @@ fn report(theme: &library::Theme) {
     });
 }
 
+// Avoid compiling programs while a panel is in use or a transition is playing.
+pub fn can_prewarm() -> bool {
+    wallpaper::playing() == 0
+        && !windows::all()
+            .iter()
+            .any(|w| matches!(w.as_ref(), windows::Win::Launcher(_) | windows::Win::Panel(_) | windows::Win::Gate(_)) && w.window().is_visible())
+}
+
+/// Once nothing plays, compiles the theme's shaders and frees those of the last.
 fn prewarm() {
-    let active = active();
-    let Some(theme) = active.effects.filter(|_| fx::host::frame_rate().is_some()) else { return };
-    let id = active.id.clone();
     let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::SingleShot, Duration::from_secs(2), move || {
-        if self::active().id != id || fx::host::frame_rate().is_none() || !effects_can_draw() {
+    timer.start(slint::TimerMode::SingleShot, Duration::from_secs(2), || {
+        if !effects_can_draw() {
             return;
         }
+        if !can_prewarm() {
+            return prewarm();
+        }
         gl::make_current();
-        fx::gpu().prewarm_theme(theme.id());
+        let (gpu, worn) = (fx::gpu(), active().effects);
+        gpu.forget_others(worn);
+        if let Some(theme) = worn.filter(|_| fx::host::frame_rate().is_some()) {
+            gpu.prewarm(theme);
+        }
+        // Mesa's compiler leaves 80 MB of them after a few themes.
+        platform::give_memory_back();
     });
     PREWARM.set(Some(timer));
 }

@@ -141,23 +141,20 @@ fn set_touchpad(on: bool) {
     osd::show(if on { "touchpad" } else { "touchpad-off" }, if on { "Touchpad on" } else { "Touchpad off" }, "");
 }
 
-fn handle_touchpad_ipc(args: &str) -> String {
+fn handle_touchpad_ipc(args: &str) -> Option<String> {
     let (available, enabled) = with(|s| (compositor::available() && !s.devices.touchpads.is_empty(), !s.touchpad_disabled));
-    match (available, args) {
-        (false, "" | "get" | "on" | "off" | "toggle") => "error: no touchpad switch here".into(),
-        (true, "" | "get") => if enabled { "on" } else { "off" }.into(),
-        (true, "on" | "off" | "toggle") => {
-            let target = if args == "toggle" { !enabled } else { args == "on" };
-            set_touchpad(target);
-            if target { "on" } else { "off" }.into()
-        }
-        (_, other) => format!("error: touchpad takes on, off, or toggle, not {other}"),
+    if !available {
+        return Some("error: no touchpad switch here".into());
     }
+    ipc::switch(args, enabled, |on| {
+        set_touchpad(on);
+        Ok(())
+    })
 }
 
-fn handle_keyboard_ipc(args: &str) -> String {
+fn handle_keyboard_ipc(args: &str) -> Option<String> {
     let mut parts = args.split_whitespace();
-    match parts.next().unwrap_or("") {
+    Some(match parts.next().unwrap_or("") {
         "" | "panel" if layouts() > 1 => {
             panels::toggle_on_focused("keyboard");
             "ok".into()
@@ -177,20 +174,20 @@ fn handle_keyboard_ipc(args: &str) -> String {
             step_layout(-1);
             "ok".into()
         }
-        "set" => parts.next().and_then(|s| s.parse::<i32>().ok()).map_or_else(
-            || "error: keyboard set requires INDEX".into(),
-            |i| {
-                switch_layout(i);
-                "ok".into()
-            },
-        ),
-        other => format!("error: unknown keyboard command: {other}"),
-    }
+        "set" => {
+            switch_layout(parts.next()?.parse().ok()?);
+            "ok".into()
+        }
+        _ => return None,
+    })
 }
 
 pub fn layouts() -> usize {
     with(|s| s.devices.layouts.len())
 }
+
+pub const TOUCHPAD: ipc::Command = ipc::Command::new("touchpad", ipc::SWITCH, handle_touchpad_ipc).public("");
+pub const KEYBOARD: ipc::Command = ipc::Command::new("keyboard", "[panel | status | next | prev | set INDEX]", handle_keyboard_ipc).early();
 
 pub fn start() {
     let model = LAYOUT_MODEL.with(Rc::clone);
@@ -200,8 +197,6 @@ pub fn start() {
         );
     });
     panels::register("keyboard", |_| {});
-    ipc::register("touchpad", "[get|on|off|toggle]", handle_touchpad_ipc);
-    ipc::register("keyboard", "[panel|status|next|prev|set INDEX]", handle_keyboard_ipc);
 
     if !compositor::available() {
         return publish();

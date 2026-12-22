@@ -39,10 +39,10 @@ async fn select(color: bool) -> io::Result<Option<String>> {
         cmd.args(["-f", "hex"]);
     } else {
         let palette = &themes::active().palette;
-        let accent = palette.get("accent");
+        let accent = palette.accent;
         cmd.args([
             "-b",
-            &selection_color(palette.get("crust"), 0.45),
+            &selection_color(palette.crust, 0.45),
             "-c",
             &selection_color(accent, 1.0),
             "-s",

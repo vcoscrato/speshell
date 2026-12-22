@@ -1,13 +1,3 @@
-#version 440
-layout(location = 0) in vec2 qt_TexCoord0;
-layout(location = 0) out vec4 fragColor;
-layout(std140, binding = 0) uniform buf {
-    mat4 qt_Matrix;
-    float qt_Opacity, age, seed, kind, size, squash, arrive, lean;
-    vec4 cWater, cLight, cFoam, cDeep;
-} u;
-#include "../../fx/shaders/common.glsl"
-
 vec4 drop(vec2 p, float R) {
     float k = u.arrive > 0.5 && u.arrive < 1.5 ? smoothstep(0.0, 0.2, u.age) : 1.0;
     p /= max(k, 0.05);
@@ -15,11 +5,11 @@ vec4 drop(vec2 p, float R) {
     float tail = clamp(-p.x / (R * 0.9), 0.0, 1.0);
     float d = min(length(p - vec2(R * 0.2, 0.0)) - r,
                   max(abs(p.y) - r * (1.0 - tail), max(p.x - R * 0.2, -p.x - R * 0.9)));
-    vec4 c = over(vec4(0.0), u.cDeep.rgb, cover(-d) * (1.0 - cover(-d - 1.0)) * 0.7);
-    c = over(c, u.cWater.rgb, cover(-d - 1.0) * 0.4);
-    c = over(c, u.cLight.rgb, cover(-d - 1.0) * band(-p.y, r * 0.25) * 0.6);
-    c = over(c, u.cLight.rgb, cover(-d) * cover(d + 2.2) * 0.75);
-    c = over(c, u.cFoam.rgb, cover(r * 0.35 - length(p - vec2(R * 0.3, -r * 0.35))));
+    vec4 c = over(vec4(0.0), theme.crust, cover(-d) * (1.0 - cover(-d - 1.0)) * 0.7);
+    c = over(c, theme.accent, cover(-d - 1.0) * 0.4);
+    c = over(c, theme.sky, cover(-d - 1.0) * band(-p.y, r * 0.25) * 0.6);
+    c = over(c, theme.sky, cover(-d) * cover(d + 2.2) * 0.75);
+    c = over(c, theme.text, cover(r * 0.35 - length(p - vec2(R * 0.3, -r * 0.35))));
     return c * (u.arrive > 0.5 ? step(0.05, k) : 1.0 - smoothstep(0.75, 1.0, u.age));
 }
 
@@ -32,16 +22,16 @@ vec4 ripple(vec2 p, float R) {
         float w = (1.4 - float(i) * 0.4) * (u.squash < 0.9 ? 1.0 + 0.6 * clamp(p.y / r, 0.0, 1.0) : 1.0);
         float ring = cover(w - abs(length(p) - r) / max(1.0, 1.0 / u.squash * 0.5));
         float fade = (1.0 - a) * step(0.001, a);
-        c = over(c, mix(u.cFoam.rgb, u.cLight.rgb, float(i)), ring * fade);
+        c = over(c, mix(theme.text, theme.sky, float(i)), ring * fade);
     }
     return c;
 }
 
 vec4 waterBody(vec4 c, float d, float lit) {
-    c = over(c, u.cDeep.rgb, cover(d + 1.0) * (1.0 - cover(d)) * 0.7);
-    c = over(c, u.cWater.rgb, cover(d) * 0.35);
-    c = over(c, u.cLight.rgb, cover(d) * cover(1.6 - d) * 0.85);
-    return over(c, u.cLight.rgb, cover(d) * step(0.55, lit) * 0.6);
+    c = over(c, theme.crust, cover(d + 1.0) * (1.0 - cover(d)) * 0.7);
+    c = over(c, theme.accent, cover(d) * 0.35);
+    c = over(c, theme.sky, cover(d) * cover(1.6 - d) * 0.85);
+    return over(c, theme.sky, cover(d) * step(0.55, lit) * 0.6);
 }
 
 vec4 crown(vec2 p, float R) {
@@ -90,9 +80,8 @@ vec4 jet(vec2 p, float R) {
     return waterBody(vec4(0.0), d, step(p.x, -0.6)) * (1.0 - smoothstep(0.8, 1.0, u.age));
 }
 
-void main() {
-    vec2 p = (qt_TexCoord0 - 0.5) * u.size;
-    float R = u.size * 0.5 - 1.0;
-    vec4 c = u.kind < 0.5 ? drop(p, R) : u.kind < 1.5 ? ripple(p, R) : u.kind < 2.5 ? crown(p, R) : jet(p, R);
-    fragColor = c * u.qt_Opacity;
+vec4 draw() {
+    vec2 p = local;
+    float R = u.rect.z * 0.5 - 1.0;
+    return u.kind < 0.5 ? drop(p, R) : u.kind < 1.5 ? ripple(p, R) : u.kind < 2.5 ? crown(p, R) : jet(p, R);
 }

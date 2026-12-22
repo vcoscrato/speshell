@@ -1,5 +1,5 @@
 //! The shell's loop: Wayland, Slint's timers and what is posted to Slint's event loop, and
-//! platform requests applied between frames.
+//! what was asked of the shell, run between frames.
 
 use std::{
     cell::{Cell, RefCell},
@@ -13,41 +13,13 @@ use wayland_client::{Connection, globals::registry_queue_init};
 
 use crate::core::Listeners;
 
-use super::{
-    IdleWatchId, LockEvent, Paint, Shell, SlintPlatform, gl,
-    lock::{LockError, LockState},
-    proxy::Proxy,
-};
+use super::{LockEvent, Paint, Shell, SlintPlatform, gl, proxy::Proxy, sync_pending};
 
 pub type Dim = ([f32; 4], Option<String>, Option<(i32, i32, i32, i32)>);
 
-enum IdleOp {
-    Watch(IdleWatchId, u32, Box<dyn FnMut(bool)>),
-    Unwatch(IdleWatchId),
-}
-
-#[derive(Default)]
-struct Asked {
-    dim: Option<Option<Dim>>,
-    wallpaper: Option<Option<Paint>>,
-    idle_ops: Vec<IdleOp>,
-    idle_inhibited: Option<bool>,
-    tokens: Vec<(u64, Option<Rc<super::LayerWindow>>)>,
-    lock: Vec<bool>,
-    gamma: Option<Option<u32>>,
-}
-
-impl Asked {
-    fn is_empty(&self) -> bool {
-        self.dim.is_none()
-            && self.wallpaper.is_none()
-            && self.idle_ops.is_empty()
-            && self.idle_inhibited.is_none()
-            && self.tokens.is_empty()
-            && self.lock.is_empty()
-            && self.gamma.is_none()
-    }
-}
+/// Something asked of the shell. One with a key replaces any still waiting under it: only
+/// the latest dim, wallpaper or night light matters.
+type Ask = (Option<&'static str>, Box<dyn FnOnce(&mut Shell)>);
 
 macro_rules! flags {
     ($($static_name:ident => $getter:ident),+ $(,)?) => {
@@ -67,10 +39,6 @@ macro_rules! events {
 }
 
 flags! {
-    IDLE_NOTIFY_SUPPORTED => idle_notify_supported,
-    IDLE_INHIBIT_SUPPORTED => idle_inhibit_supported,
-    IDLE_INHIBITED => idle_inhibited,
-    IDLE_INHIBITOR_ACTIVE => idle_inhibitor_active,
     LOCK_SUPPORTED => lock_supported,
     GAMMA_SUPPORTED => gamma_supported,
     CAPS_LOCK => caps_lock,
@@ -87,55 +55,45 @@ events! {
 }
 
 thread_local! {
-    static ASKED: RefCell<Asked> = RefCell::default();
+    static ASKED: RefCell<Vec<Ask>> = const { RefCell::new(Vec::new()) };
     static EXIT_LISTENERS: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
-    static OUTPUTS: RefCell<Vec<(String, (i32, i32))>> = const { RefCell::new(Vec::new()) };
-    static SCALES: RefCell<Vec<(String, f64)>> = const { RefCell::new(Vec::new()) };
+    static OUTPUTS: RefCell<Vec<Output>> = const { RefCell::new(Vec::new()) };
     static LOOP: RefCell<Option<EventLoop>> = const { RefCell::new(None) };
 }
 
-fn ask(f: impl FnOnce(&mut Asked)) {
-    ASKED.with(|a| f(&mut a.borrow_mut()));
+/// Runs `f` on the shell before the next frame.
+pub(super) fn ask(key: Option<&'static str>, f: impl FnOnce(&mut Shell) + 'static) {
+    ASKED.with_borrow_mut(|asked| {
+        if key.is_some() {
+            asked.retain(|(k, _)| *k != key);
+        }
+        asked.push((key, Box::new(f)));
+    });
+}
+
+fn asked() -> bool {
+    ASKED.with_borrow(|asked| !asked.is_empty())
 }
 
 pub fn set_dim(dim: Option<Dim>) {
-    ask(|a| a.dim = Some(dim));
+    ask(Some("dim"), move |shell| shell.set_dim(dim));
 }
 pub fn set_wallpaper(paint: Option<Paint>) {
-    ask(|a| a.wallpaper = Some(paint));
+    ask(Some("wallpaper"), move |shell| shell.set_wallpaper(paint));
 }
 pub fn set_night_light(kelvin: Option<u32>) {
-    ask(|a| a.gamma = Some(kelvin));
+    ask(Some("gamma"), move |shell| shell.set_night_light(kelvin));
 }
 pub fn lock_session() {
-    ask(|a| a.lock.push(true));
+    ask(None, Shell::lock);
 }
 pub fn unlock_session() {
-    ask(|a| a.lock.push(false));
-}
-
-pub fn watch_idle(timeout_ms: u32, on_change: impl FnMut(bool) + 'static) -> Option<IdleWatchId> {
-    if !IDLE_NOTIFY_SUPPORTED.get() {
-        return None;
-    }
-    let id = IdleWatchId::next();
-    ask(|a| a.idle_ops.push(IdleOp::Watch(id, timeout_ms, Box::new(on_change))));
-    Some(id)
-}
-
-pub fn unwatch_idle(id: IdleWatchId) {
-    super::idle::mark_cancelled(id);
-    ask(|a| a.idle_ops.push(IdleOp::Unwatch(id)));
-}
-
-pub fn set_idle_inhibited(inhibit: bool) {
-    IDLE_INHIBITED.set(inhibit);
-    ask(|a| a.idle_inhibited = Some(inhibit));
+    ask(None, Shell::unlock);
 }
 
 pub fn activation_token(window: &Window, done: impl FnOnce(Option<String>) + 'static) {
     let (id, adapter) = (super::activation::ask(done), super::adapter_of(window));
-    ask(|a| a.tokens.push((id, adapter)));
+    ask(None, move |shell| shell.request_token(id, adapter));
 }
 
 pub(super) fn set_caps_lock(on: bool) {
@@ -144,18 +102,24 @@ pub(super) fn set_caps_lock(on: bool) {
     }
 }
 
-pub fn outputs() -> Vec<(String, (i32, i32))> {
-    OUTPUTS.with(|o| o.borrow().clone())
-}
-pub fn scale_of(name: &str) -> f64 {
-    SCALES.with(|s| s.borrow().iter().find(|s| s.0 == name).map_or(1.0, |s| s.1))
+pub(super) struct Output {
+    pub name: String,
+    pub size: (i32, i32),
+    pub scale: f64,
 }
 
+/// The outputs' names.
+pub fn outputs() -> Vec<String> {
+    OUTPUTS.with_borrow(|o| o.iter().map(|o| o.name.clone()).collect())
+}
+
+pub fn scale_of(name: &str) -> f64 {
+    OUTPUTS.with_borrow(|o| o.iter().find(|o| o.name == name).map_or(1.0, |o| o.scale))
+}
+
+/// The logical size of the output `name`, or of the first one.
 pub fn screen_size(name: Option<&str>) -> (i32, i32) {
-    OUTPUTS.with(|o| {
-        let o = o.borrow();
-        o.iter().find(|s| Some(s.0.as_str()) == name).or(o.first()).map_or((1920, 1080), |s| s.1)
-    })
+    OUTPUTS.with_borrow(|o| o.iter().find(|o| Some(o.name.as_str()) == name).or(o.first()).map_or((1920, 1080), |o| o.size))
 }
 
 pub fn on_exit(f: impl FnOnce() + 'static) {
@@ -185,8 +149,6 @@ pub fn init() {
         inner.handle().insert_source(posted, move |_, _, _| proxy.run_posted()).expect("event loop proxy");
     }
     let shell = Shell::new(conn, &globals, qh, inner.handle());
-    IDLE_NOTIFY_SUPPORTED.set(shell.idle.notify_supported());
-    IDLE_INHIBIT_SUPPORTED.set(shell.idle.inhibit_supported());
     LOCK_SUPPORTED.set(shell.lock.supported());
     GAMMA_SUPPORTED.set(shell.gamma.supported());
     LOOP.set(Some(EventLoop { inner, shell, proxy }));
@@ -196,79 +158,38 @@ pub(super) fn run() -> ! {
     LOOP.take().expect("platform::init comes first").run()
 }
 
-fn drain_asked(shell: &mut Shell) {
-    let asked = ASKED.take();
-    if let Some(dim) = asked.dim {
-        shell.set_dim(dim);
-    }
-    if let Some(paint) = asked.wallpaper {
-        shell.set_wallpaper(paint);
-    }
-    for op in asked.idle_ops {
-        match op {
-            IdleOp::Watch(id, timeout_ms, on_change) => shell.watch_idle(id, timeout_ms, on_change),
-            IdleOp::Unwatch(id) => shell.unwatch_idle(id),
-        }
-    }
-    if let Some(kelvin) = asked.gamma {
-        shell.set_night_light(kelvin);
-    }
-    if let Some(inhibit) = asked.idle_inhibited {
-        shell.set_idle_inhibited(inhibit);
-    }
-    for (id, window) in asked.tokens {
-        shell.request_token(id, window);
-    }
-    for lock in asked.lock {
-        if !lock {
-            shell.unlock();
-            continue;
-        }
-        match shell.lock() {
-            Ok(()) => {}
-            Err(LockError::AlreadyLocked) => {
-                if shell.lock.state() == LockState::Locked {
-                    emit_lock(&LockEvent::Locked);
-                }
-            }
-            Err(LockError::Unsupported) => emit_lock(&LockEvent::Finished { was_locked: false }),
-        }
-    }
-}
-
 impl EventLoop {
     fn run(mut self) -> ! {
         let shell = &mut self.shell;
         loop {
             slint::platform::update_timers_and_animations();
-            // Drain requests, outputs, and frame hooks until quiescent so requests queued
+            // Run what was asked, outputs and frame hooks until quiescent so requests made
             // during callbacks or render hooks never wait for an unrelated wakeup.
             for _ in 0..8 {
-                drain_asked(shell);
+                for (_, f) in ASKED.take() {
+                    f(shell);
+                }
                 if shell.take_outputs_changed() {
                     OUTPUTS.set(shell.outputs());
-                    SCALES.set(shell.output_scales());
                     emit_outputs_changed();
                 }
                 if self.proxy.quitting() {
                     break;
                 }
+                // Both return at once unless a window, output or the lock changed; the
+                // second catches what rendering changed (visibility, size, cursor).
                 shell.sync();
                 shell.render();
                 shell.sync();
-                if ASKED.with(|a| a.borrow().is_empty()) && !shell.outputs_changed {
+                if !asked() && !shell.outputs_changed && !sync_pending() {
                     break;
                 }
             }
             if self.proxy.quitting() {
                 break;
             }
-            if ASKED.with(|a| a.borrow().idle_inhibited.is_none()) {
-                IDLE_INHIBITED.set(shell.idle.inhibited());
-            }
-            IDLE_INHIBITOR_ACTIVE.set(shell.idle.inhibitor_active());
             let next_timer = slint::platform::duration_until_next_timer_update();
-            let timeout = if !ASKED.with(|a| a.borrow().is_empty()) {
+            let timeout = if shell.warm_up() || asked() || sync_pending() {
                 Some(Duration::ZERO)
             } else if shell.animating() {
                 Some(next_timer.unwrap_or(Duration::from_millis(50)).min(Duration::from_millis(50)))

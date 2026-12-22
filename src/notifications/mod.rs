@@ -16,9 +16,9 @@ use std::{
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 
 use crate::core::icon_theme::{self, Decoded};
-use crate::core::{compositor, files, ipc, paths, settings, windows};
+use crate::core::{Task, compositor, files, ipc, paths, settings, spawn, windows};
 use crate::launcher::apps::{self, App};
-use crate::{Action, ButtonKind, NotificationItem, Toast};
+use crate::{Action, ButtonKind, NotificationItem, NotificationsState, Toast};
 use server::{Incoming, Picture, Reason};
 
 const HISTORY: usize = 50;
@@ -32,10 +32,8 @@ pub type OnAction = Rc<dyn Fn(&str)>;
 struct Note {
     key: String,
     id: u32,
-    app: String,
     names: Vec<String>,
-    summary: String,
-    body: String,
+    text: Text,
     critical: bool,
     time: SystemTime,
     /// Picture and rank: 0 from the notification, 1 from its app's desktop entry.
@@ -55,10 +53,8 @@ impl Note {
         Self {
             key,
             id: 0,
-            app: "Speshell".into(),
             names: Vec::new(),
-            summary: if summary.is_empty() { fallback.into() } else { summary.into() },
-            body: body.into(),
+            text: Text::new("Speshell", if summary.is_empty() { fallback } else { summary }, body),
             critical,
             time: SystemTime::now(),
             picture: None,
@@ -73,9 +69,8 @@ impl Note {
 struct Shown {
     serial: u64,
     note: Note,
-    duration: Option<Duration>,
-    expires: Option<Instant>,
-    left: Option<Duration>,
+    /// How long it shows and when it goes; None stays until it's closed.
+    timed: Option<(Duration, Instant)>,
     epoch: i32,
 }
 
@@ -85,12 +80,22 @@ struct State {
     open_group: String,
     toasts: Vec<Shown>,
     dnd: bool,
-    held: bool,
+    /// Since when the pointer holds the toasts: their time stands still.
+    held: Option<Instant>,
     serial: u64,
+    /// The apps behind the names in notifications; None for no app, or none found yet.
     entries: HashMap<String, Option<Rc<App>>>,
-    looking: Vec<String>,
     pictures: HashMap<String, Image>,
+    /// Pictures on their way, by note and rank: a newer one takes the older one's place.
+    fetching: HashMap<(String, u8), Task>,
     told: String,
+}
+
+impl State {
+    /// The time the toasts go by.
+    fn now(&self) -> Instant {
+        self.held.unwrap_or_else(Instant::now)
+    }
 }
 
 thread_local! {
@@ -152,13 +157,25 @@ fn plain(text: &str) -> String {
     out
 }
 
-fn summary_text(n: &Note) -> String {
-    [compact(&n.summary), compact(&n.body), compact(&n.app)].into_iter().find(|t| !t.is_empty()).unwrap_or_else(|| "Notification".into())
+/// What a notification's row and toast say.
+#[derive(Clone)]
+struct Text {
+    app: SharedString,
+    summary: SharedString,
+    body: SharedString,
+    /// The one line under the summary while the row is closed.
+    line: SharedString,
+    /// Whether the app gave a summary; else another text stands in for it.
+    titled: bool,
 }
 
-fn body_text(n: &Note) -> String {
-    let (summary, body) = (compact(&n.summary), compact(&n.body));
-    if !summary.is_empty() && !body.is_empty() && body != summary { n.body.trim().to_string() } else { String::new() }
+impl Text {
+    fn new(app: &str, summary: &str, body: &str) -> Self {
+        let (app, title, flat) = (compact(app), compact(summary), compact(body));
+        let shown = [&title, &flat, &app].into_iter().find(|t| !t.is_empty()).map_or("Notification", String::as_str).into();
+        let (body, line) = if title.is_empty() || flat.is_empty() || flat == title { ("", &app) } else { (body.trim(), &flat) };
+        Self { summary: shown, body: body.into(), line: line.into(), titled: !title.is_empty(), app: app.as_str().into() }
+    }
 }
 
 pub fn ago(time: SystemTime) -> String {
@@ -181,14 +198,12 @@ fn entry(state: &State, n: &Note) -> Option<Rc<App>> {
 }
 
 fn item(state: &State, n: &Note) -> NotificationItem {
-    let body = body_text(n);
-    let line = if body.is_empty() { compact(&n.app) } else { compact(&body) };
     NotificationItem {
         key: n.key.as_str().into(),
-        app: compact(&n.app).into(),
-        summary: summary_text(n).into(),
-        body: body.into(),
-        line: line.into(),
+        app: n.text.app.clone(),
+        summary: n.text.summary.clone(),
+        body: n.text.body.clone(),
+        line: n.text.line.clone(),
         age: ago(n.time).into(),
         picture: n.picture.as_ref().map(|p| p.0.clone()).unwrap_or_default(),
         notice: n.notice(),
@@ -198,12 +213,8 @@ fn item(state: &State, n: &Note) -> NotificationItem {
     }
 }
 
-fn toast_row(state: &State, t: &Shown, now: Instant) -> Toast {
-    let remaining = match (t.duration, t.expires, t.left) {
-        (Some(d), Some(at), _) => at.saturating_duration_since(now).as_secs_f32() / d.as_secs_f32().max(0.001),
-        (Some(d), None, Some(left)) => left.as_secs_f32() / d.as_secs_f32().max(0.001),
-        _ => 1.0,
-    };
+fn toast_row(state: &State, t: &Shown) -> Toast {
+    let remaining = t.timed.map_or(1.0, |(d, ends)| ends.saturating_duration_since(state.now()).as_secs_f32() / d.as_secs_f32().max(0.001));
     let actions: Vec<Action> = t
         .note
         .actions
@@ -220,10 +231,10 @@ fn toast_row(state: &State, t: &Shown, now: Instant) -> Toast {
         item: item(state, &t.note),
         actions: ModelRc::from(Rc::new(VecModel::from(actions))),
         clickable: t.note.default_action || entry(state, &t.note).is_some(),
-        timed: t.duration.is_some(),
-        running: t.expires.is_some(),
+        timed: t.timed.is_some(),
+        running: t.timed.is_some() && state.held.is_none(),
         remaining: remaining.clamp(0.0, 1.0),
-        duration: t.duration.map_or(0, |d| d.as_millis() as i64),
+        duration: t.timed.map_or(0, |(d, _)| d.as_millis() as i64),
         epoch: t.epoch,
     }
 }
@@ -237,10 +248,8 @@ fn row_of(i: usize, len: usize) -> usize {
 }
 
 fn publish_state() {
-    let (dnd, count) = with(|s| (s.dnd, s.history.len() as i32));
-    windows::publish("notifications.state", move |w| {
-        crate::slint_set!(w.global::<crate::Notifications>(), set_dnd => dnd, set_count => count);
-    });
+    let state = with(|s| NotificationsState { dnd: s.dnd, count: s.history.len() as i32 });
+    windows::publish("notifications.state", move |w| w.global::<crate::Notifications>().set_state(state.clone()));
 }
 
 // Keep individual history records and toasts intact. Only collapse adjacent,
@@ -248,11 +257,12 @@ fn publish_state() {
 fn same_group(newer: &Note, older: &Note) -> bool {
     !newer.critical
         && !older.critical
-        && !newer.app.is_empty()
-        && newer.app == older.app
+        && !newer.text.app.is_empty()
+        && newer.text.app == older.text.app
         && newer.names == older.names
-        && !newer.summary.is_empty()
-        && newer.summary == older.summary
+        && newer.text.titled
+        && older.text.titled
+        && newer.text.summary == older.text.summary
         && newer.time.duration_since(older.time).unwrap_or_else(|e| e.duration()) <= Duration::from_secs(300)
 }
 
@@ -283,7 +293,6 @@ fn sync_history() {
 
 /// Shows what changed in `key`, advancing any refreshed toast's epoch so Slint resets `since`.
 fn refresh(key: &str) {
-    let now = Instant::now();
     let (hist, toasts) = with(|s| {
         let hist = s.history.iter().any(|n| n.key == key);
         let len = s.toasts.len();
@@ -293,7 +302,7 @@ fn refresh(key: &str) {
                     return None;
                 }
                 s.toasts[i].epoch += 1;
-                Some((row_of(i, len), toast_row(s, &s.toasts[i], now)))
+                Some((row_of(i, len), toast_row(s, &s.toasts[i])))
             })
             .collect();
         (hist, updated)
@@ -305,16 +314,14 @@ fn refresh(key: &str) {
 }
 
 fn refresh_toasts() {
-    let now = Instant::now();
-    let rows: Vec<(usize, Toast)> = with(|s| s.toasts.iter().enumerate().map(|(i, t)| (row_of(i, s.toasts.len()), toast_row(s, t, now))).collect());
+    let rows: Vec<(usize, Toast)> = with(|s| s.toasts.iter().enumerate().map(|(i, t)| (row_of(i, s.toasts.len()), toast_row(s, t))).collect());
     TOAST_MODEL.with(|m| rows.into_iter().for_each(|(i, row)| m.set_row_data(i, row)));
 }
 
 fn rebuild_toasts() {
-    let now = Instant::now();
     let rows: Vec<Toast> = with(|s| {
         s.toasts.iter_mut().for_each(|t| t.epoch += 1);
-        let mut rows: Vec<Toast> = s.toasts.iter().map(|t| toast_row(s, t, now)).collect();
+        let mut rows: Vec<Toast> = s.toasts.iter().map(|t| toast_row(s, t)).collect();
         if from_bottom() {
             rows.reverse();
         }
@@ -371,12 +378,10 @@ fn shows_toast(critical: bool) -> bool {
 }
 
 fn push_toast(note: Note, duration: Option<Duration>) {
-    let now = Instant::now();
     let (index, row) = with(|s| {
         s.serial += 1;
-        let held = s.held;
-        let toast = Shown { serial: s.serial, note, duration, expires: duration.filter(|_| !held).map(|d| now + d), left: duration.filter(|_| held), epoch: 0 };
-        let row = toast_row(s, &toast, now);
+        let toast = Shown { serial: s.serial, note, timed: duration.map(|d| (d, s.now() + d)), epoch: 0 };
+        let row = toast_row(s, &toast);
         s.toasts.push(toast);
         (row_of(s.toasts.len() - 1, s.toasts.len()), row)
     });
@@ -399,7 +404,7 @@ fn leave(serial: u64, reason: Option<Reason>) {
         let id = s.toasts.remove(i).note.id;
         let empty = s.toasts.is_empty();
         if empty {
-            s.held = false;
+            s.held = None;
         }
         Some((id, row_of(i, len), empty))
     }) else {
@@ -426,7 +431,7 @@ fn live(key: &str) -> Option<u64> {
 }
 
 fn schedule() {
-    let next = with(|s| if s.held { None } else { s.toasts.iter().filter_map(|t| t.expires).min() });
+    let next = with(|s| if s.held.is_some() { None } else { s.toasts.iter().filter_map(|t| t.timed).map(|(_, ends)| ends).min() });
     EXPIRY.with(|timer| match next {
         Some(at) => timer.start(slint::TimerMode::SingleShot, at.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)), expire_due),
         None => timer.stop(),
@@ -435,7 +440,7 @@ fn schedule() {
 
 fn expire_due() {
     let now = Instant::now() + Duration::from_millis(5);
-    let due: Vec<u64> = with(|s| s.toasts.iter().filter(|t| t.expires.is_some_and(|at| at <= now)).map(|t| t.serial).collect());
+    let due: Vec<u64> = with(|s| s.toasts.iter().filter(|t| t.timed.is_some_and(|(_, ends)| ends <= now)).map(|t| t.serial).collect());
     for serial in due {
         leave(serial, Some(Reason::Expired));
     }
@@ -443,20 +448,19 @@ fn expire_due() {
 }
 
 fn hold(on: bool) {
-    let now = Instant::now();
     let changed = with(|s| {
-        if s.held == on || (on && s.toasts.is_empty()) {
+        if s.held.is_some() == on || (on && s.toasts.is_empty()) {
             return false;
         }
-        s.held = on;
-        for t in &mut s.toasts {
-            if on {
-                if let Some(at) = t.expires.take() {
-                    t.left = Some(at.saturating_duration_since(now));
+        match s.held.take() {
+            None => s.held = Some(Instant::now()),
+            Some(since) => {
+                for t in &mut s.toasts {
+                    if let Some((_, ends)) = &mut t.timed {
+                        *ends += since.elapsed();
+                        t.epoch += 1;
+                    }
                 }
-            } else if let Some(left) = t.left.take() {
-                t.expires = Some(now + left);
-                t.epoch += 1;
             }
         }
         true
@@ -478,10 +482,8 @@ fn receive(n: Incoming) {
     let mut note = Note {
         key: n.id.to_string(),
         id: n.id,
-        app: n.app.clone(),
         names: names(&n.desktop_entry, &n.app),
-        summary: n.summary,
-        body: plain(&n.body),
+        text: Text::new(&n.app, &n.summary, &plain(&n.body)),
         critical: n.urgency == 2,
         time: SystemTime::now(),
         picture: None,
@@ -491,16 +493,14 @@ fn receive(n: Incoming) {
         resident: n.resident,
     };
     let duration = timeout_for(n.timeout, n.urgency);
-    let now = Instant::now();
     let replaced = with(|s| {
-        let held = s.held;
-        let t = s.toasts.iter_mut().find(|t| t.note.id == n.id)?;
+        let timed = duration.map(|d| (d, s.now() + d));
+        let Some(t) = s.toasts.iter_mut().find(|t| t.note.id == n.id) else { return false };
         note.picture = t.note.picture.clone();
-        (t.note, t.duration, t.expires, t.left, t.epoch) =
-            (note.clone(), duration, duration.filter(|_| !held).map(|d| now + d), duration.filter(|_| held), t.epoch + 1);
-        Some(())
+        (t.note, t.timed) = (note.clone(), timed);
+        true
     });
-    if replaced.is_some() {
+    if replaced {
         let in_history = with(|s| {
             let Some(i) = s.history.iter().position(|h| h.key == note.key) else { return false };
             s.history[i] = note.clone();
@@ -532,7 +532,7 @@ fn receive(n: Incoming) {
 }
 
 fn close_from_app(id: u32) {
-    if let Some(serial) = with(|s| s.toasts.iter().find(|t| t.note.id == id).map(|t| t.serial)) {
+    if let Some(serial) = live(&id.to_string()) {
         leave(serial, Some(Reason::Closed));
     }
 }
@@ -588,20 +588,25 @@ fn fetch_picture(key: &str, sources: Vec<Picture>, rank: u8) {
     if sources.is_empty() {
         return;
     }
+    let slot = (key.to_string(), rank);
     if let Some(Picture::Named(name)) = sources.first()
         && let Some(image) = with(|s| s.pictures.get(name).cloned())
     {
+        with(|s| s.fetching.remove(&slot));
         return set_picture(key, image, rank);
     }
-    let key = key.to_string();
-    off_loop(move || {
-        let found = sources.iter().find_map(|source| match source {
-            Picture::Pixels { width, height, rowstride, alpha, data } => load_pixels(*width, *height, *rowstride, *alpha, data).map(|f| (None, f)),
-            Picture::Named(name) => resolve(name).and_then(|p| icon_theme::decode_file(&p, PICTURE)).map(|f| (Some(name.clone()), f)),
-        });
-        let Some((name, fetched)) = found else { return };
-        let _ = slint::invoke_from_event_loop(move || {
-            let Some(image) = fetched.into_image() else { return };
+    let fetch = {
+        let slot = slot.clone();
+        spawn(async move {
+            let found = blocking::unblock(move || {
+                sources.iter().find_map(|source| match source {
+                    Picture::Pixels { width, height, rowstride, alpha, data } => load_pixels(*width, *height, *rowstride, *alpha, data).map(|f| (None, f)),
+                    Picture::Named(name) => resolve(name).and_then(|p| icon_theme::decode_file(&p, PICTURE)).map(|f| (Some(name.clone()), f)),
+                })
+            })
+            .await;
+            with(|s| s.fetching.remove(&slot));
+            let Some((name, Some(image))) = found.map(|(name, decoded)| (name, decoded.into_image())) else { return };
             if let Some(name) = name {
                 with(|s| {
                     if s.pictures.len() >= PICTURES_KEPT {
@@ -610,22 +615,10 @@ fn fetch_picture(key: &str, sources: Vec<Picture>, rank: u8) {
                     s.pictures.insert(name, image.clone())
                 });
             }
-            set_picture(&key, image, rank);
-        });
-    });
-}
-
-fn off_loop(job: impl FnOnce() + Send + 'static) {
-    thread_local! {
-        static WORKER: std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>> = {
-            let (jobs, queue) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
-            let _ = std::thread::Builder::new().name("notifications".into()).spawn(move || queue.into_iter().for_each(|job| job()));
-            jobs
-        };
-    }
-    WORKER.with(|w| {
-        let _ = w.send(Box::new(job));
-    });
+            set_picture(&slot.0, image, rank);
+        })
+    };
+    with(|s| s.fetching.insert(slot, fetch));
 }
 
 fn set_picture(key: &str, image: Image, rank: u8) {
@@ -645,28 +638,25 @@ fn set_picture(key: &str, image: Image, rank: u8) {
 }
 
 fn find_entries(names: &[String]) {
-    for name in names {
-        let new = with(|s| {
-            let new = !s.entries.contains_key(name) && !s.looking.contains(name);
-            if new {
-                s.looking.push(name.clone());
-            }
-            new
-        });
-        if !new {
-            continue;
-        }
-        let name = name.clone();
-        off_loop(move || {
-            let found = apps::entry_for(&name);
-            let _ = slint::invoke_from_event_loop(move || found_entry(name, found));
-        });
+    let new: Vec<String> = with(|s| {
+        let new: Vec<_> = names.iter().filter(|n| !s.entries.contains_key(*n)).cloned().collect();
+        s.entries.extend(new.iter().map(|n| (n.clone(), None)));
+        new
+    });
+    if new.is_empty() {
+        return;
     }
+    let _ = slint::spawn_local(async move {
+        let apps = apps::current().await;
+        for name in new {
+            let found = apps::match_entry(&apps, &name).map(|i| apps[i].clone());
+            found_entry(name, found);
+        }
+    });
 }
 
 fn found_entry(name: String, found: Option<App>) {
     let keys: Vec<(String, Option<String>)> = with(|s| {
-        s.looking.retain(|n| *n != name);
         s.entries.insert(name.clone(), found.map(Rc::new));
         let mut seen = HashSet::new();
         s.history
@@ -753,7 +743,7 @@ pub fn set_dnd(on: bool) {
     }
 }
 
-fn command(args: &str) -> String {
+fn command(args: &str) -> Option<String> {
     let mut words = args.split_whitespace();
     match (words.next().unwrap_or(""), words.next()) {
         ("", _) => crate::bar::panels::toggle_on_focused("notifications"),
@@ -763,17 +753,20 @@ fn command(args: &str) -> String {
         ("close", _) => {}
         ("clear", _) => clear_history(),
         ("list", _) => {
-            return with(|s| s.history.iter().map(|n| format!("{}\t{}\t{}", n.key, compact(&n.app), summary_text(n))).collect::<Vec<_>>().join("\n"));
+            return Some(with(|s| s.history.iter().map(|n| format!("{}\t{}\t{}", n.key, n.text.app, n.text.summary)).collect::<Vec<_>>().join("\n")));
         }
-        ("dnd", None) => return if with(|s| s.dnd) { "on" } else { "off" }.into(),
-        ("dnd", Some(state @ ("on" | "off" | "toggle"))) => {
-            set_dnd(if state == "toggle" { !with(|s| s.dnd) } else { state == "on" });
-            return if with(|s| s.dnd) { "on" } else { "off" }.into();
+        ("dnd", state) => {
+            return ipc::switch(state.unwrap_or("get"), with(|s| s.dnd), |on| {
+                set_dnd(on);
+                Ok(())
+            });
         }
-        _ => return "notifications [open|close|clear|list|dnd [on|off|toggle]]".into(),
+        _ => return None,
     }
-    String::new()
+    Some(String::new())
 }
+
+pub const COMMAND: ipc::Command = ipc::Command::new("notifications", "[open | close | clear | list | dnd [on|off|toggle]]", command).early();
 
 pub fn start() {
     with(|s| {
@@ -808,7 +801,6 @@ pub fn start() {
             }
         });
     });
-    ipc::register("notifications", "[open|close|clear|list|dnd [on|off|toggle]]", command);
     let corner = std::cell::Cell::new(from_bottom());
     settings::on_change(move |_| {
         if corner.replace(from_bottom()) != from_bottom() {
@@ -852,9 +844,9 @@ mod tests {
         a.critical = true;
         assert!(!same_group(&a, &b));
         a.critical = false;
-        a.app = "Another app".into();
+        a.text.app = "Another app".into();
         assert!(!same_group(&a, &b));
-        a.app = b.app.clone();
+        a.text.app = b.text.app.clone();
         a.time = b.time + Duration::from_secs(301);
         assert!(!same_group(&a, &b));
     }

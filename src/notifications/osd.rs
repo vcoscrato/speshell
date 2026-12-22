@@ -8,12 +8,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use slint::{ComponentHandle, SharedString};
+use slint::ComponentHandle;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer};
 
 use crate::core::{compositor, ipc, windows};
 use crate::platform::{self, LayerSpec, with_spec};
-use crate::{Osd, OsdWindow};
+use crate::{Osd, OsdState, OsdWindow};
 
 pub struct Level {
     pub header: String,
@@ -69,32 +69,37 @@ pub fn register_level(key: &'static str, read: impl Fn() -> Option<Level> + 'sta
     });
 }
 
-fn fill(level: &Level, with_value: bool) {
+fn fill(level: &Level, value: f32) {
     let Some(w) = window() else { return };
-    let osd = w.global::<Osd>();
-    crate::slint_set!(osd,
-        set_level => true, set_header => level.header.as_str().into(), set_header_icon => level.header_icon.as_str().into(),
-        set_icon => level.icon.as_str().into(), set_maximum => level.maximum, set_value_text => level.text.as_str().into(),
-    );
-    if with_value {
-        osd.set_value(level.value);
-    }
+    w.global::<Osd>().set_state(OsdState {
+        level: true,
+        header: level.header.as_str().into(),
+        header_icon: level.header_icon.as_str().into(),
+        icon: level.icon.as_str().into(),
+        value,
+        maximum: level.maximum,
+        value_text: level.text.as_str().into(),
+        ..Default::default()
+    });
 }
 
 pub fn show_level(key: &str) {
     let Some(level) = source(key).and_then(|s| (s.read)()) else { return };
     with(|s| key.clone_into(&mut s.shown));
-    fill(&level, true);
+    fill(&level, level.value);
     present();
 }
 
 pub fn show(icon: &str, title: &str, detail: &str) {
     let Some(w) = window() else { return };
     with(|s| s.shown.clear());
-    crate::slint_set!(w.global::<Osd>(),
-        set_level => false, set_icon => if icon.is_empty() { "info" } else { icon }.into(),
-        set_title => title.into(), set_detail => detail.into(),
-    );
+    w.global::<Osd>().set_state(OsdState {
+        icon: if icon.is_empty() { "info" } else { icon }.into(),
+        title: title.into(),
+        detail: detail.into(),
+        maximum: 100.0,
+        ..Default::default()
+    });
     present();
 }
 
@@ -177,30 +182,33 @@ fn set(value: f32) {
     let Some(source) = source(&key) else { return };
     (source.set)(value);
     if let Some(level) = (source.read)() {
-        fill(&level, false);
+        fill(&level, value);
     }
 }
 
-fn command(args: &str) -> String {
+fn command(args: &str) -> Option<String> {
     match args.split_once(' ') {
         Some(("level", key)) if source(key.trim()).is_some() => show_level(key.trim()),
-        Some(("level", key)) => return format!("no level {}", key.trim()),
+        Some(("level", key)) => return Some(format!("error: no level {}", key.trim())),
         Some((icon, text)) => {
             let (title, detail) = text.split_once(" | ").unwrap_or((text, ""));
             show(icon, title.trim(), detail.trim());
         }
-        None => return "osd level NAME | osd ICON TITLE [| DETAIL]".into(),
+        None => return None,
     }
-    String::new()
+    Some(String::new())
 }
+
+pub const COMMAND: ipc::Command = ipc::Command::new("osd", "level NAME | ICON TITLE [| DETAIL]", command).early();
 
 pub fn start() {
     let made = with_spec(
         LayerSpec { namespace: "speshell-osd".into(), layer: Layer::Overlay, anchor: Anchor::BOTTOM, margin: (0, 0, MARGIN, 0), ..Default::default() },
         || OsdWindow::new().expect("osd window"),
     );
-    crate::slint_set!(made.global::<Osd>(), on_set => set, on_hovered => hovered, set_icon => SharedString::from("info"));
+    let osd = made.global::<Osd>();
+    osd.set_state(OsdState { icon: "info".into(), maximum: 100.0, ..Default::default() });
+    crate::slint_set!(osd, on_set => set, on_hovered => hovered);
     windows::add("osd", windows::Win::Osd(made.clone_strong()));
     with(|s| s.window = Some(made));
-    ipc::register("osd", "level NAME | ICON TITLE [| DETAIL]", command);
 }

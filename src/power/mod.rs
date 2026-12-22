@@ -9,11 +9,11 @@ pub mod session;
 
 use std::cell::RefCell;
 
-use slint::SharedString;
-
+use crate::PowerState;
 use crate::bar::panels;
 use crate::core::{
-    bus, command, compositor, ipc, launch,
+    bus::{self, Follow, Mirror, News, Part},
+    command, compositor, ipc, launch,
     settings::{self, PowerMode as Mode},
     windows,
 };
@@ -45,16 +45,21 @@ struct Power {
     phase: Phase,
     battery_mode: Option<Mode>,
     saving: bool,
-    profiles: Option<bool>,
-    profile: Option<&'static str>,
+    /// Whether there is a performance profile; None without power profiles.
+    performance: Option<bool>,
+    follow: Option<Follow>,
 }
 
 thread_local! {
+    static MIRROR: Mirror = Mirror::new(PROFILES, "");
     static POWER: RefCell<Power> = RefCell::default();
 }
 fn with<T>(f: impl FnOnce(&mut Power) -> T) -> T {
     POWER.with(|p| f(&mut p.borrow_mut()))
 }
+
+/// As the panel lists them.
+const MODES: [Mode; 3] = [Mode::Saver, Mode::Balanced, Mode::Maximum];
 
 fn mode() -> Mode {
     with(|p| p.saving.then_some(p.battery_mode)).map_or_else(|| settings::get().power.mode, |picked| picked.unwrap_or(Mode::Saver))
@@ -83,22 +88,18 @@ fn apply() {
         windows::publish("power.motion", move |w| w.global::<crate::Theme>().set_motion(rate.is_some()));
         windows::redraw_all();
     }
-    let mode = mode();
-    let profile = with(|p| {
-        if !battery::known() {
-            return None;
-        }
-        let profile = match (mode, p.profiles?) {
-            (Mode::Saver, _) => "power-saver",
-            (Mode::Maximum, true) => "performance",
-            _ => "balanced",
-        };
-        (p.profile.replace(profile) != Some(profile)).then_some(profile)
+    let performance = with(|p| p.performance).filter(|_| battery::known());
+    let profile = performance.map(|performance| match mode() {
+        Mode::Saver => "power-saver",
+        Mode::Maximum if performance => "performance",
+        _ => "balanced",
     });
-    if let Some(profile) = profile {
+    let mirror = MIRROR.with(Clone::clone);
+    if let Some(profile) = profile
+        && mirror.get::<String>(PROFILES_PATH, PROFILES, "ActiveProfile").as_deref() != Some(profile)
+    {
         let _ = slint::spawn_local(async move {
-            let set = async { bus::set(&bus::system().await?, PROFILES, PROFILES_PATH, PROFILES, "ActiveProfile", profile).await };
-            if let Err(e) = set.await {
+            if let Err(e) = mirror.set(PROFILES_PATH, PROFILES, "ActiveProfile", profile).await {
                 eprintln!("speshell: power profile {profile}: {e}");
             }
         });
@@ -113,26 +114,19 @@ fn on_battery_changed() {
 }
 
 fn publish() {
-    let mode = match mode() {
-        Mode::Saver => 0,
-        Mode::Balanced => 1,
-        Mode::Maximum => 2,
-    };
-    let (saving, profiles, running, error, relaunching) = with(|p| {
-        (
-            p.saving,
-            p.profiles.is_some(),
-            SharedString::from(if let Phase::Running(action) = p.phase { action } else { "" }),
-            SharedString::from(if let Phase::Failed(error) = &p.phase { error.as_str() } else { "" }),
-            p.phase == Phase::Relaunching,
-        )
+    let mode = MODES.iter().position(|m| *m == mode()).unwrap_or(0) as i32;
+    let state = with(|p| PowerState {
+        mode,
+        profiles: p.performance.is_some(),
+        saving: p.saving,
+        keep_awake: idle::keep_awake(),
+        can_hibernate: session::can_hibernate(),
+        running: if let Phase::Running(action) = p.phase { action.into() } else { "".into() },
+        error: if let Phase::Failed(error) = &p.phase { error.into() } else { "".into() },
+        version: env!("SPESHELL_VERSION").into(),
+        relaunching: p.phase == Phase::Relaunching,
     });
-    windows::publish("power", move |w| {
-        crate::slint_set!(w.global::<crate::Power>(),
-            set_mode => mode, set_saving => saving, set_profiles => profiles, set_running => running.clone(),
-            set_error => error.clone(), set_version => env!("SPESHELL_VERSION").into(), set_relaunching => relaunching,
-        );
-    });
+    windows::publish("power", move |w| w.global::<crate::Power>().set_state(state.clone()));
 }
 
 fn set_phase(phase: Phase) {
@@ -205,14 +199,15 @@ async fn sleep(method: &str) -> Result<(), String> {
     session::manager(method).await
 }
 
-async fn find_profiles() {
-    let Ok(conn) = bus::system().await else { return };
-    let Ok(props) = bus::properties(&conn, PROFILES, PROFILES_PATH, PROFILES).await else { return };
-    let (profiles, active): (Vec<bus::Props>, String) =
-        (bus::get(&props, "Profiles").unwrap_or_default(), bus::get(&props, "ActiveProfile").unwrap_or_default());
-    let performance = profiles.iter().any(|p| bus::get::<String>(p, "Profile").as_deref() == Some("performance"));
-    with(|p| (p.profiles, p.profile) = (Some(performance), ["power-saver", "balanced", "performance"].into_iter().find(|n| *n == active)));
-    apply();
+/// Sets the mode's profile when there are others to pick from, and after the service restarted.
+/// One that another program picks stays until the mode changes.
+fn profiles_heard(news: News) {
+    let profiles = MIRROR.with(|m| m.get::<Vec<bus::Props>>(PROFILES_PATH, PROFILES, "Profiles"));
+    let performance = profiles.map(|all| all.iter().any(|p| bus::get::<String>(p, "Profile").as_deref() == Some("performance")));
+    let had = with(|p| std::mem::replace(&mut p.performance, performance));
+    if had != performance || matches!(news, News::Loaded) {
+        apply();
+    }
 }
 
 fn relaunch() {
@@ -243,52 +238,59 @@ fn relaunch() {
     });
 }
 
-fn register_ipc() {
-    ipc::register("mode", "[maximum|balanced|saver]", |args| {
-        if !args.is_empty() {
-            let Some(mode) = Mode::parse(args) else { return "modes: maximum, balanced, saver".into() };
-            pick(mode);
-        }
-        describe_mode()
-    });
-    ipc::register("power", "[panel|status|lock|sleep|hibernate|logout|restart|poweroff]", |args| match args {
+pub const MODE: ipc::Command = ipc::Command::new("mode", "[maximum | balanced | saver]", |args| {
+    if !args.is_empty() {
+        pick(Mode::parse(args)?);
+    }
+    Some(describe_mode())
+})
+.early();
+pub const COMMAND: ipc::Command = ipc::Command::new("power", "[panel | status | lock | sleep | hibernate | logout | restart | poweroff]", |args| {
+    Some(match args {
         "" | "panel" => {
             panels::toggle_on_focused("power");
             "ok".into()
         }
         "status" => {
-            let p = with(|p| format!("phase={:?}, profiles={:?}, version={}", p.phase, p.profiles, env!("SPESHELL_VERSION")));
+            let p = with(|p| format!("phase={:?}, profiles={:?}, version={}", p.phase, p.performance, env!("SPESHELL_VERSION")));
             format!("mode=({}), {p}, logind=({}), idle=({})", describe_mode(), session::describe(), idle::describe())
         }
         name => {
             let name = if name == "reboot" { "restart" } else { name };
-            match ACTIONS.iter().any(|(n, _)| *n == name) {
-                false => format!("error: unknown power command: {name}"),
-                true if run(name) => "ok".into(),
-                true => "error: another power action is running".into(),
-            }
+            ACTIONS.iter().find(|(n, _)| *n == name)?;
+            if run(name) { "ok" } else { "error: another power action is running" }.into()
         }
-    });
-    ipc::register("battery", "[panel|status]", |args| match args {
+    })
+})
+.early();
+pub const BATTERY: ipc::Command = ipc::Command::new("battery", "[panel | status]", |args| {
+    Some(match args {
         "" | "panel" if battery::available() => {
             panels::toggle_on_focused("battery");
             "ok".into()
         }
         "" | "panel" => "error: no battery here".into(),
         "status" => battery::describe(),
-        other => format!("error: unknown battery command: {other}"),
-    });
-    ipc::register_toggle("awake", idle::keep_awake, |on| {
+        _ => return None,
+    })
+})
+.early();
+pub const AWAKE: ipc::Command = ipc::Command::new("awake", ipc::SWITCH, |args| {
+    ipc::switch(args, idle::keep_awake(), |on| {
         idle::set_keep_awake(on);
         Ok(())
-    });
-    ipc::register("relaunch", "", |_| {
-        relaunch();
-        "relaunching".into()
-    });
-    ipc::register("idle", "", |_| idle::describe());
-    ipc::register("lid", "", |_| lid::describe());
-}
+    })
+})
+.public("")
+.early();
+pub const RELAUNCH: ipc::Command = ipc::Command::new("relaunch", "", |_| {
+    relaunch();
+    Some("relaunching".into())
+})
+.public("")
+.early();
+pub const IDLE: ipc::Command = ipc::Command::new("idle", "", |_| Some(idle::describe())).early();
+pub const LID: ipc::Command = ipc::Command::new("lid", "", |_| Some(lid::describe())).early();
 
 /// For the login: the effects' pace, by the power source and `[Power]`'s defaults, and idling.
 pub fn start_login() {
@@ -301,7 +303,7 @@ pub fn start_login() {
 pub fn start() {
     windows::publish("power.actions", |w| {
         crate::slint_set!(w.global::<crate::Power>(),
-            on_pick_mode => |i| pick([Mode::Saver, Mode::Balanced, Mode::Maximum][i.clamp(0, 2) as usize]),
+            on_pick_mode => |i| pick(MODES[i.clamp(0, 2) as usize]),
             on_toggle_keep_awake => || idle::set_keep_awake(!idle::keep_awake()),
             on_run => |a| { run(&a); },
             on_open_config => || { panels::close(); settings::open_config(); },
@@ -311,12 +313,12 @@ pub fn start() {
     panels::register("power", |shown| {
         windows::publish("power.shown", move |w| w.global::<crate::Power>().set_power_shown(shown));
     });
-    register_ipc();
     settings::on_change(|_| apply());
     apply();
     battery::start();
     session::start();
     idle::start();
     lid::start();
-    let _ = slint::spawn_local(find_profiles());
+    let follow = MIRROR.with(|m| m.follow(vec![Part::Object(PROFILES_PATH.into(), PROFILES)], profiles_heard));
+    with(|p| p.follow = Some(follow));
 }

@@ -5,29 +5,31 @@ import { PanelHeader, SectionHeader, SettingRow, DeviceRow, Notice } from "../co
 
 export struct PeripheralBattery { name: string, icon: string, percent: int }
 
+export struct BatteryState {
+    available: bool, on-battery: bool, percent: int, icon: string,
+    // "success", "accent", "warning" or "error", and the same for the bar, only when it warns.
+    tone: string, alert-tone: string,
+    bar-text: string, detail: string, watts: string, low-level: int,
+    // -1 while unknown.
+    health: int,
+}
+
+export struct PowerState {
+    // 0 is Saver, 1 Balanced, 2 Maximum.
+    mode: int,
+    // Whether the system has power profiles, and whether the battery picked the mode.
+    profiles: bool, saving: bool,
+    keep-awake: bool, can-hibernate: bool,
+    // The session action under way, and why the last one failed.
+    running: string, error: string,
+    version: string, relaunching: bool,
+}
+
 // The battery, the power mode, Keep awake, and the session's actions.
 export global Power {
-    in property <bool> battery-available;
-    in property <bool> on-battery;
-    in property <int> percent;
-    in property <string> battery-icon: "battery";
-    in property <string> tone: "accent";
-    in property <string> battery-alert-tone;
-    in property <string> battery-bar-text;
-    in property <string> detail;
-    in property <string> watts;
-    in property <int> low-level: 20;
-    in property <int> health: -1;
+    in property <BatteryState> battery;
     in property <[PeripheralBattery]> peripherals;
-    in property <int> mode: 1;
-    in property <bool> profiles;
-    in property <bool> saving;
-    in property <bool> keep-awake;
-    in property <bool> can-hibernate;
-    in property <string> running;
-    in property <string> error;
-    in property <string> version;
-    in property <bool> relaunching;
+    in property <PowerState> state;
     in property <bool> power-shown;
     callback pick-mode(int);
     callback toggle-keep-awake();
@@ -39,15 +41,15 @@ export global Power {
 // The power mode, in the Battery panel, or in the Power panel without a battery.
 component PowerModeRow inherits VerticalLayout {
     spacing: Theme.spacing-tiny;
-    Label { text: Power.profiles ? "Power mode" : "Animation mode"; }
+    Label { text: Power.state.profiles ? "Power mode" : "Animation mode"; }
     SegmentedControl {
-        horizontal-stretch: 1; options: ["Saver", "Balanced", "Maximum"]; current: Power.mode;
+        horizontal-stretch: 1; options: ["Saver", "Balanced", "Maximum"]; current: Power.state.mode;
         selected(i) => { Power.pick-mode(i); }
     }
-    if Power.profiles || Power.saving: Label {
+    if Power.state.profiles || Power.state.saving: Label {
         role: LabelRole.caption; wrap: word-wrap;
-        text: (Power.profiles ? "Sets the system's power profile and Speshell's animations together." : "Sets how much Speshell animates.")
-            + (Power.saving ? " Picked now, it lasts until plugged in." : "");
+        text: (Power.state.profiles ? "Sets the system's power profile and Speshell's animations together." : "Sets how much Speshell animates.")
+            + (Power.state.saving ? " Picked now, it lasts until plugged in." : "");
     }
 }
 
@@ -73,47 +75,47 @@ component BatteryGauge inherits Rectangle {
 }
 
 export component BatteryPanel inherits VerticalLayout {
-    property <color> tone: Power.tone == "success" ? Theme.success
-        : Power.tone == "error" ? Theme.error
-        : Power.tone == "warning" ? Theme.warning
+    property <color> tone: Power.battery.tone == "success" ? Theme.success
+        : Power.battery.tone == "error" ? Theme.error
+        : Power.battery.tone == "warning" ? Theme.warning
         : Theme.accent;
     preferred-width: Theme.panel-width; spacing: Theme.spacing-medium;
     PanelHeader { icon: "battery"; title: "Battery"; }
     HorizontalLayout {
         spacing: Theme.spacing-medium;
-        Label { role: LabelRole.display; text: Power.percent + "%"; horizontal-stretch: 0; }
-        Label { text: Power.detail; color: Theme.subtext; horizontal-stretch: 1; wrap: word-wrap; }
-        BatteryGauge { cross-axis-self-alignment: center; fraction: Power.percent / 100; tone: root.tone; }
+        Label { role: LabelRole.display; text: Power.battery.percent + "%"; horizontal-stretch: 0; }
+        Label { text: Power.battery.detail; color: Theme.subtext; horizontal-stretch: 1; wrap: word-wrap; }
+        BatteryGauge { cross-axis-self-alignment: center; fraction: Power.battery.percent / 100; tone: root.tone; }
     }
-    if Power.watts != "" || Power.health >= 0: HorizontalLayout {
+    if Power.battery.watts != "" || Power.battery.health >= 0: HorizontalLayout {
         spacing: Theme.spacing-large; alignment: start;
-        if Power.watts != "": HorizontalLayout {
+        if Power.battery.watts != "": HorizontalLayout {
             spacing: Theme.spacing-tiny;
             Icon { cross-axis-self-alignment: center; name: "plug"; size: Theme.icon-small; tint: Theme.subtext; }
-            Label { role: LabelRole.caption; text: Power.watts; }
+            Label { role: LabelRole.caption; text: Power.battery.watts; }
         }
-        if Power.health >= 0: HorizontalLayout {
+        if Power.battery.health >= 0: HorizontalLayout {
             spacing: Theme.spacing-tiny;
             Icon {
                 cross-axis-self-alignment: center; name: "battery-health"; size: Theme.icon-small;
-                tint: Power.health < 50 ? Theme.warning : Theme.subtext;
+                tint: Power.battery.health < 50 ? Theme.warning : Theme.subtext;
             }
             Label {
-                role: LabelRole.caption; text: "Health " + Power.health + "%";
-                color: Power.health < 50 ? Theme.warning : Theme.subtext;
+                role: LabelRole.caption; text: "Health " + Power.battery.health + "%";
+                color: Power.battery.health < 50 ? Theme.warning : Theme.subtext;
             }
         }
     }
-    if Power.on-battery || Power.keep-awake: SettingRow {
+    if Power.battery.on-battery || Power.state.keep-awake: SettingRow {
         label: "Keep awake"; caption: "Pauses automatic dim, lock and sleep.";
-        ToggleSwitch { label: "Keep awake"; checked: Power.keep-awake; toggled(_) => { Power.toggle-keep-awake(); } }
+        ToggleSwitch { label: "Keep awake"; checked: Power.state.keep-awake; toggled(_) => { Power.toggle-keep-awake(); } }
     }
     PowerModeRow {}
     if Power.peripherals.length > 0: VerticalLayout {
         spacing: Theme.spacing-tiny;
         SectionHeader { title: "Devices"; count: Power.peripherals.length; }
         for dev in Power.peripherals: DeviceRow {
-            title: dev.name; detail: dev.percent + "%"; detail-color: dev.percent <= Power.low-level ? Theme.warning : Theme.subtext;
+            title: dev.name; detail: dev.percent + "%"; detail-color: dev.percent <= Power.battery.low-level ? Theme.warning : Theme.subtext;
             icon: dev.icon; enabled: false;
         }
     }
@@ -127,8 +129,8 @@ component PowerTile {
     in property <color> tone: Theme.accent;
     in property <bool> armed;
     callback activated();
-    property <bool> busy: Power.running == root.action;
-    property <bool> enabled: Power.running == "";
+    property <bool> busy: Power.state.running == root.action;
+    property <bool> enabled: Power.state.running == "";
     property <bool> hot: root.armed || (press.hovered && !root.busy);
     property <string> label: root.busy ? "Working…" : root.armed ? root.name + "?" : root.name;
     min-height: Theme.line-title + Theme.spacing-xl; max-height: self.min-height;
@@ -174,7 +176,7 @@ export component PowerPanel inherits VerticalLayout {
     property <bool> shown: Power.power-shown;
     changed shown => { root.disarm(); }
     function activate(action: string) {
-        if Power.running != "" {
+        if Power.state.running != "" {
             return;
         }
         if action == "lock" {
@@ -201,7 +203,7 @@ export component PowerPanel inherits VerticalLayout {
         icon: "power"; title: root.armed == "" ? "Power" : "Click again to confirm";
         HeaderButton { icon: "config"; label: "Edit config.ini"; tooltip-below: true; clicked => { Power.open-config(); } }
         HeaderButton {
-            icon: "relaunch"; label: "Relaunch Speshell " + Power.version; busy: Power.relaunching; enabled: !Power.relaunching;
+            icon: "relaunch"; label: "Relaunch Speshell " + Power.state.version; busy: Power.state.relaunching; enabled: !Power.state.relaunching;
             tooltip-below: true;
             clicked => { Power.relaunch(); }
         }
@@ -217,7 +219,7 @@ export component PowerPanel inherits VerticalLayout {
                 action: t.action; name: t.name; icon: t.icon; tone: Theme.accent; armed: root.armed == t.action;
                 activated => { root.activate(t.action); }
             }
-            if Power.can-hibernate: PowerTile {
+            if Power.state.can-hibernate: PowerTile {
                 action: "hibernate"; name: "Hibernate"; icon: "hibernate"; tone: Theme.accent; armed: root.armed == "hibernate";
                 activated => { root.activate("hibernate"); }
             }
@@ -235,6 +237,6 @@ export component PowerPanel inherits VerticalLayout {
             }
         }
     }
-    if Power.error != "": Notice { tone: Theme.error; icon: "alert"; detail: Power.error; }
-    if !Power.battery-available: PowerModeRow {}
+    if Power.state.error != "": Notice { tone: Theme.error; icon: "alert"; detail: Power.state.error; }
+    if !Power.battery.available: PowerModeRow {}
 }

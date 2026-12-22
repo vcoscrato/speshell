@@ -5,52 +5,55 @@ import { PanelTitle, SettingRow, Notice, EmptyState } from "../components/layout
 
 export struct DisplayTile { index: int, name: string, x: float, y: float, w: float, h: float, selected: bool }
 
+export struct BacklightState { available: bool, brightness: float, keyboard-max: int, keyboard-level: int }
+
+export struct MonitorsState {
+    shown: bool,
+    compositor: string,
+    selected-index: int,
+    map-width: float,
+    map-height: float,
+    layout: int,
+    status: string,
+    status-tone: int,
+    pending: bool,
+    busy: bool,
+    restoring: bool,
+    can-retry: bool,
+    selected-name: string,
+    selected-caption: string,
+    selected-on: bool,
+    can-toggle: bool,
+    can-position: bool,
+    position-label: string,
+    arrange-index: int,
+    mode-index: int,
+    mode-text: string,
+    scale-index: int,
+    rotation-index: int,
+    selected-brightness-ok: bool,
+}
+
 export global Display {
     in property <bool> available;
     in property <string> bar-icon: "display";
-    in property <bool> backlight;
-    in property <float> brightness;
-    in property <int> keyboard-max;
-    in-out property <int> keyboard-level;
+    in-out property <BacklightState> backlight;
     in property <[string]> keyboard-steps;
-    in property <bool> selected-brightness-ok: true;
-    out property <bool> brightness-here: backlight && (!monitors-shown || selected-brightness-ok);
+    out property <bool> brightness-here: backlight.available && (!monitors.shown || monitors.selected-brightness-ok);
     in property <bool> night-available;
     in property <bool> night-on;
     in property <string> night-error;
-    in property <bool> monitors-shown;
-    in property <string> compositor;
+    in-out property <MonitorsState> monitors;
+    in property <int> seconds-left: -1;
     out property <bool> multiple: tab-names.length > 1;
     in property <[string]> tab-names;
     in property <[string]> tab-icons;
-    in-out property <int> selected-index;
     in property <[DisplayTile]> tiles;
     in property <image> wallpaper;
     callback load-wallpaper();
-    in property <float> map-width: 1;
-    in property <float> map-height: 1;
-    in-out property <int> layout;
-    in property <string> status;
-    in property <int> status-tone;
-    in property <bool> pending;
-    in property <bool> busy;
-    in property <int> seconds-left: -1;
-    in property <bool> restoring;
-    in property <bool> can-retry;
-    in property <string> selected-name;
-    in property <string> selected-caption;
-    in-out property <bool> selected-on;
-    in property <bool> can-toggle;
-    in property <bool> can-position;
-    in property <string> position-label;
-    in-out property <int> arrange-index: -1;
     in property <[string]> modes;
-    in-out property <int> mode-index: -1;
-    in property <string> mode-text;
     in property <[string]> scales;
-    in-out property <int> scale-index: -1;
     in property <[string]> rotations;
-    in-out property <int> rotation-index: -1;
     callback step-brightness(int);
     callback set-brightness(float);
     callback set-keyboard(int);
@@ -86,23 +89,25 @@ component MenuRow inherits VerticalLayout {
 }
 
 export component DisplayPanel inherits VerticalLayout {
-    property <float> brightness: Display.brightness;
+    property <MonitorsState> m: Display.monitors;
+    property <BacklightState> b: Display.backlight;
+    property <float> brightness: root.b.brightness;
     property <float> level: root.brightness;
     changed brightness => { root.level = self.brightness; }
-    property <bool> selected: Display.monitors-shown && Display.selected-name != "";
+    property <bool> selected: root.m.shown && root.m.selected-name != "";
     property <bool> confirming: Display.seconds-left >= 0;
-    preferred-width: Display.monitors-shown ? Theme.panel-width * 1.37 : Theme.panel-width; spacing: Theme.spacing-medium;
+    preferred-width: root.m.shown ? Theme.panel-width * 1.37 : Theme.panel-width; spacing: Theme.spacing-medium;
     PanelTitle {
         title: "Displays";
-        if Display.pending: Button {
-            compact: true; text: "Revert"; icon: "back"; enabled: !Display.busy;
+        if root.m.pending: Button {
+            compact: true; text: "Revert"; icon: "back"; enabled: !root.m.busy;
             clicked => { Display.reset(); }
         }
-        if Display.pending: Button {
-            compact: true; kind: ButtonKind.primary; text: "Apply"; icon: "check"; enabled: !Display.busy;
+        if root.m.pending: Button {
+            compact: true; kind: ButtonKind.primary; text: "Apply"; icon: "check"; enabled: !root.m.busy;
             clicked => { Display.apply(); }
         }
-        if Display.can-retry: Button {
+        if root.m.can-retry: Button {
             compact: true; kind: ButtonKind.danger; text: "Retry revert"; icon: "back";
             clicked => { Display.revert(); }
         }
@@ -115,15 +120,15 @@ export component DisplayPanel inherits VerticalLayout {
             clicked => { Display.toggle-night(); }
         }
     }
-    if !Display.monitors-shown && !Display.brightness-here: EmptyState {
+    if !root.m.shown && !Display.brightness-here: EmptyState {
         icon: "display"; title: "Nothing to set here";
-        detail: "Displays are arranged under \{Display.compositor}, and the brightness needs a backlight.";
+        detail: "Displays are arranged under \{root.m.compositor}, and the brightness needs a backlight.";
     }
-    if Display.status != "": Label {
-        text: Display.status; wrap: word-wrap;
-        color: Display.status-tone == 2 ? Theme.error : Display.status-tone == 1 ? Theme.warning : Theme.subtext;
+    if root.m.status != "": Label {
+        text: root.m.status; wrap: word-wrap;
+        color: root.m.status-tone == 2 ? Theme.error : root.m.status-tone == 1 ? Theme.warning : Theme.subtext;
     }
-    if root.confirming || Display.restoring: Notice {
+    if root.confirming || root.m.restoring: Notice {
         icon: "display"; heading: root.confirming ? "Keep these display settings?" : "Restoring the previous display settings…";
         detail: root.confirming ? "They go back by themselves in " + Display.seconds-left + (Display.seconds-left == 1 ? " second." : " seconds.") : "";
         progress: root.confirming ? Display.seconds-left / 15 : -1;
@@ -136,9 +141,9 @@ export component DisplayPanel inherits VerticalLayout {
     if Display.multiple: map := Rectangle {
         init => { Display.load-wallpaper(); }
         property <length> pad: Theme.spacing-large;
-        property <length> unit: min((self.width - self.pad * 2) / max(1, Display.map-width), (self.height - self.pad * 2) / max(1, Display.map-height));
-        property <length> left: (self.width - Display.map-width * self.unit) / 2;
-        property <length> top: (self.height - Display.map-height * self.unit) / 2;
+        property <length> unit: min((self.width - self.pad * 2) / max(1, root.m.map-width), (self.height - self.pad * 2) / max(1, root.m.map-height));
+        property <length> left: (self.width - root.m.map-width * self.unit) / 2;
+        property <length> top: (self.height - root.m.map-height * self.unit) / 2;
         min-height: round(Theme.panel-width * 0.48 / 1px) * 1px; max-height: self.min-height; border-radius: 12px;
         background: Theme.mantle; clip: true;
         if Display.tiles.length == 0: Label {
@@ -149,7 +154,7 @@ export component DisplayPanel inherits VerticalLayout {
             width: min(max(Theme.control-height, tile.w * map.unit - 4px), map.width - map.pad * 2);
             height: min(max(Theme.control-height-small, tile.h * map.unit - 4px), map.height - map.pad * 2);
             animate x, y, width, height { duration: Theme.anim; easing: ease-out; }
-            enabled: !Display.busy; accessible-role: button; accessible-label: tile.name;
+            enabled: !root.m.busy; accessible-role: button; accessible-label: tile.name;
             accessible-checkable: true; accessible-checked: tile.selected;
             clicked => { Display.select(tile.index); }
             Rectangle {
@@ -176,53 +181,53 @@ export component DisplayPanel inherits VerticalLayout {
         }
     }
     if Display.multiple: SegmentedControl {
-        options: ["Extend", "Mirror", "Single"]; current <=> Display.layout;
-        enabled: !Display.busy; horizontal-stretch: 1;
+        options: ["Extend", "Mirror", "Single"]; current <=> Display.monitors.layout;
+        enabled: !root.m.busy; horizontal-stretch: 1;
         selected(index) => { Display.set-layout(index); }
     }
     // Disabled outputs are absent from the map. Keep a selector while any are off.
     if Display.multiple && Display.tiles.length < Display.tab-names.length: SegmentedControl {
         options: Display.tab-names; icons: Display.tab-icons;
-        current <=> Display.selected-index;
-        enabled: !Display.busy; horizontal-stretch: 1;
+        current <=> Display.monitors.selected-index;
+        enabled: !root.m.busy; horizontal-stretch: 1;
         selected(index) => { Display.select(index); }
     }
     if root.selected: HorizontalLayout {
         spacing: Theme.spacing-medium;
         VerticalLayout {
             alignment: center; spacing: Theme.spacing-micro; horizontal-stretch: 1;
-            Label { role: LabelRole.title; font-weight: 700; font-size: Theme.font-normal + 1px; text: Display.selected-name; }
-            if Display.selected-caption != "": Label { role: LabelRole.caption; text: Display.selected-caption; }
+            Label { role: LabelRole.title; font-weight: 700; font-size: Theme.font-normal + 1px; text: root.m.selected-name; }
+            if root.m.selected-caption != "": Label { role: LabelRole.caption; text: root.m.selected-caption; }
         }
         if Display.multiple: ToggleSwitch {
             cross-axis-self-alignment: center;
-            checked <=> Display.selected-on;
-            enabled: Display.can-toggle; label: "Display on";
+            checked <=> Display.monitors.selected-on;
+            enabled: root.m.can-toggle; label: "Display on";
             toggled(on) => { Display.set-enabled(on); }
         }
     }
     if root.selected: HorizontalLayout {
         spacing: Theme.spacing-large;
         if Display.multiple: MenuRow {
-            label: "Position"; enabled: Display.can-position && !Display.busy;
-            options: ["Left", "Right", "Above", "Below"]; current <=> Display.arrange-index; placeholder: Display.position-label;
+            label: "Position"; enabled: root.m.can-position && !root.m.busy;
+            options: ["Left", "Right", "Above", "Below"]; current <=> Display.monitors.arrange-index; placeholder: root.m.position-label;
             selected(i) => { Display.arrange(i); }
         }
         MenuRow {
-            label: "Scale"; enabled: Display.selected-on && !Display.busy;
-            options: Display.scales; current <=> Display.scale-index; selected(i) => { Display.set-scale(i); }
+            label: "Scale"; enabled: root.m.selected-on && !root.m.busy;
+            options: Display.scales; current <=> Display.monitors.scale-index; selected(i) => { Display.set-scale(i); }
         }
     }
     if root.selected: HorizontalLayout {
         spacing: Theme.spacing-large;
         MenuRow {
-            label: "Mode"; enabled: Display.selected-on && Display.modes.length > 0 && !Display.busy;
-            options: Display.modes; current <=> Display.mode-index; placeholder: Display.mode-text;
+            label: "Mode"; enabled: root.m.selected-on && Display.modes.length > 0 && !root.m.busy;
+            options: Display.modes; current <=> Display.monitors.mode-index; placeholder: root.m.mode-text;
             selected(i) => { Display.set-mode(i); }
         }
         MenuRow {
-            label: "Rotation"; enabled: Display.selected-on && !Display.busy;
-            options: Display.rotations; current <=> Display.rotation-index; selected(i) => { Display.set-rotation(i); }
+            label: "Rotation"; enabled: root.m.selected-on && !root.m.busy;
+            options: Display.rotations; current <=> Display.monitors.rotation-index; selected(i) => { Display.set-rotation(i); }
         }
     }
     if Display.brightness-here: LevelRow {
@@ -231,11 +236,11 @@ export component DisplayPanel inherits VerticalLayout {
         minimum: 5; maximum: 100; step: 5; value-text: round(root.level) + "%"; label: "Brightness"; fill: Theme.warning;
         changed(percent) => { Display.set-brightness(percent); }
     }
-    if Display.brightness-here && Display.keyboard-max > 0: SettingRow {
+    if Display.brightness-here && root.b.keyboard-max > 0: SettingRow {
         label: "Keyboard";
         SegmentedControl {
             options: Display.keyboard-steps;
-            current <=> Display.keyboard-level;
+            current <=> Display.backlight.keyboard-level;
             selected(index) => { Display.set-keyboard(index); }
         }
     }

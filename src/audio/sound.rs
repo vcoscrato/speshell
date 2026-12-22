@@ -8,7 +8,6 @@ use std::{
     os::unix::net::UnixStream,
     path::PathBuf,
     rc::Rc,
-    task::{Poll, Waker},
     time::Duration,
 };
 
@@ -17,9 +16,9 @@ use futures_lite::{AsyncReadExt, AsyncWriteExt};
 use pulseaudio::protocol::{self as pa, Command, CommandTag, SubscriptionEventFacility, SubscriptionMask, TagStructRead};
 use slint::{ModelRc, SharedString, VecModel};
 
-use crate::AudioDevice;
-use crate::core::{ipc, settings, watch, windows};
+use crate::core::{Task, ipc, settings, watch, windows};
 use crate::notifications::osd;
+use crate::{AudioDevice, AudioEndpoint, AudioState};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -28,9 +27,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn index(self) -> usize {
-        self as usize
-    }
+    const ALL: [Kind; 2] = [Kind::Output, Kind::Input];
 
     fn of(output: bool) -> Self {
         if output { Kind::Output } else { Kind::Input }
@@ -38,6 +35,14 @@ impl Kind {
 
     fn key(self) -> &'static str {
         if self == Kind::Output { "output" } else { "input" }
+    }
+
+    /// The devices it switches between, and what they're called.
+    fn settings(self, audio: &settings::Audio) -> (&[String], &[(String, String)]) {
+        match self {
+            Kind::Output => (&audio.quick_switch, &audio.device_names),
+            Kind::Input => (&audio.input_quick_switch, &audio.input_device_names),
+        }
     }
 }
 
@@ -58,14 +63,17 @@ impl Device {
         Device { index, name: name.to_string_lossy().into_owned(), description, volume, muted }
     }
 
+    fn loudest(&self) -> u64 {
+        self.volume.channels().iter().map(|v| v.as_u32()).max().unwrap_or(0) as u64
+    }
+
     fn percent(&self) -> i32 {
-        let loudest = self.volume.channels().iter().map(|v| v.as_u32()).max().unwrap_or(0) as u64;
-        ((loudest * 100 + NORM / 2) / NORM).min(100) as i32
+        ((self.loudest() * 100 + NORM / 2) / NORM).min(100) as i32
     }
 
     fn at_percent(&self, percent: i32) -> pa::ChannelVolume {
         let target = percent.clamp(0, 100) as u64 * NORM / 100;
-        let loudest = self.volume.channels().iter().map(|v| v.as_u32()).max().unwrap_or(0) as u64;
+        let loudest = self.loudest();
         let mut volume = pa::ChannelVolume::empty();
         for channel in self.volume.channels() {
             let raw = (channel.as_u32() as u64 * target).checked_div(loudest).unwrap_or(target);
@@ -93,31 +101,25 @@ impl Device {
 
 type Reply = Result<Vec<u8>, String>;
 
-#[derive(Default)]
-struct Slot {
-    reply: RefCell<Option<Reply>>,
-    waker: RefCell<Option<Waker>>,
-}
-
 struct Conn {
     stream: Async<UnixStream>,
     version: Cell<u16>,
     seq: Cell<u32>,
-    pending: RefCell<HashMap<u32, Rc<Slot>>>,
+    pending: RefCell<HashMap<u32, async_channel::Sender<Reply>>>,
     out: RefCell<Vec<u8>>,
     writing: Cell<bool>,
 }
 
 impl Conn {
-    fn send(self: &Rc<Self>, command: &Command) -> Rc<Slot> {
+    fn send(self: &Rc<Self>, command: &Command) -> async_channel::Receiver<Reply> {
         let seq = self.seq.get();
         self.seq.set(seq.wrapping_add(1) & 0x7fff_ffff);
-        let slot = Rc::new(Slot::default());
+        let (tx, rx) = async_channel::bounded(1);
         if pa::write_command_message(&mut *self.out.borrow_mut(), seq, command, self.version.get()).is_err() {
-            *slot.reply.borrow_mut() = Some(Err("could not encode the request".into()));
-            return slot;
+            let _ = tx.try_send(Err("could not encode the request".into()));
+            return rx;
         }
-        self.pending.borrow_mut().insert(seq, slot.clone());
+        self.pending.borrow_mut().insert(seq, tx);
         if !self.writing.replace(true) {
             let this = self.clone();
             let _ = slint::spawn_local(async move {
@@ -130,19 +132,11 @@ impl Conn {
                 this.writing.set(false);
             });
         }
-        slot
+        rx
     }
 
     async fn call(self: &Rc<Self>, command: Command) -> Reply {
-        let slot = self.send(&command);
-        futures_lite::future::poll_fn(|cx| match slot.reply.borrow_mut().take() {
-            Some(reply) => Poll::Ready(reply),
-            None => {
-                *slot.waker.borrow_mut() = Some(cx.waker().clone());
-                Poll::Pending
-            }
-        })
-        .await
+        self.send(&command).recv().await.unwrap_or_else(|_| Err("the sound server went away".into()))
     }
 
     async fn request<T: TagStructRead>(self: &Rc<Self>, command: Command) -> Result<T, String> {
@@ -152,10 +146,8 @@ impl Conn {
     }
 
     fn answer(&self, seq: u32, reply: Reply) {
-        let Some(slot) = self.pending.borrow_mut().remove(&seq) else { return };
-        *slot.reply.borrow_mut() = Some(reply);
-        if let Some(waker) = slot.waker.borrow_mut().take() {
-            waker.wake();
+        if let Some(tx) = self.pending.borrow_mut().remove(&seq) {
+            let _ = tx.try_send(reply);
         }
     }
 
@@ -187,8 +179,7 @@ impl Conn {
                 _ => {}
             }
         }
-        let waiting: Vec<u32> = self.pending.borrow().keys().copied().collect();
-        waiting.into_iter().for_each(|seq| self.answer(seq, Err("the sound server went away".into())));
+        self.pending.borrow_mut().clear();
         lost(&self);
     }
 }
@@ -237,17 +228,30 @@ enum Phase {
 const SERVER: u8 = 1;
 const SINKS: u8 = 2;
 const SOURCES: u8 = 4;
+/// How many times to retry a sound server that doesn't answer, waiting twice as long each time.
+const RETRIES: u32 = 3;
+
+/// The speakers, or the microphones.
+#[derive(Default)]
+struct End {
+    devices: Vec<Device>,
+    default: String,
+    /// The default device the OSD last heard of.
+    seen: String,
+    /// The others on offer, for the panel.
+    list: Rc<VecModel<AudioDevice>>,
+}
 
 #[derive(Default)]
 struct Sound {
     phase: Phase,
-    devices: [Vec<Device>; 2],
-    defaults: [String; 2],
-    seen_device: [String; 2],
+    /// By `Kind`.
+    ends: [End; 2],
     due: u8,
     reading: bool,
-    lists: [Rc<VecModel<AudioDevice>>; 2],
-    retry: Option<slint::Timer>,
+    retry: slint::Timer,
+    /// On the server's socket; None without its directory.
+    watch: Option<Task>,
     failures: u32,
 }
 
@@ -266,21 +270,15 @@ fn conn() -> Option<Rc<Conn>> {
     })
 }
 
-impl Sound {
-    fn current(&self, kind: Kind) -> Option<&Device> {
-        let default = &self.defaults[kind.index()];
-        self.devices[kind.index()].iter().find(|d| d.name == *default)
+impl End {
+    fn current(&self) -> Option<&Device> {
+        self.devices.iter().find(|d| d.name == self.default)
     }
 
-    fn current_mut(&mut self, kind: Kind) -> Option<&mut Device> {
-        let default = &self.defaults[kind.index()];
-        self.devices[kind.index()].iter_mut().find(|d| d.name == *default)
-    }
-
-    fn offered(&self, kind: Kind, audio: &settings::Audio) -> Vec<&Device> {
-        let quick = if kind == Kind::Output { &audio.quick_switch } else { &audio.input_quick_switch };
-        let default = &self.defaults[kind.index()];
-        let mut list: Vec<(usize, &Device)> = self.devices[kind.index()]
+    /// The devices to switch between: those `quick` names, in its order, and the default one.
+    fn offered(&self, quick: &[String]) -> Vec<&Device> {
+        let mut list: Vec<(usize, &Device)> = self
+            .devices
             .iter()
             .filter_map(|d| {
                 if quick.is_empty() {
@@ -288,22 +286,36 @@ impl Sound {
                 }
                 let names: Vec<String> = d.candidates().map(str::to_lowercase).collect();
                 let at = quick.iter().position(|needle| names.iter().any(|n| n.contains(&needle.to_lowercase())));
-                at.or((d.name == *default).then_some(usize::MAX)).map(|at| (at, d))
+                at.or((d.name == self.default).then_some(usize::MAX)).map(|at| (at, d))
             })
             .collect();
         list.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.raw_label().to_lowercase().cmp(&b.1.raw_label().to_lowercase())));
         list.into_iter().map(|(_, d)| d).collect()
     }
 
+    fn endpoint(&self, names: &[(String, String)]) -> AudioEndpoint {
+        match self.current() {
+            Some(d) => AudioEndpoint { present: true, volume: d.percent() as f32, muted: d.muted, label: d.label(names).into() },
+            None => AudioEndpoint::default(),
+        }
+    }
+}
+
+impl Sound {
+    fn end(&mut self, kind: Kind) -> &mut End {
+        &mut self.ends[kind as usize]
+    }
+
     /// Notes what `kind` reads now via `osd::changed`; silences device switches and initial reads.
     fn observe(&mut self, kind: Kind) -> bool {
-        let (device, encoded) = match self.current(kind) {
+        let end = self.end(kind);
+        let (device, encoded) = match end.current() {
             Some(d) => (d.name.clone(), Some(if kind == Kind::Output { d.percent() as f64 } else { 0.0 } + if d.muted { 1000.0 } else { 0.0 })),
             None => (String::new(), None),
         };
         let key = kind.key();
-        let switched = std::mem::replace(&mut self.seen_device[kind.index()], device) != self.seen_device[kind.index()];
-        if switched {
+        if end.seen != device {
+            end.seen = device;
             osd::quiet(key);
             osd::changed(key, None);
         }
@@ -326,41 +338,28 @@ fn osd_level(kind: Kind) -> Option<osd::Level> {
 
 fn publish() {
     let audio = settings::get().audio.clone();
-    let (available, levels, outside) = with(|s| {
-        for kind in [Kind::Output, Kind::Input] {
-            let names = if kind == Kind::Output { &audio.device_names } else { &audio.input_device_names };
-            let default = &s.defaults[kind.index()];
-            let rows: Vec<AudioDevice> = s
-                .offered(kind, &audio)
+    let (state, outside) = with(|s| {
+        let [output, input] = Kind::ALL.map(|kind| {
+            let (quick, names) = kind.settings(&audio);
+            let end = s.end(kind);
+            let rows: Vec<AudioDevice> = end
+                .offered(quick)
                 .into_iter()
-                .filter(|d| d.name != *default)
+                .filter(|d| d.name != end.default)
                 .map(|d| {
                     let label = d.label(names);
                     let detail = if label != d.raw_label() { d.raw_label().into() } else { SharedString::new() };
                     AudioDevice { name: d.name.as_str().into(), label: label.into(), detail }
                 })
                 .collect();
-            crate::components::sync_rows(&s.lists[kind.index()], rows);
-        }
-        let level = |k: Kind| {
-            let names = if k == Kind::Output { &audio.device_names } else { &audio.input_device_names };
-            s.current(k).map(|d| (d.percent() as f32, d.muted, SharedString::from(d.label(names))))
-        };
-        let levels = [level(Kind::Output), level(Kind::Input)];
-        let outside: Vec<Kind> = [Kind::Output, Kind::Input].into_iter().filter(|&k| s.observe(k)).collect();
-        (matches!(s.phase, Phase::Ready(_)), levels, outside)
+            crate::components::sync_rows(&end.list, rows);
+            end.endpoint(names)
+        });
+        let state = AudioState { available: matches!(s.phase, Phase::Ready(_)), step: audio.scroll_step as i32, output, input };
+        let outside: Vec<Kind> = Kind::ALL.into_iter().filter(|&k| s.observe(k)).collect();
+        (state, outside)
     });
-    let step = audio.scroll_step as i32;
-    let [output, input] = levels;
-    windows::publish("audio", move |w| {
-        crate::slint_set!(w.global::<crate::Audio>(),
-            set_available => available, set_step => step,
-            set_output_present => output.is_some(), set_output_volume => output.as_ref().map_or(0.0, |o| o.0),
-            set_output_muted => output.as_ref().is_some_and(|o| o.1), set_output_label => output.as_ref().map(|o| o.2.clone()).unwrap_or_default(),
-            set_input_present => input.is_some(), set_input_volume => input.as_ref().map_or(0.0, |i| i.0),
-            set_input_muted => input.as_ref().is_some_and(|i| i.1), set_input_label => input.as_ref().map(|i| i.2.clone()).unwrap_or_default(),
-        );
-    });
+    windows::publish("audio", move |w| w.global::<crate::Audio>().set_state(state.clone()));
     for kind in outside {
         osd::show_level(kind.key());
     }
@@ -382,7 +381,10 @@ fn fetch(what: u8) {
                 match conn.request::<pa::ServerInfo>(Command::GetServerInfo).await {
                     Ok(info) => {
                         let name = |n: Option<CString>| n.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        with(|s| s.defaults = [name(info.default_sink_name), name(info.default_source_name)]);
+                        with(|s| {
+                            s.end(Kind::Output).default = name(info.default_sink_name);
+                            s.end(Kind::Input).default = name(info.default_source_name);
+                        });
                     }
                     Err(e) => eprintln!("speshell: sound: server info: {e}"),
                 }
@@ -391,7 +393,7 @@ fn fetch(what: u8) {
                 match conn.request::<pa::SinkInfoList>(Command::GetSinkInfoList).await {
                     Ok(sinks) => {
                         let outputs = sinks.iter().map(|s| Device::new(s.index, &s.name, &s.description, s.cvolume, s.muted)).collect();
-                        with(|s| s.devices[0] = outputs);
+                        with(|s| s.end(Kind::Output).devices = outputs);
                     }
                     Err(e) => eprintln!("speshell: sound: sinks: {e}"),
                 }
@@ -404,7 +406,7 @@ fn fetch(what: u8) {
                             .filter(|s| s.monitor_of_sink_index.is_none())
                             .map(|s| Device::new(s.index, &s.name, &s.description, s.cvolume, s.muted))
                             .collect();
-                        with(|s| s.devices[1] = inputs);
+                        with(|s| s.end(Kind::Input).devices = inputs);
                     }
                     Err(e) => eprintln!("speshell: sound: sources: {e}"),
                 }
@@ -431,19 +433,25 @@ fn reconnect() {
     let _ = slint::spawn_local(async {
         match connect().await {
             Ok(conn) => {
-                with(|s| (s.phase, s.failures, s.retry) = (Phase::Ready(conn), 0, None));
+                with(|s| {
+                    (s.phase, s.failures) = (Phase::Ready(conn), 0);
+                    s.retry.stop();
+                });
                 fetch(SERVER | SINKS | SOURCES);
             }
             Err(e) => {
                 let failures = with(|s| {
-                    (s.phase, s.failures) = (Phase::Gone, s.failures + 1);
+                    (s.phase, s.failures) = (Phase::Gone, s.failures.saturating_add(1));
                     s.failures
                 });
                 if failures == 1 {
                     eprintln!("speshell: sound: {e}");
                 }
                 publish();
-                retry(Duration::from_millis(500 << (failures - 1).min(6)));
+                // For a server still starting; after that, the watch on its socket says when to try.
+                if failures <= RETRIES || with(|s| s.watch.is_none()) {
+                    retry(Duration::from_millis(500 << (failures - 1).min(RETRIES)));
+                }
             }
         }
     });
@@ -453,7 +461,10 @@ fn lost(closed: &Rc<Conn>) {
     if with(|s| {
         let is_current = matches!(&s.phase, Phase::Ready(cur) if Rc::ptr_eq(cur, closed));
         if is_current {
-            (s.phase, s.devices, s.defaults) = (Phase::Gone, Default::default(), Default::default());
+            s.phase = Phase::Gone;
+            for end in &mut s.ends {
+                (end.devices, end.default) = Default::default();
+            }
         }
         is_current
     }) {
@@ -463,13 +474,11 @@ fn lost(closed: &Rc<Conn>) {
 }
 
 fn retry(wait: Duration) {
-    let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::SingleShot, wait, reconnect);
-    with(|s| s.retry = Some(timer));
+    with(|s| s.retry.start(slint::TimerMode::SingleShot, wait, reconnect));
 }
 
 fn level(kind: Kind) -> Option<(i32, bool)> {
-    with(|s| s.current(kind).map(|d| (d.percent(), d.muted)))
+    with(|s| s.end(kind).current().map(|d| (d.percent(), d.muted)))
 }
 
 fn send_mute(conn: &Rc<Conn>, kind: Kind, index: u32, mute: bool) {
@@ -483,7 +492,8 @@ fn change_device(kind: Kind, quiet: bool, volume: Option<i32>) -> Option<(i32, b
         if quiet {
             osd::quiet(kind.key());
         }
-        let d = s.current_mut(kind)?;
+        let end = s.end(kind);
+        let d = end.devices.iter_mut().find(|d| d.name == end.default)?;
         match volume {
             Some(percent) => {
                 let p = percent.clamp(0, 100);
@@ -516,7 +526,7 @@ fn step_volume(kind: Kind, direction: i32, quiet: bool) -> Option<(i32, bool)> {
 
 fn pick(kind: Kind, name: &str) {
     let (Some(conn), Ok(name_c)) = (conn(), CString::new(name)) else { return };
-    with(|s| s.defaults[kind.index()] = name.to_string());
+    with(|s| s.end(kind).default = name.to_string());
     osd::quiet(kind.key());
     conn.send(&if kind == Kind::Output { Command::SetDefaultSink(name_c) } else { Command::SetDefaultSource(name_c) });
     publish();
@@ -525,38 +535,39 @@ fn pick(kind: Kind, name: &str) {
 fn cycle(kind: Kind) {
     let audio = settings::get().audio.clone();
     let next = with(|s| {
-        let list = s.offered(kind, &audio);
-        let at = list.iter().position(|d| d.name == s.defaults[kind.index()]);
+        let end = s.end(kind);
+        let list = end.offered(kind.settings(&audio).0);
+        let at = list.iter().position(|d| d.name == end.default);
         let next = list.get(at.map_or(0, |i| (i + 1) % list.len()))?;
-        (next.name != s.defaults[kind.index()]).then(|| next.name.clone())
+        (next.name != end.default).then(|| next.name.clone())
     });
     if let Some(name) = next {
         pick(kind, &name);
     }
 }
 
-fn command(kind: Kind, args: &str) -> String {
+fn command(kind: Kind, args: &str) -> Option<String> {
     let mut words = args.split_whitespace();
     let result = match (words.next(), words.next()) {
         (None, _) => level(kind),
         (Some("up"), None) => step_volume(kind, 1, false),
         (Some("down"), None) => step_volume(kind, -1, false),
         (Some("mute"), None) => change_device(kind, false, None),
-        (Some("set"), Some(n)) => match n.trim_end_matches('%').parse() {
-            Ok(n) => change_device(kind, false, Some(n)),
-            Err(_) => return format!("not a percent: {n}"),
-        },
-        _ => return "usage: [up|down|mute|set PERCENT]".to_string(),
+        (Some("set"), Some(n)) => change_device(kind, false, Some(n.trim_end_matches('%').parse().ok()?)),
+        _ => return None,
     };
-    match result {
+    Some(match result {
         Some((percent, muted)) => format!("{percent}%{}", if muted { " muted" } else { "" }),
-        None if conn().is_none() => "no sound server".to_string(),
-        None => format!("no {}", if kind == Kind::Output { "speaker" } else { "microphone" }),
-    }
+        None if conn().is_none() => "error: no sound server".to_string(),
+        None => format!("error: no {}", if kind == Kind::Output { "speaker" } else { "microphone" }),
+    })
 }
 
+pub const VOLUME: ipc::Command = ipc::Command::new("volume", "[up | down | mute | set PERCENT]", |args| command(Kind::Output, args));
+pub const MIC: ipc::Command = ipc::Command::new("mic", "[up | down | mute | set PERCENT]", |args| command(Kind::Input, args));
+
 pub fn start() {
-    for kind in [Kind::Output, Kind::Input] {
+    for kind in Kind::ALL {
         osd::register_level(
             kind.key(),
             move || osd_level(kind),
@@ -565,10 +576,10 @@ pub fn start() {
             },
         );
     }
-    let lists = with(|s| s.lists.clone());
+    let [outputs, inputs] = with(|s| Kind::ALL.map(|kind| s.end(kind).list.clone()));
     windows::publish("audio.lists", move |w| {
         crate::slint_set!(w.global::<crate::Audio>(),
-            set_outputs => ModelRc::from(lists[0].clone()), set_inputs => ModelRc::from(lists[1].clone()),
+            set_outputs => ModelRc::from(outputs.clone()), set_inputs => ModelRc::from(inputs.clone()),
             on_set_volume => |o, p| { change_device(Kind::of(o), true, Some(p.round() as i32)); },
             on_toggle_mute => |o| { change_device(Kind::of(o), true, None); },
             on_step_volume => |o, d| { step_volume(Kind::of(o), d, true); },
@@ -578,13 +589,15 @@ pub fn start() {
     for panel in ["audio", "microphone"] {
         crate::bar::panels::register(panel, |_| {});
     }
-    ipc::register("volume", "[up|down|mute|set PERCENT]", |args| command(Kind::Output, args));
-    ipc::register("mic", "[up|down|mute|set PERCENT]", |args| command(Kind::Input, args));
     settings::on_change(|_| publish());
     if let Some(path) = socket()
         && let (Some(dir), Some(name)) = (path.parent(), path.file_name())
     {
-        watch::file(dir, name.to_owned(), reconnect);
+        let watch = watch::file_task(dir, name.to_owned(), || {
+            with(|s| s.failures = 0);
+            reconnect();
+        });
+        with(|s| s.watch = watch);
     }
     publish();
     reconnect();

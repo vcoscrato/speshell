@@ -6,7 +6,7 @@ use std::{cell::RefCell, time::Duration};
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use wayland_client::{Connection, QueueHandle, globals::GlobalList, protocol::wl_seat::WlSeat};
 use wayland_protocols_misc::zwp_input_method_v2::client::{
-    zwp_input_method_manager_v2::{self, ZwpInputMethodManagerV2},
+    zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
     zwp_input_method_v2::{self, ZwpInputMethodV2},
 };
 
@@ -191,10 +191,6 @@ pub fn release() {
     if let Some((_, done)) = pending {
         done(false);
     }
-}
-
-impl Dispatch2<ZwpInputMethodManagerV2, Shell> for Noop {
-    fn event(&self, _: &mut Shell, _: &ZwpInputMethodManagerV2, _: zwp_input_method_manager_v2::Event, _: &Connection, _: &QueueHandle<Shell>) {}
 }
 
 struct Events;

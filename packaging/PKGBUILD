@@ -53,7 +53,6 @@ optdepends=(
   'tesseract: copy text tool (with a tesseract-data package per language)'
   'wf-recorder: record tool'
   'onnxruntime-cpu: local Parakeet dictation on CPU'
-  'whisper-cpp: dictation with Whisper models or a language list'
   'wtype: pasting from the clipboard history'
   'zbar: scan code tool'
 )
@@ -77,7 +76,7 @@ prepare() {
 }
 
 _compile() {
-  SPESHELL_DIR=/usr/share/speshell cargo rustc -p "$1" --bin "$1" --release --locked "${@:2}" \
+  SPESHELL_DIR=/usr/share/speshell cargo rustc -p "$1" --bin "$1" --profile dist --locked "${@:2}" \
     -- --remap-path-prefix="$(pwd -P)=."
 }
 
@@ -95,7 +94,7 @@ package_speshell-git() {
   depends+=("$_manager")
   cd speshell
 
-  install -Dm755 target/release/speshell "$pkgdir/usr/bin/speshell"
+  install -Dm755 target/dist/speshell "$pkgdir/usr/bin/speshell"
   install -d "$pkgdir/usr/share/speshell"
   cp -r shell/. "$pkgdir/usr/share/speshell/"
   ln -s ../share/speshell/greeter/speshell-greeter "$pkgdir/usr/bin/speshell-greeter"
@@ -126,7 +125,7 @@ package_speshell-system-git() {
   provides=('speshell-system')
   conflicts=('speshell-system')
   cd speshell
-  install -Dm755 target/release/speshell-system "$pkgdir/usr/bin/speshell-system"
+  install -Dm755 target/dist/speshell-system "$pkgdir/usr/bin/speshell-system"
   local guide="$pkgdir/usr/share/doc/speshell-system/README.md"
   install -d "$pkgdir/usr/share/doc/speshell-system"
   awk '/^## / { show = ($0 == "## System manager") } show' README.md > "$guide"

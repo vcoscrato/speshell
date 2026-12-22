@@ -124,12 +124,17 @@ export component ProgressBar inherits Rectangle {
 export component ClockDial inherits Rectangle {
     in property <float> hour-turn;
     in property <float> minute-turn;
-    in property <image> face;
     in property <bool> has-face;
+    // The opacity of the dial's parents.
+    in property <float> fade: 1;
     border-radius: self.width / 2; background: Theme.mantle; border-width: Theme.outline-width; border-color: Theme.surface2;
-    property <bool> faced: root.has-face && root.face.width > 0;
-    // A themed face covers the whole dial, ticks and hands included.
-    if !root.faced: Rectangle {
+    // A themed face covers the whole dial, ticks and hands included. The effects draw it over the
+    // finished window, where this reports the dial each time it moves or fades; a cached parent
+    // layer (cache-rendering-hint) would move without it reporting.
+    if root.has-face: Rectangle {
+        opacity: Fx.dial(root.absolute-position.x, root.absolute-position.y, root.width, root.fade);
+    }
+    if !root.has-face: Rectangle {
         for i in 12: Rectangle {
             property <angle> a: i * 30deg;
             x: parent.width / 2 + sin(self.a) * (parent.width / 2 - 14px) - self.width / 2;
@@ -147,7 +152,6 @@ export component ClockDial inherits Rectangle {
             commands: "M 100 100 L " + (100 + sin(root.minute-turn * 360deg) * 72) + " " + (100 - cos(root.minute-turn * 360deg) * 72);
         }
     }
-    if root.faced: Image { width: parent.width; height: parent.height; source: root.face; image-fit: fill; }
 }
 
 export component PopupFrame inherits Rectangle {

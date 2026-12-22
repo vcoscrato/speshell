@@ -20,40 +20,10 @@ fn name() -> &'static str {
     NAME.get().map_or("speshell", String::as_str)
 }
 
-const USAGE: &str = "usage: speshell [--no-duplicate] [--daemonize]
-       speshell --greeter
-       speshell help
-       speshell msg [COMMAND...]
-       speshell relaunch
-       speshell launcher [open | close | toggle]
-       speshell notes [open | close | toggle | new]
-       speshell lock
-       speshell panel [list | open NAME | toggle NAME | close]
-       speshell timer [get | start LENGTH [NAME] | add LENGTH [NAME] | pause|resume|toggle|stop [NAME]]
-       speshell tool [list | NAME [MODE]]
-       speshell brightness [get | up | down | set PERCENT | keyboard]
-       speshell awake|touchpad|airplane|nightlight [get | on | off | toggle]
-       speshell theme [get | list | set ID | shuffle [ID] | rescan | open | close | toggle]
-       speshell wallpaper [get | set PATH | open | toggle]
-       speshell clipboard [list | open | close | toggle | clear]
-       speshell system [COMMAND...]   (speshell system help)";
-
 pub enum Mode {
     Shell { no_duplicate: bool },
     Greeter,
     Exit(i32),
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Action {
-    Shell { no_duplicate: bool, daemonize: bool },
-    Greeter,
-    Help,
-    Usage { command: String, why: Option<String> },
-    Msg(Vec<String>),
-    System(Vec<String>),
-    Relaunch,
-    Call { target: String, line: String, print: bool },
 }
 
 pub fn dispatch(args: &[String]) -> Mode {
@@ -63,59 +33,57 @@ pub fn dispatch(args: &[String]) -> Mode {
         eprintln!("{}: SPESHELL_SOCKET must be an absolute path", name());
         return Mode::Exit(2);
     }
-    let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
-    Mode::Exit(match parse(args.get(1..).unwrap_or_default(), &cwd) {
-        Action::Shell { no_duplicate, daemonize: false } => return Mode::Shell { no_duplicate },
-        Action::Shell { no_duplicate, daemonize: true } => i32::from(!spawn_shell(no_duplicate)),
-        Action::Greeter => return Mode::Greeter,
-        Action::Help => {
-            println!("{}", usage(""));
+    let words: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+    let Some((&command, rest)) = words.split_first() else { return Mode::Shell { no_duplicate: false } };
+    Mode::Exit(match command {
+        "help" | "-h" | "--help" => {
+            println!("{}", help());
             0
         }
-        Action::Usage { command, why } => {
-            if let Some(why) = why {
-                eprintln!("{}: {why}", name());
-            }
-            eprintln!("{}", usage(&command));
-            2
-        }
-        Action::Msg(words) => {
-            match UnixStream::connect(ipc::socket_path()).and_then(|stream| ipc::exchange(stream, &words.join(" "), Duration::from_secs(120))) {
-                Ok(reply) => {
-                    print!("{reply}");
-                    0
-                }
-                Err(e) => {
-                    eprintln!("{}: cannot send command: {e}", name());
-                    1
-                }
-            }
-        }
-        Action::System(words) => {
+        "msg" => message(&rest.join(" ")),
+        "system" => {
             let script = paths::system_manager();
-            let e = Command::new(&script).args(words).exec();
+            let e = Command::new(&script).args(rest).exec();
             eprintln!("{}: could not run {}: {e}", name(), script.display());
             1
         }
-        Action::Relaunch => relaunch(),
-        Action::Call { target, line, print } => call(&target, &line, print),
+        "relaunch" if rest.is_empty() => relaunch(),
+        "--greeter" if rest.is_empty() => return Mode::Greeter,
+        _ if command.starts_with('-') => {
+            let (mut no_duplicate, mut daemonize) = (false, false);
+            for word in words {
+                match word {
+                    "--no-duplicate" => no_duplicate = true,
+                    "-d" | "--daemonize" => daemonize = true,
+                    _ => return Mode::Exit(refuse(&format!("unexpected option: {word}"))),
+                }
+            }
+            if !daemonize {
+                return Mode::Shell { no_duplicate };
+            }
+            i32::from(!spawn_shell(no_duplicate))
+        }
+        _ => match ipc::COMMANDS.iter().find(|c| c.name == command) {
+            Some(ipc::Command { usage, alone: Some(alone), .. }) => call(command, usage, if rest.is_empty() { std::slice::from_ref(alone) } else { rest }),
+            _ => refuse(&format!("unknown command: {command}")),
+        },
     })
 }
 
-fn usage(command: &str) -> String {
-    let text = USAGE.replace("speshell", name());
-    if command.is_empty() {
-        return text;
-    }
-    let prefix = format!("{} ", name());
-    text.lines()
-        .map(|l| l.trim_start().trim_start_matches("usage: "))
-        .filter(|l| l.strip_prefix(&prefix).and_then(|rest| rest.split(' ').next()).is_some_and(|words| words.split('|').any(|w| w == command)))
-        .map(|l| format!("usage: {l}"))
-        .collect::<Vec<_>>()
-        .join("\n")
+fn help() -> String {
+    let bin = name();
+    let mut lines = vec![format!("usage: {bin} [--no-duplicate] [--daemonize]")];
+    lines.extend(["--greeter", "help", "msg [COMMAND...]", "system [COMMAND...]"].map(|line| format!("       {bin} {line}")));
+    lines.extend(ipc::COMMANDS.iter().filter(|c| c.alone.is_some()).map(|c| format!("       {bin} {} {}", c.name, c.usage).trim_end().to_string()));
+    lines.join("\n")
 }
 
+fn refuse(why: &str) -> i32 {
+    eprintln!("{}: {why}\n{}", name(), help());
+    2
+}
+
+/// The shell has another working directory, so it needs whole paths.
 fn absolute(path: &str, cwd: &Path) -> String {
     let mut out = PathBuf::from("/");
     for part in cwd.join(path).components() {
@@ -128,71 +96,6 @@ fn absolute(path: &str, cwd: &Path) -> String {
         }
     }
     out.display().to_string()
-}
-
-fn parse(args: &[String], cwd: &Path) -> Action {
-    let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let Some((&command, rest)) = words.split_first() else {
-        return Action::Shell { no_duplicate: false, daemonize: false };
-    };
-    let usage = || Action::Usage { command: command.to_string(), why: None };
-    let call = |line: String, print: bool| Action::Call { target: command.to_string(), line, print };
-    match (command, rest) {
-        ("help" | "-h" | "--help", _) => Action::Help,
-        ("msg", rest) => Action::Msg(rest.iter().map(|s| (*s).to_string()).collect()),
-        ("--greeter", []) => Action::Greeter,
-        ("--greeter", _) => Action::Usage { command: String::new(), why: Some("--greeter takes nothing more".into()) },
-        (c, _) if c.starts_with('-') => {
-            let (mut no_duplicate, mut daemonize) = (false, false);
-            for &flag in &words {
-                match flag {
-                    "--no-duplicate" => no_duplicate = true,
-                    "-d" | "--daemonize" => daemonize = true,
-                    other => return Action::Usage { command: String::new(), why: Some(format!("unknown option: {other}")) },
-                }
-            }
-            Action::Shell { no_duplicate, daemonize }
-        }
-        ("relaunch", []) => Action::Relaunch,
-        ("lock", []) => call("lock".into(), false),
-        ("notes", []) => call("notes open".into(), false),
-        ("notes", [a @ ("open" | "close" | "toggle" | "new")]) => call(format!("notes {a}"), false),
-        ("launcher", []) => call("launcher open".into(), false),
-        ("launcher", [a @ ("open" | "close" | "toggle")]) => call(format!("launcher {a}"), false),
-        ("panel", [] | ["list"]) => call("panel list".into(), true),
-        ("panel", ["close"]) => call("panel close".into(), false),
-        ("panel", [a @ ("open" | "toggle"), target]) => call(format!("panel {a} {target}"), false),
-        ("timer", [] | ["get"]) => call("timer get".into(), true),
-        ("timer", [a @ ("start" | "add"), tail @ ..]) if !tail.is_empty() => call(format!("timer {a} {}", tail.join(" ")), false),
-        ("timer", [a @ ("pause" | "resume" | "toggle" | "stop"), tail @ ..]) => {
-            call(if tail.is_empty() { format!("timer {a}") } else { format!("timer {a} {}", tail.join(" ")) }, false)
-        }
-        ("tool", [] | ["list"]) => call("tool list".into(), true),
-        ("tool", [tool]) | ("tool", [tool, _]) if *tool == "list" || tool.is_empty() => usage(),
-        ("tool", [tool]) => call(format!("tool {tool}"), false),
-        ("tool", [tool, mode]) => call(format!("tool {tool} {mode}"), false),
-        ("brightness", [] | ["get"]) => call("brightness get".into(), true),
-        ("brightness", [a @ ("up" | "down" | "keyboard")]) => call(format!("brightness {a}"), false),
-        ("brightness", ["set", pct]) if !pct.is_empty() && pct.bytes().all(|b| b.is_ascii_digit()) => call(format!("brightness set {pct}"), false),
-        ("awake" | "touchpad" | "airplane" | "nightlight", [] | ["get"]) => call(format!("{command} get"), true),
-        ("awake" | "touchpad" | "airplane" | "nightlight", [a @ ("on" | "off" | "toggle")]) => call(format!("{command} {a}"), false),
-        ("theme", [] | ["get"]) => call("theme get".into(), true),
-        ("theme", ["list"]) => call("theme list".into(), true),
-        ("theme", [a @ ("rescan" | "open" | "close" | "toggle" | "shuffle")]) => call(format!("theme {a}"), false),
-        ("theme", [a @ ("set" | "shuffle"), id]) => call(format!("theme {a} {id}"), false),
-        ("wallpaper", [] | ["get"]) => call("wallpaper get".into(), true),
-        ("wallpaper", ["set", path]) => call(format!("wallpaper set {}", absolute(path, cwd)), false),
-        ("wallpaper", [a @ ("open" | "toggle")]) => call(format!("wallpaper {a}"), false),
-        ("clipboard", [] | ["list"]) => call("clipboard list".into(), true),
-        ("clipboard", [a @ ("open" | "close" | "toggle" | "clear")]) => call(format!("clipboard {a}"), false),
-        ("system", rest) => Action::System(rest.iter().enumerate().filter(|(i, w)| *i > 0 || !w.is_empty()).map(|(_, w)| (*w).to_string()).collect()),
-        (
-            "relaunch" | "lock" | "launcher" | "notes" | "panel" | "timer" | "tool" | "brightness" | "awake" | "touchpad" | "airplane" | "nightlight" | "theme"
-            | "wallpaper" | "clipboard",
-            _,
-        ) => usage(),
-        _ => Action::Usage { command: String::new(), why: Some(format!("unknown command: {command}")) },
-    }
 }
 
 // ── Talking to the shell ──
@@ -278,16 +181,39 @@ fn ipc_call(target: &str, line: &str) -> Option<String> {
     }
 }
 
-fn call(target: &str, line: &str, print: bool) -> i32 {
-    let Some(reply) = ipc_call(target, line) else { return 1 };
+/// Sends `command` and prints the answer to a question. What was done shows on screen.
+fn call(command: &str, usage: &str, words: &[&str]) -> i32 {
+    let line = match (command, words) {
+        ("wallpaper", ["set", path]) => format!("wallpaper set {}", absolute(path, &std::env::current_dir().unwrap_or_default())),
+        _ => format!("{command} {}", words.join(" ")),
+    };
+    let Some(reply) = ipc_call(command, &line) else { return 1 };
     if let Some(why) = reply.strip_prefix("error: ") {
         eprintln!("{}: {why}", name());
         return 1;
     }
-    if print && !reply.is_empty() {
+    if reply.starts_with("usage: ") {
+        eprintln!("{}", format!("usage: {} {command} {usage}", name()).trim_end());
+        return 2;
+    }
+    if matches!(words[0], "" | "get" | "list" | "status") && !matches!(reply.as_str(), "" | "ok") {
         println!("{reply}");
     }
     0
+}
+
+/// Sends `line` as it is and prints whatever comes back.
+fn message(line: &str) -> i32 {
+    match UnixStream::connect(ipc::socket_path()).and_then(|stream| ipc::exchange(stream, line, Duration::from_secs(120))) {
+        Ok(reply) => {
+            print!("{reply}");
+            0
+        }
+        Err(e) => {
+            eprintln!("{}: cannot send command: {e}", name());
+            1
+        }
+    }
 }
 
 fn relaunch() -> i32 {
@@ -378,55 +304,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_speshells_grammar() {
-        let cwd = Path::new("/home/tester/pictures");
-        let parse_line = |line: &str| parse(&line.split(' ').filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>(), cwd);
-        let sends = |target: &str, line: &str, print: bool| Action::Call { target: target.into(), line: line.into(), print };
-        let invalid = |command: &str| Action::Usage { command: command.into(), why: None };
-        for (line, expected) in [
-            ("", Action::Shell { no_duplicate: false, daemonize: false }),
-            ("--no-duplicate --daemonize", Action::Shell { no_duplicate: true, daemonize: true }),
-            ("--greeter", Action::Greeter),
-            ("help", Action::Help),
-            ("relaunch", Action::Relaunch),
-            ("relaunch now", invalid("relaunch")),
-            ("launcher", sends("launcher", "launcher open", false)),
-            ("launcher toggle", sends("launcher", "launcher toggle", false)),
-            ("launcher open now", invalid("launcher")),
-            ("notes", sends("notes", "notes open", false)),
-            ("notes toggle", sends("notes", "notes toggle", false)),
-            ("notes new", sends("notes", "notes new", false)),
-            ("notes delete", invalid("notes")),
-            ("lock", sends("lock", "lock", false)),
-            ("panel", sends("panel", "panel list", true)),
-            ("panel open clock", sends("panel", "panel open clock", false)),
-            ("panel open", invalid("panel")),
-            ("timer", sends("timer", "timer get", true)),
-            ("timer start 10 pasta", sends("timer", "timer start 10 pasta", false)),
-            ("timer start", invalid("timer")),
-            ("timer pause", sends("timer", "timer pause", false)),
-            ("tool", sends("tool", "tool list", true)),
-            ("tool record screen", sends("tool", "tool record screen", false)),
-            ("tool list all", invalid("tool")),
-            ("brightness set 40", sends("brightness", "brightness set 40", false)),
-            ("brightness set 4o", invalid("brightness")),
-            ("nightlight", sends("nightlight", "nightlight get", true)),
-            ("awake toggle", sends("awake", "awake toggle", false)),
-            ("airplane maybe", invalid("airplane")),
-            ("theme set water", sends("theme", "theme set water", false)),
-            ("theme shuffle", sends("theme", "theme shuffle", false)),
-            ("wallpaper set ../walls/./sea.jpg", sends("wallpaper", "wallpaper set /home/tester/walls/sea.jpg", false)),
-            ("msg config status", Action::Msg(vec!["config".into(), "status".into()])),
-            ("system apply", Action::System(vec!["apply".into()])),
-            ("frobnicate", Action::Usage { command: String::new(), why: Some("unknown command: frobnicate".into()) }),
-        ] {
-            assert_eq!(parse_line(line), expected, "{line}");
-        }
-        // Explicit empty args and extra args must be rejected.
-        assert_eq!(parse(&["relaunch".into(), "".into(), "foo".into()], cwd), invalid("relaunch"));
-        assert_eq!(parse(&["lock".into(), "".into(), "foo".into()], cwd), invalid("lock"));
-        assert_eq!(parse(&["panel".into(), "".into()], cwd), invalid("panel"));
-        assert_eq!(usage("awake"), "usage: speshell awake|touchpad|airplane|nightlight [get | on | off | toggle]");
-        assert_eq!(usage("lock"), "usage: speshell lock");
+    fn paths_become_whole() {
+        assert_eq!(absolute("../walls/./sea.jpg", Path::new("/home/tester/pictures")), "/home/tester/walls/sea.jpg");
+        assert_eq!(absolute("/srv/sea.jpg", Path::new("/home/tester")), "/srv/sea.jpg");
     }
 }

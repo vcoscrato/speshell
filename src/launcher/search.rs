@@ -5,21 +5,30 @@ use std::{
     fmt::Write,
     path::PathBuf,
     rc::Rc,
-    time::SystemTime,
 };
 
 use slint::{Image, Model, ModelRc, VecModel};
 
-use super::{actions, apps, calc, preview::Picture};
+use super::{
+    actions,
+    apps::{self, Extra},
+    calc,
+    preview::Picture,
+};
 use crate::core::{compositor, icon_theme, settings};
-use crate::themes::{self, library::Library};
+use crate::themes::{self, fx::Look, library::Library};
 use crate::{LauncherResult, LauncherScope as Scope, LauncherSection, LauncherWindow};
 
 const ICON_CACHE_MAX: usize = 512;
 
 #[derive(Clone)]
 pub(super) enum Action {
-    Tool { id: String, mode: String, secondary: String, busy: bool },
+    Tool {
+        id: String,
+        mode: String,
+        secondary: String,
+        busy: bool,
+    },
     Theme(String),
     ShowTheme(String),
     Wallpaper(PathBuf),
@@ -31,7 +40,12 @@ pub(super) enum Action {
     Hidden(usize),
     Window(usize),
     CalcCopy(String),
-    Command(&'static str),
+    /// Opens a section.
+    Browse(Scope),
+    /// Runs a Speshell System verb in a terminal.
+    System(&'static str),
+    Mirror,
+    NewTimer,
     Web(String),
     Complete(String),
     NonActivatable,
@@ -41,56 +55,50 @@ pub(super) enum Action {
 pub(super) struct Entry {
     /// What the preview shows large.
     pub picture: Option<Picture>,
-    pub face: Option<Rc<super::preview::Face>>,
+    pub face: Option<Look>,
     /// The picture of the row's thumbnail.
     pub thumbnail: Option<PathBuf>,
     pub action: Action,
     pub completion: Option<String>,
+    /// The icon theme's name for the row's icon, loaded once the row shows.
     icon_name: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A built-in `!` command: what finds it, and what it does.
+#[derive(Clone)]
 struct CommandSpec {
     bang: &'static str,
     title: String,
     detail: String,
     icon: &'static str,
     keywords: &'static str,
-}
-
-pub(super) enum Source {
-    Row(Scope, Box<ResultRow>),
-    Bang(String),
-    Window { index: usize, title: String, subtitle: String, icon: String },
-    Hidden(usize),
-}
-
-impl Source {
-    fn scope(&self) -> Scope {
-        match self {
-            Self::Row(scope, _) => *scope,
-            Self::Bang(_) => Scope::All,
-            Self::Hidden(_) | Self::Window { .. } => Scope::Windows,
-        }
-    }
+    action: Action,
 }
 
 pub(super) type ResultRow = (LauncherResult, Entry);
 
+/// Where to go back to from the wallpapers of a theme result.
+struct Parent {
+    scope: Scope,
+    query: String,
+    theme: String,
+}
+
 #[derive(Default)]
 pub(super) struct Search {
-    pub apps: Vec<apps::App>,
+    pub apps: Rc<Vec<apps::App>>,
     pub windows: Vec<compositor::Window>,
     pub usage: HashMap<String, f64>,
     pub shown: Vec<Entry>,
     pub model: Rc<VecModel<LauncherResult>>,
-    apps_stamp: Vec<(PathBuf, Option<SystemTime>)>,
     query: String,
-    // Only set while choosing a wallpaper from a theme result.
-    parent: Option<(Scope, String, String)>,
+    parent: Option<Parent>,
     commands: Vec<CommandSpec>,
-    extras: Vec<apps::Extra<Source>>,
-    icons: HashMap<String, Option<Image>>,
+    extras: Vec<Extra>,
+    library: Library,
+    /// The section indexed only while it shows (Clipboard, Themes or Wallpapers), if one is.
+    indexed: Option<Scope>,
+    icons: apps::Lru<String, Option<Image>, ICON_CACHE_MAX>,
     pending_icons: HashSet<String>,
 }
 
@@ -124,6 +132,12 @@ pub(super) fn row(title: &str, subtitle: &str, symbol: &str, badge: &str, action
     (result, Entry { action, face: None, picture: None, thumbnail: None, completion: None, icon_name: String::new() })
 }
 
+/// A row with an icon of the icon theme, or the apps glyph until that loads.
+fn themed_row(title: &str, subtitle: &str, icon: &str, badge: &str, action: Action) -> ResultRow {
+    let (result, entry) = row(title, subtitle, "apps", badge, action);
+    (result, Entry { icon_name: icon.into(), ..entry })
+}
+
 // Keep context for duplicates, commands, failures and results with a destination.
 fn simplify_rows(rows: &mut [LauncherResult]) {
     let mut titles = HashSet::new();
@@ -146,24 +160,24 @@ fn simplify_rows(rows: &mut [LauncherResult]) {
 }
 
 fn command_row(spec: &CommandSpec) -> ResultRow {
-    let (res, mut entry) = row(&spec.title, &format!("!{} · {}", spec.bang, spec.detail), spec.icon, "ACTION", Action::Command(spec.bang));
+    let (res, mut entry) = row(&spec.title, &format!("!{} · {}", spec.bang, spec.detail), spec.icon, "ACTION", spec.action.clone());
     entry.completion = Some(format!("!{}", spec.bang));
     (res, entry)
 }
 
-fn command_entries(config: &settings::Launcher, commands: &[CommandSpec]) -> Vec<apps::Extra<Source>> {
+fn command_entries(config: &settings::Launcher, commands: &[CommandSpec]) -> Vec<Extra> {
     let mut extras = Vec::new();
     for cmd in commands {
-        let (scope, pair) = if matches!(cmd.bang, "apply" | "update") {
-            (Scope::Commands, row(&cmd.title, &cmd.detail, cmd.icon, "COMMAND", Action::Command(cmd.bang)))
+        let (scope, pair) = if matches!(cmd.action, Action::System(_)) {
+            (Scope::Commands, row(&cmd.title, &cmd.detail, cmd.icon, "COMMAND", cmd.action.clone()))
         } else {
             (Scope::All, command_row(cmd))
         };
-        extras.push(apps::Extra::new(Source::Row(scope, Box::new(pair)), format!("command:{}", cmd.bang), &cmd.title, cmd.bang, cmd.keywords, 0.0));
+        extras.push(Extra::new(scope, pair, format!("command:{}", cmd.bang), &cmd.title, cmd.bang, cmd.keywords, 0.0));
     }
     for (name, command) in &config.commands {
         let pair = row(name, command, "command", "COMMAND", Action::Terminal(command.clone()));
-        extras.push(apps::Extra::new(Source::Row(Scope::Commands, Box::new(pair)), format!("terminal:{name}"), name, "", "terminal", 0.0));
+        extras.push(Extra::new(Scope::Commands, pair, format!("terminal:{name}"), name, "", "terminal", 0.0));
     }
     extras
 }
@@ -225,55 +239,52 @@ fn empty_message(query: &str) -> &'static str {
     }
 }
 
+/// The built-in `!` commands this machine offers. What each does follows from its action.
 fn built_in_commands(lib: &Library) -> Vec<CommandSpec> {
-    let mut cmds = vec![
-        CommandSpec {
-            bang: "theme",
-            title: "Themes".into(),
-            detail: "Preview palettes and wallpapers".into(),
-            icon: "palette",
-            keywords: "wallpaper background color scheme palette appearance speshell",
-        },
-        CommandSpec { bang: "tools", title: "Tools".into(), detail: "Browse tools and targets".into(), icon: "tools", keywords: "speshell" },
-        CommandSpec {
-            bang: "apply",
-            title: "Apply system".into(),
-            detail: "Bring this machine to what its modules declare".into(),
-            icon: "check",
-            keywords: "speshell modules packages install services dotfiles config sync pacman paru",
-        },
-        CommandSpec {
-            bang: "update",
-            title: "Update system".into(),
-            detail: "Update every package, then apply your modules".into(),
-            icon: "refresh",
-            keywords: "speshell upgrade packages pacman paru aur",
-        },
-    ];
-    if settings::get().launcher.bangs.iter().any(|(name, _)| name == "tools") {
-        cmds.retain(|c| c.bang != "tools");
+    let command =
+        |bang, title: &str, detail: &str, icon, keywords, action| CommandSpec { bang, title: title.into(), detail: detail.into(), icon, keywords, action };
+    let config = settings::get();
+    let mut cmds = vec![command(
+        "theme",
+        "Themes",
+        "Preview palettes and wallpapers",
+        "palette",
+        "wallpaper background color scheme palette appearance speshell",
+        Action::Browse(Scope::Themes),
+    )];
+    if !config.launcher.bangs.iter().any(|(name, _)| name == "tools") {
+        cmds.push(command("tools", "Tools", "Browse tools and targets", "tools", "speshell", Action::Browse(Scope::Tools)));
     }
+    cmds.push(command(
+        "apply",
+        "Apply system",
+        "Bring this machine to what its modules declare",
+        "check",
+        "speshell modules packages install services dotfiles config sync pacman paru",
+        Action::System("apply"),
+    ));
+    cmds.push(command(
+        "update",
+        "Update system",
+        "Update every package, then apply your modules",
+        "refresh",
+        "speshell upgrade packages pacman paru aur",
+        Action::System("update"),
+    ));
     if crate::clipboard::available() {
-        cmds.push(CommandSpec {
-            bang: "clipboard",
-            title: "Clipboard".into(),
-            detail: "Paste what you copied before".into(),
-            icon: "clipboard",
-            keywords: "paste history copied copy",
-        });
+        cmds.push(command(
+            "clipboard",
+            "Clipboard",
+            "Paste what you copied before",
+            "clipboard",
+            "paste history copied copy",
+            Action::Browse(Scope::Clipboard),
+        ));
     }
-    if settings::get().appearance.draw_wallpaper {
-        let active_id = themes::active().id.clone();
-
-        if lib.wallpapers_of(&active_id).count() > 1 {
-            cmds.push(CommandSpec {
-                bang: "wallpaper",
-                title: "Wallpapers".into(),
-                detail: format!("Pick another wallpaper of {}", lib.theme(&active_id).name),
-                icon: "photo",
-                keywords: "background picture image appearance",
-            });
-        }
+    let active = themes::active();
+    if config.appearance.draw_wallpaper && lib.wallpapers_of(&active.id).nth(1).is_some() {
+        let detail = format!("Pick another wallpaper of {}", lib.theme(&active.id).name);
+        cmds.push(command("wallpaper", "Wallpapers", &detail, "photo", "background picture image appearance", Action::Browse(Scope::Wallpapers)));
     }
     if compositor::available() && crate::display::monitors::can_mirror() {
         let (title, detail) = if crate::display::monitors::mirrored() {
@@ -281,44 +292,36 @@ fn built_in_commands(lib: &Library) -> Vec<CommandSpec> {
         } else {
             ("Mirror displays", "Show this display on all of them")
         };
-        cmds.push(CommandSpec { bang: "mirror", title: title.into(), detail: detail.into(), icon: "display", keywords: "display monitor screen" });
+        cmds.push(command("mirror", title, detail, "display", "display monitor screen", Action::Mirror));
     }
     cmds
 }
 
+/// Decodes app icons off the loop. The pending set keeps a name from being asked twice.
 fn fetch_icons(names: Vec<String>) {
     if names.is_empty() {
         return;
     }
-    thread_local! {
-        static WORKER: std::sync::mpsc::Sender<Vec<String>> = {
-            let (tx, rx) = std::sync::mpsc::channel::<Vec<String>>();
-            let _ = std::thread::Builder::new().name("launcher-icons".into()).spawn(move || {
-                for batch in rx {
-                    let decoded: Vec<(String, Option<icon_theme::Decoded>)> = batch
-                        .into_iter()
-                        .map(|name| {
-                            let d = icon_theme::find(&name, apps::ICON_PX, None).and_then(|p| icon_theme::decode_file(&p, apps::ICON_PX));
-                            (name, d)
-                        })
-                        .collect();
-                    let _ = slint::invoke_from_event_loop(move || super::icons_ready(decoded));
-                }
-            });
-            tx
-        };
-    }
-    WORKER.with(|tx| {
-        let _ = tx.send(names);
+    let _ = slint::spawn_local(async move {
+        let decoded = blocking::unblock(move || {
+            names
+                .into_iter()
+                .map(|name| {
+                    let icon = icon_theme::load(&name, apps::ICON_PX, None, apps::ICON_PX);
+                    (name, icon)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await;
+        super::icons_ready(decoded);
     });
 }
 
 impl Search {
     pub fn open(&mut self, window: &LauncherWindow) {
-        let stamp = apps::apps_stamp();
-        if self.apps.is_empty() || self.apps_stamp != stamp {
-            self.apps = apps::load();
-            self.apps_stamp = stamp;
+        let apps = apps::index();
+        if !Rc::ptr_eq(&apps, &self.apps) {
+            self.apps = apps;
             self.icons.clear();
             self.pending_icons.clear();
         }
@@ -330,20 +333,25 @@ impl Search {
         self.refresh(window);
     }
 
+    /// Lets go of the rows only a section that shows needs, such as the clipboard's.
+    pub fn close(&mut self) {
+        self.forget_section();
+    }
+
     pub fn refresh(&mut self, window: &LauncherWindow) {
-        let library = Library::scan();
-        self.commands = built_in_commands(&library);
-        self.extras.retain(|e| e.item.scope() == Scope::Windows);
+        self.library = Library::scan();
+        self.commands = built_in_commands(&self.library);
+        self.indexed = None;
+        self.extras.retain(|e| e.scope == Scope::Windows);
         self.extras.extend(actions::tools());
         self.extras.extend(actions::panels());
         self.extras.extend(actions::notes());
-        self.extras.extend(actions::themes(&library));
-        self.add_clipboard(window);
-        let has = |bang| self.commands.iter().any(|c| c.bang == bang);
+        self.extras.extend(actions::theme_finds(&self.library));
+        let has = |scope| self.commands.iter().any(|c| matches!(c.action, Action::Browse(s) if s == scope));
         let sections = [
             (Scope::Apps, "Apps", "apps", true),
             (Scope::Windows, "Windows", "copy", true),
-            (Scope::Clipboard, "Clipboard", "clipboard", has("clipboard")),
+            (Scope::Clipboard, "Clipboard", "clipboard", has(Scope::Clipboard)),
             (Scope::Tools, "Tools", "tools", true),
             (Scope::Themes, "Themes", "palette", true),
             (Scope::Commands, "Commands", "command", true),
@@ -352,39 +360,59 @@ impl Search {
             sections.into_iter().filter(|s| s.3).map(|(scope, name, icon, _)| LauncherSection { scope, name: name.into(), icon: icon.into() }).collect();
         window.set_sections(ModelRc::from(Rc::new(VecModel::from(sections))));
         window.set_nested(self.parent.is_some());
-        if themes::draws_wallpaper() && window.get_scope() == Scope::Wallpapers {
-            let active = themes::active();
-            let id = self.parent.as_ref().map_or(&active.id, |(_, _, id)| id);
-            self.extras.extend(actions::wallpapers(&library, id));
-        }
         for (name, _) in &settings::get().launcher.bangs {
-            self.extras.push(apps::Extra::new(Source::Bang(name.clone()), format!("bang:{name}"), name, "", "web shortcut", 0.0));
+            self.extras.push(Extra::new(Scope::All, bang_row(name), format!("bang:{name}"), name, "", "web shortcut", 0.0));
         }
         self.extras.extend(command_entries(&settings::get().launcher, &self.commands));
         self.publish(window);
     }
 
     pub fn navigate(&mut self, window: &LauncherWindow, scope: Scope, theme: Option<String>, query: &str) {
-        let previous = self.parent.take();
-        let mut restore = None;
-        if let Some(id) = theme {
-            self.parent = Some((window.get_scope(), std::mem::take(&mut self.query), id));
-        } else if let Some((parent, query, id)) = previous
-            && scope == Scope::All
-        {
-            restore = Some((parent, query, id));
+        let back = self.parent.take().filter(|_| theme.is_none() && scope == Scope::All);
+        self.parent = theme.map(|theme| Parent { scope: window.get_scope(), query: std::mem::take(&mut self.query), theme });
+        // Wallpapers belong to the theme looked at, which this may change.
+        if self.indexed == Some(Scope::Wallpapers) {
+            self.forget_section();
         }
-        let reload = self.parent.is_some() || restore.is_some() || window.get_scope() == Scope::Wallpapers || scope == Scope::Wallpapers;
-        window.set_scope(restore.as_ref().map_or(scope, |(parent, _, _)| *parent));
-        self.query = restore.as_ref().map_or_else(|| query.to_owned(), |(_, query, _)| query.clone());
-        window.invoke_set_query(self.query.as_str().into());
-        if reload {
-            self.refresh(window);
-        } else {
-            self.publish(window);
+        let (scope, query, chosen) = back.map_or_else(|| (scope, query.to_owned(), None), |p| (p.scope, p.query, Some(p.theme)));
+        window.set_scope(scope);
+        window.set_nested(self.parent.is_some());
+        window.invoke_set_query(query.as_str().into());
+        self.query = query;
+        self.publish(window);
+        if let Some(theme) = chosen {
+            self.select_theme(window, &theme);
         }
-        if let Some((_, _, id)) = restore {
-            self.select_theme(window, &id);
+    }
+
+    /// Indexes the section shown when it's one indexed only while it shows, forgetting another.
+    fn index_section(&mut self, window: &LauncherWindow) {
+        let scope = window.get_scope();
+        let lazy = matches!(scope, Scope::Clipboard | Scope::Themes | Scope::Wallpapers).then_some(scope);
+        if self.indexed == lazy {
+            return;
+        }
+        self.forget_section();
+        match scope {
+            Scope::Clipboard => {
+                let history = actions::clipboard();
+                window.set_can_clear(!history.is_empty());
+                self.extras.extend(history);
+            }
+            Scope::Themes => self.extras.extend(actions::themes(&self.library)),
+            Scope::Wallpapers if themes::draws_wallpaper() => {
+                let active = themes::active();
+                let id = self.parent.as_ref().map_or(&active.id, |p| &p.theme);
+                self.extras.extend(actions::wallpapers(&self.library, id));
+            }
+            _ => {}
+        }
+        self.indexed = lazy;
+    }
+
+    fn forget_section(&mut self) {
+        if let Some(scope) = self.indexed.take() {
+            self.extras.retain(|e| e.scope != scope);
         }
     }
 
@@ -403,33 +431,24 @@ impl Search {
     /// The section a main search names with its `!` command and a space, and the filter after it.
     pub fn section(&self, text: &str) -> Option<(Scope, String)> {
         let (name, filter) = text.trim_start().strip_prefix('!')?.split_once(char::is_whitespace)?;
-        let name = name.to_ascii_lowercase();
-        let scope = match name.as_str() {
-            "theme" => Scope::Themes,
-            "tools" => Scope::Tools,
-            "wallpaper" => Scope::Wallpapers,
-            "clipboard" => Scope::Clipboard,
-            _ => return None,
-        };
-        self.commands.iter().any(|c| c.bang == name).then(|| (scope, filter.trim_start().to_owned()))
+        self.commands.iter().find_map(|c| match c.action {
+            Action::Browse(scope) if c.bang.eq_ignore_ascii_case(name) => Some((scope, filter.trim_start().to_owned())),
+            _ => None,
+        })
     }
 
     pub fn refresh_tools(&mut self, window: &LauncherWindow) {
-        self.extras.retain(|e| e.item.scope() != Scope::Tools);
+        self.extras.retain(|e| e.scope != Scope::Tools);
         self.extras.extend(actions::tools());
         self.publish(window);
     }
 
+    /// Indexes the clipboard history again, if it shows.
     pub fn refresh_clipboard(&mut self, window: &LauncherWindow) {
-        self.extras.retain(|e| e.item.scope() != Scope::Clipboard);
-        self.add_clipboard(window);
-        self.publish(window);
-    }
-
-    fn add_clipboard(&mut self, window: &LauncherWindow) {
-        let history = actions::clipboard();
-        window.set_can_clear(!history.is_empty());
-        self.extras.extend(history);
+        if self.indexed == Some(Scope::Clipboard) {
+            self.forget_section();
+            self.publish(window);
+        }
     }
 
     /// Whether the window focused before the launcher opened is a terminal.
@@ -439,31 +458,25 @@ impl Search {
 
     pub fn update_windows(&mut self, windows: Vec<compositor::Window>, window: &LauncherWindow) {
         self.windows = windows;
-        self.extras.retain(|e| e.item.scope() != Scope::Windows);
+        self.extras.retain(|e| e.scope != Scope::Windows);
         for (index, w) in self.windows.iter().enumerate() {
             let app = apps::match_entry(&self.apps, &w.app_id).map(|i| &self.apps[i]);
             let name = app.map(|a| a.name.as_str()).unwrap_or(&w.app_id);
             let workspace = if w.scratchpad { "Scratchpad".into() } else { format!("Workspace {}", w.workspace) };
             let id = app.map(|a| a.id.clone()).unwrap_or_else(|| format!("window:{}", w.app_id));
-            let source = Source::Window {
-                index,
-                icon: app.map(|a| a.icon.clone()).unwrap_or_else(|| w.app_id.clone()),
-                title: if w.title.is_empty() { name.to_owned() } else { w.title.clone() },
-                subtitle: if w.title.is_empty() { workspace } else { format!("{name}  ·  {workspace}") },
-            };
-            self.extras.push(apps::Extra::new(source, id, name, &w.title, &w.app_id, 1.0 + 1.0 / (index as f64 + 1.0)));
+            let (title, subtitle) = if w.title.is_empty() { (name, workspace) } else { (w.title.as_str(), format!("{name}  ·  {workspace}")) };
+            let row = themed_row(title, &subtitle, app.map_or(&w.app_id, |a| &a.icon), "WINDOW", Action::Window(index));
+            self.extras.push(Extra::new(Scope::Windows, row, id, name, &w.title, &w.app_id, 1.0 + 1.0 / (index as f64 + 1.0)));
         }
         for index in crate::bar::tray::hidden_apps(&self.apps, &self.windows) {
             let app = &self.apps[index];
-            self.extras.push(apps::Extra::new(Source::Hidden(index), app.id.clone(), &app.name, "", "", 1.0));
+            let row = themed_row(&app.name, "Hidden in the tray", &app.icon, "WINDOW", Action::Hidden(index));
+            self.extras.push(Extra::new(Scope::Windows, row, app.id.clone(), &app.name, "", "", 1.0));
         }
         self.publish(window);
     }
 
     pub fn finish_icons(&mut self, decoded: Vec<(String, Option<icon_theme::Decoded>)>) -> bool {
-        if self.icons.len() + decoded.len() > ICON_CACHE_MAX {
-            self.icons.clear();
-        }
         let mut arrived = HashMap::new();
         for (name, dec) in decoded {
             self.pending_icons.remove(&name);
@@ -490,24 +503,15 @@ impl Search {
     }
 
     fn hit(&mut self, hit: apps::Hit, to_fetch: &mut Vec<String>) -> ResultRow {
-        let (title, subtitle, icon, badge, action) = match hit {
+        let (mut result, entry) = match hit {
             apps::Hit::App(i) => {
                 let app = &self.apps[i];
-                (app.name.as_str(), app.subtitle.as_str(), &app.icon, "APP", Action::App(i))
+                themed_row(&app.name, &app.subtitle, &app.icon, "APP", Action::App(i))
             }
-            apps::Hit::Extra(i) => match &self.extras[i].item {
-                Source::Row(_, pair) => return (**pair).clone(),
-                Source::Bang(name) => return bang_row(name),
-                Source::Window { index, title, subtitle, icon } => (title.as_str(), subtitle.as_str(), icon, "WINDOW", Action::Window(*index)),
-                Source::Hidden(i) => {
-                    let app = &self.apps[*i];
-                    (app.name.as_str(), "Hidden in the tray", &app.icon, "WINDOW", Action::Hidden(*i))
-                }
-            },
+            apps::Hit::Extra(i) => self.extras[i].row.clone(),
         };
-        let (mut result, mut entry) = row(title, subtitle, "apps", badge, action);
+        let icon = &entry.icon_name;
         if !icon.is_empty() {
-            entry.icon_name = icon.clone();
             match self.icons.get(icon) {
                 Some(Some(img)) => result.icon = img.clone(),
                 Some(None) => {}
@@ -523,17 +527,13 @@ impl Search {
         let hits = if scope == Scope::Clipboard {
             // Content searches keep the history's order, newest first.
             let words = apps::words(query);
-            self.extras.iter().enumerate().filter(|(_, e)| e.item.scope() == scope && e.contains(&words)).map(|(i, _)| apps::Hit::Extra(i)).collect()
+            self.extras.iter().enumerate().filter(|(_, e)| e.scope == scope && e.contains(&words)).map(|(i, _)| apps::Hit::Extra(i)).collect()
         } else if query.is_empty() && !matches!(scope, Scope::All | Scope::Apps) {
             // Browsing keeps catalog order (including the active theme first).
-            self.extras.iter().enumerate().filter(|(_, e)| e.item.scope() == scope).map(|(i, _)| apps::Hit::Extra(i)).collect()
+            self.extras.iter().enumerate().filter(|(_, e)| e.scope == scope).map(|(i, _)| apps::Hit::Extra(i)).collect()
         } else {
-            apps::search_with_extras(apps, &self.extras, query, &self.usage, 100, |item| {
-                if scope == Scope::All {
-                    !query.is_empty() && !matches!(item.scope(), Scope::Clipboard | Scope::Themes | Scope::Wallpapers)
-                } else {
-                    item.scope() == scope
-                }
+            apps::search_with_extras(apps, &self.extras, query, &self.usage, 100, |of| {
+                if scope == Scope::All { !query.is_empty() && !matches!(of, Scope::Clipboard | Scope::Themes | Scope::Wallpapers) } else { of == scope }
             })
         };
         hits.into_iter().map(|hit| self.hit(hit, to_fetch)).collect()
@@ -572,6 +572,7 @@ impl Search {
     }
 
     fn publish(&mut self, window: &LauncherWindow) {
+        self.index_section(window);
         let mut to_fetch = Vec::new();
         let scope = window.get_scope();
         let (mut rows, shown): (Vec<_>, Vec<_>) = self.results(scope, &settings::get().launcher, &mut to_fetch).into_iter().unzip();
@@ -587,6 +588,7 @@ impl Search {
             }
             .into(),
         );
+        super::preview::reuse_thumbnails(&mut rows, &shown);
         self.shown = shown;
         self.model.set_vec(rows);
         super::preview_selected(self, window.get_selected());
@@ -624,16 +626,20 @@ mod tests {
         }
     }
 
+    fn spec(bang: &'static str, action: Action) -> CommandSpec {
+        CommandSpec { bang, title: bang.into(), detail: "test".into(), icon: "command", keywords: "", action }
+    }
+
     #[test]
     fn sections_use_the_global_index_without_leaking_other_results() {
-        let tool = row("Screenshot", "", "screenshot", "TOOLS", Action::Command("capture"));
+        let tool = row("Screenshot", "", "screenshot", "TOOLS", Action::NewTimer);
         let panel = row("Display settings", "", "display", "PANELS", Action::Panel("display"));
         let theme = row("Fire", "", "palette", "THEMES", Action::Theme("fire".into()));
         let mut search = Search {
             extras: vec![
-                apps::Extra::new(Source::Row(Scope::Tools, Box::new(tool)), "capture".into(), "Screenshot", "", "snapshot", 0.0),
-                apps::Extra::new(Source::Row(Scope::All, Box::new(panel)), "display".into(), "Display settings", "", "screen", 0.0),
-                apps::Extra::new(Source::Row(Scope::Themes, Box::new(theme)), "fire".into(), "Fire", "", "theme", 0.0),
+                Extra::new(Scope::Tools, tool, "capture".into(), "Screenshot", "", "snapshot", 0.0),
+                Extra::new(Scope::All, panel, "display".into(), "Display settings", "", "screen", 0.0),
+                Extra::new(Scope::Themes, theme, "fire".into(), "Fire", "", "theme", 0.0),
             ],
             ..Default::default()
         };
@@ -654,12 +660,13 @@ mod tests {
 
     #[test]
     fn a_command_and_a_space_open_its_section_with_the_rest_as_filter() {
-        let commands = ["theme", "clipboard"].map(|bang| CommandSpec { bang, title: bang.into(), detail: String::new(), icon: "command", keywords: "" });
-        let search = Search { commands: commands.to_vec(), ..Default::default() };
+        let commands =
+            vec![spec("theme", Action::Browse(Scope::Themes)), spec("clipboard", Action::Browse(Scope::Clipboard)), spec("apply", Action::System("apply"))];
+        let search = Search { commands, ..Default::default() };
         assert!(matches!(search.section("!Theme  wa"), Some((Scope::Themes, ref filter)) if filter == "wa"));
         assert!(matches!(search.section(" !clipboard "), Some((Scope::Clipboard, ref filter)) if filter.is_empty()));
         // Without the space the command is still being typed; without the command, the section is off.
-        for text in ["!theme", "!themes x", "!tools x", "theme x", "!wallpaper x"] {
+        for text in ["!theme", "!themes x", "!tools x", "theme x", "!wallpaper x", "!apply x"] {
             assert!(search.section(text).is_none(), "{text}");
         }
     }
@@ -668,15 +675,16 @@ mod tests {
     fn commands_only_list_system_actions_and_configured_terminal_programs() {
         let mut config = cfg();
         config.commands.push(("Watch logs".into(), "journalctl -f".into()));
-        let commands = ["theme", "tools", "apply", "update", "wallpaper", "mirror"].map(|bang| CommandSpec {
-            bang,
-            title: bang.into(),
-            detail: "test".into(),
-            icon: "command",
-            keywords: "",
-        });
-        let mut search = Search { extras: command_entries(&config, &commands), commands: commands.to_vec(), ..Default::default() };
-        search.extras.push(apps::Extra::new(Source::Bang("yt".into()), "yt".into(), "yt", "", "", 0.0));
+        let commands = vec![
+            spec("theme", Action::Browse(Scope::Themes)),
+            spec("tools", Action::Browse(Scope::Tools)),
+            spec("apply", Action::System("apply")),
+            spec("update", Action::System("update")),
+            spec("wallpaper", Action::Browse(Scope::Wallpapers)),
+            spec("mirror", Action::Mirror),
+        ];
+        let mut search = Search { extras: command_entries(&config, &commands), commands, ..Default::default() };
+        search.extras.push(Extra::new(Scope::All, bang_row("yt"), "yt".into(), "yt", "", "", 0.0));
         let results = search.results(Scope::Commands, &config, &mut vec![]);
         assert_eq!(results.iter().map(|(r, _)| r.title.as_str()).collect::<Vec<_>>(), ["apply", "update", "Watch logs"]);
         assert!(results.iter().all(|(r, e)| !r.subtitle.starts_with('!') && e.completion.is_none()));
@@ -687,7 +695,7 @@ mod tests {
         }
         search.query = "!mirror".into();
         assert!(search.results(Scope::Commands, &config, &mut vec![]).is_empty());
-        assert!(matches!(search.results(Scope::All, &config, &mut vec![])[0].1.action, Action::Command("mirror")));
+        assert!(matches!(search.results(Scope::All, &config, &mut vec![])[0].1.action, Action::Mirror));
     }
 
     #[test]
@@ -702,8 +710,8 @@ mod tests {
     #[test]
     fn encodes_uri_and_resolves_bangs() {
         let cmds = vec![
-            CommandSpec { bang: "theme", title: "Themes".into(), detail: "Pick a theme".into(), icon: "palette", keywords: "" },
-            CommandSpec { bang: "apply", title: "Apply system".into(), detail: "Apply".into(), icon: "check", keywords: "" },
+            CommandSpec { title: "Themes".into(), ..spec("theme", Action::Browse(Scope::Themes)) },
+            CommandSpec { title: "Apply system".into(), ..spec("apply", Action::System("apply")) },
         ];
         assert_eq!(encode_uri_component("rust café & +"), "rust%20caf%C3%A9%20%26%20%2B");
         let all = bang_results("!", &cfg(), &cmds);

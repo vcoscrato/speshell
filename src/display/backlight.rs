@@ -11,6 +11,8 @@ use std::{
 use async_io::Async;
 use slint::{ModelRc, SharedString, VecModel};
 
+use crate::BacklightState;
+use crate::components::sync_rows;
 use crate::core::{self, Coalesce, bus, settings, windows};
 use crate::notifications::osd;
 
@@ -94,7 +96,6 @@ struct State {
     plugged: Option<i32>,
     wanted: Option<String>,
     uevents: Option<core::Task>,
-    kb_steps_max: u32,
 }
 
 thread_local! {
@@ -258,30 +259,29 @@ fn steps(max: u32) -> Vec<SharedString> {
     (0..=max).map(|i| names.get(i as usize).map_or_else(|| percent(i), |n| n.to_string()).into()).collect()
 }
 
+fn view(s: &State) -> (BacklightState, Vec<SharedString>) {
+    let kb_max = s.keyboard.device.as_ref().map_or(0, |d| d.max);
+    let state = BacklightState {
+        available: s.screen.device.is_some(),
+        brightness: s.screen.value as f32,
+        keyboard_max: kb_max as i32,
+        keyboard_level: s.keyboard.value,
+    };
+    let kb_steps = if kb_max > 0 { steps(kb_max) } else { Vec::new() };
+    (state, kb_steps)
+}
+
 fn publish() {
-    let (screen, percent, kb_max, kb_level, steps_changed) = STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        let kb_max = s.keyboard.device.as_ref().map_or(0, |d| d.max);
-        let changed = std::mem::replace(&mut s.kb_steps_max, kb_max) != kb_max;
-        (s.screen.device.is_some(), s.screen.value, kb_max, s.keyboard.value, changed)
-    });
-    if steps_changed {
-        KB_STEPS.with(|m| crate::components::sync_rows(m, steps(kb_max)));
-    }
-    let kb_steps = KB_STEPS.with(Rc::clone);
-    windows::publish("display.backlight", move |w| {
-        crate::slint_set!(w.global::<crate::Display>(),
-            set_backlight => screen, set_brightness => percent as f32, set_keyboard_max => kb_max as i32,
-            set_keyboard_level => kb_level, set_keyboard_steps => ModelRc::from(kb_steps.clone()),
-        );
-    });
+    let (state, kb_steps) = STATE.with(|s| view(&s.borrow()));
+    KB_STEPS.with(|m| sync_rows(m, kb_steps));
+    windows::publish("display.backlight", move |w| w.global::<crate::Display>().set_backlight(state.clone()));
     super::publish_bar();
 }
 
-pub fn command(args: &str) -> String {
+pub fn command(args: &str) -> Option<String> {
     let screen = available();
     let mut words = args.split_whitespace();
-    match (words.next().unwrap_or("get"), words.next()) {
+    Some(match (words.next().unwrap_or("get"), words.next()) {
         ("up" | "down", None) if !screen => String::new(),
         ("get" | "set", _) if !screen => "error: no backlight here".into(),
         ("get", None) => level(Kind::Screen, |l| l.value).to_string(),
@@ -294,14 +294,11 @@ pub fn command(args: &str) -> String {
             });
             String::new()
         }
-        ("set", Some(n)) => match n.trim_end_matches('%').parse() {
-            Ok(n) => {
-                set(Kind::Screen, n);
-                osd::show_level("brightness");
-                String::new()
-            }
-            Err(_) => format!("error: not a percent: {n}"),
-        },
+        ("set", Some(n)) => {
+            set(Kind::Screen, n.trim_end_matches('%').parse().ok()?);
+            osd::show_level("brightness");
+            String::new()
+        }
         ("keyboard", None) if level(Kind::Keyboard, |l| l.device.is_some()) => {
             let _ = slint::spawn_local(async {
                 read_now(Kind::Keyboard).await;
@@ -312,8 +309,8 @@ pub fn command(args: &str) -> String {
             String::new()
         }
         ("keyboard", None) => String::new(),
-        _ => "usage: brightness [get|up|down|set PERCENT|keyboard]".into(),
-    }
+        _ => return None,
+    })
 }
 
 pub fn describe() -> String {
@@ -341,27 +338,38 @@ fn uevents() -> std::io::Result<Async<OwnedFd>> {
     Async::new(fd)
 }
 
-fn follow(device: &Device) -> Option<core::Task> {
+/// The start of the kernel's change uevent for a device: `change@<devpath>\0`. Reads sysfs.
+fn uevent_prefix(device: &Device) -> Option<Vec<u8>> {
     let canonical = std::fs::canonicalize(device.dir()).ok()?;
     let devpath = canonical.strip_prefix("/sys").ok()?;
     let mut prefix = format!("change@/{}", devpath.display()).into_bytes();
     prefix.push(0);
+    Some(prefix)
+}
+
+fn follow(prefixes: Vec<(Kind, Vec<u8>)>) -> Option<core::Task> {
+    if prefixes.is_empty() {
+        return None;
+    }
     let socket = uevents().map_err(|e| eprintln!("speshell: brightness: uevents: {e}")).ok()?;
     Some(core::spawn(async move {
         let mut buf = [0u8; 2048];
         while socket.readable().await.is_ok() {
-            let mut matched = false;
+            let mut matched: Vec<Kind> = Vec::new();
             loop {
                 let n = unsafe { libc::recv(socket.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), libc::MSG_DONTWAIT) };
                 if n <= 0 {
                     break;
                 }
-                if buf[..n as usize].starts_with(&prefix) {
-                    matched = true;
+                let event = &buf[..n as usize];
+                for (kind, prefix) in &prefixes {
+                    if event.starts_with(prefix) && !matched.contains(kind) {
+                        matched.push(*kind);
+                    }
                 }
             }
-            if matched {
-                reread(Kind::Screen);
+            for kind in matched {
+                reread(kind);
             }
         }
     }))
@@ -374,12 +382,18 @@ fn find() {
     }
     let _ = slint::spawn_local(async move {
         let looked = wanted.clone();
-        let (screen, keyboard) =
-            blocking::unblock(move || (Device::find("backlight", &looked, |_| true), Device::find("leds", "", |n| n.ends_with("kbd_backlight")))).await;
+        let (screen, keyboard, prefixes) = blocking::unblock(move || {
+            let screen = Device::find("backlight", &looked, |_| true);
+            let keyboard = Device::find("leds", "", |n| n.ends_with("kbd_backlight"));
+            let prefixes: Vec<(Kind, Vec<u8>)> =
+                [(Kind::Screen, &screen), (Kind::Keyboard, &keyboard)].into_iter().filter_map(|(kind, d)| Some((kind, uevent_prefix(d.as_ref()?)?))).collect();
+            (screen, keyboard, prefixes)
+        })
+        .await;
         if !wanted.is_empty() && screen.as_ref().is_none_or(|d| d.name != wanted) {
             eprintln!("speshell: the configured backlight device '{wanted}' was not found");
         }
-        let uevents = screen.as_ref().and_then(follow);
+        let uevents = follow(prefixes);
         STATE.with(|s| {
             let mut s = s.borrow_mut();
             s.screen = Level { device: screen, ..Level::default() };
@@ -392,6 +406,10 @@ fn find() {
 }
 
 pub fn start() {
+    let kb_steps = KB_STEPS.with(Rc::clone);
+    windows::publish("display.backlight.lists", move |w| {
+        w.global::<crate::Display>().set_keyboard_steps(ModelRc::from(kb_steps.clone()));
+    });
     for kind in [Kind::Screen, Kind::Keyboard] {
         osd::register_level(kind.key(), move || osd_level(kind), move |value| set(kind, value.round() as i32));
     }

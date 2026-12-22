@@ -1,59 +1,79 @@
 //! Colors shared by Slint, the theme effects, the greeter and matugen.
-use std::{rc::Rc, sync::LazyLock};
+use std::sync::LazyLock;
 
 use serde_json::{Map, Value, json};
 use slint::Color;
 
 use crate::core::settings::Ini;
 
-static COSMOS: LazyLock<Ini> = LazyLock::new(|| Ini::read(include_str!("../../shell/themes/cosmos/theme.ini")));
+/// Declares the palette by the names theme.ini, matugen and the effects' shaders give its colors.
+macro_rules! palette {
+    ($($name:ident)+) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq)]
+        pub struct Palette { $(pub $name: Color),+ }
 
-pub(super) fn known(key: &str) -> bool {
-    !COSMOS.value("Colors", key).is_empty()
+        impl Palette {
+            pub fn colors(&self) -> impl Iterator<Item = (&'static str, Color)> {
+                [$((stringify!($name), self.$name)),+].into_iter()
+            }
+
+            fn color_mut(&mut self, name: &str) -> Option<&mut Color> {
+                match name {
+                    $(stringify!($name) => Some(&mut self.$name),)+
+                    _ => None,
+                }
+            }
+        }
+
+        /// The palette as the effects' shaders see it: `theme.accent`.
+        pub const GLSL: &str = concat!("struct Palette { ", $("vec3 ", stringify!($name), "; ",)+ "};");
+    };
 }
 
-pub(super) fn valid_hex(value: &str) -> bool {
-    value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
+palette! {
+    base mantle crust surface0 surface1 surface2 overlay0 text subtext0 subtext1
+    red peach yellow green teal sky blue pink rosewater accent
 }
 
-struct Swatch {
-    key: &'static str,
-    hex: String,
-    color: Color,
-}
-
-#[derive(Clone)]
-pub struct Palette(Rc<[Swatch]>);
-
-impl Palette {
-    pub fn get(&self, key: &str) -> Color {
-        self.0.iter().find(|c| c.key == key).map_or(Color::from_rgb_u8(255, 0, 255), |c| c.color)
+static COSMOS: LazyLock<Palette> = LazyLock::new(|| {
+    let mut cosmos = Palette::default();
+    for (name, value, _) in Ini::read(include_str!("../../shell/themes/cosmos/theme.ini")).section("Colors") {
+        if let (Some(color), Some(value)) = (cosmos.color_mut(name), parse_hex(value)) {
+            *color = value;
+        }
     }
+    cosmos
+});
 
-    fn hex(&self, key: &str) -> &str {
-        self.0.iter().find(|c| c.key == key).map_or("#000000", |c| &c.hex)
-    }
+pub(super) fn known(name: &str) -> bool {
+    Palette::default().color_mut(name).is_some()
 }
 
-fn rgb(hex: &str) -> [f64; 3] {
-    let n = u32::from_str_radix(hex.get(1..7).unwrap_or("000000"), 16).unwrap_or(0);
-    [((n >> 16) & 255) as f64, ((n >> 8) & 255) as f64, (n & 255) as f64]
+/// A color written as #rrggbb.
+pub(super) fn parse_hex(text: &str) -> Option<Color> {
+    let digits = text.strip_prefix('#').filter(|d| d.len() == 6 && d.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    u32::from_str_radix(digits, 16).ok().map(|n| Color::from_argb_encoded(0xff00_0000 | n))
 }
 
-fn color(hex: &str) -> Color {
-    let [r, g, b] = rgb(hex);
-    Color::from_rgb_u8(r as u8, g as u8, b as u8)
+fn hex(c: Color) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue())
 }
 
+/// The palette with these colors, and Cosmos's where one is missing; the accent follows peach.
 pub fn from_colors<'a>(named: impl IntoIterator<Item = (&'a str, &'a str)>) -> Palette {
-    let colors: Vec<_> = named.into_iter().filter(|(_, v)| valid_hex(v)).collect();
-    let own = |key: &str| colors.iter().find(|(k, _)| *k == key).map(|(_, value)| *value);
-    let swatches = COSMOS.section("Colors").map(|(key, default, _)| {
-        let fallback = if key == "accent" { own("peach").unwrap_or(default) } else { default };
-        let hex = own(key).unwrap_or(fallback);
-        Swatch { key, hex: hex.into(), color: color(hex) }
-    });
-    Palette(swatches.collect())
+    let (mut palette, mut accent) = (*COSMOS, None);
+    for (name, value) in named {
+        if let (Some(color), Some(value)) = (palette.color_mut(name), parse_hex(value)) {
+            *color = value;
+            match name {
+                "accent" => accent = Some(value),
+                "peach" => accent = accent.or(Some(value)),
+                _ => {}
+            }
+        }
+    }
+    palette.accent = accent.unwrap_or(palette.accent);
+    palette
 }
 
 pub fn alpha(c: Color, a: f32) -> Color {
@@ -83,104 +103,91 @@ pub fn readable_on(fill: Color, first: Color, second: Color) -> Color {
 }
 
 pub fn apply(theme: &crate::Theme, p: &Palette) {
-    let (overlay, accent, surface2, crust, text) = (p.get("overlay0"), p.get("accent"), p.get("surface2"), p.get("crust"), p.get("text"));
     crate::slint_set!(theme,
-        set_bg => p.get("base"), set_mantle => p.get("mantle"), set_crust => crust, set_card => p.get("surface0"),
-        set_card_hover => p.get("surface1"), set_surface2 => surface2, set_overlay => overlay, set_text => text,
-        set_subtext => p.get("subtext0"), set_subtext_bright => p.get("subtext1"), set_accent => accent,
-        set_text_on_accent => readable_on(accent, crust, text), set_success => p.get("green"), set_warning => p.get("yellow"),
-        set_error => p.get("red"), set_sky => p.get("sky"), set_control_fill => alpha(overlay, 0.12),
-        set_control_border => alpha(overlay, 0.24), set_selected_fill => alpha(accent, 0.12),
-        set_selected_border => alpha(accent, 0.45), set_separator => alpha(surface2, 0.72),
-        set_frame => mix(surface2, overlay, 0.12), set_track_fill => alpha(surface2, 0.5), set_dim => alpha(crust, 0.30),
+        set_bg => p.base, set_mantle => p.mantle, set_crust => p.crust, set_card => p.surface0,
+        set_card_hover => p.surface1, set_surface2 => p.surface2, set_overlay => p.overlay0, set_text => p.text,
+        set_subtext => p.subtext0, set_subtext_bright => p.subtext1, set_accent => p.accent,
+        set_text_on_accent => readable_on(p.accent, p.crust, p.text), set_success => p.green, set_warning => p.yellow,
+        set_error => p.red, set_sky => p.sky, set_control_fill => alpha(p.overlay0, 0.12),
+        set_control_border => alpha(p.overlay0, 0.24), set_selected_fill => alpha(p.accent, 0.12),
+        set_selected_border => alpha(p.accent, 0.45), set_separator => alpha(p.surface2, 0.72),
+        set_frame => mix(p.surface2, p.overlay0, 0.12), set_track_fill => alpha(p.surface2, 0.5), set_dim => alpha(p.crust, 0.30),
     );
-}
-
-fn mix_hex(from: &str, to: &str, amount: f64) -> String {
-    let (a, b) = (rgb(from), rgb(to));
-    let ch = |i: usize| (a[i] + (b[i] - a[i]) * amount + 0.5).floor() as u8;
-    format!("#{:02x}{:02x}{:02x}", ch(0), ch(1), ch(2))
 }
 
 /// Export named colors, tints, Material roles and base16 for matugen.
 pub fn app_palette(p: &Palette) -> (String, bool) {
-    let h = |key: &str| p.hex(key).to_string();
-    let dark = luminance(p.get("base")) < 0.5;
-    let deep = if dark { h("crust") } else { h("text") };
-    let bright = if dark { h("text") } else { h("base") };
-    let on = |fill: &str| if contrast(color(fill), color(&bright)) >= contrast(color(fill), color(&deep)) { bright.clone() } else { deep.clone() };
-    let slot = |hex: String| json!({ "default": { "color": hex }, "dark": { "color": hex }, "light": { "color": hex } });
+    let dark = luminance(p.base) < 0.5;
+    let deep = if dark { p.crust } else { p.text };
+    let bright = if dark { p.text } else { p.base };
+    let slot = |c: Color| json!({ "default": { "color": hex(c) }, "dark": { "color": hex(c) }, "light": { "color": hex(c) } });
 
-    let mut colors = Map::new();
-    for c in p.0.iter() {
-        colors.insert(c.key.into(), slot(c.hex.clone()));
-    }
-    for hue in ["red", "peach", "yellow", "green", "teal", "sky", "blue", "pink", "accent"] {
-        for percent in [15, 30, 50] {
-            colors.insert(format!("{hue}_{percent}"), slot(mix_hex(&h("base"), &h(hue), percent as f64 / 100.0)));
+    let mut colors: Map<String, Value> = p.colors().map(|(name, c)| (name.into(), slot(c))).collect();
+    let mut set = |name: String, c: Color| colors.insert(name, slot(c));
+    for (name, hue) in p.colors() {
+        if ["red", "peach", "yellow", "green", "teal", "sky", "blue", "pink", "accent"].contains(&name) {
+            for percent in [15, 30, 50] {
+                set(format!("{name}_{percent}"), mix(p.base, hue, percent as f32 / 100.0));
+            }
         }
     }
-    for (k, src) in [
-        ("source_color", "accent"),
-        ("surface_tint", "accent"),
-        ("primary", "accent"),
-        ("secondary", "blue"),
-        ("tertiary", "pink"),
-        ("error", "red"),
-        ("background", "base"),
-        ("surface", "base"),
-        ("surface_dim", "base"),
-        ("surface_bright", "surface1"),
-        ("surface_container_lowest", "crust"),
-        ("surface_container_low", "mantle"),
-        ("surface_container", "surface0"),
-        ("surface_container_high", "surface1"),
-        ("surface_container_highest", "surface2"),
-        ("surface_variant", "surface0"),
-        ("on_background", "text"),
-        ("on_surface", "text"),
-        ("on_surface_variant", "subtext0"),
-        ("outline", "overlay0"),
-        ("outline_variant", "surface1"),
-        ("inverse_surface", "text"),
-        ("inverse_on_surface", "base"),
+    for (role, c) in [
+        ("source_color", p.accent),
+        ("surface_tint", p.accent),
+        ("background", p.base),
+        ("surface", p.base),
+        ("surface_dim", p.base),
+        ("surface_bright", p.surface1),
+        ("surface_container_lowest", p.crust),
+        ("surface_container_low", p.mantle),
+        ("surface_container", p.surface0),
+        ("surface_container_high", p.surface1),
+        ("surface_container_highest", p.surface2),
+        ("surface_variant", p.surface0),
+        ("on_background", p.text),
+        ("on_surface", p.text),
+        ("on_surface_variant", p.subtext0),
+        ("outline", p.overlay0),
+        ("outline_variant", p.surface1),
+        ("inverse_surface", p.text),
+        ("inverse_on_surface", p.base),
+        ("inverse_primary", mix(p.accent, deep, 0.4)),
+        ("shadow", Color::from_rgb_u8(0, 0, 0)),
+        ("scrim", Color::from_rgb_u8(0, 0, 0)),
     ] {
-        colors.insert(k.into(), slot(h(src)));
+        set(role.into(), c);
     }
-    colors.insert("inverse_primary".into(), slot(mix_hex(&h("accent"), &deep, 0.4)));
-    colors.insert("shadow".into(), slot("#000000".into()));
-    colors.insert("scrim".into(), slot("#000000".into()));
-    for (role, src) in [("primary", "accent"), ("secondary", "blue"), ("tertiary", "pink"), ("error", "red")] {
-        let fill = h(src);
-        colors.insert(format!("on_{role}"), slot(on(&fill)));
-        colors.insert(format!("{role}_container"), slot(mix_hex(&h("base"), &fill, 0.3)));
-        colors.insert(format!("on_{role}_container"), slot(h("text")));
+    for (role, fill) in [("primary", p.accent), ("secondary", p.blue), ("tertiary", p.pink), ("error", p.red)] {
+        set(role.into(), fill);
+        set(format!("on_{role}"), readable_on(fill, bright, deep));
+        set(format!("{role}_container"), mix(p.base, fill, 0.3));
+        set(format!("on_{role}_container"), p.text);
         if role != "error" {
-            colors.insert(format!("{role}_fixed"), slot(mix_hex(&fill, &h("text"), 0.6)));
-            colors.insert(format!("{role}_fixed_dim"), slot(mix_hex(&fill, &h("text"), 0.3)));
-            colors.insert(format!("on_{role}_fixed"), slot(deep.clone()));
-            colors.insert(format!("on_{role}_fixed_variant"), slot(mix_hex(&deep, &fill, 0.4)));
+            set(format!("{role}_fixed"), mix(fill, p.text, 0.6));
+            set(format!("{role}_fixed_dim"), mix(fill, p.text, 0.3));
+            set(format!("on_{role}_fixed"), deep);
+            set(format!("on_{role}_fixed_variant"), mix(deep, fill, 0.4));
         }
     }
-    const BASE16: [&str; 16] = [
-        "base",
-        "mantle",
-        "surface0",
-        "surface1",
-        "surface2",
-        "text",
-        "rosewater",
-        "subtext1",
-        "red",
-        "peach",
-        "yellow",
-        "green",
-        "teal",
-        "blue",
-        "pink",
-        "accent",
+    let base16 = [
+        p.base,
+        p.mantle,
+        p.surface0,
+        p.surface1,
+        p.surface2,
+        p.text,
+        p.rosewater,
+        p.subtext1,
+        p.red,
+        p.peach,
+        p.yellow,
+        p.green,
+        p.teal,
+        p.blue,
+        p.pink,
+        p.accent,
     ];
-    let base16: Map<String, Value> = BASE16.iter().enumerate().map(|(i, k)| (format!("base0{i:x}"), slot(h(k)))).collect();
+    let base16: Map<String, Value> = base16.iter().enumerate().map(|(i, c)| (format!("base0{i:x}"), slot(*c))).collect();
     let root = json!({ "mode": if dark { "dark" } else { "light" }, "is_dark_mode": dark, "colors": colors, "base16": base16 });
     (serde_json::to_string_pretty(&root).unwrap_or_default(), dark)
 }

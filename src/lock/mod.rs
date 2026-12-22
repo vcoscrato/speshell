@@ -426,17 +426,18 @@ fn auth_phase(s: &State) -> &'static str {
 }
 
 fn publish() {
-    let (phase, prompt, visible, message, error, failures) = with(|s| {
+    with(|s| {
         let (prompt, visible) = s.conversation.as_ref().and_then(|c| c.asking.clone()).unwrap_or_default();
-        (SharedString::from(auth_phase(s)), SharedString::from(prompt), visible, SharedString::from(s.message.as_str()), s.message_is_error, s.failures)
-    });
-    windows::publish("lock", move |w| {
-        if let windows::Win::Gate(w) = w {
-            crate::slint_set!(slint::ComponentHandle::global::<crate::GateState>(w),
-                set_phase => phase.clone(), set_prompt => prompt.clone(), set_prompt_visible => visible,
-                set_message => message.clone(), set_message_is_error => error, set_failures => failures,
-            );
-        }
+        let phase = auth_phase(s);
+        gate::set(|g| {
+            g.user = 0;
+            g.phase = phase.into();
+            g.prompt = prompt.into();
+            g.prompt_visible = visible;
+            g.message = s.message.as_str().into();
+            g.message_is_error = s.message_is_error;
+            g.failures = s.failures;
+        });
     });
 }
 
@@ -460,33 +461,35 @@ fn describe() -> String {
     })
 }
 
+pub const COMMAND: ipc::Command = ipc::Command::new("lock", "[get | status]", |args| {
+    Some(match args {
+        "" if !platform::lock_supported() => "error: the compositor has no session lock".into(),
+        "" => {
+            lock();
+            "ok".into()
+        }
+        "get" => if confirmed() { "locked" } else { "unlocked" }.into(),
+        "status" => describe(),
+        _ => return None,
+    })
+})
+.public("")
+.early();
+
 pub fn start() {
     let (user, full_name) = pam::current_user();
     let users = Rc::new(VecModel::from(vec![SharedString::from(full_name.as_str())]));
     with(|s| s.user = user);
     gate::start(gate::Role::Lock);
-    windows::publish("lock.account", move |w| {
+    windows::publish("lock.actions", move |w| {
         if let windows::Win::Gate(w) = w {
-            crate::slint_set!(slint::ComponentHandle::global::<crate::GateState>(w), set_users => ModelRc::from(users.clone()), set_user => 0);
-        }
-    });
-    windows::publish("lock.actions", |w| {
-        if let windows::Win::Gate(w) = w {
-            crate::slint_set!(slint::ComponentHandle::global::<crate::GateState>(w), on_submit => |o, t| submit(&o, t), on_cancel => |_| cancel());
+            crate::slint_set!(slint::ComponentHandle::global::<crate::Gate>(w),
+                set_users => ModelRc::from(users.clone()), on_submit => |o, t| submit(&o, t), on_cancel => |_| cancel(),
+            );
         }
     });
     platform::on_lock(on_lock_event);
     publish();
-    ipc::register("lock", "[get|status]", |args| match args {
-        "" if !platform::lock_supported() => "error: the compositor has no session lock".to_string(),
-        "" => {
-            lock();
-            "ok".to_string()
-        }
-        "get" => if confirmed() { "locked" } else { "unlocked" }.to_string(),
-        "status" => describe(),
-        other => format!("error: unknown lock command: {other}"),
-    });
     polkit::start();
     if marker_says_locked() {
         lock();

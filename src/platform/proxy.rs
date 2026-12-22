@@ -49,10 +49,9 @@ impl EventLoopProxy for Proxy {
         Ok(())
     }
 
+    /// Kept while quitting too, though it never runs then: a wake dropped here can take its future
+    /// along, inside a lock that what woke it holds and the future's drop waits for.
     fn invoke_from_event_loop(&self, event: Posted) -> Result<(), EventLoopError> {
-        if self.quitting() {
-            return Err(EventLoopError::EventLoopTerminated);
-        }
         self.0.posted.lock().unwrap().push(event);
         self.0.ping.ping();
         Ok(())

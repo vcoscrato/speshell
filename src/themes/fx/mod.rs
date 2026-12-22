@@ -4,48 +4,52 @@ pub mod check;
 pub mod clock;
 pub mod gpu;
 pub mod host;
-pub mod item;
 pub mod knob;
-pub mod palette;
 pub mod particles;
 #[cfg(feature = "diagnostics")]
 mod scenes;
+pub mod shader;
 pub mod stage;
 pub mod target;
 pub mod theme;
 
 pub use gpu::{Texture, gpu};
 pub use host::Picture;
-pub use item::Rect;
+pub use shader::Shader;
 pub use target::{Effect, Frame, InteractionEffect, LauncherEffect};
-pub use theme::Theme;
 
-include!(concat!(env!("OUT_DIR"), "/fx_shaders.rs"));
+pub use super::{Look, Theme};
 
-/// A theme shader's source, includes inlined ("cosmos/Clock.frag"; "qt.vert").
-pub fn shader_source(name: &str) -> Option<&'static str> {
-    SHADERS.binary_search_by(|s| s.0.cmp(name)).ok().map(|i| SHADERS[i].1)
+shader::shaders! {
+    /// A texture as it is.
+    Copy = "Copy.frag" { source: gpu::Sampler }
 }
 
-/// A theme's wallpaper painting shader: lowercase filename ("air/cloud-sea.frag"), as
-/// opposed to PascalCase effect shaders.
-pub fn is_painting(name: &str) -> bool {
-    name.split_once('/').is_some_and(|(_, file)| file.starts_with(|c: char| c.is_ascii_lowercase()) && file.ends_with(".frag"))
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
 }
 
-/// Each fragment has one vertex stage. Most draw a plain rectangle, even when
-/// another pass in the same effect needs a mesh.
-pub(crate) fn vertex_shader(frag: &str) -> &'static str {
-    match frag {
-        "air/Debris.frag" => "air/Debris.vert",
-        "christmas/LauncherTransition.decor.frag" => "christmas/LauncherTransition.decor.vert",
-        "earth/Boulders.frag" | "earth/Boulders.rock.frag" => "earth/Boulders.vert",
-        "earth/LauncherTransition.ground.frag" => "earth/LauncherTransition.ground.vert",
-        "earth/LauncherTransition.frag" => "earth/LauncherTransition.vert",
-        "earth/WallpaperTransition.chip.frag" | "earth/WallpaperTransition.dust.frag" | "earth/WallpaperTransition.shard.frag" => {
-            "earth/WallpaperTransition.vert"
-        }
-        _ => "qt.vert",
+impl Rect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    /// The square of side `size` about a point.
+    pub fn about((x, y): (f32, f32), size: f32) -> Rect {
+        Rect::new(x - size / 2.0, y - size / 2.0, size, size)
+    }
+
+    pub fn center(&self) -> (f32, f32) {
+        (self.x + self.w / 2.0, self.y + self.h / 2.0)
+    }
+
+    /// The rectangle with `by` more on every side.
+    pub fn grown(&self, by: f32) -> Rect {
+        Rect::new(self.x - by, self.y - by, self.w + 2.0 * by, self.h + 2.0 * by)
     }
 }
 

@@ -63,23 +63,29 @@ component Tabs inherits Rectangle {
     }
 }
 
-component MenuItem inherits Pressable {
+component FieldButton inherits HeaderButton { cross-axis-self-alignment: center; }
+
+// A row of the actions menu or the note picker.
+component Row inherits Pressable {
     in property <string> icon;
+    in property <color> tint: Theme.subtext-bright;
     in property <string> text;
     in property <string> key;
     in property <bool> selected;
+    in property <bool> checked;
     height: max(32px, Theme.line-title + Theme.spacing-small);
     accessible-role: button; accessible-label: root.text; focusable: false;
     opacity: root.enabled ? 1 : Theme.disabled-opacity;
     Rectangle {
-        background: root.hovered ? Theme.card-hover : root.selected ? Theme.selected-fill : transparent;
+        background: root.selected ? Theme.selected-fill : root.hovered ? Theme.card-hover : transparent;
         border-radius: Theme.border-radius;
     }
     HorizontalLayout {
         padding-left: Theme.spacing-small; padding-right: Theme.spacing-small; spacing: Theme.spacing-small;
-        Icon { cross-axis-self-alignment: center; name: root.icon; size: Theme.icon-small; tint: root.icon == "trash" ? Theme.error : Theme.subtext-bright; }
+        Icon { cross-axis-self-alignment: center; name: root.icon; size: Theme.icon-small; tint: root.tint; }
         Label { horizontal-stretch: 1; text: root.text; font-size: Theme.font-normal; }
-        Label { text: root.key; color: Theme.subtext; }
+        if root.key != "": Label { text: root.key; color: Theme.subtext; }
+        if root.checked: Icon { cross-axis-self-alignment: center; name: "check"; size: Theme.icon-small; tint: Theme.accent; }
     }
 }
 
@@ -118,6 +124,9 @@ export component NotesWindow inherits Window {
     property <bool> previewing;
     property <Mode> mode;
     property <bool> searching: root.mode == Mode.picker || root.mode == Mode.find || root.mode == Mode.rename;
+    property <string> prompt: root.mode == Mode.picker ? "Find a note" : root.mode == Mode.find ? "Find in note" : "Note name";
+    property <string> view-icon: root.previewing ? "notes" : "preview";
+    property <string> view-name: root.previewing ? "Edit" : "Preview";
     property <bool> can-delete: root.tabs.length > 1 && root.loaded;
     property <bool> can-copy: root.loaded && editor.text != "";
     property <[string]> results;
@@ -348,14 +357,13 @@ export component NotesWindow inherits Window {
                                 horizontal-stretch: 1; min-width: 24px; clip: true;
                                 if query.text == "" && query.preedit-text == "": Label {
                                     x: 0; width: 100%;
-                                    text: root.mode == Mode.picker ? "Find a note" : root.mode == Mode.find ? "Find in note" : "Note name";
-                                    font-size: Theme.font-normal; color: Theme.subtext;
+                                    text: root.prompt; font-size: Theme.font-normal; color: Theme.subtext;
                                 }
                                 query := TextInput {
                                     x: 0px; width: parent.width - self.x; height: 100%; vertical-alignment: center;
                                     font-size: Theme.font-normal; color: Theme.text;
                                     selection-background-color: Theme.accent; selection-foreground-color: Theme.text-on-accent;
-                                    accessible-label: root.mode == Mode.picker ? "Find a note" : root.mode == Mode.find ? "Find in note" : "Note name";
+                                    accessible-label: root.prompt;
                                     cursor-position-changed(pos) => {
                                         self.x = clamp(self.x, -pos.x, min(0px, parent.width - pos.x - 2px));
                                     }
@@ -366,18 +374,10 @@ export component NotesWindow inherits Window {
                             if root.mode == Mode.find && query.text != "": Label {
                                 text: root.hits.length == 0 ? "No matches" : (root.choice + 1) + "/" + root.hits.length; color: Theme.subtext;
                             }
-                            if root.mode == Mode.find: HeaderButton {
-                                cross-axis-self-alignment: center; icon: "chevron-left"; label: "Previous  ·  Shift+Enter"; clicked => { root.move(-1); }
-                            }
-                            if root.mode == Mode.find: HeaderButton {
-                                cross-axis-self-alignment: center; icon: "chevron-right"; label: "Next  ·  Enter"; clicked => { root.move(1); }
-                            }
-                            if root.mode == Mode.rename: HeaderButton {
-                                cross-axis-self-alignment: center; icon: "check"; label: "Rename  ·  Enter"; clicked => { root.accept-name(); }
-                            }
-                            HeaderButton {
-                                cross-axis-self-alignment: center; icon: "close"; label: "Cancel  ·  Esc"; clicked => { root.resume-view(); }
-                            }
+                            if root.mode == Mode.find: FieldButton { icon: "chevron-left"; label: "Previous  ·  Shift+Enter"; clicked => { root.move(-1); } }
+                            if root.mode == Mode.find: FieldButton { icon: "chevron-right"; label: "Next  ·  Enter"; clicked => { root.move(1); } }
+                            if root.mode == Mode.rename: FieldButton { icon: "check"; label: "Rename  ·  Enter"; clicked => { root.accept-name(); } }
+                            FieldButton { icon: "close"; label: "Cancel  ·  Esc"; clicked => { root.resume-view(); } }
                         }
                     }
                 }
@@ -436,21 +436,12 @@ export component NotesWindow inherits Window {
                         property <length> row-height: max(38px, Theme.line-title + Theme.spacing-medium);
                         width: 100%; height: 100%; visible: root.mode == Mode.picker; spacing: 0px;
                         if root.results.length == 0: Label { text: "No matching notes"; color: Theme.subtext; font-size: Theme.font-normal; }
-                        for name[i] in root.results: item := Pressable {
-                            height: picker.row-height; focusable: false; accessible-role: button; accessible-label: name;
+                        for name[i] in root.results: item := Row {
+                            height: picker.row-height; icon: "text"; text: name; key: query.text == "" && i < 9 ? "Ctrl+" + (i + 1) : "";
+                            tint: self.selected ? Theme.accent : Theme.subtext;
+                            selected: root.choice == i; checked: name == root.current;
                             clicked => { root.choose(name); }
-                            Rectangle {
-                                border-radius: Theme.border-radius;
-                                background: root.choice == i ? Theme.selected-fill : item.hovered ? Theme.card-hover : transparent;
-                            }
                             Tooltip { text: name; shown: item.hovered; below: true; }
-                            HorizontalLayout {
-                                padding-left: Theme.spacing-small; padding-right: Theme.spacing-small; spacing: Theme.spacing-small;
-                                Icon { cross-axis-self-alignment: center; name: "text"; size: Theme.icon-small; tint: root.choice == i ? Theme.accent : Theme.subtext; }
-                                Label { text: name; font-size: Theme.font-normal; horizontal-stretch: 1; }
-                                if query.text == "" && i < 9: Label { text: "Ctrl+" + (i + 1); color: Theme.subtext; }
-                                if name == root.current: Icon { cross-axis-self-alignment: center; name: "check"; size: Theme.icon-small; tint: Theme.accent; }
-                            }
                         }
                     }
                 }
@@ -458,9 +449,7 @@ export component NotesWindow inherits Window {
                 HorizontalLayout {
                     height: Theme.control-height; spacing: Theme.spacing-small;
                     Button {
-                        kind: ButtonKind.flat; icon: root.previewing ? "notes" : "preview";
-                        text: root.previewing ? "Edit" : "Preview";
-                        enabled: root.loaded;
+                        kind: ButtonKind.flat; icon: root.view-icon; text: root.view-name; enabled: root.loaded;
                         clicked => { root.toggle-preview(); }
                     }
                     Rectangle { horizontal-stretch: 1; }
@@ -480,10 +469,16 @@ export component NotesWindow inherits Window {
                 width: min(parent.width - root.pad * 2, max(200px, rows.preferred-width)); height: rows.preferred-height;
                 rows := VerticalLayout {
                     padding: Theme.spacing-tiny;
-                    MenuItem { icon: "notes"; text: "Rename"; key: "F2"; selected: root.choice == 0; clicked => { root.action(0); } }
-                    MenuItem { icon: "search"; text: "Find in note"; key: "Ctrl+F"; selected: root.choice == 1; enabled: root.loaded; clicked => { root.action(1); } }
-                    MenuItem { icon: root.previewing ? "notes" : "preview"; text: root.previewing ? "Edit" : "Preview"; key: "Ctrl+E"; selected: root.choice == 2; enabled: root.loaded; clicked => { root.action(2); } }
-                    MenuItem { icon: "trash"; text: "Delete note"; selected: root.choice == 3; enabled: root.can-delete; clicked => { root.action(3); } }
+                    for item[i] in [
+                        { icon: "notes", text: "Rename", key: "F2", enabled: true },
+                        { icon: "search", text: "Find in note", key: "Ctrl+F", enabled: root.loaded },
+                        { icon: root.view-icon, text: root.view-name, key: "Ctrl+E", enabled: root.loaded },
+                        { icon: "trash", text: "Delete note", key: "", enabled: root.can-delete },
+                    ]: Row {
+                        icon: item.icon; text: item.text; key: item.key; enabled: item.enabled; selected: root.choice == i;
+                        tint: item.icon == "trash" ? Theme.error : Theme.subtext-bright;
+                        clicked => { root.action(i); }
+                    }
                 }
             }
         }

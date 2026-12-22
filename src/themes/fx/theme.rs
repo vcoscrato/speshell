@@ -1,22 +1,14 @@
-//! Built-in themes and the effects each one provides.
-use std::rc::Rc;
+//! The built-in themes and the effects each one provides.
 
-use crate::themes::fx::clock::EffectClock;
-use crate::themes::fx::gpu::Texture;
-use crate::themes::fx::item::Rect;
-use crate::themes::fx::knob::{Hand, KnobEffect};
-use crate::themes::fx::palette::Palette;
-use crate::themes::fx::stage::Face;
-use crate::themes::fx::target::{Effect, InteractionEffect, LauncherEffect};
-
+/// Makes `Theme` from the list in themes/mod.rs: each theme's name, folder and wallpaper painting.
 macro_rules! themes {
-    ($($variant:ident => $module:ident),+ $(,)?) => {
-        use crate::themes::{$($module),+};
-
+    ($($variant:ident => $module:ident, $painting:literal;)+) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Theme { $($variant),+ }
 
         impl Theme {
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+
             pub fn named(name: &str) -> Option<Self> {
                 match name {
                     $(stringify!($module) => Some(Self::$variant),)+
@@ -28,44 +20,68 @@ macro_rules! themes {
                 match self { $(Self::$variant => stringify!($module)),+ }
             }
 
-            pub fn clock_face(self, palette: &Palette, x: f32, y: f32, size: f32) -> Face {
-                match self { $(Self::$variant => $module::clock_face(palette, x, y, size)),+ }
+            /// Its mark, an SVG picture.
+            fn emblem(self) -> &'static [u8] {
+                match self { $(Self::$variant => include_bytes!(concat!(stringify!($module), "/emblem.svg"))),+ }
             }
 
-            pub fn knob(self, palette: &Palette, hand: &Hand) -> Box<dyn KnobEffect> {
-                match self { $(Self::$variant => Box::new($module::knob(palette, hand))),+ }
+            /// Its shaders and the ones all themes share.
+            pub fn shaders(self) -> impl Iterator<Item = &'static fx::shader::Source> {
+                let own = match self { $(Self::$variant => $module::SHADERS),+ };
+                fx::SHADERS.iter().chain(own).copied()
             }
 
-            pub fn interactions(self, palette: &Palette, clock: EffectClock) -> Box<dyn InteractionEffect> {
-                match self { $(Self::$variant => Box::new($module::interactions(palette, clock))),+ }
+            /// Its clock face's shader.
+            pub fn clock(self) -> &'static fx::shader::Source {
+                match self { $(Self::$variant => <$module::Clock as fx::Shader>::SOURCE),+ }
             }
 
-            pub fn launcher_transition(self, palette: &Palette, rect: Rect, radius: f32, clock: EffectClock) -> Box<dyn LauncherEffect> {
-                match self { $(Self::$variant => Box::new($module::launcher_transition(palette, rect, radius, clock))),+ }
+            /// Its wallpaper painting's name and shader.
+            #[cfg(feature = "paint")]
+            pub fn painting(self) -> (&'static str, &'static str) {
+                match self { $(Self::$variant => ($painting, include_str!(concat!(stringify!($module), "/shaders/", $painting, ".frag")))),+ }
+            }
+
+            /// The colors it mixes for itself.
+            pub fn colors(self) -> &'static fx::shader::Colors {
+                match self { $(Self::$variant => &$module::COLORS),+ }
+            }
+
+            pub fn knob(self, hand: &fx::knob::Hand) -> Box<dyn fx::knob::KnobEffect> {
+                match self { $(Self::$variant => Box::new($module::knob(hand))),+ }
+            }
+        }
+
+        /// A theme's effects in a palette's colors.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub struct Look {
+            pub theme: Theme,
+            pub palette: palette::Palette,
+        }
+
+        impl Look {
+            pub fn clock_face(self, x: f32, y: f32, size: f32) -> fx::stage::Face {
+                match self.theme { $(Theme::$variant => fx::stage::Face::new::<$module::Clock>(self, x, y, size)),+ }
+            }
+
+            pub fn interactions(self, clock: fx::clock::EffectClock) -> Box<dyn fx::InteractionEffect> {
+                match self.theme { $(Theme::$variant => Box::new($module::interactions(self, clock))),+ }
+            }
+
+            pub fn launcher_transition(self, rect: fx::Rect, radius: f32, clock: fx::clock::EffectClock) -> Box<dyn fx::LauncherEffect> {
+                match self.theme { $(Theme::$variant => Box::new(fx::stage::Launcher::new(self, rect, radius, $module::launcher_transition(rect, radius, clock)))),+ }
             }
 
             pub fn wallpaper_transition(
                 self,
-                palette: &Palette,
-                width: f32,
-                height: f32,
-                outgoing: Texture,
-                incoming: &Rc<Texture>,
-                clock: EffectClock,
-            ) -> Box<dyn Effect> {
-                match self { $(Self::$variant => Box::new($module::wallpaper_transition(palette, width, height, outgoing, incoming, clock))),+ }
+                size: (f32, f32),
+                outgoing: fx::Texture,
+                incoming: &Rc<fx::Texture>,
+                clock: fx::clock::EffectClock,
+            ) -> Box<dyn fx::Effect> {
+                match self.theme { $(Theme::$variant => Box::new(fx::stage::Wallpaper::new(self, $module::wallpaper_transition(size, outgoing, incoming, clock)))),+ }
             }
         }
     };
 }
-
-themes! {
-    Cosmos => cosmos,
-    Christmas => christmas,
-    Air => air,
-    Water => water,
-    Fire => fire,
-    Earth => earth,
-    Relampago => relampago,
-    Sugar => sugar,
-}
+pub(crate) use themes;

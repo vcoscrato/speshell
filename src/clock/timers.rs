@@ -9,11 +9,12 @@ use std::{
 };
 
 use chrono::{DateTime, Local, TimeZone};
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{ModelRc, VecModel};
 
-use crate::TimerChipData;
 use crate::bar::panels;
+use crate::components::sync_rows;
 use crate::core::{ipc, windows};
+use crate::{TimerChipData, TimersState};
 
 const LONGEST_SECS: u64 = 24 * 3600;
 
@@ -140,51 +141,51 @@ fn parse_timer(text: &str, now: DateTime<Local>) -> (u64, String) {
 }
 
 #[derive(Clone, Copy)]
-enum TimerPhase {
+enum Phase {
     Unset,
+    /// Until it ends.
     Running(SystemTime),
-    Paused,
+    /// With these seconds left.
+    Paused(u64),
 }
 
 struct Countdown {
     key: i32,
     name: String,
     total: u64,
-    remaining: u64,
-    phase: TimerPhase,
+    phase: Phase,
 }
 
 impl Countdown {
     fn is_set(&self) -> bool {
-        !matches!(self.phase, TimerPhase::Unset)
+        !matches!(self.phase, Phase::Unset)
     }
     fn paused(&self) -> bool {
-        matches!(self.phase, TimerPhase::Paused)
+        matches!(self.phase, Phase::Paused(_))
     }
     fn running(&self) -> bool {
-        matches!(self.phase, TimerPhase::Running(_))
+        matches!(self.phase, Phase::Running(_))
     }
 
-    fn sync_remaining(&mut self, now: SystemTime) -> u64 {
-        if let TimerPhase::Running(ends_at) = self.phase {
-            self.remaining = match ends_at.duration_since(now) {
-                Ok(left) if !left.is_zero() => left.as_secs() + u64::from(left.subsec_nanos() > 0),
-                _ => 0,
-            };
+    /// The seconds left, a started one counted whole.
+    fn left(&self, now: SystemTime) -> u64 {
+        match self.phase {
+            Phase::Unset => 0,
+            Phase::Running(ends_at) => ends_at.duration_since(now).map_or(0, |left| left.as_secs() + u64::from(left.subsec_nanos() > 0)),
+            Phase::Paused(left) => left,
         }
-        self.remaining
     }
 
     fn ends_hm(&self) -> String {
         match self.phase {
-            TimerPhase::Running(ends_at) => DateTime::<Local>::from(ends_at).format("%H:%M").to_string(),
+            Phase::Running(ends_at) => DateTime::<Local>::from(ends_at).format("%H:%M").to_string(),
             _ => String::new(),
         }
     }
 
-    fn to_chip(&self) -> TimerChipData {
+    fn to_chip(&self, now: SystemTime) -> TimerChipData {
         let text = if self.is_set() {
-            format_clock(self.remaining)
+            format_clock(self.left(now))
         } else if self.name.is_empty() {
             "New timer".into()
         } else {
@@ -207,8 +208,20 @@ struct Store {
     last_key: i32,
     open_key: i32,
     open_epoch: i32,
-    typed_seconds: i32,
     ticker: slint::Timer,
+}
+
+impl Store {
+    fn timer_mut(&mut self, key: i32) -> Option<&mut Countdown> {
+        self.timers.iter_mut().find(|t| t.key == key)
+    }
+
+    fn push(&mut self, name: &str, total: u64, phase: Phase) -> i32 {
+        self.last_key += 1;
+        let key = self.last_key;
+        self.timers.push(Countdown { key, name: name.trim().into(), total, phase });
+        key
+    }
 }
 
 thread_local! {
@@ -220,35 +233,29 @@ fn with<T>(f: impl FnOnce(&mut Store) -> T) -> T {
     STORE.with(|s| f(&mut s.borrow_mut()))
 }
 
+fn view(st: &Store, now: SystemTime) -> (TimersState, Vec<TimerChipData>) {
+    let chips = st.timers.iter().map(|t| t.to_chip(now)).collect();
+    let base = TimersState { open_key: st.open_key, open_epoch: st.open_epoch, ..Default::default() };
+    let state = match st.timers.iter().find(|t| t.key == st.open_key) {
+        Some(t) if t.is_set() => TimersState {
+            open_set: true,
+            open_paused: t.paused(),
+            open_name: t.name.as_str().into(),
+            open_remaining: format_clock(t.left(now)).into(),
+            open_ends_text: if t.paused() { "Paused".into() } else { format!("Ends at {}", t.ends_hm()).into() },
+            open_progress: if t.total > 0 { (t.left(now) as f32 / t.total as f32).clamp(0.0, 1.0) } else { 0.0 },
+            ..base
+        },
+        Some(t) => TimersState { open_name: t.name.as_str().into(), ..base },
+        None => base,
+    };
+    (state, chips)
+}
+
 fn publish() {
-    let (chips, open_key, open_epoch, open_set, open_paused, open_name, open_rem, open_ends, open_prog, typed_secs) = with(|st| {
-        let chips: Vec<_> = st.timers.iter().map(Countdown::to_chip).collect();
-        let (set, paused, name, rem, ends, prog) = match st.timers.iter().find(|t| t.key == st.open_key) {
-            Some(t) if t.is_set() => (
-                true,
-                t.paused(),
-                t.name.clone(),
-                format_clock(t.remaining),
-                match t.phase {
-                    TimerPhase::Paused => "Paused".into(),
-                    TimerPhase::Running(_) => format!("Ends at {}", t.ends_hm()),
-                    TimerPhase::Unset => String::new(),
-                },
-                if t.total > 0 { (t.remaining as f32 / t.total as f32).clamp(0.0, 1.0) } else { 0.0 },
-            ),
-            Some(t) => (false, false, t.name.clone(), String::new(), String::new(), 0.0),
-            None => (false, false, String::new(), String::new(), String::new(), 0.0),
-        };
-        (chips, st.open_key, st.open_epoch, set, paused, SharedString::from(name), SharedString::from(rem), SharedString::from(ends), prog, st.typed_seconds)
-    });
-    CHIPS.with(|m| crate::components::sync_rows(m, chips));
-    windows::publish("timers.state", move |w| {
-        crate::slint_set!(w.global::<crate::Timers>(),
-            set_open_key => open_key, set_open_epoch => open_epoch, set_open_set => open_set, set_open_paused => open_paused,
-            set_open_name => open_name.clone(), set_open_remaining => open_rem.clone(), set_open_ends_text => open_ends.clone(),
-            set_open_progress => open_prog, set_typed_seconds => typed_secs,
-        );
-    });
+    let (state, chips) = with(|st| view(st, SystemTime::now()));
+    CHIPS.with(|m| sync_rows(m, chips));
+    windows::publish("timers.state", move |w| w.global::<crate::Timers>().set_state(state.clone()));
 }
 
 fn schedule_tick() {
@@ -258,7 +265,7 @@ fn schedule_tick() {
             .timers
             .iter()
             .filter_map(|t| match t.phase {
-                TimerPhase::Running(ends_at) => {
+                Phase::Running(ends_at) => {
                     let ms = ends_at.duration_since(now).map_or(0, |d| d.as_millis() as u64);
                     Some(if ms == 0 { 0 } else { (ms - 1) % 1000 + 1 })
                 }
@@ -274,32 +281,28 @@ fn schedule_tick() {
 
 fn tick() {
     let now = SystemTime::now();
-    let (finished, close_panel) = with(|st| {
-        let mut done = Vec::new();
-        for t in &mut st.timers {
-            if t.running() && t.sync_remaining(now) == 0 {
-                done.push((t.key, t.name.clone(), t.total));
-            }
-        }
-        let mut close = false;
-        for (key, _, _) in &done {
-            st.timers.retain(|t| t.key != *key);
-            if st.open_key == *key {
-                st.open_key = 0;
-                close = true;
-            }
-        }
-        (done, close)
-    });
-    for (key, name, total) in finished {
-        let title = if name.is_empty() { "Time's up" } else { name.as_str() };
-        crate::notifications::notice(&format!("timer-{key}"), title, &format!("Your {} timer has ended.", format_duration(total)), true, false);
+    for t in remove(|t| t.running() && t.left(now) == 0) {
+        let title = if t.name.is_empty() { "Time's up" } else { t.name.as_str() };
+        crate::notifications::notice(&format!("timer-{}", t.key), title, &format!("Your {} timer has ended.", format_duration(t.total)), true, false);
     }
+}
+
+/// Takes the timers `which` picks off the bar, and closes the panel if it showed one of them.
+fn remove(which: impl Fn(&Countdown) -> bool) -> Vec<Countdown> {
+    let (gone, was_open) = with(|st| {
+        let gone: Vec<Countdown> = st.timers.extract_if(.., |t| which(t)).collect();
+        let was_open = gone.iter().any(|t| t.key == st.open_key);
+        if was_open {
+            st.open_key = 0;
+        }
+        (gone, was_open)
+    });
     publish();
-    if close_panel && panels::showing() == "timer" {
+    if was_open && panels::showing() == "timer" {
         panels::close();
     }
     schedule_tick();
+    gone
 }
 
 pub fn any() -> bool {
@@ -309,53 +312,35 @@ pub fn any() -> bool {
 /// Creates (or reuses) an unset timer and opens its panel at the corresponding chip.
 pub fn create_and_open(screen: &str) {
     let key = with(|st| {
-        if let Some(t) = st.timers.iter().find(|t| !t.is_set()) {
-            return t.key;
-        }
-        st.last_key += 1;
-        let key = st.last_key;
-        st.timers.push(Countdown { key, name: String::new(), total: 0, remaining: 0, phase: TimerPhase::Unset });
-        key
+        let existing = st.timers.iter().find(|t| !t.is_set()).map(|t| t.key);
+        existing.unwrap_or_else(|| st.push("", 0, Phase::Unset))
     });
     open_panel(key, screen, None);
 }
 
-fn start_timer(seconds: u64, name: &str) -> bool {
-    if seconds == 0 || seconds > LONGEST_SECS {
-        return false;
-    }
-    let ends_at = SystemTime::now() + Duration::from_secs(seconds);
-    with(|st| {
-        st.last_key += 1;
-        let key = st.last_key;
-        st.timers.push(Countdown { key, name: name.trim().into(), total: seconds, remaining: seconds, phase: TimerPhase::Running(ends_at) });
-    });
-    publish();
-    schedule_tick();
-    true
-}
-
-fn mutate(f: impl FnOnce(&mut Store) -> (bool, bool)) -> bool {
-    let (ok, close_panel) = with(f);
+fn mutate(f: impl FnOnce(&mut Store) -> bool) -> bool {
+    let ok = with(f);
     if ok {
         publish();
-        if close_panel && panels::showing() == "timer" {
-            panels::close();
-        }
         schedule_tick();
     }
     ok
 }
 
-fn set_timer(key: i32, seconds: u64) -> bool {
+fn begin(key: Option<i32>, name: &str, seconds: u64) -> bool {
     if seconds == 0 || seconds > LONGEST_SECS {
         return false;
     }
-    let ends_at = SystemTime::now() + Duration::from_secs(seconds);
-    mutate(|st| {
-        let Some(t) = st.timers.iter_mut().find(|t| t.key == key) else { return (false, false) };
-        (t.total, t.remaining, t.phase) = (seconds, seconds, TimerPhase::Running(ends_at));
-        (true, false)
+    let phase = Phase::Running(SystemTime::now() + Duration::from_secs(seconds));
+    mutate(|st| match key {
+        Some(k) => st.timer_mut(k).is_some_and(|t| {
+            (t.name, t.total, t.phase) = (name.trim().into(), seconds, phase);
+            true
+        }),
+        None => {
+            st.push(name, seconds, phase);
+            true
+        }
     })
 }
 
@@ -365,66 +350,38 @@ fn add_timer(key: i32, delta: i64) -> bool {
     }
     let now = SystemTime::now();
     mutate(|st| {
-        let Some(t) = st.timers.iter_mut().find(|t| t.key == key && t.is_set()) else { return (false, false) };
-        t.sync_remaining(now);
-        let next_rem = t.remaining as i64 + delta;
-        if next_rem <= 0 {
-            return (false, false);
+        let Some(t) = st.timer_mut(key).filter(|t| t.is_set()) else { return false };
+        let left = t.left(now) as i64 + delta;
+        if left <= 0 {
+            return false;
         }
-        let clamped = (next_rem as u64).min(LONGEST_SECS);
-        t.remaining = clamped;
-        t.total = ((t.total as i64 + delta).max(clamped as i64) as u64).min(LONGEST_SECS);
-        if let TimerPhase::Running(ends_at) = &mut t.phase {
-            let max_end = now + Duration::from_secs(LONGEST_SECS);
-            *ends_at = if delta > 0 {
-                (*ends_at + Duration::from_secs(delta as u64)).min(max_end)
-            } else {
-                ends_at.checked_sub(Duration::from_secs((-delta) as u64)).unwrap_or(now)
-            };
-        }
-        (true, false)
+        let left = (left as u64).min(LONGEST_SECS);
+        t.total = t.total.saturating_add_signed(delta).clamp(left, LONGEST_SECS);
+        t.phase = match t.phase {
+            Phase::Running(ends_at) if delta > 0 => Phase::Running((ends_at + Duration::from_secs(delta as u64)).min(now + Duration::from_secs(LONGEST_SECS))),
+            Phase::Running(ends_at) => Phase::Running(ends_at - Duration::from_secs(delta.unsigned_abs())),
+            _ => Phase::Paused(left),
+        };
+        true
     })
 }
 
 fn set_paused(key: i32, want_pause: Option<bool>) -> bool {
     let now = SystemTime::now();
     mutate(|st| {
-        let Some(t) = st.timers.iter_mut().find(|t| t.key == key && t.is_set()) else { return (false, false) };
+        let Some(t) = st.timer_mut(key).filter(|t| t.is_set()) else { return false };
         let pause_now = want_pause.unwrap_or(!t.paused());
         if pause_now == t.paused() {
-            return (false, false);
+            return false;
         }
-        if pause_now {
-            t.sync_remaining(now);
-            t.phase = TimerPhase::Paused;
-        } else {
-            t.phase = TimerPhase::Running(now + Duration::from_secs(t.remaining));
-        }
-        (true, false)
+        let left = t.left(now);
+        t.phase = if pause_now { Phase::Paused(left) } else { Phase::Running(now + Duration::from_secs(left)) };
+        true
     })
-}
-
-fn rename(key: i32, name: &str) {
-    mutate(|st| match st.timers.iter_mut().find(|t| t.key == key) {
-        Some(t) => {
-            t.name = name.trim().into();
-            (true, false)
-        }
-        None => (false, false),
-    });
 }
 
 fn stop(key: i32) -> bool {
-    mutate(|st| {
-        let n = st.timers.len();
-        st.timers.retain(|t| t.key != key);
-        let removed = st.timers.len() != n;
-        let close = removed && st.open_key == key;
-        if close {
-            st.open_key = 0;
-        }
-        (removed, close)
-    })
+    !remove(|t| t.key == key).is_empty()
 }
 
 /// Finds the soonest set timer matching `name` and optional running filter (`Some(true)` = running, `Some(false)` = paused).
@@ -432,13 +389,10 @@ fn find(name: &str, running_filter: Option<bool>) -> Option<i32> {
     let wanted = name.trim().to_lowercase();
     let now = SystemTime::now();
     with(|st| {
-        for t in &mut st.timers {
-            t.sync_remaining(now);
-        }
         st.timers
             .iter()
             .filter(|t| t.is_set() && running_filter.is_none_or(|want| t.running() == want) && (wanted.is_empty() || t.name.to_lowercase() == wanted))
-            .min_by_key(|t| t.remaining)
+            .min_by_key(|t| t.left(now))
             .map(|t| t.key)
     })
 }
@@ -452,7 +406,7 @@ fn open_panel(key: i32, screen: &str, x: Option<f32>) {
         if !st.timers.iter().any(|t| t.key == key) {
             return false;
         }
-        (st.open_key, st.open_epoch, st.typed_seconds) = (key, st.open_epoch.wrapping_add(1), 0);
+        (st.open_key, st.open_epoch) = (key, st.open_epoch.wrapping_add(1));
         true
     });
     if exists {
@@ -461,18 +415,18 @@ fn open_panel(key: i32, screen: &str, x: Option<f32>) {
     }
 }
 
-fn handle_ipc(args: &str) -> String {
+fn handle_ipc(args: &str) -> Option<String> {
     let (cmd, rest) = args.trim().split_once(char::is_whitespace).map_or((args.trim(), ""), |(c, r)| (c, r.trim()));
-    match cmd {
+    Some(match cmd {
         "" | "get" => {
             let now = SystemTime::now();
             with(|st| {
                 let lines: Vec<String> = st
                     .timers
-                    .iter_mut()
+                    .iter()
                     .filter(|t| t.is_set())
                     .map(|t| {
-                        let clock = format_clock(t.sync_remaining(now));
+                        let clock = format_clock(t.left(now));
                         let state = if t.paused() { "paused" } else { "running" };
                         if t.name.is_empty() { format!("{state} {clock}") } else { format!("{state} {clock} {}", t.name) }
                     })
@@ -486,7 +440,7 @@ fn handle_ipc(args: &str) -> String {
         }
         "start" if !rest.is_empty() => {
             let (secs, name) = parse_timer(rest, Local::now());
-            if start_timer(secs, &name) { "ok".into() } else { format!("error: not a length: {rest} (minutes, or like 1h30 or 90s)") }
+            if begin(None, &name, secs) { "ok".into() } else { format!("error: not a length: {rest} (minutes, or like 1h30 or 90s)") }
         }
         "add" if !rest.is_empty() => {
             let (secs, name) = parse_timer(rest, Local::now());
@@ -511,9 +465,12 @@ fn handle_ipc(args: &str) -> String {
                 format!("error: no timer to {cmd}: {rest}")
             }
         }
-        _ => "timer [get|new|start LENGTH [NAME]|add LENGTH [NAME]|pause|resume|toggle|stop [NAME]]".into(),
-    }
+        _ => return None,
+    })
 }
+
+pub const COMMAND: ipc::Command =
+    ipc::Command::new("timer", "[get | new | start LENGTH [NAME] | add LENGTH [NAME] | pause|resume|toggle|stop [NAME]]", handle_ipc).public("");
 
 pub fn start() {
     let chips = CHIPS.with(Rc::clone);
@@ -524,15 +481,12 @@ pub fn start() {
             on_add => |k, d| { add_timer(k, d as i64); },
             on_toggle => |k| { set_paused(k, None); },
             on_stop => |k| { stop(k); },
-            on_rename => |k, n| rename(k, &n),
-            on_begin_preset => |k, n, s| { rename(k, &n); if set_timer(k, s.max(0) as u64) { panels::close(); } },
-            on_check_length => |t| { let (secs, _) = parse_timer(&t, Local::now()); with(|st| st.typed_seconds = secs as i32); publish(); },
+            on_rename => |k, n| { mutate(|st| st.timer_mut(k).is_some_and(|t| { t.name = n.trim().into(); true })); },
+            on_begin_preset => |k, n, s| { if begin(Some(k), &n, s.max(0) as u64) { panels::close(); } },
+            on_valid_length => |t| parse_timer(&t, Local::now()).0 > 0,
             on_begin_typed => |k, nf, lf| {
                 let (secs, parsed) = parse_timer(&lf, Local::now());
-                if secs > 0 {
-                    rename(k, if nf.trim().is_empty() { &parsed } else { nf.trim() });
-                    if set_timer(k, secs) { panels::close(); }
-                }
+                if begin(Some(k), if nf.trim().is_empty() { &parsed } else { nf.trim() }, secs) { panels::close(); }
             },
             on_dismiss => panels::close,
         );
@@ -556,12 +510,11 @@ pub fn start() {
         } else {
             with(|st| {
                 st.timers.retain(Countdown::is_set);
-                (st.open_key, st.typed_seconds) = (0, 0);
+                st.open_key = 0;
             });
             publish();
         }
     });
-    ipc::register("timer", "[get|new|start LENGTH [NAME]|add LENGTH [NAME]|pause|resume|toggle|stop [NAME]]", handle_ipc);
 }
 
 #[cfg(test)]

@@ -32,7 +32,7 @@ jobs:
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-            target/release
+            target/dist
           key: arch-${{ steps.arch.outputs.rust }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: arch-${{ steps.arch.outputs.rust }}-
       - run: packaging/binary.sh

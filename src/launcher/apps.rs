@@ -1,16 +1,24 @@
-//! Index applications and rank launcher results.
+//! Index applications once for the whole shell, rank launcher results, and keep decoded
+//! pictures in small caches.
 
 use std::{
+    borrow::Borrow,
+    cell::RefCell,
     collections::{HashMap, HashSet},
+    hash::Hash,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    rc::Rc,
     time::SystemTime,
 };
 
+use super::search::ResultRow;
+use crate::LauncherScope as Scope;
 use crate::core::{desktop, files, launch, paths};
 
 pub const ICON_PX: u32 = 48;
 
+#[derive(Clone)]
 pub struct App {
     pub id: String,
     pub name: String,
@@ -22,7 +30,51 @@ pub struct App {
     /// A terminal emulator, where Ctrl+Shift+V pastes.
     pub terminal_emulator: bool,
     path: String,
+    /// The id and name lowercased, as `match_entry` compares them.
+    id_lower: String,
+    name_lower: String,
     terms: Terms,
+}
+
+/// A map that keeps the `CAP` entries used last.
+pub(crate) struct Lru<K, V, const CAP: usize> {
+    map: HashMap<K, (V, u64)>,
+    clock: u64,
+}
+
+impl<K, V, const CAP: usize> Default for Lru<K, V, CAP> {
+    fn default() -> Self {
+        Self { map: HashMap::new(), clock: 0 }
+    }
+}
+
+impl<K: Hash + Eq, V, const CAP: usize> Lru<K, V, CAP> {
+    pub fn get<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+    {
+        self.clock += 1;
+        let clock = self.clock;
+        self.map.get_mut(key).map(|(value, used)| {
+            *used = clock;
+            &*value
+        })
+    }
+
+    pub fn insert(&mut self, key: K, value: V) {
+        if self.map.len() >= CAP
+            && !self.map.contains_key(&key)
+            && let Some(oldest) = self.map.values().map(|(_, used)| *used).min()
+        {
+            self.map.retain(|_, (_, used)| *used != oldest);
+        }
+        self.clock += 1;
+        self.map.insert(key, (value, self.clock));
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
 }
 
 fn lower(text: &str) -> String {
@@ -70,6 +122,7 @@ fn find(hay: &str, needle: &str) -> Option<usize> {
     hay.find(needle).map(|b| hay[..b].chars().count())
 }
 
+#[derive(Clone)]
 struct Terms {
     name: String,
     generic: String,
@@ -114,17 +167,19 @@ impl Terms {
     }
 }
 
-pub(super) struct Extra<T> {
-    pub item: T,
+/// A result besides the apps: its section and row, and what finds and ranks it.
+pub(super) struct Extra {
+    pub scope: Scope,
+    pub row: ResultRow,
     id: String,
     bonus: f64,
     terms: Terms,
 }
 
-impl<T> Extra<T> {
-    pub fn new(item: T, id: String, title: &str, detail: &str, keywords: &str, bonus: f64) -> Self {
+impl Extra {
+    pub fn new(scope: Scope, row: ResultRow, id: String, title: &str, detail: &str, keywords: &str, bonus: f64) -> Self {
         let searchable = format!("{title} {detail} {keywords}");
-        Self { item, id, bonus, terms: Terms::new(title, detail, &searchable) }
+        Self { scope, row, id, bonus, terms: Terms::new(title, detail, &searchable) }
     }
 
     /// Whether its text holds every word, as a search through content wants.
@@ -219,12 +274,17 @@ fn parse(path: &Path, id: String, desktop: &str) -> Option<App> {
         terminal_emulator: f.get("Categories").is_some_and(|c| c.split(';').any(|c| c == "TerminalEmulator")),
         path: f.get("Path").unwrap_or(&"").to_string(),
         terms: Terms::new(&name, &generic, &searchable),
+        id_lower: id.to_lowercase(),
+        name_lower: name.to_lowercase(),
         id,
         name,
     })
 }
 
-pub fn apps_stamp() -> Vec<(PathBuf, Option<SystemTime>)> {
+/// When each applications directory last changed.
+type Stamp = Vec<(PathBuf, Option<SystemTime>)>;
+
+fn stamp() -> Stamp {
     paths::data_dirs()
         .into_iter()
         .map(|d| {
@@ -235,7 +295,7 @@ pub fn apps_stamp() -> Vec<(PathBuf, Option<SystemTime>)> {
         .collect()
 }
 
-pub fn load() -> Vec<App> {
+fn load() -> Vec<App> {
     let (mut seen, mut visited, desktop, mut apps) = (HashSet::new(), HashSet::new(), desktop(), Vec::new());
     for dir in paths::data_dirs() {
         scan(&dir.join("applications"), "", &desktop, 0, &mut visited, &mut seen, &mut apps);
@@ -243,31 +303,52 @@ pub fn load() -> Vec<App> {
     apps
 }
 
-pub fn entry_for(name: &str) -> Option<App> {
-    let id = name.trim().trim_end_matches(".desktop");
-    if id.is_empty() || id.contains('/') {
-        return None;
-    }
-    if let Some(path) = paths::data_dirs().iter().map(|d| d.join("applications").join(format!("{id}.desktop"))).find(|p| p.is_file()) {
-        return parse(&path, id.to_owned(), &desktop());
-    }
-    let mut apps = load();
-    let index = match_entry(&apps, id)?;
-    Some(apps.swap_remove(index))
+thread_local! {
+    static INDEX: RefCell<(Option<Stamp>, Rc<Vec<App>>)> = RefCell::default();
 }
 
+fn keep(stamp: Stamp, apps: Vec<App>) -> Rc<Vec<App>> {
+    let apps = Rc::new(apps);
+    INDEX.set((Some(stamp), apps.clone()));
+    apps
+}
+
+/// The installed applications, read again once an applications directory changed.
+pub fn index() -> Rc<Vec<App>> {
+    let now = stamp();
+    match INDEX.with_borrow(|(known, apps)| (known.as_ref() == Some(&now)).then(|| apps.clone())) {
+        Some(apps) => apps,
+        None => keep(now, load()),
+    }
+}
+
+/// `index`, looking at the disk off the loop.
+pub async fn current() -> Rc<Vec<App>> {
+    let (known, apps) = INDEX.with_borrow(|(known, apps)| (known.clone(), apps.clone()));
+    let fresh = blocking::unblock(move || {
+        let now = stamp();
+        (known.as_ref() != Some(&now)).then(|| (now, load()))
+    })
+    .await;
+    match fresh {
+        Some((now, fresh)) => keep(now, fresh),
+        None => apps,
+    }
+}
+
+/// The application a window, tray item or notification names by id, class or name.
 pub fn match_entry(apps: &[App], name: &str) -> Option<usize> {
     let id = name.trim().trim_end_matches(".desktop");
     if id.is_empty() {
         return None;
     }
-    let display_name = id.to_lowercase();
-    let suffix = format!(".{display_name}");
+    let lowered = id.to_lowercase();
+    let suffix = format!(".{lowered}");
     apps.iter()
         .position(|a| a.id.eq_ignore_ascii_case(id))
-        .or_else(|| apps.iter().position(|a| a.id.to_lowercase().ends_with(&suffix)))
+        .or_else(|| apps.iter().position(|a| a.id_lower.ends_with(&suffix)))
         .or_else(|| apps.iter().position(|a| a.wm_class.eq_ignore_ascii_case(id)))
-        .or_else(|| apps.iter().position(|a| a.name.to_lowercase() == display_name))
+        .or_else(|| apps.iter().position(|a| a.name_lower == lowered))
 }
 
 pub fn usage() -> HashMap<String, f64> {
@@ -293,13 +374,13 @@ pub fn record_launch(app_id: &str) -> HashMap<String, f64> {
     map
 }
 
-pub(super) fn search_with_extras<T>(
+pub(super) fn search_with_extras(
     apps: &[App],
-    extras: &[Extra<T>],
+    extras: &[Extra],
     query: &str,
     usage: &HashMap<String, f64>,
     limit: usize,
-    include: impl Fn(&T) -> bool,
+    include: impl Fn(Scope) -> bool,
 ) -> Vec<Hit> {
     let words = words(query);
     let cap = if words.is_empty() { 320.0 } else { 25.0 };
@@ -316,7 +397,7 @@ pub(super) fn search_with_extras<T>(
         push(&app.id, app.terms.score(&words), 0.0, Hit::App(i));
     }
     for (i, extra) in extras.iter().enumerate() {
-        if include(&extra.item) {
+        if include(extra.scope) {
             push(&extra.id, extra.terms.score(&words), extra.bonus, Hit::Extra(i));
         }
     }
@@ -330,6 +411,7 @@ pub(super) fn search_with_extras<T>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::search::{Action, row};
     use super::*;
     use std::fs;
 
@@ -359,7 +441,10 @@ mod tests {
 
     #[test]
     fn search_preserves_unicode_and_ranks_matching_results() {
-        let entries = [Extra::new((), "a".into(), "Café", "", "", 0.0), Extra::new((), "b".into(), "東京", "", "", 0.0)];
+        let entries = ["Café", "東京"].map(|name| {
+            let row = row(name, "", "", "", Action::NewTimer);
+            Extra::new(Scope::Tools, row, name.into(), name, "", "", 0.0)
+        });
         let search = |query| search_with_extras(&[], &entries, query, &HashMap::new(), 10, |_| true);
         assert_eq!(search("cafe"), [Hit::Extra(0)]);
         assert_eq!(search("東京"), [Hit::Extra(1)]);

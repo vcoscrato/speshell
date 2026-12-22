@@ -112,7 +112,7 @@ float boltDist(vec2 q, float P, float A, float seed) {
     return d;
 }
 
-#ifndef VERTEX_SHADER
+#ifndef VERTEX
 float band(float v, float t) {
     float w = fwidth(v) * 0.75;
     return smoothstep(t - w, t + w, v);
@@ -132,13 +132,13 @@ vec4 spiralCoord(vec2 p, vec2 c, float r0, float k, float th0, float spin, float
     float r = max(length(rel), 1.0);
     float base = (atan(rel.y, rel.x) - th0) * spin;
     float uR = log(r0 / r) / k;
-    float u = base + round((uR - base) / 6.2831853) * 6.2831853;
-    float R = r0 * exp(-k * u) * (1.0 + wobble * sin(u * 1.7 + th0 * 3.0));
+    float turned = base + round((uR - base) / 6.2831853) * 6.2831853;
+    float R = r0 * exp(-k * turned) * (1.0 + wobble * sin(turned * 1.7 + th0 * 3.0));
     float sd = (r - R) / sqrt(1.0 + k * k);
-    return vec4(abs(sd), u, R, sd);
+    return vec4(abs(sd), turned, R, sd);
 }
 
-#ifndef VERTEX_SHADER
+#ifndef VERTEX
 float cover(float s) {
     float aa = clamp(fwidth(s), 1e-3, 1.5);
     return smoothstep(-aa, aa, s);

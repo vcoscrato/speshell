@@ -9,12 +9,11 @@ export struct TrayMenuEntry {
     id: int, label: string, separator: bool, enabled: bool, icon: image, selectable: bool, checked: bool, has-submenu: bool,
 }
 
+export struct TrayMenuState { item-key: string, title: string, can-back: bool, loading: bool }
+
 export global Tray {
     in property <[TrayItemData]> items;
-    in property <string> menu-item-key;
-    in property <string> menu-title;
-    in property <bool> menu-can-back;
-    in property <bool> menu-loading;
+    in property <TrayMenuState> menu;
     in property <[TrayMenuEntry]> menu-entries;
     callback activate(string, string, length);
     callback secondary-activate(string);
@@ -92,16 +91,17 @@ component TrayMenuRow inherits Pressable {
 }
 
 export component TrayMenuPanel inherits VerticalLayout {
+    property <TrayMenuState> m: Tray.menu;
     min-width: Theme.panel-width * 0.6; max-width: Theme.panel-width; preferred-width: Theme.panel-width * 0.72;
     spacing: Theme.spacing-small;
-    if Tray.menu-can-back: HorizontalLayout {
+    if root.m.can-back: HorizontalLayout {
         min-height: Theme.control-height-small; spacing: Theme.spacing-tiny;
         HeaderButton { icon: "chevron-left"; label: "Back"; tooltip-below: true; clicked => { Tray.menu-back(); } }
-        Label { role: LabelRole.section; text: Tray.menu-title; horizontal-stretch: 1; }
+        Label { role: LabelRole.section; text: root.m.title; horizontal-stretch: 1; }
     }
-    if !Tray.menu-can-back && Tray.menu-title != "": PanelHeader { title: Tray.menu-title; }
-    if Tray.menu-loading && Tray.menu-entries.length == 0: EmptyState { icon: "tray-fallback"; busy: true; title: "Loading menu"; }
-    if !Tray.menu-loading && Tray.menu-entries.length == 0: EmptyState { icon: "tray-fallback"; title: "Empty menu"; }
+    if !root.m.can-back && root.m.title != "": PanelHeader { title: root.m.title; }
+    if root.m.loading && Tray.menu-entries.length == 0: EmptyState { icon: "tray-fallback"; busy: true; title: "Loading menu"; }
+    if !root.m.loading && Tray.menu-entries.length == 0: EmptyState { icon: "tray-fallback"; title: "Empty menu"; }
     if Tray.menu-entries.length > 0: ScrollView {
         max-height: 460px; spacing: Theme.spacing-micro;
         for entry in Tray.menu-entries: VerticalLayout {

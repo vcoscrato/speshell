@@ -1,16 +1,8 @@
 //! System tray: `org.kde.StatusNotifierWatcher` server + `StatusNotifierItem` host,
 //! per-item signal subscriptions, ARGB32 pixmap & icon theme resolution, dbusmenu dropdowns,
 //! and hidden-app detection.
-use std::{
-    cell::RefCell,
-    collections::HashMap,
-    path::Path,
-    rc::Rc,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc, time::Duration};
 
-use futures_lite::StreamExt;
 use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use zbus::{
     Connection,
@@ -21,7 +13,10 @@ use zbus::{
 };
 
 use crate::TrayItemData;
-use crate::bar::{panels, tray_menu};
+use crate::bar::{
+    panels,
+    tray_menu::{self, Menu},
+};
 use crate::core::{Task, bus, compositor, icon_theme, ipc, windows, within};
 use crate::launcher::apps::{self, App};
 
@@ -37,39 +32,15 @@ const ICON_MAX_PX: u32 = 64;
 
 // ── org.kde.StatusNotifierWatcher ─────────────────────────────────────────────
 
-#[derive(Default)]
-struct WatcherData {
-    items: Vec<String>,
-}
-
-impl WatcherData {
-    fn add_item(&mut self, key: &str) -> bool {
-        if self.items.iter().any(|item| item == key) {
-            return false;
-        }
-        self.items.push(key.to_owned());
-        true
-    }
-}
-
-struct Watcher {
-    data: Arc<Mutex<WatcherData>>,
-}
+/// Its items are the host's. The connection runs on the shell's loop, so it reads them there.
+struct Watcher;
 
 #[interface(name = "org.kde.StatusNotifierWatcher")]
 impl Watcher {
-    async fn register_status_notifier_item(
-        &self,
-        #[zbus(header)] header: zbus::message::Header<'_>,
-        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
-        service: String,
-    ) {
+    async fn register_status_notifier_item(&self, #[zbus(header)] header: zbus::message::Header<'_>, service: String) {
         let sender = header.sender().map(|s| s.to_string()).unwrap_or_default();
-        let Some((bus_name, path)) = parse_sni_service(&service, &sender) else { return };
-        let key = format!("{bus_name}{path}");
-        if self.data.lock().unwrap().add_item(&key) {
-            let _ = Self::status_notifier_item_registered(&emitter, &key).await;
-            let _ = slint::invoke_from_event_loop(move || register_item(key, bus_name, sender, path));
+        if let Some((bus_name, path)) = parse_sni_service(&service, &sender) {
+            register_item(bus_name, sender, path);
         }
     }
 
@@ -79,7 +50,7 @@ impl Watcher {
 
     #[zbus(property)]
     fn registered_status_notifier_items(&self) -> Vec<String> {
-        self.data.lock().unwrap().items.clone()
+        with(|h| h.items.iter().map(|i| i.key.clone()).collect())
     }
     #[zbus(property)]
     fn is_status_notifier_host_registered(&self) -> bool {
@@ -112,29 +83,65 @@ fn parse_sni_service(service: &str, sender: &str) -> Option<(String, String)> {
     }
 }
 
+/// Tells other hosts of an item that came or left, while Speshell is the watcher.
+fn announce(key: String, came: bool) {
+    if !with(|h| h.watching) {
+        return;
+    }
+    let _ = slint::spawn_local(async move {
+        if let Ok(conn) = bus::session().await
+            && let Ok(emitter) = SignalEmitter::new(&conn, WATCHER_PATH)
+        {
+            let _ = if came {
+                Watcher::status_notifier_item_registered(&emitter, &key).await
+            } else {
+                Watcher::status_notifier_item_unregistered(&emitter, &key).await
+            };
+        }
+    });
+}
+
 // ── Host state ────────────────────────────────────────────────────────────────
+
+/// Where an item is on the bus.
+#[derive(Clone, Default)]
+struct Address {
+    owner: String,
+    path: String,
+    iface: &'static str,
+}
+
+#[derive(Default)]
+struct Icon {
+    name: String,
+    named: Option<Image>,
+    pixmap: Option<Image>,
+}
+
+impl Icon {
+    fn image(&self) -> Option<&Image> {
+        self.named.as_ref().or(self.pixmap.as_ref())
+    }
+}
 
 #[derive(Default)]
 struct Item {
     key: String,
-    owner: String,
-    path: String,
-    iface: &'static str,
+    at: Address,
     id: String,
     title: String,
     tooltip_title: String,
     status: String,
-    icon_name: String,
     icon_theme_path: String,
-    attention_icon_name: String,
+    /// The usual icon, and the one that asks for attention, as `ICONS` names them.
+    icons: [Icon; 2],
     menu_path: String,
     item_is_menu: bool,
-    named_icon: Option<Image>,
-    pixmap_icon: Option<Image>,
-    named_attention_icon: Option<Image>,
-    pixmap_attention_icon: Option<Image>,
     _watch: Option<Task>,
 }
+
+/// The properties of an item's icons: the name and the picture of each.
+const ICONS: [(&str, &str); 2] = [("IconName", "IconPixmap"), ("AttentionIconName", "AttentionIconPixmap")];
 
 impl Item {
     fn label(&self) -> &str {
@@ -146,17 +153,18 @@ impl Item {
     }
 
     fn to_row(&self) -> TrayItemData {
-        let icon = if self.status == "NeedsAttention" { self.named_attention_icon.clone().or_else(|| self.pixmap_attention_icon.clone()) } else { None }
-            .or_else(|| self.named_icon.clone())
-            .or_else(|| self.pixmap_icon.clone());
-        TrayItemData { key: self.key.as_str().into(), label: self.label().into(), icon: icon.unwrap_or_default() }
+        let [usual, attention] = &self.icons;
+        let asks = self.status == "NeedsAttention";
+        let icon = attention.image().filter(|_| asks).or_else(|| usual.image());
+        TrayItemData { key: self.key.as_str().into(), label: self.label().into(), icon: icon.cloned().unwrap_or_default() }
     }
 }
 
 #[derive(Default)]
 struct Host {
     items: Vec<Item>,
-    watcher_data: Option<Arc<Mutex<WatcherData>>>,
+    /// Whether Speshell is the watcher that apps register with, not a client of another's.
+    watching: bool,
 }
 
 thread_local! {
@@ -165,6 +173,11 @@ thread_local! {
 }
 fn with<T>(f: impl FnOnce(&mut Host) -> T) -> T {
     HOST.with(|h| f(&mut h.borrow_mut()))
+}
+
+/// What `f` takes from the item `key`, if it is still there.
+fn of_item<T>(key: &str, f: impl FnOnce(&mut Item) -> T) -> Option<T> {
+    with(|h| h.items.iter_mut().find(|i| i.key == key).map(f))
 }
 
 fn sync_model() {
@@ -192,40 +205,38 @@ fn decode_argb_pixmap(value: &OwnedValue) -> Option<(u32, u32, Vec<u8>)> {
     Some((*w as u32, *h as u32, rgba))
 }
 
-fn pixmap_image(value: Option<&OwnedValue>) -> Option<Image> {
-    let (w, h, rgba) = decode_argb_pixmap(value?)?;
+fn pixmap_image(value: &OwnedValue) -> Option<Image> {
+    let (w, h, rgba) = decode_argb_pixmap(value)?;
     Some(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h)))
 }
 
-fn load_named_icon(key: String, name: String, theme_path: String, attention: bool) {
+/// Loads the item's named icon `which`, unless it has another name by then.
+fn load_icon(item: &Item, which: usize) {
+    let (key, name, theme_path) = (item.key.clone(), item.icons[which].name.clone(), item.icon_theme_path.clone());
     if name.is_empty() {
         return;
     }
-    std::thread::spawn(move || {
-        let Some(loaded) = icon_theme::find(&name, ICON_PX, Some(Path::new(&theme_path))).and_then(|p| icon_theme::decode_file(&p, ICON_MAX_PX)) else {
-            return;
-        };
-        let _ = slint::invoke_from_event_loop(move || {
-            let Some(img) = loaded.into_image() else { return };
-            let updated = with(|h| {
-                let it = h.items.iter_mut().find(|i| i.key == key)?;
-                if *(if attention { &it.attention_icon_name } else { &it.icon_name }) != name {
-                    return None;
-                }
-                *(if attention { &mut it.named_attention_icon } else { &mut it.named_icon }) = Some(img);
-                Some(())
-            });
-            if updated.is_some() {
-                sync_model();
+    let _ = slint::spawn_local(async move {
+        let wanted = name.clone();
+        let loaded = blocking::unblock(move || icon_theme::load(&wanted, ICON_PX, Some(Path::new(&theme_path)), ICON_MAX_PX)).await;
+        let Some(image) = loaded.and_then(icon_theme::Decoded::into_image) else { return };
+        let icon = |i: &mut Item| {
+            let icon = &mut i.icons[which];
+            icon.name == name && {
+                icon.named = Some(image);
+                true
             }
-        });
+        };
+        if of_item(&key, icon) == Some(true) {
+            sync_model();
+        }
     });
 }
 
 // ── Per-item lifecycle & signal watcher ───────────────────────────────────────
 
-/// Applies changed properties; returns `(reload_main, reload_attention)`.
-fn apply_props(it: &mut Item, props: &HashMap<String, OwnedValue>) -> (bool, bool) {
+/// Takes in changed properties, and loads the icons they name.
+fn apply_props(it: &mut Item, props: &HashMap<String, OwnedValue>) {
     if let Some(v) = bus::get(props, "Id") {
         it.id = v;
     }
@@ -241,204 +252,113 @@ fn apply_props(it: &mut Item, props: &HashMap<String, OwnedValue>) -> (bool, boo
     if let Some(v) = bus::get(props, "Status") {
         it.status = v;
     }
-    let tp_changed = bus::get::<String>(props, "IconThemePath").is_some_and(|v| std::mem::replace(&mut it.icon_theme_path, v) != it.icon_theme_path);
-    let set_icon = |k, name: &mut String, img: &mut Option<Image>| {
-        bus::get::<String>(props, k).is_some_and(|v| {
-            let diff = v != *name;
-            if diff {
-                (*name, *img) = (v, None);
-            }
-            diff
-        })
-    };
-    let main_changed = set_icon("IconName", &mut it.icon_name, &mut it.named_icon) || tp_changed;
-    let attn_changed = set_icon("AttentionIconName", &mut it.attention_icon_name, &mut it.named_attention_icon) || tp_changed;
-    if let Some(v) = props.get("IconPixmap") {
-        it.pixmap_icon = pixmap_image(Some(v));
-    }
-    if let Some(v) = props.get("AttentionIconPixmap") {
-        it.pixmap_attention_icon = pixmap_image(Some(v));
-    }
     if let Some(v) = bus::text(props, "Menu") {
         it.menu_path = v;
     }
     if let Some(v) = bus::get(props, "ItemIsMenu") {
         it.item_is_menu = v;
     }
-    (main_changed, attn_changed)
-}
-
-fn drop_watcher_key(key: &str) {
-    if let Some(data) = with(|h| h.watcher_data.clone()) {
-        data.lock().unwrap().items.retain(|k| k != key);
+    let moved = bus::get::<String>(props, "IconThemePath").is_some_and(|v| std::mem::replace(&mut it.icon_theme_path, v) != it.icon_theme_path);
+    for (which, (name, pixmap)) in ICONS.into_iter().enumerate() {
+        let icon = &mut it.icons[which];
+        if let Some(v) = props.get(pixmap) {
+            icon.pixmap = pixmap_image(v);
+        }
+        let renamed = bus::get::<String>(props, name).filter(|v| *v != icon.name);
+        let load = moved || renamed.is_some();
+        if let Some(name) = renamed {
+            (icon.name, icon.named) = (name, None);
+        }
+        if load {
+            load_icon(it, which);
+        }
     }
 }
 
 fn unregister_item(key: &str) {
-    let norm = parse_sni_service(key, "").map(|(b, p)| format!("{b}{p}"));
-    let Some((removed_key, emit)) = with(|h| {
-        let idx = h.items.iter().position(|i| i.key == key || norm.as_deref() == Some(i.key.as_str()))?;
-        Some((h.items.remove(idx).key, h.watcher_data.is_some()))
-    }) else {
+    if with(|h| h.items.extract_if(.., |i| i.key == key).count()) == 0 {
         return;
-    };
+    }
     sync_model();
-    if tray_menu::current_item_key() == removed_key {
+    if tray_menu::current_item_key() == key {
         panels::close();
     }
-    if emit {
-        drop_watcher_key(&removed_key);
-        let _ = slint::spawn_local(async move {
-            if let Ok(conn) = bus::session().await
-                && let Ok(e) = SignalEmitter::new(&conn, WATCHER_PATH)
-            {
-                let _ = Watcher::status_notifier_item_unregistered(&e, &removed_key).await;
-            }
-        });
-    }
+    announce(key.to_string(), false);
 }
 
-fn register_item(key: String, bus_name: String, known_owner: String, path: String) {
-    if with(|h| h.items.iter().any(|i| i.key == key)) {
+/// Reads and follows the item at `path` of `bus_name`, whose owner is `known_owner` where that is known.
+fn register_item(bus_name: String, known_owner: String, path: String) {
+    let key = format!("{bus_name}{path}");
+    if of_item(&key, |_| ()).is_some() {
         return;
     }
     let _ = slint::spawn_local(async move {
-        let Ok(conn) = bus::session().await else { return drop_watcher_key(&key) };
+        let Ok(conn) = bus::session().await else { return };
         let owner = if known_owner.starts_with(':') {
             known_owner
         } else if bus_name.starts_with(':') {
             bus_name.clone()
         } else {
-            match within(TIMEOUT, bus::owner(&conn, &bus_name)).await {
-                Some(Ok(o)) => o,
-                _ => return drop_watcher_key(&key),
-            }
+            let Some(Ok(owner)) = within(TIMEOUT, bus::owner(&conn, &bus_name)).await else { return };
+            owner
         };
-        let (iface, props) = match within(TIMEOUT, bus::properties(&conn, &owner, &path, SNI_KDE)).await {
-            Some(Ok(p)) => (SNI_KDE, p),
-            _ => match within(TIMEOUT, bus::properties(&conn, &owner, &path, SNI_FDO)).await {
-                Some(Ok(p)) => (SNI_FDO, p),
-                _ => return drop_watcher_key(&key),
-            },
-        };
-        let mut item = Item { key: key.clone(), owner: owner.clone(), path: path.clone(), iface, status: "Active".into(), ..Default::default() };
-        apply_props(&mut item, &props);
-        let (icon_name, attn_name, tp) = (item.icon_name.clone(), item.attention_icon_name.clone(), item.icon_theme_path.clone());
-        let added = with(|h| {
-            if h.items.iter().any(|i| i.key == key) {
-                return false;
+        let mut found = None;
+        for iface in [SNI_KDE, SNI_FDO] {
+            if let Some(Ok(props)) = within(TIMEOUT, bus::properties(&conn, &owner, &path, iface)).await {
+                found = Some((iface, props));
+                break;
             }
-            if let Some(data) = &h.watcher_data {
-                data.lock().unwrap().add_item(&key);
-            }
-            h.items.push(item);
-            true
-        });
-        if !added {
+        }
+        let Some((iface, props)) = found else { return };
+        if of_item(&key, |_| ()).is_some() {
             return;
         }
+        let at = Address { owner, path, iface };
+        let watch = watch_item(conn, key.clone(), bus_name, at.clone());
+        let mut item = Item { key: key.clone(), at, status: "Active".into(), _watch: Some(watch), ..Default::default() };
+        apply_props(&mut item, &props);
+        with(|h| h.items.push(item));
         sync_model();
-        load_named_icon(key.clone(), icon_name, tp.clone(), false);
-        load_named_icon(key.clone(), attn_name, tp, true);
-        let watch = watch_item(conn, key.clone(), bus_name, owner, path, iface);
-        with(|h| {
-            if let Some(item) = h.items.iter_mut().find(|i| i.key == key) {
-                item._watch = Some(watch);
-            }
-        });
+        announce(key, true);
     });
 }
 
-fn watch_item(conn: Connection, key: String, bus_name: String, owner: String, path: String, iface: &'static str) -> Task {
+fn watch_item(conn: Connection, key: String, bus_name: String, Address { owner, path, iface }: Address) -> Task {
     crate::core::spawn(async move {
         let (sender, at) = (owner.clone(), path.clone());
         let Ok(sni) = bus::signals(&conn, move |r| r.sender(sender)?.path(at)?.interface(iface)).await else { return };
         let (sender, at) = (owner.clone(), path.clone());
         let Ok(props) = bus::signals(&conn, move |r| bus::changes(r.sender(sender)?.path(at)?)).await else { return };
         let vanished = |name: String| bus::signals(&conn, move |r| bus::owners(r)?.arg(0, name)?.arg(2, ""));
-        let Ok(gone1) = vanished(owner.clone()).await else { return };
-        let gone2 = if bus_name != owner { vanished(bus_name.clone()).await.ok() } else { None };
-        let mut events = sni.or(props).or(gone1);
-        let mut gone2 = gone2;
-
-        loop {
-            let next = futures_lite::future::or(events.next(), async {
-                match &mut gone2 {
-                    Some(s) => s.next().await,
-                    None => std::future::pending().await,
-                }
-            })
-            .await;
-            let Some(Ok(msg)) = next else { break };
+        let Ok(mut gone) = vanished(owner.clone()).await else { return };
+        let mut streams = vec![sni, props];
+        if bus_name != owner {
+            streams.extend(vanished(bus_name).await);
+        }
+        while let Some(msg) = bus::next_owned(&mut gone, &mut streams).await {
             if bus::new_owner(&msg).is_some() {
-                unregister_item(&key);
-                break;
+                return unregister_item(&key);
             }
-            let header = msg.header();
-            let member = header.member().map(|m| m.as_str()).unwrap_or("");
-            if member == "PropertiesChanged" {
-                if let Some((ci, changed)) = bus::changed(&msg)
-                    && ci == iface
-                {
-                    apply_delta(&key, &changed);
+            let props = if let Some((of, changed)) = bus::changed(&msg) {
+                if of != iface {
+                    continue;
                 }
-                continue;
-            }
-            let mut delta: HashMap<String, OwnedValue> = HashMap::new();
-            match member {
-                "NewStatus" => {
-                    if let Ok(s) = msg.body().deserialize::<String>() {
-                        delta.insert("Status".into(), Value::from(s).try_to_owned().unwrap());
-                    }
-                }
-                "NewTitle" | "NewToolTip" => {
-                    let prop = if member == "NewTitle" { "Title" } else { "ToolTip" };
-                    if let Some(Ok(v)) = within(TIMEOUT, bus::property::<OwnedValue>(&conn, &owner, &path, iface, prop)).await {
-                        delta.insert(prop.into(), v);
-                    }
-                }
-                "NewIcon" | "NewAttentionIcon" => {
-                    let names: &[&str] =
-                        if member == "NewAttentionIcon" { &["AttentionIconName", "AttentionIconPixmap"] } else { &["IconThemePath", "IconName", "IconPixmap"] };
-                    for &n in names {
-                        if let Some(Ok(v)) = within(TIMEOUT, bus::property::<OwnedValue>(&conn, &owner, &path, iface, n)).await {
-                            delta.insert(n.into(), v);
-                        }
-                    }
-                }
-                _ => {}
-            }
-            if !delta.is_empty() {
-                apply_delta(&key, &delta);
-            }
+                changed
+            } else {
+                // The item's own signals (NewIcon, NewStatus, …) say that something changed, not to what.
+                let Some(Ok(all)) = within(TIMEOUT, bus::properties(&conn, &owner, &path, iface)).await else { continue };
+                all
+            };
+            of_item(&key, |i| apply_props(i, &props));
+            sync_model();
         }
     })
-}
-
-fn apply_delta(key: &str, changed: &HashMap<String, OwnedValue>) {
-    let work = with(|h| {
-        let it = h.items.iter_mut().find(|i| i.key == key)?;
-        let (main_changed, attn_changed) = apply_props(it, changed);
-        Some((
-            main_changed.then(|| (it.icon_name.clone(), it.icon_theme_path.clone())),
-            attn_changed.then(|| (it.attention_icon_name.clone(), it.icon_theme_path.clone())),
-        ))
-    });
-    if let Some((main, attn)) = work {
-        sync_model();
-        if let Some((n, tp)) = main {
-            load_named_icon(key.to_string(), n, tp, false);
-        }
-        if let Some((n, tp)) = attn {
-            load_named_icon(key.to_string(), n, tp, true);
-        }
-    }
 }
 
 // ── Actions ───────────────────────────────────────────────────────────────────
 
 fn tell_item<B: serde::Serialize + zbus::zvariant::DynamicType + 'static>(key: &str, method: &'static str, body: B) {
-    let Some((owner, path, iface)) = with(|h| h.items.iter().find(|i| i.key == key).map(|i| (i.owner.clone(), i.path.clone(), i.iface))) else { return };
+    let Some(Address { owner, path, iface }) = of_item(key, |i| i.at.clone()) else { return };
     let _ = slint::spawn_local(async move {
         if let Ok(conn) = bus::session().await {
             let _ = bus::tell(&conn, &owner, &path, iface, method, &body).await;
@@ -450,21 +370,22 @@ fn open_item_menu(key: &str, screen: &str, x: f32) {
     if panels::showing() == "tray-menu" && tray_menu::current_item_key() == key {
         return panels::close();
     }
-    let info = with(|h| {
-        h.items.iter().find(|i| i.key == key).map(|i| (i.owner.clone(), i.menu_path.clone(), i.icon_theme_path.clone(), i.label().to_string(), i.has_menu()))
-    });
-    let Some((owner, menu_path, tp, title, has_menu)) = info else { return };
-    if has_menu {
-        tray_menu::open_for(key.to_string(), owner, menu_path, tp, title);
-        panels::open_at("tray-menu", screen, Some(x));
-    } else {
-        tell_item(key, "ContextMenu", (0i32, 0i32));
+    let menu = |i: &mut Item| {
+        let menu = Menu { item: key.into(), owner: i.at.owner.clone(), path: i.menu_path.clone(), theme_path: i.icon_theme_path.clone() };
+        i.has_menu().then(|| (menu, i.label().to_string()))
+    };
+    match of_item(key, menu) {
+        Some(Some((menu, title))) => {
+            tray_menu::open(menu, title);
+            panels::open_at("tray-menu", screen, Some(x));
+        }
+        Some(None) => tell_item(key, "ContextMenu", (0i32, 0i32)),
+        None => {}
     }
 }
 
 fn activate_item(key: &str, screen: &str, x: f32) {
-    let info = with(|h| h.items.iter().find(|i| i.key == key).map(|i| (i.owner.clone(), i.path.clone(), i.iface, i.item_is_menu, i.has_menu())));
-    let Some((owner, path, iface, only_menu, has_menu)) = info else { return };
+    let Some((Address { owner, path, iface }, only_menu, has_menu)) = of_item(key, |i| (i.at.clone(), i.item_is_menu, i.has_menu())) else { return };
     if only_menu && has_menu {
         return open_item_menu(key, screen, x);
     }
@@ -529,7 +450,7 @@ pub fn hidden_apps(apps: &[App], windows: &[compositor::Window]) -> Vec<usize> {
 
 fn register_external(service: &str) {
     if let Some((bus, path)) = parse_sni_service(service, "") {
-        register_item(format!("{bus}{path}"), bus, String::new(), path);
+        register_item(bus, String::new(), path);
     }
 }
 
@@ -546,8 +467,7 @@ async fn run_service() -> zbus::Result<()> {
     let conn = bus::session().await?;
     let host_name = format!("org.kde.StatusNotifierHost-{}", std::process::id());
     conn.request_name(host_name.as_str()).await?;
-    let data = Arc::new(Mutex::new(WatcherData::default()));
-    conn.object_server().at(WATCHER_PATH, Watcher { data: data.clone() }).await?;
+    conn.object_server().at(WATCHER_PATH, Watcher).await?;
 
     let (mut owner, mut changes) = bus::Owner::follow(&conn, WATCHER_NAME).await?;
     if bus::queue_name(&conn, WATCHER_NAME).await? == RequestNameReply::InQueue {
@@ -567,31 +487,29 @@ async fn run_service() -> zbus::Result<()> {
             } else if let Ok(service) = msg.body().deserialize::<String>() {
                 match msg.header().member().map(|m| m.as_str()) {
                     Some("StatusNotifierItemRegistered") => register_external(&service),
-                    Some("StatusNotifierItemUnregistered") => unregister_item(&service),
+                    Some("StatusNotifierItemUnregistered") => {
+                        if let Some((bus, path)) = parse_sni_service(&service, "") {
+                            unregister_item(&format!("{bus}{path}"));
+                        }
+                    }
                     _ => {}
                 }
             }
         }
     }
 
-    with(|h| {
-        let mut watcher = data.lock().unwrap();
-        h.items.iter().for_each(|item| {
-            watcher.add_item(&item.key);
-        });
-        h.watcher_data = Some(data.clone());
-    });
+    with(|h| h.watching = true);
     Watcher::status_notifier_host_registered(&SignalEmitter::new(&conn, WATCHER_PATH)?).await
 }
 
-fn handle_ipc(args: &str) -> String {
+fn handle_ipc(args: &str) -> Option<String> {
     let mut p = args.split_whitespace();
     let centered = || {
         let screen = compositor::focused_output();
         let x = crate::bar::rect(&screen).2 / 2.0;
         (screen, x)
     };
-    match (p.next().unwrap_or("list"), p.next()) {
+    Some(match (p.next().unwrap_or("list"), p.next()) {
         ("list", _) => with(|h| {
             h.items
                 .iter()
@@ -617,13 +535,12 @@ fn handle_ipc(args: &str) -> String {
             tell_item(k, "Scroll", (d, p.next().unwrap_or("vertical").to_string()));
             "ok".into()
         }
-        ("activate", None) => "error: tray activate KEY".into(),
-        ("secondary", None) => "error: tray secondary KEY".into(),
-        ("menu", None) => "error: tray menu KEY".into(),
-        ("scroll", _) => "error: tray scroll KEY DELTA [vertical|horizontal]".into(),
-        (other, _) => format!("error: unknown tray command: {other}"),
-    }
+        _ => return None,
+    })
 }
+
+pub const COMMAND: ipc::Command =
+    ipc::Command::new("tray", "[list | activate KEY | secondary KEY | scroll KEY DELTA [vertical|horizontal] | menu KEY]", handle_ipc);
 
 pub fn start() {
     let (items, menu) = (MODEL.with(Rc::clone), tray_menu::model());
@@ -642,7 +559,6 @@ pub fn start() {
             tray_menu::close();
         }
     });
-    ipc::register("tray", "[list|activate KEY|secondary KEY|scroll KEY DELTA [orient]|menu KEY]", handle_ipc);
     let _ = slint::spawn_local(async {
         if let Err(e) = run_service().await {
             eprintln!("speshell: tray: {e}");

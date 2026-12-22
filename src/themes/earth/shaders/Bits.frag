@@ -1,0 +1,53 @@
+#define stone mix(theme.overlay0, theme.subtext0, 0.4)
+
+const vec2 LIGHT = vec2(-0.55, -0.83);
+
+vec4 chip(vec2 p, float R) {
+    float d = -1e9;
+    vec2 face = vec2(0.0);
+    for (int i = 0; i < 6; i++) {
+        float fi = float(i);
+        float a = 6.2831853 * (fi + 0.6 * (hash(vec2(u.seed, fi)) - 0.5)) / 6.0;
+        vec2 n = vec2(cos(a), sin(a));
+        float h = R * (0.62 + 0.38 * hash(vec2(fi, u.seed + 3.0)));
+        float e = dot(p, n) - h;
+        if (e > d) { d = e; face = n; }
+    }
+    float top = band(-d, R * 0.38);
+    float lit = dot(face, LIGHT);
+    vec3 side = lit > 0.35 ? theme.subtext1 : lit > -0.3 ? stone : mix(stone, theme.crust, 0.55);
+    vec3 col = mix(side, mix(stone, theme.subtext1, 0.45), top);
+    vec4 c = over(vec4(0.0), theme.crust, cover(-d));
+    return over(c, col, cover(-d - 1.1));
+}
+
+vec4 dust(vec2 p, float R) {
+    float grow = 0.45 + 0.55 * sqrt(u.age);
+    float d = 1e9;
+    for (int i = 0; i < 4; i++) {
+        vec2 o = (hash2(vec2(u.seed, float(i))) - 0.5) * R * 0.9;
+        float r = R * grow * (0.38 + 0.22 * hash(vec2(float(i), u.seed)));
+        d = min(d, length(p - o) - r);
+    }
+    d += (vnoise(p / 3.0 + u.seed * 40.0) - 0.5) * 3.0;
+    float fade = pow(1.0 - u.age, 1.5);
+    vec3 dirt = mix(theme.peach, stone, 0.5);
+    vec4 c = over(vec4(0.0), dirt, cover(-d) * 0.5 * fade);
+    return over(c, mix(dirt, theme.subtext1, 0.4), cover(-d - R * 0.25) * 0.4 * fade);
+}
+
+vec4 grit(vec2 p, float R) {
+    float d = length(p) - R * (0.75 + 0.25 * vnoise(p * 1.5 + u.seed * 30.0));
+    vec3 base = u.seed < 0.5 ? stone : mix(theme.peach, stone, 0.4);
+    vec3 col = mix(base, theme.subtext1, 0.5 * step(0.0, dot(p, LIGHT)));
+    return over(vec4(0.0), col, cover(-d));
+}
+
+vec4 draw() {
+    vec2 p = local;
+    float R = u.rect.z * 0.5 - 1.0;
+    vec4 c = u.kind < 0.5 ? chip(p, R) : u.kind < 1.5 ? dust(p, R) : grit(p, R);
+    if (u.kind < 0.5 || u.kind > 1.5)
+        c *= 1.0 - smoothstep(0.75, 1.0, u.age);
+    return c;
+}

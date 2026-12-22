@@ -3,66 +3,86 @@
 //! wallpaper transition.
 use std::{f64::consts::PI, rc::Rc};
 
-use crate::{
-    fx_set, fx_with,
-    themes::fx::{
-        clock::EffectClock,
-        gpu::Texture,
-        item::{Rect, ShaderItem},
-        knob::{Hand, KnobEffect},
-        palette::{Color, Palette, mix},
-        particles::{Particles, Spawn},
-        random, rnd,
-        stage::{Animated, Face, Launcher, LauncherBody, LauncherStage, Owed, ParticlesOnly, Wallpaper, WallpaperBody, WallpaperStage},
-        target::{Effect, Frame, InteractionEffect, LauncherEffect},
-    },
+use crate::themes::fx::{
+    Look, Rect, Shader,
+    clock::EffectClock,
+    gpu::{Sampler, Texture},
+    knob::{Hand, KnobEffect},
+    particles::{Particle, Particles, Spawn},
+    random, rnd,
+    shader::{lighter, mix, shaders},
+    stage::{Animated, Hands, LauncherBody, LauncherStage, Owed, ParticlesOnly, WallpaperBody, WallpaperStage},
+    target::{Frame, InteractionEffect},
 };
 
-macro_rules! color_fns {
-    ($t:ident; $($name:ident => $expr:expr),+ $(,)?) => { $(fn $name($t: &Palette) -> Color { $expr })+ };
-}
-color_fns! { t;
-    snow => mix(t.text, t.sky, 0.12), snow_shade => mix(mix(t.text, t.blue, 0.4), t.bg, 0.35),
-    ice => mix(t.sky, t.text, 0.35), pine => mix(t.success, t.crust, 0.5), pine_deep => mix(t.success, t.crust, 0.75),
-    gold => mix(t.yellow, t.peach, 0.2), gold_deep => mix(gold(t), t.crust, 0.4), glow => t.yellow.lighter(1.25),
-}
-fn bulbs(t: &Palette) -> [Color; 5] {
-    [t.error, t.yellow, t.success, t.sky, t.peach]
-}
+shaders! {
+    colors(theme) {
+        snow = mix(theme.text, theme.sky, 0.12);
+        snow_shade = mix(mix(theme.text, theme.blue, 0.4), theme.base, 0.35);
+        ice = mix(theme.sky, theme.text, 0.35);
+        pine = mix(theme.green, theme.crust, 0.5);
+        pine_deep = mix(theme.green, theme.crust, 0.75);
+        pine_light = mix(theme.green, theme.teal, 0.25);
+        red_deep = mix(theme.red, theme.crust, 0.45);
+        gold = mix(theme.yellow, theme.peach, 0.2);
+        gold_deep = mix(gold, theme.crust, 0.4);
+        glow = lighter(theme.yellow, 1.25);
+    }
 
-// ── Clock face ──
-
-pub fn clock_face(p: &Palette, x: f32, y: f32, size: f32) -> Face {
-    Face::new(
-        "christmas/Clock.frag",
-        [
-            ("cNight", mix(p.crust, p.blue, 0.06)),
-            ("cShadow", p.crust),
-            ("cPineDeep", pine_deep(p)),
-            ("cPine", pine(p)),
-            ("cPineLight", mix(p.success, p.teal, 0.25)),
-            ("cHolly", mix(p.success, p.crust, 0.4)),
-            ("cHollyLight", mix(p.success, p.text, 0.25)),
-            ("cBerry", p.error),
-            ("cBerryDeep", mix(p.error, p.crust, 0.45)),
-            ("cBerryLight", mix(p.error, p.text, 0.35)),
-            ("cGold", gold(p)),
-            ("cGoldDeep", gold_deep(p)),
-            ("cGlint", p.text),
-            ("cGlow", glow(p)),
-            ("cSnow", snow(p)),
-        ],
-        x,
-        y,
-        size,
-    )
+    Clock: Hands = "Clock.frag" {}
+    Knob = "Bulbs.glsl" "Knob.frag" {
+        center: (f32, f32),
+        /// The switch capsule, or empty for a slider.
+        body: Rect,
+        size: f32,
+        unit: f32,
+        back: f32,
+        turn: f32,
+        warm: f32,
+        lit: f32,
+        kindle: f32,
+    }
+    /// Glints, snowflakes, motes and switch bloom.
+    Bit[many]: Particle = "Bits.frag" {
+        turn: f32,
+    }
+    /// Snowfall, fairy lights, snowdrift and puffs around the launcher.
+    Decor = "Bulbs.glsl" "Decor.frag" {
+        open: f32,
+        leave: f32,
+        top_runs: f32,
+        swags: f32,
+        bulbs: f32,
+    }
+    /// The launcher panel thawing, rimed, then wrapped and lifted away.
+    Present = "Present.frag" {
+        source: Sampler,
+        capture: bool,
+        thaw: f32,
+        rime: f32,
+        leave: f32,
+        lift: [f32; 4],
+        fade: f32,
+    }
+    /// Frost growth and thaw arrival table across the wallpaper.
+    Frost = "Frost.frag" {
+        seed: f32,
+        thaw_scale: f32,
+        spots: [[f32; 4]; 6],
+    }
+    /// Frost over the outgoing wallpaper, thawing onto the incoming.
+    Thaw = "Thaw.frag" {
+        field: Sampler,
+        outgoing: Sampler,
+        incoming: Sampler,
+        seed: f32,
+    }
 }
 
 // ── Knob ──
 
 struct ChristmasKnob {
     hand: Hand,
-    palette: Palette,
     unit: f32,
     warm: Animated,
     fill: Animated,
@@ -70,18 +90,11 @@ struct ChristmasKnob {
     kindle: Animated,
     swaying: Option<EffectClock>,
     frame_rate: u32,
-    item: ShaderItem,
 }
 
-pub fn knob(p: &Palette, hand: &Hand) -> impl KnobEffect + use<> {
-    let b = bulbs(p);
-    let item = fx_with!(ShaderItem::new("christmas/Knob.frag"),
-        "cCap" => gold_deep(p), "cCapLight" => mix(gold(p), p.text, 0.25), "cSheen" => p.text, "cGlow" => glow(p),
-        "cNight" => mix(p.crust, pine_deep(p), 0.3), "cRim" => mix(p.crust, p.overlay, 0.4), "cWire" => pine(p),
-        "cBulb0" => b[0], "cBulb1" => b[1], "cBulb2" => b[2], "cBulb3" => b[3], "cBulb4" => b[4]);
+pub fn knob(hand: &Hand) -> impl KnobEffect + use<> {
     let mut knob = ChristmasKnob {
         hand: *hand,
-        palette: *p,
         unit: 0.0,
         warm: Animated::new(f32::from(hand.pressed), 0.22),
         fill: Animated::new(f32::from(hand.checked), 0.2),
@@ -89,7 +102,6 @@ pub fn knob(p: &Palette, hand: &Hand) -> impl KnobEffect + use<> {
         kindle: Animated::new(1.0, 0.42),
         swaying: None,
         frame_rate: 0,
-        item,
     };
     knob.follow_size();
     knob.follow_near();
@@ -155,6 +167,10 @@ impl KnobEffect for ChristmasKnob {
         }
     }
 
+    fn time(&self) -> f32 {
+        0.0
+    }
+
     fn bounds(&self) -> Rect {
         let (h, s) = (self.hand, self.hand.size);
         match h.switch_area {
@@ -169,24 +185,26 @@ impl KnobEffect for ChristmasKnob {
         }
     }
 
-    fn render(&mut self, frame: &mut Frame, at: (f32, f32)) {
-        let (h, p, b) = (self.hand, self.palette, self.bounds());
+    fn render(&mut self, frame: &Frame, at: (f32, f32)) {
+        let (h, b) = (self.hand, self.bounds());
         let (s, switch, area) = (h.size, h.switch_area.is_some(), h.switch_area.unwrap_or_default());
-        let (reach, body) = match h.switch_area {
-            Some(a) => (0.0, [a.x - b.x, a.y - b.y, a.w, a.h]),
-            None => (h.travel + s / 2.0, [0.0; 4]),
+        let (back, body) = match h.switch_area {
+            Some(a) => (0.0, Rect::new(at.0 + a.x, at.1 + a.y, a.w, a.h)),
+            None => (h.travel + s / 2.0, Rect::default()),
         };
-        let gilt = if switch { self.fill.value } else { 0.0 };
-        let ball = if switch { mix(mix(p.error, p.crust, 0.3), gold(&p), gilt) } else { p.error };
-        let band = if switch { mix(gold_deep(&p), p.error, gilt) } else { gold(&p) };
         let turn = (h.travel - if switch { (area.w - s) / 2.0 } else { 0.0 }) / (self.unit * 0.41).max(1.0) + self.sway();
-        fx_set!(self.item.set_rect(at.0 + b.x, at.1 + b.y, b.w, b.h),
-            "area" => (b.w, b.h), "center" => (s / 2.0 - b.x, s / 2.0 - b.y), "body" => body, "size" => s,
-            "unit" => self.unit.max(1.0), "back" => reach, "turn" => turn, "warm" => self.warm.value,
-            "lit" => if switch { self.fill.value } else { 1.0 }, "kindle" => if switch { self.kindle.value } else { 1.0 },
-            "cBall" => ball, "cBallLight" => mix(ball, p.text, 0.3), "cBallShade" => mix(ball, p.crust, 0.3),
-            "cBallDeep" => mix(ball, p.crust, 0.58), "cBand" => band, "cBandShade" => mix(band, p.crust, 0.35));
-        frame.draw(&mut [&mut self.item]);
+        let knob = Knob {
+            center: (at.0 + s / 2.0, at.1 + s / 2.0),
+            body,
+            size: s,
+            unit: self.unit.max(1.0),
+            back,
+            turn,
+            warm: self.warm.value,
+            lit: if switch { self.fill.value } else { 1.0 },
+            kindle: if switch { self.kindle.value } else { 1.0 },
+        };
+        frame.draw(knob.at(Rect::new(at.0 + b.x, at.1 + b.y, b.w, b.h)));
     }
 }
 
@@ -196,6 +214,7 @@ const GLINT: f64 = 0.0;
 const FLAKE: f64 = 1.0;
 const MOTE: f64 = 2.0;
 const BLOOM: f64 = 3.0;
+const BIT: Bit = Bit { turn: 0.0 };
 
 struct ChristmasState {
     moved: Owed,
@@ -209,27 +228,18 @@ impl Default for ChristmasState {
     }
 }
 
-pub fn interactions(p: &Palette, clock: EffectClock) -> impl InteractionEffect + use<> {
-    let props = vec![
-        ("turn", 0.0_f32.into()),
-        ("cSnow", snow(p).into()),
-        ("cIce", ice(p).into()),
-        ("cShade", pine_deep(p).into()),
-        ("cSheen", p.text.into()),
-        ("cGlow", glow(p).into()),
-        ("cGold", gold(p).into()),
-    ];
-    ParticlesOnly::<ChristmasState>::new(Particles::new("christmas/Bits.frag", props, clock))
+pub fn interactions(look: Look, clock: EffectClock) -> impl InteractionEffect {
+    ParticlesOnly::<Bit, ChristmasState>::new(look, Particles::new(BIT, clock))
 }
 
-impl ParticlesOnly<ChristmasState> {
+impl ParticlesOnly<Bit, ChristmasState> {
     fn mote(&mut self, x: f64, y: f64, vx: f64, vy: f64, delay: f64, life: f64) {
         let p = Spawn::at(x, y, life, rnd(6.0, 9.0).round()).vel(vx, vy).gravity(70.0).drag(2.2).delay(delay).spin(rnd(0.0, 60.0), rnd(-120.0, 120.0));
         self.bits.emit(MOTE, p);
     }
 }
 
-impl InteractionEffect for ParticlesOnly<ChristmasState> {
+impl InteractionEffect for ParticlesOnly<Bit, ChristmasState> {
     fn slide(&mut self, at: (f32, f32), dx: f32) {
         if !self.state.moved.trigger(dx.abs() as f64, self.state.due) {
             return;
@@ -252,7 +262,7 @@ impl InteractionEffect for ParticlesOnly<ChristmasState> {
 
     fn pick(&mut self, _area: Rect, at: (f32, f32)) {
         let ((x, y), turn) = ((at.0 as f64, at.1 as f64), rnd(0.0, PI / 3.0));
-        self.bits.emit(FLAKE, Spawn::at(x, y, 0.8, 56.0).prop("turn", turn as f32));
+        self.bits.emit_as(FLAKE, Spawn::at(x, y, 0.8, 56.0), Bit { turn: turn as f32 });
         let (first, n) = (rnd(0.0, 6.0).floor(), 3 + rnd(0.0, 2.0).floor() as u32);
         for i in 0..n {
             let (a, r) = (turn + (first + i as f64 * if n == 3 { 2.0 } else { 1.5 }) * PI / 3.0, rnd(8.0, 14.0));
@@ -277,36 +287,21 @@ impl InteractionEffect for ParticlesOnly<ChristmasState> {
 const ENTER_TIME: f64 = 0.25;
 const EXIT_TIME: f64 = 0.6;
 const TAIL_TIME: f64 = 0.05;
-const HANG_START: f32 = 0.45;
-const HANG_TIME: f32 = 3.0;
-const ROWS: u32 = 3 * (64 + 40) + 560 + 3 * (128 + 1 + 128 + 28 + 22);
+const DECOR_PIECES: i32 = 64 + 40 + 557 + 128 + 1 + 128 + 28 + 22;
 
 struct ChristmasLauncher {
     open: f64,
+    radius: f32,
     top_runs: i32,
     swags: i32,
     bulbs: i32,
     last_size: (f32, f32),
     tilt: f32,
-    decor: ShaderItem,
-    present: ShaderItem,
 }
 
-pub fn launcher_transition(p: &Palette, rect: Rect, radius: f32, clock: EffectClock) -> impl LauncherEffect + use<> {
-    let (b, paper_back) = (bulbs(p), mix(p.text, p.rosewater, 0.4));
-    let decor = fx_with!(ShaderItem::new("christmas/LauncherTransition.decor.frag").grid_size(1, ROWS - 1),
-        "exitTime" => EXIT_TIME as f32, "hangStart" => HANG_START, "cWire" => mix(pine_deep(p), p.crust, 0.3),
-        "cWireLit" => pine(p), "cSocket" => pine_deep(p), "cSocketLit" => mix(p.success, p.teal, 0.25),
-        "cBulb0" => b[0], "cBulb1" => b[1], "cBulb2" => b[2], "cBulb3" => b[3], "cBulb4" => b[4],
-        "cGlint" => p.text, "cDark" => p.crust, "cSnow" => snow(p), "cSnowShade" => snow_shade(p), "cSnowLit" => p.text);
-    let present = fx_with!(ShaderItem::new("christmas/LauncherTransition.frag"),
-        "cFrost" => mix(ice(p), p.bg, 0.3), "cIce" => ice(p), "cFrostLit" => p.text, "cPaper" => p.error,
-        "cPaperDeep" => mix(p.error, p.crust, 0.45), "cPaperLit" => mix(p.error, p.rosewater, 0.22),
-        "cPaperBack" => paper_back, "cPaperBackShade" => mix(paper_back, p.overlay, 0.45),
-        "cGold" => gold(p), "cGoldDeep" => gold_deep(p), "cGoldLit" => mix(gold(p), p.text, 0.5), "cShadow" => p.crust);
-    let mut body = ChristmasLauncher { open: 0.0, top_runs: 0, swags: 0, bulbs: 0, last_size: (rect.w, rect.h), tilt: 1.0, decor, present };
-    body.relayout(rect, radius);
-    Launcher::new(LauncherStage::new(ENTER_TIME, EXIT_TIME, TAIL_TIME, clock), rect, radius, body)
+pub fn launcher_transition(_: Rect, radius: f32, clock: EffectClock) -> (LauncherStage, impl LauncherBody) {
+    let body = ChristmasLauncher { open: 0.0, radius, top_runs: 0, swags: 0, bulbs: 0, last_size: (0.0, 0.0), tilt: 1.0 };
+    (LauncherStage::new(ENTER_TIME, EXIT_TIME, TAIL_TIME, clock), body)
 }
 
 impl ChristmasLauncher {
@@ -315,9 +310,9 @@ impl ChristmasLauncher {
         if n >= least && each > target * 0.7 && each < target * 1.45 { n } else { least.max((length / target).round() as i32) }
     }
 
-    fn relayout(&mut self, rect: Rect, radius: f32) {
+    fn relayout(&mut self, rect: Rect) {
         let (w, h) = (rect.w as f64, rect.h as f64);
-        let r = (radius as f64).min(w / 2.0).min(h / 2.0).max(0.0);
+        let r = (self.radius as f64).min(w / 2.0).min(h / 2.0).max(0.0);
         let (top, rest) = (w - 2.0 * r + PI * r, w + 2.0 * h - 6.0 * r + PI * r);
         self.top_runs = Self::held(self.top_runs, top, 170.0, 1);
         self.swags = Self::held(self.swags, rest, 115.0, 2);
@@ -346,167 +341,115 @@ impl LauncherBody for ChristmasLauncher {
         }
     }
 
-    fn render(&mut self, frame: &mut Frame, stage: &LauncherStage, panel: Option<&Texture>, pr: Rect, radius: f32) {
-        if pr.w <= 0.0 || pr.h <= 0.0 {
-            return;
-        }
-        if (pr.w, pr.h) != self.last_size {
-            self.last_size = (pr.w, pr.h);
-            self.relayout(pr, radius);
+    fn render(&mut self, frame: &Frame, stage: &LauncherStage, panel: Option<&Texture>, rect: Rect) {
+        if (rect.w, rect.h) != self.last_size {
+            self.last_size = (rect.w, rect.h);
+            self.relayout(rect);
         }
         let (leave, span) = (stage.leave, LauncherStage::span);
         let up = span(leave, 0.5, 1.0);
         let lift_y = (-360.0 * up * up + 5.0 * (PI * span(leave, 0.42, 0.56)).sin()) as f32;
 
-        let (dx, dy) = (pr.x - 180.0, pr.y - 200.0);
-        self.decor.visible = self.open > 0.3 && leave < 1.0;
-        fx_set!(self.decor.set_rect(dx, dy, pr.w + 360.0, pr.h + 380.0),
-            "origin" => (dx, dy), "rect" => pr, "radius" => radius, "time" => stage.clock.sim_time as f32,
-            "open" => self.open as f32, "leave" => leave as f32, "topRuns" => self.top_runs as f32,
-            "swags" => self.swags as f32, "bulbs" => self.bulbs as f32, "hangGap" => HANG_TIME / (self.top_runs + self.swags).max(1) as f32);
+        let draw_decor = || {
+            if self.open > 0.3 && leave < 1.0 {
+                let decor =
+                    Decor { open: self.open as f32, leave: leave as f32, top_runs: self.top_runs as f32, swags: self.swags as f32, bulbs: self.bulbs as f32 };
+                frame.draw_mesh(decor.at(Rect::new(rect.x - 180.0, rect.y - 200.0, rect.w + 360.0, rect.h + 380.0)), 4, DECOR_PIECES);
+            }
+        };
 
         let wrapped = leave > 0.0;
-        let (pad, pad_top) = if wrapped { (pr.w * 0.5 + 10.0, pr.h * 0.3 + 40.0 - lift_y) } else { (24.0, 24.0) };
-        let (x, y, w, h) = (pr.x - pad, pr.y - pad_top, pr.w + 2.0 * pad, pr.h + pad_top + if wrapped { pr.h * 0.3 + 20.0 } else { 24.0 });
+        let (pad, pad_top) = if wrapped { (rect.w * 0.5 + 10.0, rect.h * 0.3 + 40.0 - lift_y) } else { (24.0, 24.0) };
+        let bounds = Rect::new(rect.x - pad, rect.y - pad_top, rect.w + 2.0 * pad, rect.h + pad_top + if wrapped { rect.h * 0.3 + 20.0 } else { 24.0 });
         let (rime, capturing) = ((span(self.open, 0.1, 0.6) * (1.0 - span(leave, 0.0, 0.22))) as f32, stage.capturing());
-        self.present.visible = panel.is_some() && (capturing || rime > 0.0);
-        fx_set!(self.present.set_source(panel).set_rect(x, y, w, h),
-            "origin" => (x, y), "resolution" => (w, h), "rect" => pr, "radius" => radius,
-            "capture" => capturing, "thaw" => stage.enter as f32, "rime" => rime, "leave" => leave as f32,
-            "lift" => [0.0, lift_y, (1.0 - 0.25 * up.powf(1.5)) as f32, self.tilt * 0.13 * up.powf(1.3) as f32],
-            "fade" => (1.0 - span(leave, 0.82, 1.0)) as f32);
+        let draw_present = || {
+            if let Some(panel) = panel.filter(|_| capturing || rime > 0.0) {
+                let present = Present {
+                    source: panel.smooth(),
+                    capture: capturing,
+                    thaw: stage.enter as f32,
+                    rime,
+                    leave: leave as f32,
+                    lift: [0.0, lift_y, (1.0 - 0.25 * up.powf(1.5)) as f32, self.tilt * 0.13 * up.powf(1.3) as f32],
+                    fade: (1.0 - span(leave, 0.82, 1.0)) as f32,
+                };
+                frame.draw(present.at(bounds));
+            }
+        };
 
         if wrapped {
-            frame.draw(&mut [&mut self.decor, &mut self.present]);
+            draw_decor();
+            draw_present();
         } else {
-            frame.draw(&mut [&mut self.present, &mut self.decor]);
+            draw_present();
+            draw_decor();
         }
     }
 }
 
 // ── Wallpaper transition ──
 
-const GROW_END: f32 = 0.85;
-const THAW_END: f32 = 1.82;
 const WALLPAPER_DURATION: f64 = 1.94;
 
-fn random_picks() -> (f32, Vec<[f64; 4]>) {
-    let (seed, n) = (random() as f32, 5 + usize::from(random() < 0.5));
+/// Where the thaw starts: each spot's place across the frame, its delay and its height in it.
+fn random_spots() -> Vec<[f64; 4]> {
+    let n = 5 + usize::from(random() < 0.5);
     let mut order: Vec<usize> = (0..n).collect();
     for i in (1..n).rev() {
         order.swap(i, (random() * (i + 1) as f64) as usize);
     }
-    let spots = order
+    order
         .iter()
         .enumerate()
         .map(|(i, &slot)| {
             [(slot as f64 + 0.2 + 0.6 * random()) / n as f64, 0.2 + 0.6 * random(), 0.8 + 0.08 * i as f64 + 0.06 * random(), 0.55 + 0.6 * random()]
         })
-        .collect();
-    (seed, spots)
+        .collect()
 }
 
 struct ChristmasWallpaper {
-    size: (f32, f32),
-    picks: Vec<[f64; 4]>,
-    spots: [[f32; 4]; 6],
-    thaw_scale: f32,
+    seed: f32,
+    spots: Vec<[f64; 4]>,
     outgoing: Texture,
     incoming: Rc<Texture>,
-    field: Option<Texture>,
-    frost_pass: ShaderItem,
-    item: ShaderItem,
+    /// The frost on a frame of this size.
+    field: Option<((f32, f32), Texture)>,
 }
 
-pub fn wallpaper_transition(p: &Palette, width: f32, height: f32, outgoing: Texture, incoming: &Rc<Texture>, clock: EffectClock) -> impl Effect + use<> {
-    wallpaper_with_picks(p, (width, height), outgoing, incoming, clock, random_picks())
-}
-
-pub(super) fn wallpaper_with_picks(
-    p: &Palette,
-    (width, height): (f32, f32),
-    outgoing: Texture,
-    incoming: &Rc<Texture>,
-    clock: EffectClock,
-    (seed, picks): (f32, Vec<[f64; 4]>),
-) -> impl Effect + use<> {
-    let frost_pass =
-        fx_with!(ShaderItem::new("christmas/WallpaperTransition.frost.frag").blending(false), "seed" => seed, "growEnd" => GROW_END, "thawEnd" => THAW_END);
-    let item = fx_with!(ShaderItem::new("christmas/WallpaperTransition.frag"),
-        "seed" => seed, "thawEnd" => THAW_END, "cIce" => ice(p), "cSnow" => snow(p), "cShade" => snow_shade(p), "cGlint" => p.text);
-    let mut body = ChristmasWallpaper {
-        size: (width, height),
-        picks,
-        spots: [[0.0; 4]; 6],
-        thaw_scale: 1.0,
-        outgoing,
-        incoming: Rc::clone(incoming),
-        field: None,
-        frost_pass,
-        item,
-    };
-    body.place(width, height);
-    Wallpaper::new(WALLPAPER_DURATION, clock, body)
+pub fn wallpaper_transition(_: (f32, f32), outgoing: Texture, incoming: &Rc<Texture>, clock: EffectClock) -> (WallpaperStage, impl WallpaperBody + use<>) {
+    let body = ChristmasWallpaper { seed: random() as f32, spots: random_spots(), outgoing, incoming: Rc::clone(incoming), field: None };
+    (WallpaperStage::new(WALLPAPER_DURATION, clock), body)
 }
 
 impl ChristmasWallpaper {
-    fn place(&mut self, width: f32, height: f32) {
-        (self.size, self.field) = ((width, height), None);
-        let n = self.picks.len().min(6);
-        if width <= 0.0 || height <= 0.0 || n == 0 {
-            (self.spots, self.thaw_scale) = ([[0.0; 4]; 6], 1.0);
-            return;
-        }
-        let (w, h) = (width as f64, height as f64);
-        let mut spots = [[0.0_f32; 4]; 6];
-        for (s, p) in spots.iter_mut().zip(&self.picks) {
+    fn frost(&self, frame: &Frame) -> Texture {
+        let (w, h) = (frame.size.0 as f64, frame.size.1 as f64);
+        let mut spots = [[0.0; 4]; 6];
+        for (s, p) in spots.iter_mut().zip(&self.spots) {
             *s = [(p[0] * w) as f32, (p[1] * h) as f32, p[2] as f32, (p[3] * h) as f32];
         }
-        let mut far: f64 = 0.1;
-        for y in 0..=12 {
-            for x in 0..=20 {
-                let (px, py) = (x as f64 / 20.0 * w, y as f64 / 12.0 * h);
-                let near = spots[..n]
-                    .iter()
-                    .filter(|s| s[3] > 0.0)
-                    .map(|s| (px - s[0] as f64).hypot(1.6 * (py - s[1] as f64)) / s[3] as f64)
-                    .fold(f64::INFINITY, f64::min);
-                if near.is_finite() {
-                    far = far.max(near);
-                }
-            }
-        }
-        (self.spots, self.thaw_scale) = (spots, far as f32);
+        // The thaw ends as it reaches the point farthest from every spot.
+        let spots_near = |x: f64, y: f64| spots[..self.spots.len()].iter().map(move |s| (x - s[0] as f64).hypot(1.6 * (y - s[1] as f64)) / s[3] as f64);
+        let grid = (0..=12).flat_map(|y| (0..=20).map(move |x| (x as f64 / 20.0 * w, y as f64 / 12.0 * h)));
+        let far = grid.map(|(x, y)| spots_near(x, y).fold(f64::INFINITY, f64::min)).fold(0.1, f64::max);
+        let scale = (1080.0 / frame.size.1).min(1.0);
+        let texels = |length: f32| (length * scale).ceil() as u32;
+        let field = frame.gpu.layer(texels(frame.size.0), texels(frame.size.1), true);
+        frame.fill(&field, Frost { seed: self.seed, thaw_scale: far as f32, spots });
+        field
     }
 }
 
 impl WallpaperBody for ChristmasWallpaper {
-    fn render(&mut self, frame: &mut Frame, stage: &WallpaperStage) {
-        let (w, h) = frame.size;
-        if w <= 0.0 || h <= 0.0 {
-            return;
-        }
-        if (w, h) != self.size {
-            self.place(w, h);
-        }
+    fn render(&mut self, frame: &Frame, _: &WallpaperStage) {
         frame.gpu.generate_mipmaps(&self.outgoing);
         frame.gpu.generate_mipmaps(&self.incoming);
-        if self.field.is_none() {
-            let scale = (1080.0 / h.max(1.0)).min(1.0);
-            let (fw, fh) = ((w * scale).ceil().max(1.0), (h * scale).ceil().max(1.0));
-            let field = frame.gpu.layer(fw as u32, fh as u32, true);
-            fx_set!(self.frost_pass.set_rect(0.0, 0.0, fw, fh), "resolution" => (w, h), "thawScale" => self.thaw_scale);
-            for (name, s) in ["spot0", "spot1", "spot2", "spot3", "spot4", "spot5"].into_iter().zip(self.spots) {
-                self.frost_pass.set(name, s);
-            }
-            frame.draw_into(&field, (fw, fh), &mut [&mut self.frost_pass]);
-            self.field = Some(field);
-        }
-        if let Some(field) = &self.field {
-            self.item.set_texture("field", field, true);
-        }
-        fx_set!(self.item.set_texture("outgoing", &self.outgoing, true).set_texture("incoming", &self.incoming, true).set_rect(0.0, 0.0, w, h),
-            "resolution" => (w, h), "time" => stage.clock.clock as f32);
-        frame.draw(&mut [&mut self.item]);
+        let field = match self.field.take().filter(|f| f.0 == frame.size) {
+            Some(field) => field,
+            None => (frame.size, self.frost(frame)),
+        };
+        let (_, field) = self.field.insert(field);
+        let thaw = Thaw { field: field.smooth(), outgoing: self.outgoing.smooth(), incoming: self.incoming.smooth(), seed: self.seed };
+        frame.draw(thaw.at(Rect::new(0.0, 0.0, frame.size.0, frame.size.1)));
     }
 }

@@ -1,0 +1,29 @@
+vec4 draw() {
+    float slot = floor(uv.x * float(MIST + ORBS));
+    bool second = uv.y > 0.5;
+    vec2 c = panel.xy + panel.zw * 0.5;
+    vec2 h = panel.zw * 0.5;
+    float t = time;
+    if (slot < float(MIST)) {
+        float fi = slot;
+        vec3 r = vec3(hash(vec2(fi, 1.3)), hash(vec2(fi, 4.1)), hash(vec2(fi, 9.7)));
+        float dist = mix(18.0, 210.0, r.x);
+        float P = rrPerimeter(h + dist, radius + dist);
+        vec2 q = c + orbit(h, dist, r.y * P + t * mix(40.0, 95.0, r.z));
+        q.y += 10.0 * sin(t * (0.7 + r.z) + fi);
+        float twinkle = pow(0.5 + 0.5 * sin(t * (1.3 + 1.7 * r.y) + fi * 2.3), 3.0);
+        float sz = mix(1.0, 2.3, r.z) * u.flow;
+        return second ? vec4(0.0) : vec4(q, sz, twinkle * mix(0.45, 0.9, r.z));
+    } else {
+        float fi = slot - float(MIST);
+        float z = hash(vec2(fi, 21.7));
+        float seed = hash(vec2(fi, 3.9)) * 6.2831853;
+        float dist = mix(36.0, 175.0, hash(vec2(fi, 11.3)));
+        float P = rrPerimeter(h + dist, radius + dist);
+        vec2 q = c + orbit(h, dist, fi / float(ORBS) * P + t * mix(16.0, 48.0, z));
+        float sz = mix(4.5, 20.0, z * z);
+        q.y += 6.0 * sin(t * 1.25 + seed) * (0.5 + z);
+        float appear = smoothstep(0.0, 1.0, clamp(u.flow * 1.7 - 0.07 * fi, 0.0, 1.0));
+        return second ? vec4(z, seed, 0.0, 0.0) : vec4(q, sz, appear);
+    }
+}

@@ -10,11 +10,12 @@ use std::{
 
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use serde::Deserialize;
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{ModelRc, VecModel};
 
 use crate::bar::panels;
+use crate::components::sync_rows;
 use crate::core::{self, Task, ipc, launch, settings, windows};
-use crate::{WeatherDay, WeatherHour};
+use crate::{WeatherDay, WeatherHour, WeatherState};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30 * 60);
 const RETRY_INTERVAL: Duration = Duration::from_secs(2 * 60);
@@ -22,26 +23,12 @@ const STALE_AFTER: Duration = Duration::from_secs(15 * 60);
 const EXPIRE_AFTER: Duration = Duration::from_secs(24 * 3600);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(22);
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-enum Phase {
-    #[default]
-    Idle,
-    Loading,
-    Ready,
+/// Why the last fetch gave no forecast.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Trouble {
     Offline,
+    /// No place has the name in the settings.
     Unknown,
-}
-
-impl Phase {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Idle => "",
-            Self::Loading => "loading",
-            Self::Ready => "ready",
-            Self::Offline => "offline",
-            Self::Unknown => "unknown",
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,53 +38,36 @@ struct Spot {
     place: String,
 }
 
-struct Current {
-    temperature: f64,
-    apparent: f64,
-    humidity: f64,
-    wind: f64,
-    condition: &'static str,
-    icon: &'static str,
-}
-struct HourEntry {
-    timestamp: i64,
-    temperature: f64,
-    icon: &'static str,
-    rain: f64,
-}
-struct DayEntry {
-    date: NaiveDate,
-    ends_at: i64,
-    high: f64,
-    low: f64,
-    icon: &'static str,
-    rain: f64,
-    sunrise: i64,
-    sunset: i64,
-}
-struct Forecast {
-    place: String,
-    utc_offset: i32,
-    current: Current,
-    hours: Vec<HourEntry>,
-    days: Vec<DayEntry>,
-}
-
 #[derive(Default)]
 struct State {
     enabled: bool,
     location: String,
     imperial: bool,
-    phase: Phase,
-    fetching: bool,
-    request_id: u64,
     fetch: Option<Task>,
     spot: Option<Spot>,
-    forecast: Option<Forecast>,
-    fetched_at: Option<SystemTime>,
+    /// The last forecast and when it came.
+    forecast: Option<(SystemTime, ForecastReply)>,
+    trouble: Option<Trouble>,
     refresh_timer: slint::Timer,
     retry_timer: slint::Timer,
     panel_timer: slint::Timer,
+}
+
+impl State {
+    fn phase(&self) -> &'static str {
+        match self.trouble {
+            _ if self.forecast.is_some() => "ready",
+            _ if self.fetch.is_some() => "loading",
+            Some(Trouble::Offline) => "offline",
+            Some(Trouble::Unknown) => "unknown",
+            None => "",
+        }
+    }
+
+    /// Whether the forecast is this old, or there is none.
+    fn older_than(&self, age: Duration) -> bool {
+        self.forecast.as_ref().is_none_or(|(at, _)| at.elapsed().unwrap_or(age) >= age)
+    }
 }
 
 thread_local! {
@@ -239,191 +209,131 @@ fn parse_ipinfo(bytes: &[u8]) -> Option<Spot> {
     Some(Spot { latitude, longitude, place: join_place(body.city.as_deref(), body.region.as_deref()) })
 }
 
-fn parse_geocode(bytes: &[u8]) -> Result<Spot, Phase> {
-    let body: GeocodeReply = serde_json::from_slice(bytes).map_err(|_| Phase::Offline)?;
+fn parse_geocode(bytes: &[u8]) -> Result<Spot, Trouble> {
+    let body: GeocodeReply = serde_json::from_slice(bytes).map_err(|_| Trouble::Offline)?;
     if body.error {
-        return Err(Phase::Offline);
+        return Err(Trouble::Offline);
     }
-    let Some(f) = body.results.and_then(|r| r.into_iter().next()) else { return Err(Phase::Unknown) };
+    let Some(f) = body.results.and_then(|r| r.into_iter().next()) else { return Err(Trouble::Unknown) };
     if !f.latitude.is_finite() || !f.longitude.is_finite() {
-        return Err(Phase::Offline);
+        return Err(Trouble::Offline);
     }
     Ok(Spot { latitude: f.latitude, longitude: f.longitude, place: join_place(f.name.as_deref(), f.admin1.as_deref()) })
 }
 
-fn parse_forecast(bytes: &[u8], place: String) -> Option<Forecast> {
-    let r: ForecastReply = serde_json::from_slice(bytes).ok()?;
-    let offset = r.utc_offset_seconds;
-    let (condition, icon) = wmo(r.current.weather_code, r.current.is_day == 1);
-    let current = Current {
-        temperature: r.current.temperature_2m,
-        apparent: r.current.apparent_temperature,
-        humidity: r.current.relative_humidity_2m,
-        wind: r.current.wind_speed_10m,
-        condition,
-        icon,
-    };
-    let h_len = r.hourly.time.len().min(r.hourly.temperature_2m.len()).min(r.hourly.weather_code.len());
-    let hours = (0..h_len)
-        .map(|i| HourEntry {
-            timestamp: r.hourly.time[i],
-            temperature: r.hourly.temperature_2m[i],
-            icon: wmo(r.hourly.weather_code[i], r.hourly.is_day.get(i).copied().unwrap_or(1) == 1).1,
-            rain: r.hourly.precipitation_probability.get(i).and_then(|v| *v).unwrap_or(0.0),
-        })
-        .collect();
-    let d_len = r.daily.time.len().min(r.daily.temperature_2m_max.len()).min(r.daily.temperature_2m_min.len()).min(r.daily.weather_code.len());
-    let days = (0..d_len)
-        .filter_map(|i| {
-            let ts = r.daily.time[i];
-            Some(DayEntry {
-                date: DateTime::from_timestamp(ts + offset, 0)?.date_naive(),
-                ends_at: ts + 86_400,
-                high: r.daily.temperature_2m_max[i],
-                low: r.daily.temperature_2m_min[i],
-                icon: wmo(r.daily.weather_code[i], true).1,
-                rain: r.daily.precipitation_probability_max.get(i).and_then(|v| *v).unwrap_or(0.0),
-                sunrise: r.daily.sunrise.get(i).copied().unwrap_or(0),
-                sunset: r.daily.sunset.get(i).copied().unwrap_or(0),
-            })
-        })
-        .collect();
-    Some(Forecast { place, utc_offset: offset as i32, current, hours, days })
+fn spot_tz(utc_offset: i64) -> FixedOffset {
+    FixedOffset::east_opt(utc_offset as i32).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap())
 }
 
-fn spot_hm(ts: i64, utc_offset: i32) -> String {
-    let tz = FixedOffset::east_opt(utc_offset).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
+fn spot_hm(ts: i64, tz: FixedOffset) -> String {
     DateTime::from_timestamp(ts, 0).map_or_else(|| "–".into(), |dt| dt.with_timezone(&tz).format("%H:%M").to_string())
 }
 
-#[derive(Default)]
-struct View {
-    enabled: bool,
-    phase: SharedString,
-    ready: bool,
-    busy: bool,
-    location: SharedString,
-    place: SharedString,
-    bar_icon: SharedString,
-    bar_temp: SharedString,
-    cur_temp: SharedString,
-    cur_icon: SharedString,
-    condition: SharedString,
-    feels_like: SharedString,
-    humidity: SharedString,
-    wind: SharedString,
-    sun_icon: SharedString,
-    sun_time: SharedString,
-    sun_label: SharedString,
-}
-
-fn project(f: &Forecast, now_secs: i64, imperial: bool) -> (View, Vec<WeatherHour>, Vec<WeatherDay>) {
-    let hours: Vec<WeatherHour> = f
-        .hours
-        .iter()
-        .filter(|h| h.timestamp + 3600 > now_secs)
+fn view(s: &State, now_secs: i64) -> (WeatherState, Vec<WeatherHour>, Vec<WeatherDay>) {
+    let base = WeatherState {
+        enabled: s.enabled,
+        phase: s.phase().into(),
+        busy: s.fetch.is_some(),
+        location: s.location.as_str().into(),
+        current_icon: "weather-cloudy".into(),
+        sun_icon: "weather-sunset".into(),
+        sun_time: "–".into(),
+        sun_label: "Sunset".into(),
+        ..Default::default()
+    };
+    let Some((_, r)) = &s.forecast else {
+        return (base, Vec::new(), Vec::new());
+    };
+    let tz = spot_tz(r.utc_offset_seconds);
+    let h_len = r.hourly.time.len().min(r.hourly.temperature_2m.len()).min(r.hourly.weather_code.len());
+    let hours = (0..h_len)
+        .filter(|&i| r.hourly.time[i] + 3600 > now_secs)
         .skip(1)
         .take(6)
-        .map(|h| WeatherHour {
-            time: spot_hm(h.timestamp, f.utc_offset).replace(":00", "h").into(),
-            icon: h.icon.into(),
-            temp: temp(h.temperature).into(),
-            rain: format!("{}%", h.rain.round() as i64).into(),
-            show_rain: h.rain >= 10.0,
+        .map(|i| {
+            let rain = r.hourly.precipitation_probability.get(i).and_then(|v| *v).unwrap_or(0.0);
+            WeatherHour {
+                time: spot_hm(r.hourly.time[i], tz).replace(":00", "h").into(),
+                icon: wmo(r.hourly.weather_code[i], r.hourly.is_day.get(i).copied().unwrap_or(1) == 1).1.into(),
+                temp: temp(r.hourly.temperature_2m[i]).into(),
+                rain: format!("{}%", rain.round() as i64).into(),
+                show_rain: rain >= 10.0,
+            }
         })
         .collect();
 
-    let active: Vec<&DayEntry> = f.days.iter().filter(|d| d.ends_at > now_secs).take(7).collect();
-    let w_low = active.iter().map(|d| d.low).fold(f64::INFINITY, f64::min);
-    let w_high = active.iter().map(|d| d.high).fold(f64::NEG_INFINITY, f64::max);
+    let d_len = r.daily.time.len().min(r.daily.temperature_2m_max.len()).min(r.daily.temperature_2m_min.len()).min(r.daily.weather_code.len());
+    let active: Vec<(usize, NaiveDate)> = (0..d_len)
+        .filter_map(|i| {
+            let ts = r.daily.time[i];
+            (ts + 86_400 > now_secs).then(|| DateTime::from_timestamp(ts, 0).map(|dt| (i, dt.with_timezone(&tz).date_naive()))).flatten()
+        })
+        .take(7)
+        .collect();
+    let w_low = active.iter().map(|&(i, _)| r.daily.temperature_2m_min[i]).fold(f64::INFINITY, f64::min);
+    let w_high = active.iter().map(|&(i, _)| r.daily.temperature_2m_max[i]).fold(f64::NEG_INFINITY, f64::max);
     let span = (w_high - w_low).max(1.0);
-    let days: Vec<WeatherDay> = active
+    let days = active
         .iter()
         .enumerate()
-        .map(|(i, d)| {
-            let start = ((d.low - w_low) / span).clamp(0.0, 1.0) as f32;
-            let width = ((d.high - d.low) / span).clamp(0.0, 1.0 - start as f64) as f32;
+        .map(|(idx, &(i, date))| {
+            let (low, high) = (r.daily.temperature_2m_min[i], r.daily.temperature_2m_max[i]);
+            let start = ((low - w_low) / span).clamp(0.0, 1.0) as f32;
+            let width = ((high - low) / span).clamp(0.0, 1.0 - start as f64) as f32;
+            let rain = r.daily.precipitation_probability_max.get(i).and_then(|v| *v).unwrap_or(0.0);
             WeatherDay {
-                name: if i == 0 { "Today".into() } else { d.date.format("%a").to_string().into() },
-                today: i == 0,
-                icon: d.icon.into(),
-                rain: format!("{}%", d.rain.round() as i64).into(),
-                show_rain: d.rain >= 20.0,
-                low: temp(d.low).into(),
-                high: temp(d.high).into(),
+                name: if idx == 0 { "Today".into() } else { date.format("%a").to_string().into() },
+                today: idx == 0,
+                icon: wmo(r.daily.weather_code[i], true).1.into(),
+                rain: format!("{}%", rain.round() as i64).into(),
+                show_rain: rain >= 20.0,
+                low: temp(low).into(),
+                high: temp(high).into(),
                 range_start: start,
                 range_width: width,
             }
         })
         .collect();
 
-    let next_sun =
-        f.days.iter().find_map(|d| (d.sunrise > now_secs).then_some((true, d.sunrise)).or_else(|| (d.sunset > now_secs).then_some((false, d.sunset))));
+    let next_sun = (0..d_len).find_map(|i| {
+        let sr = r.daily.sunrise.get(i).copied().unwrap_or(0);
+        let ss = r.daily.sunset.get(i).copied().unwrap_or(0);
+        (sr > now_secs).then_some((true, sr)).or_else(|| (ss > now_secs).then_some((false, ss)))
+    });
     let (sun_icon, sun_time, sun_label) = match next_sun {
-        Some((true, ts)) => ("weather-sunrise", spot_hm(ts, f.utc_offset), "Sunrise"),
-        Some((false, ts)) => ("weather-sunset", spot_hm(ts, f.utc_offset), "Sunset"),
+        Some((true, ts)) => ("weather-sunrise", spot_hm(ts, tz), "Sunrise"),
+        Some((false, ts)) => ("weather-sunset", spot_hm(ts, tz), "Sunset"),
         None => ("weather-sunset", "–".into(), "Sunset"),
     };
-    let t: SharedString = temp(f.current.temperature).into();
-    let view = View {
+    let (condition, icon) = wmo(r.current.weather_code, r.current.is_day == 1);
+    let state = WeatherState {
         ready: true,
-        place: f.place.as_str().into(),
-        bar_icon: f.current.icon.into(),
-        bar_temp: t.clone(),
-        cur_temp: t,
-        cur_icon: f.current.icon.into(),
-        condition: f.current.condition.into(),
-        feels_like: format!("Feels like {}", temp(f.current.apparent)).into(),
-        humidity: format!("{}%", f.current.humidity.round() as i64).into(),
-        wind: format!("{} {}", f.current.wind.round() as i64, if imperial { "mph" } else { "km/h" }).into(),
+        place: s.spot.as_ref().map_or("", |sp| sp.place.as_str()).into(),
+        current_temp: temp(r.current.temperature_2m).into(),
+        current_icon: icon.into(),
+        condition: condition.into(),
+        feels_like: format!("Feels like {}", temp(r.current.apparent_temperature)).into(),
+        humidity: format!("{}%", r.current.relative_humidity_2m.round() as i64).into(),
+        wind: format!("{} {}", r.current.wind_speed_10m.round() as i64, if s.imperial { "mph" } else { "km/h" }).into(),
         sun_icon: sun_icon.into(),
         sun_time: sun_time.into(),
         sun_label: sun_label.into(),
-        ..Default::default()
+        ..base
     };
-    (view, hours, days)
+    (state, hours, days)
 }
 
 fn publish() {
     let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    let (mut view, hours, days) = with(|s| {
-        let (mut view, hours, days) = match s.forecast.as_ref().filter(|_| s.phase == Phase::Ready) {
-            Some(f) => project(f, now_secs, s.imperial),
-            None => (
-                View {
-                    bar_icon: "weather-cloudy".into(),
-                    cur_icon: "weather-cloudy".into(),
-                    sun_icon: "weather-sunset".into(),
-                    sun_time: "–".into(),
-                    sun_label: "Sunset".into(),
-                    ..Default::default()
-                },
-                Vec::new(),
-                Vec::new(),
-            ),
-        };
-        (view.enabled, view.phase, view.busy, view.location) = (s.enabled, s.phase.as_str().into(), s.fetching, s.location.as_str().into());
-        (view, hours, days)
-    });
-    HOURS_MODEL.with(|m| m.set_vec(hours));
-    DAYS_MODEL.with(|m| m.set_vec(days));
-    view.ready = view.ready && !view.cur_temp.is_empty();
-    let view = Rc::new(view);
-    windows::publish("weather.state", move |w| {
-        crate::slint_set!(w.global::<crate::Weather>(),
-            set_enabled => view.enabled, set_phase => view.phase.clone(), set_ready => view.ready, set_busy => view.busy,
-            set_location => view.location.clone(), set_place => view.place.clone(), set_bar_icon => view.bar_icon.clone(),
-            set_bar_temp => view.bar_temp.clone(), set_current_temp => view.cur_temp.clone(), set_current_icon => view.cur_icon.clone(),
-            set_condition => view.condition.clone(), set_feels_like => view.feels_like.clone(),
-            set_humidity => view.humidity.clone(), set_wind => view.wind.clone(),
-            set_sun_icon => view.sun_icon.clone(), set_sun_time => view.sun_time.clone(), set_sun_label => view.sun_label.clone(),
-        );
-    });
+    let (state, hours, days) = with(|s| view(s, now_secs));
+    HOURS_MODEL.with(|m| sync_rows(m, hours));
+    DAYS_MODEL.with(|m| sync_rows(m, days));
+    windows::publish("weather", move |w| w.global::<crate::Weather>().set_state(state.clone()));
 }
 
-async fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
+async fn fetch_bytes(url: &str) -> Result<Vec<u8>, Trouble> {
     if !launch::has_command("curl") {
-        return None;
+        return Err(Trouble::Offline);
     }
     let curl = core::command("curl")
         .args(["--silent", "--fail", "--location", "--max-time", "20", url])
@@ -431,91 +341,82 @@ async fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
         .output();
-    core::within(FETCH_TIMEOUT, curl).await?.ok().filter(|o| o.status.success()).map(|o| o.stdout)
+    match core::within(FETCH_TIMEOUT, curl).await {
+        Some(Ok(done)) if done.status.success() => Ok(done.stdout),
+        _ => Err(Trouble::Offline),
+    }
 }
 
-fn fail(req_id: u64, reason: Phase) {
-    if with(|s| {
-        if s.request_id != req_id {
+/// The place with this name, or where the IP address is for none.
+async fn locate(location: &str) -> Result<Spot, Trouble> {
+    if location.is_empty() {
+        return parse_ipinfo(&fetch_bytes("https://ipinfo.io/json").await?).ok_or(Trouble::Offline);
+    }
+    let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=1&format=json&language=en&name={}", encode_query(location));
+    parse_geocode(&fetch_bytes(&url).await?)
+}
+
+async fn forecast(spot: &Spot, imperial: bool) -> Result<ForecastReply, Trouble> {
+    let unit = if imperial { "&temperature_unit=fahrenheit&wind_speed_unit=mph" } else { "" };
+    let url = format!(
+        "https://api.open-meteo.com/v1/forecast?timezone=auto&timeformat=unixtime&forecast_days=7&forecast_hours=24&latitude={}&longitude={}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset{unit}",
+        spot.latitude, spot.longitude
+    );
+    serde_json::from_slice(&fetch_bytes(&url).await?).map_err(|_| Trouble::Offline)
+}
+
+fn fetched(found: Result<(Spot, ForecastReply), Trouble>) {
+    with(|s| {
+        s.fetch = None;
+        s.trouble = found.as_ref().err().copied();
+        match found {
+            Ok((spot, forecast)) => {
+                (s.spot, s.forecast) = (Some(spot), Some((SystemTime::now(), forecast)));
+                s.retry_timer.stop();
+            }
+            Err(trouble) => {
+                // An older forecast still shows, for a day.
+                if s.older_than(EXPIRE_AFTER) {
+                    s.forecast = None;
+                }
+                if trouble == Trouble::Offline && s.enabled {
+                    s.retry_timer.start(slint::TimerMode::SingleShot, RETRY_INTERVAL, refresh);
+                }
+            }
+        }
+    });
+    publish();
+}
+
+pub fn refresh() {
+    let started = with(|s| {
+        if !s.enabled {
             return false;
         }
-        (s.fetching, s.fetch) = (false, None);
-        let expired = s.fetched_at.is_some_and(|t| t.elapsed().unwrap_or(EXPIRE_AFTER) >= EXPIRE_AFTER);
-        if s.phase != Phase::Ready || expired {
-            if expired {
-                s.forecast = None;
-            }
-            s.phase = reason;
-        }
-        if reason == Phase::Offline && s.enabled {
-            s.retry_timer.start(slint::TimerMode::SingleShot, RETRY_INTERVAL, refresh);
-        }
+        let location = s.location.trim().to_string();
+        let cached_spot = (!location.is_empty()).then(|| s.spot.clone()).flatten();
+        let imperial = s.imperial;
+        s.fetch = Some(core::spawn(async move {
+            let found = async {
+                let spot = match cached_spot {
+                    Some(spot) => spot,
+                    None => locate(&location).await?,
+                };
+                let forecast = forecast(&spot, imperial).await?;
+                Ok((spot, forecast))
+            };
+            fetched(found.await);
+        }));
         true
-    }) {
+    });
+    if started {
         publish();
     }
 }
 
-pub fn refresh() {
-    let Some((req_id, location, cached_spot, imperial)) = with(|s| {
-        if !s.enabled {
-            return None;
-        }
-        (s.fetch, s.request_id, s.fetching) = (None, s.request_id + 1, true);
-        if s.phase != Phase::Ready {
-            s.phase = Phase::Loading;
-        }
-        let name = s.location.trim().to_string();
-        Some((s.request_id, name.clone(), (!name.is_empty()).then(|| s.spot.clone()).flatten(), s.imperial))
-    }) else {
-        return;
-    };
-    publish();
-
-    let fetch = core::spawn(async move {
-        let spot = if let Some(spot) = cached_spot {
-            spot
-        } else if location.is_empty() {
-            let Some(body) = fetch_bytes("https://ipinfo.io/json").await else { return fail(req_id, Phase::Offline) };
-            let Some(spot) = parse_ipinfo(&body) else { return fail(req_id, Phase::Offline) };
-            spot
-        } else {
-            let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=1&format=json&language=en&name={}", encode_query(&location));
-            let Some(body) = fetch_bytes(&url).await else { return fail(req_id, Phase::Offline) };
-            match parse_geocode(&body) {
-                Ok(spot) => spot,
-                Err(r) => return fail(req_id, r),
-            }
-        };
-        let unit = if imperial { "&temperature_unit=fahrenheit&wind_speed_unit=mph" } else { "" };
-        let url = format!(
-            "https://api.open-meteo.com/v1/forecast?timezone=auto&timeformat=unixtime&forecast_days=7&forecast_hours=24&latitude={}&longitude={}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset{unit}",
-            spot.latitude, spot.longitude
-        );
-        let Some(body) = fetch_bytes(&url).await else { return fail(req_id, Phase::Offline) };
-        let Some(forecast) = parse_forecast(&body, spot.place.clone()) else { return fail(req_id, Phase::Offline) };
-        if with(|s| {
-            if s.request_id != req_id {
-                return false;
-            }
-            (s.spot, s.forecast, s.fetched_at, s.phase, s.fetching, s.fetch) = (Some(spot), Some(forecast), Some(SystemTime::now()), Phase::Ready, false, None);
-            s.retry_timer.stop();
-            true
-        }) {
-            publish();
-        }
-    });
-    with(|s| {
-        if s.request_id == req_id && s.fetching {
-            s.fetch = Some(fetch);
-        }
-    });
-}
-
 fn restart() {
     let enabled = with(|s| {
-        s.request_id += 1;
-        (s.fetch, s.fetching, s.spot, s.forecast, s.fetched_at, s.phase) = (None, false, None, None, None, Phase::Idle);
+        (s.fetch, s.spot, s.forecast, s.trouble) = (None, None, None, None);
         s.retry_timer.stop();
         if s.enabled {
             s.refresh_timer.start(slint::TimerMode::Repeated, REFRESH_INTERVAL, refresh);
@@ -541,12 +442,12 @@ fn set_location(next: &str) {
 }
 
 fn is_stale(s: &mut State) -> bool {
-    s.enabled && s.fetched_at.is_none_or(|t| t.elapsed().unwrap_or(STALE_AFTER) >= STALE_AFTER)
+    s.enabled && s.older_than(STALE_AFTER)
 }
 
-fn handle_ipc(args: &str) -> String {
+fn handle_ipc(args: &str) -> Option<String> {
     let (cmd, rest) = args.split_once(' ').map_or((args, ""), |(c, r)| (c, r.trim()));
-    match cmd {
+    Some(match cmd {
         "" | "panel" if with(|s| s.enabled) => {
             panels::toggle_on_focused("weather");
             "ok".into()
@@ -555,16 +456,15 @@ fn handle_ipc(args: &str) -> String {
         "status" => with(|s| {
             if !s.enabled {
                 "disabled".into()
-            } else if let (Phase::Ready, Some(f)) = (s.phase, &s.forecast) {
-                [f.current.condition.to_string(), temp(f.current.temperature), f.place.clone()]
-                    .into_iter()
-                    .filter(|p| !p.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-            } else if s.phase == Phase::Unknown {
-                format!("unknown: {}", s.location)
+            } else if let Some((_, r)) = &s.forecast {
+                let condition = wmo(r.current.weather_code, r.current.is_day == 1).0;
+                let place = s.spot.as_ref().map_or("", |sp| sp.place.as_str());
+                [condition, &temp(r.current.temperature_2m), place].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ")
             } else {
-                s.phase.as_str().into()
+                match s.phase() {
+                    "unknown" => format!("unknown: {}", s.location),
+                    phase => phase.into(),
+                }
             }
         }),
         "refresh" => {
@@ -576,9 +476,11 @@ fn handle_ipc(args: &str) -> String {
             set_location(if matches!(rest, "clear" | "auto") { "" } else { rest });
             "ok".into()
         }
-        other => format!("error: unknown weather command: {other}"),
-    }
+        _ => return None,
+    })
 }
+
+pub const COMMAND: ipc::Command = ipc::Command::new("weather", "[panel | status | refresh | location [NAME]]", handle_ipc);
 
 pub fn start() {
     let cfg = settings::get();
@@ -614,7 +516,6 @@ pub fn start() {
             publish()
         }
     });
-    ipc::register("weather", "[panel|status|refresh|location [NAME]]", handle_ipc);
     settings::on_change(|s| {
         if with(|st| {
             let diff = st.enabled != s.weather.enabled || st.location != s.weather.location;
@@ -638,8 +539,8 @@ mod tests {
             parse_geocode(r#"{"results":[{"name":"São Paulo","admin1":"São Paulo","latitude":-23.55,"longitude":-46.63}]}"#.as_bytes()).unwrap().place,
             "São Paulo, São Paulo"
         );
-        assert_eq!(parse_geocode(br#"{"generationtime_ms":0.2}"#), Err(Phase::Unknown));
-        assert_eq!(parse_geocode(br#"{"error":true,"reason":"overloaded"}"#), Err(Phase::Offline));
+        assert_eq!(parse_geocode(br#"{"generationtime_ms":0.2}"#), Err(Trouble::Unknown));
+        assert_eq!(parse_geocode(br#"{"error":true,"reason":"overloaded"}"#), Err(Trouble::Offline));
         assert_eq!(encode_query("São Paulo"), "S%C3%A3o%20Paulo");
         assert!(is_us_locale("en_US.UTF-8") && !is_us_locale("en_GB.UTF-8"));
 
@@ -649,15 +550,22 @@ mod tests {
             "hourly":{"time":[1700000000,1700003600,1700007200,1700010800],"temperature_2m":[22.0,23.0,24.0,21.0],"weather_code":[2,61,0,0],"precipitation_probability":[5,45,0,10],"is_day":[1,1,1,0]},
             "daily":{"time":[1699930800,1700017200],"weather_code":[2,63],"temperature_2m_max":[26.0,20.0],"temperature_2m_min":[16.0,14.0],"precipitation_probability_max":[15,80],"sunrise":[1699951000,1700037400],"sunset":[1700005000,1700091400]}
         }"#;
-        let f = parse_forecast(raw, "Curitiba, Parana".into()).unwrap();
-        assert_eq!(f.days[0].date, NaiveDate::from_ymd_opt(2023, 11, 14).unwrap());
-        let (view, hours, days) = project(&f, 1700001000, false);
+        let reply: ForecastReply = serde_json::from_slice(raw).unwrap();
+        let state = State {
+            enabled: true,
+            spot: Some(Spot { latitude: -25.4, longitude: -49.2, place: "Curitiba, Parana".into() }),
+            forecast: Some((SystemTime::now(), reply)),
+            ..Default::default()
+        };
+        let (view, hours, days) = view(&state, 1700001000);
         assert_eq!(hours.len(), 3);
         assert_eq!(hours[0].time, "20:13"); // 1700003600 UTC is 23:13:20 -> UTC-3 is 20:13
         assert_eq!(hours[0].temp, "23°");
         assert!(hours[0].show_rain && !hours[1].show_rain);
         assert_eq!(hours[2].icon, "weather-night");
         assert_eq!(days.len(), 2);
+        assert_eq!(days[0].name, "Today");
+        assert_eq!(days[1].name, "Wed"); // 2023-11-15 in UTC-3
         assert!((days[0].range_start - (2.0 / 12.0)).abs() < 1e-4);
         assert!((days[0].range_width - (10.0 / 12.0)).abs() < 1e-4);
         assert_eq!(view.sun_label, "Sunset");
