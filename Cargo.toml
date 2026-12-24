@@ -30,6 +30,7 @@ shlex = "2"
 # The version Slint's styled text already brings.
 pulldown-cmark = { version = "0.13", default-features = false }
 tempfile = "3"
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 libc = "0.2"
 khronos-egl = { version = "6", features = ["dynamic"] }
 wayland-egl = "0.32"

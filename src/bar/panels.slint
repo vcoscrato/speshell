@@ -24,6 +24,8 @@ export global Panels {
 export component PanelWindow inherits Window {
     in property <string> panel;
     in property <bool> from-bottom;
+    // The height from the bar to the screen's other edge.
+    in property <length> room: 1000px;
     in-out property <bool> entered;
     out property <length> want-width: content.preferred-width;
     callback dismiss();
@@ -46,7 +48,7 @@ export component PanelWindow inherits Window {
             animate opacity { duration: Theme.anim-fast; }
             content := VerticalLayout {
                 width: self.preferred-width; height: self.preferred-height;
-                if root.panel == "clock": ClockPanel { fade: surface.opacity; }
+                if root.panel == "clock": ClockPanel { fade: surface.opacity; room: root.room; }
                 if root.panel == "timer": TimerPanel { }
                 if root.panel == "power": PowerPanel { }
                 if root.panel == "battery": BatteryPanel { }

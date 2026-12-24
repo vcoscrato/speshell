@@ -159,6 +159,31 @@ The launcher shows each tool when its dependencies are installed.
 
 </details>
 
+### Calendar
+
+The clock panel lists what's on each day, from calendars you add by a name of
+yours to `config.ini`:
+
+```ini
+[Clock.Calendars]
+Work = https://calendar.google.com/calendar/ical/…/basic.ics
+Home = ~/Documents/home.ics
+```
+
+In Google Calendar, copy the "Secret address in iCal format" from the calendar's
+settings, under Integrate calendar. Outlook, Nextcloud and Fastmail have
+iCalendar links too. Speshell only reads them. Whoever has a secret address can
+read that calendar, so keep it like a password.
+
+Click a day to see its events, or press Tab until the month is outlined and use the
+arrow keys. Join opens an event's Google Meet, Zoom, Teams, Jitsi, Whereby or Webex
+call. Ten minutes before an event, a chip beside the clock shows it, and a click
+joins its call. Invitations you declined stay out, if the calendar is in Google.
+
+Calendars are read again when you open the panel and shortly before an event could
+begin, but not while the screen is locked or off. The last copies stay in
+`~/.local/share/speshell/calendars`, for when you are offline.
+
 ### Notes
 
 `speshell notes toggle` reopens the last note. Each note remembers whether

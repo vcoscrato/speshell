@@ -131,6 +131,7 @@ settings_schema! {
     },
     clock: Clock ("Clock") {
         calendar_url: String => "calendarUrl", "", text;
+        calendars: Vec<(String, String)> => pairs("Clock.Calendars", validate_calendar);
     },
     weather: Weather ("Weather") {
         enabled: bool => "enabled", false, boolean;
@@ -175,6 +176,10 @@ fn validate_command(_: &str, command: &str) -> Vec<&'static str> {
         Some(args) if args.first().is_some_and(|s| !s.is_empty() && !s.starts_with('-')) && !command.contains('\0') => vec![],
         _ => vec!["Expected a program name followed by optional arguments with balanced quotes."],
     }
+}
+
+fn validate_calendar(_: &str, source: &str) -> Vec<&'static str> {
+    if ["https://", "/", "~/"].iter().any(|start| source.starts_with(start)) { vec![] } else { vec!["Expected an https address or the path of a file."] }
 }
 
 fn validate_bang(key: &str, url: &str) -> Vec<&'static str> {

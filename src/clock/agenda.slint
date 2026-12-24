@@ -1,0 +1,94 @@
+import { Theme } from "../components/theme.slint";
+import { Label, LabelRole, ScrollView, Tooltip } from "../components/base.slint";
+import { Button, ButtonKind } from "../components/controls.slint";
+
+export struct AgendaRow {
+    from: string,
+    to: string,
+    title: string,
+    place: string,
+    call: bool,
+    now: bool,
+    soon: bool,
+    over: bool,
+}
+
+export struct AgendaState {
+    // Whether the settings name a calendar.
+    available: bool,
+    // The day listed, and what to say when nothing is on.
+    day: string,
+    empty: string,
+    // The first event that isn't over.
+    current: int,
+    trouble: string,
+    // What begins shortly, for the bar.
+    soon: string,
+    soon-when: string,
+    soon-call: bool,
+    soon-tip: string,
+}
+
+// What's on in the calendars, for the clock panel and the bar.
+export global Agenda {
+    in property <AgendaState> state;
+    in property <[AgendaRow]> rows;
+    callback join(int);
+    callback join-soon();
+}
+
+component EventRow inherits Rectangle {
+    in property <AgendaRow> event;
+    callback join();
+    touch := TouchArea { }
+    HorizontalLayout {
+        spacing: Theme.spacing-medium;
+        VerticalLayout {
+            width: round(46 * Theme.text-scale) * 1px; alignment: center; opacity: root.event.over ? 0.55 : 1;
+            Label { text: root.event.from; font-weight: 600; }
+            if root.event.to != "": Label { role: LabelRole.caption; text: root.event.to; }
+        }
+        Rectangle {
+            width: 4px;
+            Rectangle { height: parent.height - 14px; border-radius: 2px; background: root.event.now ? Theme.accent : Theme.card-hover; }
+        }
+        VerticalLayout {
+            alignment: center; horizontal-stretch: 1; opacity: root.event.over ? 0.55 : 1;
+            title := Label { role: LabelRole.title; text: root.event.title; min-width: 0px; }
+            if root.event.place != "": Label { role: LabelRole.caption; text: root.event.place; min-width: 0px; }
+        }
+        if root.event.call: Button {
+            cross-axis-self-alignment: center; text: "Join"; icon: "video"; kind: root.event.soon ? ButtonKind.primary : ButtonKind.secondary;
+            clicked => { root.join(); }
+        }
+    }
+    Tooltip {
+        width: 100%; height: 100%; shown: touch.has-hover && title.preferred-width > title.width;
+        text: root.event.title + (root.event.place == "" ? "" : "\n" + root.event.place);
+    }
+}
+
+// What's on the day chosen in the month.
+export component DayAgenda inherits VerticalLayout {
+    // The most height it may take.
+    in property <length> room;
+    property <length> row-height: max(48px, Theme.line-title + Theme.line-caption + Theme.spacing-medium);
+    property <string> day: Agenda.state.day;
+    property <length> events-room: root.room - name.preferred-height - root.spacing - (Agenda.state.trouble == "" ? 0px : Theme.line-caption + root.spacing);
+    spacing: Theme.spacing-tiny;
+    name := Label { role: LabelRole.title; text: Agenda.state.day; }
+    if Agenda.rows.length == 0 && Agenda.state.trouble == "": Label { role: LabelRole.caption; text: Agenda.state.empty; wrap: word-wrap; }
+    if Agenda.rows.length > 0: list := ScrollView {
+        // Opens at what isn't over yet.
+        function settle() { self.content-y = -clamp(Agenda.state.current * root.row-height, 0px, max(0px, Agenda.rows.length * root.row-height - self.max-height)); }
+        property <string> day: root.day;
+        property <int> current: Agenda.state.current;
+        // Whole rows, of which two always fit.
+        spacing: 0px; max-height: clamp(floor(root.events-room / root.row-height), 2, 6) * root.row-height;
+        init => { self.settle(); }
+        changed day => { self.settle(); }
+        changed current => { self.settle(); }
+        for event[i] in Agenda.rows: EventRow { height: root.row-height; event: event; join => { Agenda.join(i); } }
+    }
+    if Agenda.state.trouble != "": Label { role: LabelRole.caption; text: Agenda.state.trouble; wrap: word-wrap; }
+}

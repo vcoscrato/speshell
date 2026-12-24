@@ -3,7 +3,7 @@
 //! idling and the lid are the files beside it. All of it runs while config.ini is invalid too.
 
 pub mod battery;
-mod idle;
+pub mod idle;
 pub mod lid;
 pub mod session;
 

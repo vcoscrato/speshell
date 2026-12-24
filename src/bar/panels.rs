@@ -144,6 +144,8 @@ fn place(window: &PanelWindow) {
     let left = left(window);
     let (top, reach) = (super::at_top(), super::reach() + MARGIN);
     window.set_from_bottom(!top);
+    let screen = OPEN.with(|o| o.borrow().1.clone());
+    window.set_room((platform::screen_size(Some(&screen)).1 - reach - MARGIN) as f32);
     platform::update_spec(window.window(), |s| {
         s.anchor = Anchor::LEFT | if top { Anchor::TOP } else { Anchor::BOTTOM };
         s.margin = if top { (reach, 0, 0, left) } else { (0, 0, reach, left) };

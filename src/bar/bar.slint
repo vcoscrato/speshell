@@ -2,6 +2,7 @@ import { Theme } from "../components/theme.slint";
 import { Fx } from "../components/fx.slint";
 import { Separator, SpeshellMark, BarButton, Tooltip } from "../components/base.slint";
 import { Workspaces } from "../core/compositor.slint";
+import { Agenda } from "../clock/agenda.slint";
 import { Clock } from "../clock/clock.slint";
 import { Timers, TimerChip } from "../clock/timer.slint";
 import { Media, NowPlayingButton } from "../audio/media.slint";
@@ -59,7 +60,7 @@ export component BarWindow inherits Window {
     property <bool> show-weather: Weather.state.enabled && (Weather.state.ready || Weather.state.phase == "unknown" || root.open-panel == "weather");
     property <length> before-clock: Media.state.available ? media.preferred-width + Theme.spacing-tiny : 0px;
     property <length> after-clock-w: after-clock.preferred-width > 0 ? after-clock.preferred-width + Theme.spacing-tiny : 0px;
-    property <int> chip-count: Timers.chips.length + Activity.chips.length;
+    property <int> chip-count: Timers.chips.length + Activity.chips.length + (Agenda.state.soon == "" ? 0 : 1);
     property <length> fixed-width: root.edge * 2 + left.preferred-width + right.preferred-width + Theme.spacing-medium * 2 + root.before-clock;
     property <length> weather-width: !root.show-weather ? 0px : Theme.spacing-tiny
         + max(root.item-size, Weather.state.current-temp == "" ? 0px : root.weather-size + Theme.spacing-small * 3 + weather-full.preferred-width);
@@ -155,6 +156,7 @@ export component BarWindow inherits Window {
         // Measure the full labels independently of the compact choice, so they can expand again.
         chips-full := HorizontalLayout {
             visible: false;
+            if Agenda.state.soon != "": Text { text: Agenda.state.soon + "  " + Agenda.state.soon-when; font-size: Theme.font-body; font-weight: 600; }
             for timer in Timers.chips: Text { text: Timers.prefix(timer) + timer.text; font-size: Theme.font-body; font-weight: 600; }
             for chip in Activity.chips: Text { text: chip.label + "  " + chip.elapsed; font-size: Theme.font-body; font-weight: 600; }
         }
@@ -200,6 +202,14 @@ export component BarWindow inherits Window {
                 height: root.item-size; border-radius: min(10px, root.item-size / 3); background: Theme.card;
                 HorizontalLayout {
                     padding: Theme.spacing-micro; spacing: Theme.spacing-micro;
+                    if Agenda.state.soon != "": BarButton {
+                        size: root.item-size - Theme.spacing-micro * 2; compact: root.compact-chips; panel-button: false; tone: Theme.highlight;
+                        icon: Agenda.state.soon-call ? "video" : "calendar"; detail: Agenda.state.soon + "  "; text: Agenda.state.soon-when; label: Agenda.state.soon-tip;
+                        open: !Agenda.state.soon-call && root.open-panel == "clock";
+                        clicked => {
+                            if Agenda.state.soon-call { Agenda.join-soon(); } else { Panels.toggle("clock", root.monitor, clock.center-x); }
+                        }
+                    }
                     for timer in Timers.chips: TimerChip {
                         chip: timer; monitor: root.monitor; size: root.item-size - Theme.spacing-micro * 2; compact: root.compact-chips;
                         open: root.open-panel == "timer" && Timers.state.open-key == timer.key;

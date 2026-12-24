@@ -1,4 +1,6 @@
 //! The clock: the time in the bar, the clock panel, and countdown timers.
+mod agenda;
+mod ics;
 pub mod timers;
 
 use std::{
@@ -7,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Datelike, Local, Timelike};
+use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::bar::panels;
@@ -26,27 +28,34 @@ pub fn until_next_minute(now: &DateTime<Local>) -> Duration {
     Duration::from_millis(60_020 - now.timestamp_millis().rem_euclid(60_000) as u64)
 }
 
-fn month_index(day: chrono::NaiveDate) -> i32 {
-    day.year() * 12 + day.month0() as i32
+/// The first day of the month a number of months away.
+fn months_on(day: NaiveDate, by: i32) -> NaiveDate {
+    let month = day.year() * 12 + day.month0() as i32 + by;
+    NaiveDate::from_ymd_opt(month.div_euclid(12), month.rem_euclid(12) as u32 + 1, 1).unwrap_or(day)
 }
 
-/// The weeks of the month, from Sunday, and its first day.
-fn month_days(month: i32, today: chrono::NaiveDate) -> (Vec<Day>, chrono::NaiveDate) {
-    let first = chrono::NaiveDate::from_ymd_opt(month.div_euclid(12), month.rem_euclid(12) as u32 + 1, 1).unwrap();
-    let next = first.checked_add_months(chrono::Months::new(1)).unwrap();
-    let count = (next - first).num_days() as i32;
+/// The weeks of the month from its first day, from Sunday.
+fn month_days(first: NaiveDate, today: NaiveDate, chosen: NaiveDate) -> Vec<Day> {
+    let count = (months_on(first, 1) - first).num_days() as i32;
     let blanks = first.weekday().num_days_from_sunday() as i32;
-    let days = (0..(blanks + count + 6) / 7 * 7)
+    (0..(blanks + count + 6) / 7 * 7)
         .map(|i| {
-            let n = i - blanks + 1;
-            Day { number: if n > 0 && n <= count { n } else { 0 }, today: n > 0 && first.with_day(n as u32) == Some(today), weekend: matches!(i % 7, 0 | 6) }
+            let day = u32::try_from(i - blanks + 1).ok().and_then(|n| first.with_day(n));
+            Day {
+                number: day.map_or(0, |d| d.day() as i32),
+                today: day == Some(today),
+                weekend: matches!(i % 7, 0 | 6),
+                chosen: day == Some(chosen),
+                busy: day.is_some_and(agenda::busy),
+            }
         })
-        .collect();
-    (days, first)
+        .collect()
 }
 
 struct ClockPart {
-    month: Cell<i32>,
+    /// The first day of the month shown, and the day in the calendars.
+    month: Cell<NaiveDate>,
+    chosen: Cell<NaiveDate>,
     days: Rc<VecModel<Day>>,
     has_calendar: Cell<bool>,
     /// The theme's face, drawn over the dropdown's dial.
@@ -62,6 +71,13 @@ fn clock() -> Option<Rc<ClockPart>> {
     CLOCK.with(|c| c.borrow().clone())
 }
 
+/// Shows the time and what's on again.
+fn publish() {
+    if let Some(part) = clock() {
+        part.publish();
+    }
+}
+
 fn has_calendar(s: &settings::Settings) -> bool {
     !s.clock.calendar_url.is_empty() && launch::has_command("xdg-open")
 }
@@ -70,8 +86,9 @@ impl ClockPart {
     fn publish(&self) {
         let now = Local::now();
         let today = now.date_naive();
-        let month = self.month.get();
-        let (days, first) = month_days(month, today);
+        let (first, chosen) = (self.month.get(), self.chosen.get());
+        agenda::publish(first, chosen);
+        let days = month_days(first, today, chosen);
         let at = days.iter().position(|d| d.today).map(|i| i as i32);
         let weeks = days.len() as i32 / 7;
         crate::components::sync_rows(&self.days, days);
@@ -85,6 +102,7 @@ impl ClockPart {
             weeks,
             today_week: at.map_or(-1, |at| at / 7),
             today_weekday: at.map_or(-1, |at| at % 7),
+            away: at.is_none() || chosen != today,
             hour_turn,
             minute_turn,
             has_calendar: self.has_calendar.get(),
@@ -94,13 +112,19 @@ impl ClockPart {
     }
 
     fn shift(&self, by: i32) {
-        self.month.set(self.month.get() + by);
+        self.month.set(months_on(self.month.get(), by));
+        self.publish();
+    }
+
+    fn choose(&self, day: Option<NaiveDate>) {
+        let Some(day) = day else { return };
+        self.chosen.set(day);
+        self.month.set(months_on(day, 0));
         self.publish();
     }
 
     fn back_to_today(&self) {
-        self.month.set(month_index(Local::now().date_naive()));
-        self.publish();
+        self.choose(Some(Local::now().date_naive()));
     }
 }
 
@@ -109,6 +133,7 @@ fn arm(part: &Rc<ClockPart>) {
     let weak = Rc::downgrade(part);
     part.minute.start(slint::TimerMode::SingleShot, until_next_minute(&Local::now()), move || {
         if let Some(part) = weak.upgrade() {
+            agenda::tick();
             part.publish();
             arm(&part);
         }
@@ -129,8 +154,10 @@ pub const COMMAND: crate::core::ipc::Command = crate::core::ipc::Command::new("c
 pub fn start() {
     let Some(window) = panels::window() else { return };
     let days = Rc::new(VecModel::default());
+    let today = Local::now().date_naive();
     let part = Rc::new(ClockPart {
-        month: Cell::new(month_index(Local::now().date_naive())),
+        month: Cell::new(months_on(today, 0)),
+        chosen: Cell::new(today),
         days: days.clone(),
         has_calendar: Cell::new(has_calendar(&settings::get())),
         face: themes::effects_can_draw().then(|| attach_face(&window)),
@@ -140,6 +167,8 @@ pub fn start() {
         crate::slint_set!(w.global::<crate::Clock>(),
             set_days => ModelRc::from(days.clone()),
             on_shift => |by| if let Some(c) = clock() { c.shift(by); },
+            on_choose => |number| if let Some(c) = clock() { c.choose(c.month.get().with_day(number as u32)); },
+            on_step => |days| if let Some(c) = clock() { c.choose(c.chosen.get().checked_add_signed(chrono::Duration::days(days.into()))); },
             on_today => || if let Some(c) = clock() { c.back_to_today(); },
             on_open_calendar => || { launch::run("xdg-open", &["xdg-open".into(), settings::get().clock.calendar_url.clone()], None); panels::close(); },
         );
@@ -169,6 +198,7 @@ pub fn start() {
         let Some(part) = clock() else { return };
         if shown {
             part.back_to_today();
+            agenda::ask();
         } else if let Some((face, _)) = &part.face {
             face.borrow_mut().pause();
         }
@@ -176,5 +206,6 @@ pub fn start() {
     part.publish();
     arm(&part);
     CLOCK.set(Some(part));
+    agenda::start();
     timers::start();
 }
