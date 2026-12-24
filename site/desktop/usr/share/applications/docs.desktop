@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Docs
+Comment=How to set up Speshell
+Exec=xdg-open https://speshell.vcoscrato.com/docs
+Icon=docs

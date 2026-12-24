@@ -1,0 +1,86 @@
+// Takes the page's pictures, for screens without the live desktop: node site/pictures.mjs BROWSER [NAME…]
+// BROWSER is a Chromium with WebGL; the site must be built.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+const here = import.meta.dirname;
+const site = path.join(here, '../target/site/out');
+const pictures = path.join(here, 'page/pictures');
+const [browser, ...only] = process.argv.slice(2);
+const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css', wasm: 'application/wasm', svg: 'image/svg+xml', jpg: 'image/jpeg' };
+
+/** Where each part shows, in a square of the screen. */
+const TAKES = {
+  welcome: { part: 'launcher', x: 180 },
+  launcher: { x: 180 },
+  clipboard: { x: 180 },
+  notes: { x: 360 },
+  calendar: { x: 180 },
+  weather: { x: 180 },
+  dictation: { x: 360, after: 5200 },
+  sound: { x: 360 },
+  wifi: { x: 360 },
+  lock: { x: 180 },
+  yours: { x: 180, after: 3500 },
+};
+const [WIDTH, SIDE] = [1080, 720];
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const server = http.createServer((request, answer) => {
+  const name = path.join(site, new URL(request.url, 'http://site').pathname.replace(/\/$/, '/index.html'));
+  if (!fs.existsSync(name)) return answer.writeHead(404).end();
+  answer.writeHead(200, { 'content-type': TYPES[name.split('.').pop()] ?? 'application/octet-stream' });
+  fs.createReadStream(name).pipe(answer);
+});
+await new Promise((done) => server.listen(0, '127.0.0.1', done));
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'speshell-pictures-'));
+const flags = ['--headless=new', '--remote-debugging-port=0', '--no-first-run', '--mute-audio', '--hide-scrollbars', '--ignore-gpu-blocklist', '--use-angle=vulkan'];
+const chromium = spawn(browser, [...flags, '--user-data-dir=' + profile, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+const port = await new Promise((done) => chromium.stderr.on('data', (line) => {
+  const at = String(line).match(/ws:\/\/[^:]+:(\d+)/);
+  if (at) done(at[1]);
+}));
+const tab = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page');
+const socket = new WebSocket(tab.webSocketDebuggerUrl);
+await new Promise((done) => (socket.onopen = done));
+const asked = new Map();
+socket.onmessage = ({ data }) => {
+  const { id, result } = JSON.parse(data);
+  asked.get(id)?.(result);
+};
+let last = 0;
+const call = (method, params = {}) => new Promise((done) => {
+  asked.set(++last, done);
+  socket.send(JSON.stringify({ id: last, method, params }));
+});
+const run = async (expression) => (await call('Runtime.evaluate', { expression, awaitPromise: true })).result.value;
+
+fs.mkdirSync(pictures, { recursive: true });
+await sleep(3500);
+for (const [name, { part = name, x, after = 1800 }] of Object.entries(TAKES)) {
+  if (only.length && !only.includes(name)) continue;
+  await call('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: SIDE, deviceScaleFactor: 1.5, mobile: false });
+  await call('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
+  while (!(await run('document.documentElement.classList.contains("ready")'))) await sleep(100);
+  await sleep(800);
+  // The windows, without the page's own.
+  await run('document.querySelectorAll(".card").forEach((card) => (card.style.visibility = "hidden"))');
+  await run(`scrollTo({ top: innerHeight * ${part === 'yours' ? 2 : 1}, behavior: 'instant' })`);
+  await sleep(5500);
+  if (part === 'yours') {
+    await run(`document.querySelector('[data-theme-id=water]').click();
+      for (const key of ['width', 'margin', 'outline']) document.querySelector(\`[data-key=\${key}]\`).click()`);
+  } else await run(`document.querySelector('[data-part=${part}]').click()`);
+  await sleep(after);
+  const { data } = await call('Page.captureScreenshot', { format: 'jpeg', quality: 82, clip: { x, y: await run('scrollY'), width: SIDE, height: SIDE, scale: 1 } });
+  fs.writeFileSync(path.join(pictures, name + '.jpg'), Buffer.from(data, 'base64'));
+  console.log(name);
+}
+chromium.kill();
+await sleep(300);
+fs.rmSync(profile, { recursive: true, force: true });
+server.close();
+process.exit();

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en" data-theme="cosmos">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speshell</title>
+<meta name="description" content="A desktop shell for Arch Linux and Hyprland. Try it in your browser.">
+<link rel="canonical" href="https://speshell.vcoscrato.com/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://speshell.vcoscrato.com/">
+<meta property="og:title" content="Speshell">
+<meta property="og:description" content="A desktop shell for Arch Linux and Hyprland. Try it in your browser.">
+<meta property="og:image" content="https://speshell.vcoscrato.com/pictures/welcome.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="themes/cosmos.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script>
+// The desktop needs a mouse's room; without it, or without WebGL (main.js), the page has pictures.
+if (matchMedia('(min-width: 1080px) and (min-height: 600px)').matches) document.documentElement.className = 'live';
+</script>
+<script type="module" src="main.js"></script>
+</head>
+<body>
+<div class="stage" id="stage" tabindex="-1"></div>
+<main>
+<section class="step" id="welcome">
+  <div class="card">
+    <h1>Speshell</h1>
+    <p>A desktop shell for Hyprland.<span class="only-live"> This is it, running in your browser.</span></p>
+    <div class="install"><code>paru -S speshell-bin</code><button type="button" data-copy="paru -S speshell-bin">Copy</button></div>
+    <p class="row"><button type="button" class="main only-live" data-next>Try it</button><a href="docs.html">Docs</a><a href="https://github.com/vcoscrato/speshell">GitHub</a></p>
+    <p class="aside">133 MiB of memory, 0% CPU at rest</p>
+  </div>
+  <img class="still" src="pictures/welcome.jpg" alt="The launcher open over a desktop" width="1080" height="1080">
+</section>
+<section class="step" id="parts">
+  <div class="card">
+    <h2>What’s in it</h2>
+    <p class="chips"><button type="button" data-part="launcher">Launcher</button><button type="button" data-part="clipboard">Clipboard</button><button type="button" data-part="notes">Notes</button><button type="button" data-part="calendar">Calendar</button><button type="button" data-part="weather">Weather</button><button type="button" data-part="dictation">Dictation</button><button type="button" data-part="sound">Sound</button><button type="button" data-part="wifi">Wi‑Fi</button><button type="button" data-part="lock">Lock screen</button></p>
+  </div>
+  <img class="still" alt="" width="1080" height="1080">
+</section>
+<section class="step" id="yours">
+  <div class="card">
+    <h2>One text file</h2>
+<pre class="config"><i>[Appearance]</i>
+textScale = <button type="button" data-section="Appearance" data-key="textScale" data-values="1.0 1.2">1.0</button>
+
+<i>[Bar]</i>
+position = <button type="button" data-section="Bar" data-key="position" data-values="top bottom">top</button>
+height = <button type="button" data-section="Bar" data-key="height" data-values="32 44">32</button>
+width = <button type="button" data-section="Bar" data-key="width" data-values="100 84">100</button>
+margin = <button type="button" data-section="Bar" data-key="margin" data-values="0 8">0</button>
+outline = <button type="button" data-section="Bar" data-key="outline" data-values="edges full">edges</button></pre>
+    <p class="themes"><button type="button" data-theme-id="cosmos" aria-label="Cosmos" title="Cosmos"><img src="themes/cosmos.svg" alt="" width="22" height="22"></button><button type="button" data-theme-id="fire" aria-label="Fire" title="Fire"><img src="themes/fire.svg" alt="" width="22" height="22"></button><button type="button" data-theme-id="water" aria-label="Water" title="Water"><img src="themes/water.svg" alt="" width="22" height="22"></button><button type="button" data-theme-id="air" aria-label="Air" title="Air"><img src="themes/air.svg" alt="" width="22" height="22"></button><button type="button" data-theme-id="earth" aria-label="Earth" title="Earth"><img src="themes/earth.svg" alt="" width="22" height="22"></button><button type="button" data-theme-id="sugar" aria-label="Sugar" title="Sugar"><img src="themes/sugar.svg" alt="" width="22" height="22"></button><button type="button" data-theme-id="christmas" aria-label="Christmas" title="Christmas"><img src="themes/christmas.svg" alt="" width="22" height="22"></button><button type="button" data-theme-id="relampago" aria-label="Relâmpago" title="Relâmpago"><img src="themes/relampago.svg" alt="" width="22" height="22"></button></p>
+  </div>
+  <img class="still" src="pictures/yours.jpg" alt="A floating bar in the Water theme" width="1080" height="1080" loading="lazy">
+</section>
+</main>
+</body>
+</html>

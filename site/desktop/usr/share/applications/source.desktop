@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Source
+Comment=Speshell on GitHub
+Exec=xdg-open https://github.com/vcoscrato/speshell
+Icon=source

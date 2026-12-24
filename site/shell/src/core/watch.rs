@@ -1,0 +1,45 @@
+//! Following files.
+use std::{
+    cell::Cell,
+    ffi::{OsStr, OsString},
+    future::poll_fn,
+    path::Path,
+    rc::Rc,
+    task::{Poll, Waker},
+};
+
+pub fn matching(dir: &Path, pred: impl Fn(&OsStr) -> bool + 'static, changed: impl Fn() + 'static) {
+    std::mem::forget(watch(dir, pred, changed));
+}
+
+pub fn file_task(dir: &Path, name: OsString, changed: impl Fn() + 'static) -> Option<super::Task> {
+    Some(watch(dir, move |n| n == name, changed))
+}
+
+pub fn file(dir: &Path, name: OsString, changed: impl Fn() + 'static) {
+    matching(dir, move |n| n == name, changed);
+}
+
+fn watch(dir: &Path, pred: impl Fn(&OsStr) -> bool + 'static, changed: impl Fn() + 'static) -> super::Task {
+    let dir = dir.to_path_buf();
+    let (hit, waker) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(None::<Waker>)));
+    std::fs::on_change({
+        let (hit, waker) = (hit.clone(), waker.clone());
+        move |path| {
+            if path.parent() == Some(&dir) && path.file_name().is_some_and(&pred) {
+                hit.set(true);
+                waker.take().map(Waker::wake);
+            }
+        }
+    });
+    super::spawn(async move {
+        loop {
+            poll_fn(|cx| {
+                waker.set(Some(cx.waker().clone()));
+                if hit.replace(false) { Poll::Ready(()) } else { Poll::Pending }
+            })
+            .await;
+            changed();
+        }
+    })
+}

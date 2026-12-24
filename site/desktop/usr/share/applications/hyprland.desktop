@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Hyprland Wiki
+Comment=How to set up Hyprland
+Exec=xdg-open https://wiki.hypr.land
+Icon=hyprland

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Arch Wiki
+Comment=Everything about Arch Linux
+Exec=xdg-open https://wiki.archlinux.org
+Icon=arch

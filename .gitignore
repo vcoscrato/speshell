@@ -2,6 +2,7 @@
 .codex
 .claude
 __pycache__/
+.wrangler/
 # makepkg's output, beside the PKGBUILD.
 /packaging/*.pkg.tar.*
 /packaging/pkg/

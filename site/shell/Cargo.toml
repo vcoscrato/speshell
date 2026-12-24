@@ -1,0 +1,55 @@
+# The shell for the browser. build.py puts its sources beside the ones here, which take the place of
+# those that reach the system, and builds the whole.
+[package]
+name = "speshell-web"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[workspace]
+members = ["gl", "os"]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+os = { path = "os" }
+gl = { path = "gl" }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "serde", "renderer-femtovg", "unstable-fontique-012"] }
+i-slint-core = { version = "=1.19.1", features = ["svg", "image-decoders"] }
+i-slint-renderer-femtovg = "=1.19.1"
+futures-lite = "2"
+async-channel = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "wasmbind"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+shlex = "2"
+pulldown-cmark = { version = "0.13", default-features = false }
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always", "js"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "CanvasRenderingContext2d", "CssStyleDeclaration", "Document", "DomRect", "Element", "HtmlCanvasElement", "HtmlElement", "HtmlImageElement",
+    "ImageData", "KeyboardEvent", "MouseEvent", "PointerEvent", "WebGl2RenderingContext", "WebGlContextAttributes", "WebGlTexture", "WheelEvent",
+    "Window", "console", "Clipboard", "Navigator", "Node", "EventTarget", "AddEventListenerOptions", "DomTokenList",
+] }
+
+[build-dependencies]
+slint-build = "=1.19.1"
+
+[lints.rust]
+unexpected_cfgs = "allow"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = "s"
+panic = "abort"
+
+# To try a change: quick to build, and big.
+[profile.dev]
+opt-level = 1
+debug = false

@@ -65,6 +65,14 @@ smoke out=(dev / "smoke") *command: build
 gate out=(dev / "gate"):
     just smoke {{quote(out)}} --bare /gate.sh
 
+# Build the website, with the shell in it. Pass --serve to open it at http://localhost:8080, --dev to build faster.
+site *args:
+    python3 site/build.py {{ args }}
+
+# Build the website and put it online, at speshell.vcoscrato.com.
+site-publish: site
+    wrangler deploy --config site/wrangler.jsonc --assets {{quote(target / "site/out")}}
+
 # Compare with Quickshell. Use desktop, laptop or laptop-battery to record this run in benchmarks/.
 bench machine="": build
     python benchmarks/bench.py "{{bin}}" {{quote(machine)}}
