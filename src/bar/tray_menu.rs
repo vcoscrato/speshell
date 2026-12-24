@@ -6,14 +6,19 @@ use futures_lite::StreamExt;
 use slint::{Model, VecModel};
 use zbus::zvariant::{OwnedValue, Value};
 
-use crate::bar::panels;
+use crate::bar::{
+    panels,
+    tray::{Picture, picture},
+};
 use crate::core::{Task, bus, icon_theme, windows, within};
 use crate::{TrayMenuEntry, TrayMenuState};
 
 const IFACE: &str = "com.canonical.dbusmenu";
 const TIMEOUT: Duration = Duration::from_secs(2);
 const ICON_PX: u32 = 24;
-const ICON_MAX_PX: u32 = 32;
+/// Twice the size a row shows.
+const SHOWN_PX: u32 = 32;
+const ICON_MAX_PX: u32 = 64;
 
 /// The tray item whose menu it is, and where its app serves it.
 #[derive(Clone, Default)]
@@ -60,6 +65,7 @@ fn entry(id: i32, props: &HashMap<String, OwnedValue>, has_children: bool) -> Op
         separator: text("type").is_some_and(|t| t == "separator"),
         enabled: bus::get(props, "enabled").unwrap_or(true),
         icon: Default::default(),
+        inked: false,
         selectable,
         checked: selectable && props.get("toggle-state").and_then(|v| bus::int(v)) == Some(1),
         has_submenu: text("children-display").map_or(has_children, |shown| shown == "submenu"),
@@ -152,10 +158,10 @@ fn fetch(opens: bool) {
         .await;
         let model = model();
         for (id, icon) in loaded {
-            if let Some(image) = icon.into_image()
+            if let Some(Picture { image, inked }) = icon.into_image().and_then(|i| picture(&i, SHOWN_PX))
                 && let Some((row, entry)) = model.iter().enumerate().find(|(_, entry)| entry.id == id)
             {
-                model.set_row_data(row, TrayMenuEntry { icon: image, ..entry });
+                model.set_row_data(row, TrayMenuEntry { icon: image, inked, ..entry });
             }
         }
     });

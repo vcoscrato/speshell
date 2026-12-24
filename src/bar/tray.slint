@@ -3,10 +3,11 @@ import { Tooltip, Icon, Label, LabelRole, ScrollView } from "../components/base.
 import { Pressable, IconButton } from "../components/controls.slint";
 import { EmptyState } from "../components/layout.slint";
 
-export struct TrayItemData { key: string, label: string, icon: image }
+// An inked icon is a shape to draw in the theme's ink.
+export struct TrayItemData { key: string, label: string, icon: image, inked: bool }
 
 export struct TrayMenuEntry {
-    id: int, label: string, separator: bool, enabled: bool, icon: image, selectable: bool, checked: bool, has-submenu: bool,
+    id: int, label: string, separator: bool, enabled: bool, icon: image, inked: bool, selectable: bool, checked: bool, has-submenu: bool,
 }
 
 export struct TrayMenuState { item-key: string, title: string, can-back: bool, loading: bool }
@@ -33,7 +34,7 @@ export component TrayIcon inherits Rectangle {
     animate background { duration: Theme.anim-fast; }
     if root.item.icon.width > 0: Image {
         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: Theme.icon-medium; height: Theme.icon-medium;
-        source: root.item.icon; image-fit: contain;
+        source: root.item.icon; colorize: root.item.inked ? Theme.text : transparent; image-fit: contain;
     }
     if root.item.icon.width == 0: Icon {
         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; name: "tray-fallback"; size: Theme.icon-medium;
@@ -79,7 +80,7 @@ component TrayMenuRow inherits Pressable {
         padding-left: Theme.spacing-small; padding-right: Theme.spacing-small; spacing: Theme.spacing-small;
         if root.entry.icon.width > 0: Image {
             cross-axis-self-alignment: center; width: 16px; height: 16px; source: root.entry.icon;
-            image-fit: contain;
+            colorize: root.entry.inked ? Theme.text : transparent; image-fit: contain;
         }
         Label { horizontal-stretch: 1; text: root.entry.label; font-weight: root.entry.checked ? 600 : 400; }
         if root.entry.has-submenu || root.entry.selectable: Icon {

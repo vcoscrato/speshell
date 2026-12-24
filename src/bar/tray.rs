@@ -3,6 +3,8 @@
 //! and hidden-app detection.
 use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc, time::Duration};
 
+use i_slint_core::graphics::{ImageInner, SharedImageBuffer};
+use image::{RgbaImage, imageops};
 use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use zbus::{
     Connection,
@@ -26,7 +28,8 @@ const WATCHER_IFACE: &str = "org.kde.StatusNotifierWatcher";
 const SNI_KDE: &str = "org.kde.StatusNotifierItem";
 const SNI_FDO: &str = "org.freedesktop.StatusNotifierItem";
 const TIMEOUT: Duration = Duration::from_secs(2);
-const TARGET_ICON_PX: i32 = 36;
+/// Twice the size the bar shows, for sharp icons on a scaled display.
+const SHOWN_PX: u32 = 36;
 const ICON_PX: u32 = 24;
 const ICON_MAX_PX: u32 = 64;
 
@@ -111,15 +114,23 @@ struct Address {
     iface: &'static str,
 }
 
+/// An app's icon, ready to show.
+#[derive(Clone, Default)]
+pub struct Picture {
+    pub image: Image,
+    /// Drawn in one ink, for the theme's to take its place.
+    pub inked: bool,
+}
+
 #[derive(Default)]
 struct Icon {
     name: String,
-    named: Option<Image>,
-    pixmap: Option<Image>,
+    named: Option<Picture>,
+    pixmap: Option<Picture>,
 }
 
 impl Icon {
-    fn image(&self) -> Option<&Image> {
+    fn picture(&self) -> Option<&Picture> {
         self.named.as_ref().or(self.pixmap.as_ref())
     }
 }
@@ -155,8 +166,8 @@ impl Item {
     fn to_row(&self) -> TrayItemData {
         let [usual, attention] = &self.icons;
         let asks = self.status == "NeedsAttention";
-        let icon = attention.image().filter(|_| asks).or_else(|| usual.image());
-        TrayItemData { key: self.key.as_str().into(), label: self.label().into(), icon: icon.cloned().unwrap_or_default() }
+        let Picture { image, inked } = attention.picture().filter(|_| asks).or_else(|| usual.picture()).cloned().unwrap_or_default();
+        TrayItemData { key: self.key.as_str().into(), label: self.label().into(), icon: image, inked }
     }
 }
 
@@ -195,7 +206,7 @@ fn decode_argb_pixmap(value: &OwnedValue) -> Option<(u32, u32, Vec<u8>)> {
         .collect();
     let (w, h, raw) = valid
         .iter()
-        .filter(|(w, h, _)| (*w).min(*h) >= TARGET_ICON_PX)
+        .filter(|(w, h, _)| (*w).min(*h) >= SHOWN_PX as i32)
         .min_by_key(|(w, h, _)| (*w).min(*h))
         .or_else(|| valid.iter().max_by_key(|(w, h, _)| (*w).min(*h)))?;
     let mut rgba = Vec::with_capacity(raw.len());
@@ -205,9 +216,47 @@ fn decode_argb_pixmap(value: &OwnedValue) -> Option<(u32, u32, Vec<u8>)> {
     Some((*w as u32, *h as u32, rgba))
 }
 
-fn pixmap_image(value: &OwnedValue) -> Option<Image> {
+fn pixmap_picture(value: &OwnedValue) -> Option<Picture> {
     let (w, h, rgba) = decode_argb_pixmap(value)?;
-    Some(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h)))
+    picture(&Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h)), SHOWN_PX)
+}
+
+/// An app's icon at `px` pixels, without the empty margin around it. Apps draw their gray icons for
+/// a dark panel or a light one: those become the shape of their main tone, light or dark, with the
+/// other cut out, to be drawn in the theme's ink. None for an empty icon.
+pub fn picture(icon: &Image, px: u32) -> Option<Picture> {
+    let pixels = match <&ImageInner>::from(icon).render_to_buffer(Some([px * 2, px * 2].into()))? {
+        SharedImageBuffer::RGBA8Premultiplied(drawn) => drawn,
+        _ => icon.to_rgba8_premultiplied()?,
+    };
+    let mut pixels = RgbaImage::from_raw(pixels.width(), pixels.height(), pixels.as_bytes().to_vec())?;
+    let light = |[r, g, b, _]: [u8; 4]| (r as u64 + g as u64 + b as u64) / 3;
+    let (mut opaque, mut lit, mut colorful) = (0, 0, 0);
+    for p in pixels.pixels() {
+        let ([r, g, b, _], a) = (p.0, p.0[3] as u64);
+        opaque += a;
+        lit += light(p.0);
+        if (r.max(g).max(b) - r.min(g).min(b)) as u64 * 6 > a {
+            colorful += a;
+        }
+    }
+    let inked = colorful * 50 < opaque;
+    if inked {
+        let tone = |p: [u8; 4]| if lit * 2 >= opaque { light(p) } else { (p[3] as u64).saturating_sub(light(p)) };
+        let main = pixels.pixels().filter(|p| tone(p.0) * 2 >= p.0[3] as u64).fold((0, 0), |(t, a), p| (t + tone(p.0), a + p.0[3] as u64));
+        for p in pixels.pixels_mut() {
+            p.0 = [(tone(p.0) * main.1 / main.0.max(1)).min(255) as u8; 4];
+        }
+    }
+    // Its middle stays, and a small mark, such as a dot, stays small.
+    let (w, h) = pixels.dimensions();
+    let reach = |at: u32, of: u32| (at * 2 + 1).abs_diff(of) + 1;
+    let filled = pixels.enumerate_pixels().filter(|(.., p)| p.0[3] >= 32).map(|(x, y, _)| reach(x, w).max(reach(y, h))).max()?;
+    let side = filled.max(w.max(h) * 3 / 4);
+    let mut square = RgbaImage::new(side, side);
+    imageops::replace(&mut square, &pixels, (side as i64 - w as i64) / 2, (side as i64 - h as i64) / 2);
+    let shown = imageops::resize(&square, px, px, imageops::FilterType::Triangle);
+    Some(Picture { image: Image::from_rgba8_premultiplied(SharedPixelBuffer::clone_from_slice(shown.as_raw(), px, px)), inked })
 }
 
 /// Loads the item's named icon `which`, unless it has another name by then.
@@ -219,11 +268,11 @@ fn load_icon(item: &Item, which: usize) {
     let _ = slint::spawn_local(async move {
         let wanted = name.clone();
         let loaded = blocking::unblock(move || icon_theme::load(&wanted, ICON_PX, Some(Path::new(&theme_path)), ICON_MAX_PX)).await;
-        let Some(image) = loaded.and_then(icon_theme::Decoded::into_image) else { return };
+        let Some(picture) = loaded.and_then(icon_theme::Decoded::into_image).and_then(|i| picture(&i, SHOWN_PX)) else { return };
         let icon = |i: &mut Item| {
             let icon = &mut i.icons[which];
             icon.name == name && {
-                icon.named = Some(image);
+                icon.named = Some(picture);
                 true
             }
         };
@@ -262,7 +311,7 @@ fn apply_props(it: &mut Item, props: &HashMap<String, OwnedValue>) {
     for (which, (name, pixmap)) in ICONS.into_iter().enumerate() {
         let icon = &mut it.icons[which];
         if let Some(v) = props.get(pixmap) {
-            icon.pixmap = pixmap_image(v);
+            icon.pixmap = pixmap_picture(v);
         }
         let renamed = bus::get::<String>(props, name).filter(|v| *v != icon.name);
         let load = moved || renamed.is_some();

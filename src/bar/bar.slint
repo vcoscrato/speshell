@@ -229,9 +229,8 @@ export component BarWindow inherits Window {
             x: bar.width - self.preferred-width - root.edge; y: (bar.height - root.item-size) / 2; width: self.preferred-width;
             height: root.item-size; spacing: Theme.spacing-small; alignment: start;
             if Tray.items.length > 0: HorizontalLayout {
-                spacing: Theme.spacing-tiny;
                 for item in Tray.items: TrayIcon {
-                    y: (parent.height - self.height) / 2; item: item; monitor: root.monitor; size: root.item-size - Theme.spacing-tiny;
+                    item: item; monitor: root.monitor; size: root.item-size;
                     menu-open: root.open-panel == "tray-menu" && Tray.menu.item-key == item.key;
                 }
             }
