@@ -1,10 +1,14 @@
 //! Apply the selected theme to every window, the wallpaper and the app palette.
 //! Each theme remembers its last wallpaper in theme.json. Both `msg theme NAME`
 //! and SPESHELL_FX allow a temporary preview without updating that selection.
+//! A theme with a light version wears it from sunrise to sunset, unless [Appearance] mode
+//! or a switch by hand says otherwise.
 pub mod controls;
+mod daylight;
 pub mod fx;
 pub mod library;
 pub mod palette;
+mod skies;
 pub mod wallpaper;
 
 use slint::Image;
@@ -17,7 +21,8 @@ use std::{
 
 use crate::core::{Listeners, ipc::Command, launch, paths, settings, watch, windows};
 use crate::platform::{self, gl};
-use library::{Library, Saved};
+use daylight::Sun;
+use library::{Held, Library, Saved, Version};
 use wallpaper::Source;
 
 mod air;
@@ -30,14 +35,14 @@ mod sugar;
 mod water;
 
 fx::theme::themes! {
-    Air => air, "cloud-sea";
-    Christmas => christmas, "fir-village";
-    Cosmos => cosmos, "spiral-galaxy";
-    Earth => earth, "jade-valley";
-    Fire => fire, "ember-dusk";
-    Relampago => relampago, "thunder-road";
-    Sugar => sugar, "macaron-rain";
-    Water => water, "polar-night";
+    Air => air, light "cloud-sea" (820, 30, 1000), dark "lantern-night" (100, 60, 900);
+    Christmas => christmas, light "snow-day" (640, 30, 1020), dark "fir-village" (640, 30, 1020);
+    Cosmos => cosmos, "black-hole" (300, 40, 1300);
+    Earth => earth, light "jade-valley" (420, 110, 1000), dark "moonlit-fields" (640, 60, 940);
+    Fire => fire, light "volcano-noon" (1180, 0, 740), dark "ember-dusk" (1000, 60, 900);
+    Relampago => relampago, "thunder-road" (1060, 0, 840);
+    Sugar => sugar, light "macaron-rain" (560, 20, 1100), dark "macaron-night" (560, 20, 1100);
+    Water => water, light "ice-harbor" (700, 250, 960), dark "polar-night" (420, 70, 1060);
 }
 
 /// A built-in theme's mark, and nothing for others.
@@ -51,7 +56,11 @@ pub(crate) fn emblem(id: &str) -> Image {
 
 pub struct Active {
     pub id: String,
+    pub version: Version,
+    /// Whether the theme has a version for the day and one for the night.
+    pub has_light: bool,
     pub palette: palette::Palette,
+    pub font: String,
     pub effects: Option<fx::Theme>,
     pub wallpaper: Option<PathBuf>,
 }
@@ -80,6 +89,8 @@ thread_local! {
     static PREWARM: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
     static REPORTED: RefCell<String> = const { RefCell::new(String::new()) };
     static EXPORT: RefCell<Export> = RefCell::default();
+    static TURN: slint::Timer = slint::Timer::default();
+    static MODE: Cell<settings::ThemeMode> = const { Cell::new(settings::ThemeMode::Auto) };
 }
 
 pub fn active() -> Rc<Active> {
@@ -122,12 +133,94 @@ pub fn draws_wallpaper() -> bool {
 
 const NO_WALLPAPER: &str = "error: Speshell doesn't draw the wallpaper: [Appearance] drawWallpaper is false";
 
+fn is_past(time: i64) -> bool {
+    chrono::Local::now().timestamp() >= time
+}
+
+/// The version to wear: the one in the settings, the one held by hand, or the day's.
+fn wanted(saved: &Saved) -> Version {
+    use settings::ThemeMode;
+    match settings::get().appearance.mode {
+        ThemeMode::Light => Version::Light,
+        ThemeMode::Dark => Version::Dark,
+        ThemeMode::Auto => match saved.held.filter(|h| !is_past(h.until)) {
+            Some(held) => held.version,
+            None if Sun::now().up => Version::Light,
+            None => Version::Dark,
+        },
+    }
+}
+
+/// The version of a theme that shows if it is picked now.
+pub fn version_of(theme: &library::Theme) -> Version {
+    SAVED.with(|s| theme.wears(wanted(&s.borrow())))
+}
+
+/// Switches by hand: until the sun next rises or sets if the theme follows it, and for good if not.
+fn hold(s: &mut Saved, version: Version) -> Result<(), String> {
+    if settings::get().appearance.mode == settings::ThemeMode::Auto {
+        let sun = Sun::now();
+        let days = if sun.up { Version::Light } else { Version::Dark };
+        s.held = (version != days).then_some(Held { version, until: sun.until });
+        return Ok(());
+    }
+    settings::set_property("Appearance", "mode", version.name())
+}
+
+pub fn switch_to(version: Version) -> Result<(), String> {
+    if !active().has_light {
+        return Err(format!("{} has one version", Library::scan().theme(&active().id).name));
+    }
+    let mut s = saved();
+    hold(&mut s, version)?;
+    SAVED.set(s);
+    follow_day();
+    Ok(())
+}
+
+fn follow_the_sun() -> Result<(), String> {
+    SAVED.with(|s| s.borrow_mut().held = None);
+    settings::set_property("Appearance", "mode", settings::ThemeMode::Auto.name())?;
+    follow_day();
+    Ok(())
+}
+
+/// Wears the version to wear now, and looks again when the sun next rises or sets.
+pub fn follow_day() {
+    let library = Library::scan();
+    keep(&library, reconcile(&library, saved(), false));
+    wear(false, false);
+    publish_versions();
+    let auto = settings::get().appearance.mode == settings::ThemeMode::Auto;
+    TURN.with(|timer| {
+        if !auto {
+            return timer.stop();
+        }
+        let wait = (Sun::now().until - chrono::Local::now().timestamp()).clamp(1, 6 * 3600);
+        timer.start(slint::TimerMode::SingleShot, Duration::from_secs(wait as u64), follow_day);
+    });
+}
+
+/// What the Displays panel's button says of the versions.
+fn publish_versions() {
+    let a = active();
+    let auto = settings::get().appearance.mode == settings::ThemeMode::Auto;
+    let turn = chrono::DateTime::from_timestamp(Sun::now().until, 0).filter(|_| auto).map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string());
+    let (available, light) = (a.has_light, a.version == Version::Light);
+    windows::publish("theme.versions", move |w| {
+        crate::slint_set!(w.global::<crate::Versions>(),
+            set_available => available, set_light => light, set_until => turn.clone().unwrap_or_default().into(),
+        );
+    });
+}
+
 fn selection(library: &Library) -> (String, Option<PathBuf>, bool) {
     let saved = saved();
     let asked = ASKED.with(|a| a.borrow().clone()).or_else(|| std::env::var("SPESHELL_FX").ok().and_then(|n| fx::Theme::named(&n)).map(|t| t.id().to_string()));
+    let path = |id: &str| library.wallpaper_for(id, version_of(library.theme(id)), &saved).map(|w| w.path.clone());
     match asked.filter(|id| library.has(id)) {
-        Some(id) => (id.clone(), library.wallpaper_for(&id, &saved), false),
-        None => (saved.theme.clone(), library.own(&saved.theme, &saved.wallpaper), true),
+        Some(id) => (id.clone(), path(&id), false),
+        None => (saved.theme.clone(), path(&saved.theme), true),
     }
 }
 
@@ -136,32 +229,39 @@ fn reconcile(library: &Library, mut s: Saved, launch: bool) -> Saved {
         s.theme = library::DEFAULT.into();
         s.wallpaper.clear();
     }
+    s.held = s.held.filter(|h| !is_past(h.until));
+    // One that theme.json names and nobody chose here, as after an edit of the file.
+    if let Some(named) = library.own(&s.theme, &s.wallpaper).filter(|w| !s.chosen.values().any(|c| w.path.as_os_str() == c.as_str())) {
+        s.remember(named);
+    }
     if launch {
         use settings::Shuffle;
         let shuffle = settings::get().appearance.shuffle_at_launch;
         if matches!(shuffle, Shuffle::Theme | Shuffle::Both)
             && let Some(id) = library.random_theme(&s.theme)
         {
-            s.wallpaper = library.wallpaper_for(&id, &s).map(|p| p.display().to_string()).unwrap_or_default();
             s.theme = id;
         }
         if matches!(shuffle, Shuffle::Wallpaper | Shuffle::Both)
-            && let Some(next) = library.random_wallpaper(&s.theme, library.own(&s.theme, &s.wallpaper).as_deref())
+            && let Some(next) = library.random_wallpaper(&s.theme, library.theme(&s.theme).wears(wanted(&s)), Some(Path::new(&s.wallpaper)))
         {
-            s.wallpaper = next.display().to_string();
+            s.remember(next);
         }
     }
-    s.wallpaper = library.own(&s.theme, &s.wallpaper).or_else(|| library.wallpaper_for(&s.theme, &s)).map(|p| p.display().to_string()).unwrap_or_default();
-    if !s.wallpaper.is_empty() {
-        let (id, wallpaper) = (s.theme.clone(), s.wallpaper.clone());
-        s.remember(&id, &wallpaper);
-    }
+    s.wallpaper = shown(library, &s);
     s
+}
+
+/// The path of what the selected theme shows now, empty without a picture.
+fn shown(library: &Library, s: &Saved) -> String {
+    let version = library.theme(&s.theme).wears(wanted(s));
+    library.wallpaper_for(&s.theme, version, s).map(|w| w.path.display().to_string()).unwrap_or_default()
 }
 
 fn keep(library: &Library, s: Saved) {
     SAVED.set(s.clone());
-    match library::save(&s, library.theme(&s.theme)) {
+    let theme = library.theme(&s.theme);
+    match library::save(&s, theme, version_of(theme)) {
         Ok(true) if s.wallpaper.is_empty() => eprintln!("speshell: theme.json: {}", s.theme),
         Ok(true) => eprintln!("speshell: theme.json: {} with {}", s.theme, s.wallpaper),
         Ok(false) => {}
@@ -171,26 +271,29 @@ fn keep(library: &Library, s: Saved) {
 
 fn notify_switched() {
     LISTENERS.with(|l| l.notify());
-    eprintln!("speshell: wearing {}", active().id);
+    eprintln!("speshell: wearing {} {}", active().id, active().version.name());
     windows::redraw_all();
 }
 
 fn wear(instant: bool, again: bool) {
     let library = Library::scan();
     let (id, wallpaper, selected) = selection(&library);
-    let worn = ACTIVE.with(|a| a.borrow().as_ref().map(|a| (a.id.clone(), a.wallpaper.clone())));
-    if !again && worn.as_ref().is_some_and(|w| w.0 == id && w.1 == wallpaper) {
+    let theme = library.theme(&id);
+    let version = version_of(theme);
+    let worn = ACTIVE.with(|a| a.borrow().as_ref().map(|a| (a.id.clone(), a.version, a.wallpaper.clone())));
+    if !again && worn.as_ref().is_some_and(|w| w.0 == id && w.1 == version && w.2 == wallpaper) {
         return;
     }
-    let theme = library.theme(&id);
-    let palette = theme.palette;
+    let (palette, font, has_light) = (theme.palette(version), theme.font.clone(), theme.has_light());
     let effects = theme.fx().filter(|_| effects_can_draw());
-    wear_palette(&palette);
+    wear_palette(&palette, &font);
+    skies::wear(&library, &id, version, &palette);
     let mark = emblem(&id);
     windows::publish("theme.emblem", move |w| w.global::<crate::Theme>().set_emblem(mark.clone()));
-    let switched = worn.as_ref().is_some_and(|w| w.0 != id) || again;
+    let switched = worn.as_ref().is_some_and(|w| w.0 != id || w.1 != version) || again;
     let first = worn.is_none();
-    set_active(Active { id, palette, effects, wallpaper });
+    set_active(Active { id, version, has_light, palette, font, effects, wallpaper });
+    publish_versions();
     show_wallpaper(instant || first, again);
     if selected {
         export_palette();
@@ -203,9 +306,13 @@ fn wear(instant: bool, again: bool) {
     prewarm();
 }
 
-pub fn wear_palette(p: &palette::Palette) {
-    let shown = *p;
-    windows::publish("theme", move |w| palette::apply(&w.global::<crate::Theme>(), &shown));
+fn wear_palette(p: &palette::Palette, font: &str) {
+    let (shown, font) = (*p, slint::SharedString::from(font));
+    windows::publish("theme", move |w| {
+        let theme = w.global::<crate::Theme>();
+        palette::apply(&theme, &shown);
+        theme.set_lettering(font.clone());
+    });
 }
 
 fn select(library: &Library, s: Saved, instant: bool) {
@@ -221,13 +328,14 @@ pub fn set_theme(id: &str, instant: bool) -> Result<(), String> {
     }
     let mut s = saved();
     if s.theme != id || is_asking() {
-        s.wallpaper = library.wallpaper_for(id, &s).map(|p| p.display().to_string()).unwrap_or_default();
         s.theme = id.to_string();
+        s.wallpaper = shown(&library, &s);
         select(&library, s, instant);
     }
     Ok(())
 }
 
+/// Shows a wallpaper with its theme, in the version it is for.
 pub fn set_wallpaper(path: &Path, instant: bool) -> Result<(), String> {
     if !draws_wallpaper() {
         return Err(NO_WALLPAPER["error: ".len()..].to_string());
@@ -238,11 +346,13 @@ pub fn set_wallpaper(path: &Path, instant: bool) -> Result<(), String> {
     let id = library.theme_for(path).ok_or_else(outside)?;
     let own = library.own(&id, &path.to_string_lossy()).ok_or_else(|| format!("{} is not a picture of theme {id} (jpg, png, or webp)", path.display()))?;
     let mut s = saved();
-    let own = own.display().to_string();
-    if s.theme != id || s.wallpaper != own || is_asking() {
+    if let Some(version) = own.version.filter(|v| library.theme(&id).wears(*v) == *v && wanted(&s) != *v) {
+        hold(&mut s, version)?;
+    }
+    if s.theme != id || Path::new(&s.wallpaper) != own.path || is_asking() {
         s.theme = id.clone();
-        s.wallpaper = own.clone();
-        s.remember(&id, &own);
+        s.wallpaper = own.path.display().to_string();
+        s.remember(own);
         select(&library, s, instant);
     }
     Ok(())
@@ -252,14 +362,14 @@ pub fn shuffle(id: &str) -> Result<(), String> {
     let library = Library::scan();
     let s = saved();
     let id = if id.is_empty() { s.theme.as_str() } else { id };
-    let current = (id == s.theme).then(|| library.own(id, &s.wallpaper)).flatten();
-    let next = library.random_wallpaper(id, current.as_deref()).ok_or("no other wallpaper to shuffle to")?;
-    set_wallpaper(&next, false)
+    let current = (id == s.theme).then(|| Path::new(&s.wallpaper));
+    let next = library.random_wallpaper(id, version_of(library.theme(id)), current).ok_or("no other wallpaper to shuffle to")?;
+    set_wallpaper(&next.path, false)
 }
 
 /// Wears a theme given whole (used by the greeter).
 pub fn put_on(active: Active) {
-    wear_palette(&active.palette);
+    wear_palette(&active.palette, &active.font);
     let switched = ACTIVE.with(|a| a.borrow().is_some());
     set_active(active);
     if switched {
@@ -285,7 +395,7 @@ pub fn describe() -> String {
         0 => String::new(),
         n => format!("; changing on {n} screen{}", if n == 1 { "" } else { "s" }),
     };
-    format!("{} ({effects}; {wallpaper}{}{playing})", a.id, if DRAWN.get() { "" } else { ", not drawn" })
+    format!("{} {} ({effects}; {wallpaper}{}{playing})", a.id, a.version.name(), if DRAWN.get() { "" } else { ", not drawn" })
 }
 
 fn theme_verb(args: &str) -> Option<String> {
@@ -298,6 +408,9 @@ fn theme_verb(args: &str) -> Option<String> {
         "set" if rest.is_empty() => return None,
         "set" => reply(set_theme(rest, false)),
         "shuffle" => reply(shuffle(rest)),
+        "light" => reply(switch_to(Version::Light)),
+        "dark" => reply(switch_to(Version::Dark)),
+        "auto" => reply(follow_the_sun()),
         "rescan" => {
             rescan();
             String::new()
@@ -331,7 +444,9 @@ fn drawn(answer: impl FnOnce() -> String) -> Option<String> {
 }
 
 pub const THEME: Command =
-    Command::new("theme", "[get | list | set ID | shuffle [ID] | rescan | open | close | toggle | NAME]", theme_verb).public("get").early();
+    Command::new("theme", "[get | list | set ID | shuffle [ID] | light | dark | auto | rescan | open | close | toggle | NAME]", theme_verb)
+        .public("get")
+        .early();
 pub const WALLPAPER: Command = Command::new("wallpaper", "[get | set PATH | open | toggle]", wallpaper_verb).public("").early();
 pub const FX_SHADERS: Command = Command::new("fx-shaders", "", |_| drawn(fx::check::all_shaders)).early();
 pub const GL: Command = Command::new("gl", "", |_| drawn(fx::check::renderer)).early();
@@ -339,14 +454,29 @@ pub const FX_CHECK: Command = Command::new("fx-check", "SCENE THEME key=value...
 
 pub fn start() {
     let library = Library::scan();
-    keep(&library, reconcile(&library, library::read_saved(Saved::default()), true));
-    wear(false, false);
+    let read = library::read_saved(Saved::default());
+    SAVED.set(read.clone());
+    keep(&library, reconcile(&library, read, true));
+    skies::start();
+    windows::publish("theme.versions.actions", |w| {
+        w.global::<crate::Versions>().on_switch(|| {
+            if let Err(e) = switch_to(active().version.other()) {
+                eprintln!("speshell: light and dark: {e}");
+            }
+        });
+    });
+    follow_day();
     fx::host::on_resumed(prewarm);
+    crate::power::session::on_resume(follow_day);
     show_text_scale(&settings::get());
+    MODE.set(settings::get().appearance.mode);
     settings::on_change(|s| {
         show_text_scale(s);
         if DRAWN.get() != s.appearance.draw_wallpaper {
             show_wallpaper(true, false);
+        }
+        if MODE.replace(s.appearance.mode) != s.appearance.mode {
+            follow_day();
         }
     });
     let state = library::state_path();

@@ -16,7 +16,7 @@ use super::search::ResultRow;
 use crate::LauncherScope as Scope;
 use crate::core::{desktop, files, launch, paths};
 
-pub const ICON_PX: u32 = 48;
+pub const ICON_PX: u32 = 72;
 
 #[derive(Clone)]
 pub struct App {

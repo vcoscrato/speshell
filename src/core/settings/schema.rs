@@ -31,6 +31,7 @@ macro_rules! choice {
     };
 }
 
+choice!(ThemeMode { Auto = "auto", Light = "light", Dark = "dark" });
 choice!(Shuffle { Off = "off", Wallpaper = "wallpaper", Theme = "theme", Both = "both" });
 choice!(BarPosition { Top = "top", Bottom = "bottom" });
 choice!(BarOutline { Edges = "edges", Full = "full" });
@@ -95,6 +96,7 @@ macro_rules! settings_schema {
 
 settings_schema! {
     appearance: Appearance ("Appearance") {
+        mode: ThemeMode => "mode", ThemeMode::Auto, ThemeMode::read;
         draw_wallpaper: bool => "drawWallpaper", false, boolean;
         text_scale: f64 => "textScale", 1.0, real(0.8, 1.5);
         launcher_transition_speed: f64 => "launcherTransitionSpeed", 1.0, real(0.0, 3.0);
@@ -121,7 +123,7 @@ settings_schema! {
         width: i64 => "width", 20, integer(1, 100);
     },
     launcher: Launcher ("Launcher") {
-        width: i64 => "width", 540, integer(280, 1200);
+        width: i64 => "width", 640, integer(320, 1200);
         visible_rows: i64 => "visibleRows", 5, integer(1, 20);
         search_url: String => "searchUrl", "https://duckduckgo.com/?q={query}", query_url;
         bangs: Vec<(String, String)> => pairs("Launcher.Bangs", validate_bang);

@@ -62,6 +62,8 @@ pub fn start() {
         || ToastWindow::new().expect("toast window"),
     );
     made.set_from_bottom(super::from_bottom());
+    let room = made.global::<crate::Shadow>().get_room() as i32;
+    platform::update_spec(made.window(), |s| s.room = (room, room, room, room));
     windows::add("toasts", windows::Win::Toasts(made.clone_strong()));
     WINDOW.set(Some(made));
     platform::on_closed(|closed| {

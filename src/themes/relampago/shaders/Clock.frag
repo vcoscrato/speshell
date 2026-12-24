@@ -7,6 +7,9 @@ float needle(vec2 q, float len, float w) {
     return max(abs(q.x) - halfWidth, max(-q.y - tail, q.y - len));
 }
 
+// Chrome on a red panel, the panel's own edge elsewhere.
+vec3 painted_rim() { return theme.base.r > 0.5 && theme.base.g < 0.25 ? vec3(0.86, 0.85, 0.84) : theme.surface2; }
+
 vec4 draw() {
     vec2 p = local;
     float R = min(u.rect.z, u.rect.w) * 0.5 - 1.5;
@@ -15,16 +18,19 @@ vec4 draw() {
     vec4 o = vec4(0.0);
     // ── The bezel and the asphalt dial ──
     float dialR = R * 0.9;
-    vec3 bezel = mix(theme.surface2, theme.crust, band(dot(normalize(p + 1e-4), vec2(0.6, 0.8)), 0.0) * 0.5);
+    vec3 bezel = mix(painted_rim(), theme.crust, band(dot(normalize(p + 1e-4), vec2(0.6, 0.8)), 0.0) * 0.5);
     o = over(o, bezel, cover(R - r));
     o = over(o, theme.crust, cover(1.2 - abs(r - dialR)));
     float grain = hash(floor(p / 1.5));
-    vec3 asphalt = mix(theme.base, theme.crust, 0.35 * band(r, dialR * 0.6));
+    // The dial stays asphalt on a panel painted red.
+    bool painted = theme.base.r > 0.5 && theme.base.g < 0.25;
+    vec3 road = painted ? vec3(0.125, 0.118, 0.130) : theme.base;
+    vec3 asphalt = mix(road, painted ? road * 0.62 : theme.crust, (painted ? 1.0 : 0.35) * band(r, dialR * 0.6));
     asphalt = mix(asphalt, mix(asphalt, theme.overlay0, 0.22), step(0.965, grain));
     o = over(o, asphalt, cover(dialR - 0.6 - r));
     // ── The redline, fifty to sixty ──
     float red = step(50.0 / 60.0, turn) * cover(R * 0.07 - abs(r - dialR * 0.93));
-    o = over(o, theme.accent, 0.85 * red);
+    o = over(o, car_red, 0.92 * red);
     // ── Ticks: a minute each, bold at the hours, longest at the quarters ──
     float minute = floor(turn * 60.0 + 0.5);
     float isHour = step(mod(minute, 5.0), 0.5);
@@ -64,7 +70,7 @@ vec4 draw() {
     vec3 hourCol = mix(theme.text, mix(theme.text, theme.overlay0, 0.45), step(0.0, hq.x));
     o = over(o, theme.crust, cover(1.2 - h));
     o = over(o, hourCol, cover(-h));
-    vec3 minuteCol = mix(theme.accent, mix(theme.accent, theme.crust, 0.35), step(0.0, mq.x));
+    vec3 minuteCol = mix(car_red, mix(car_red, theme.crust, 0.35), step(0.0, mq.x));
     o = over(o, theme.crust, cover(1.2 - m));
     o = over(o, minuteCol, cover(-m));
     // ── The checkered cap ──

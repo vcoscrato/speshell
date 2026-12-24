@@ -69,7 +69,7 @@ gate out=(dev / "gate"):
 bench machine="": build
     python benchmarks/bench.py "{{bin}}" {{quote(machine)}}
 
-# Render one or all themes’ wallpapers on Wayland.
+# Render one or all themes’ wallpapers, and the skies their panels show, on Wayland.
 paint theme="":
     #!/bin/sh
     set -e
@@ -90,12 +90,12 @@ paint theme="":
     for _ in $(seq 100); do [ -S "$SPESHELL_SOCKET" ] && break; sleep 0.1; done
     for theme in $themes; do
         out=${PAINT_OUT:-shell/themes/$theme}
-        mkdir -p "$out"
         rendered=$("{{ bin }}" msg fx-check paint "$theme" out="$scratch/png" size="${WIDTH:-3840}x${HEIGHT:-2160}")
         case $rendered in "" | error:*) echo "paint $theme: ${rendered:-no answer; see the log}" >&2; cat "$scratch/log" >&2; exit 1 ;; esac
-        for png in $rendered; do
-            echo "paint $theme: $out/$(basename "$png" .png).jpg"
-            magick "$png" -quality 92 "$out/$(basename "$png" .png).jpg"
+        for picture in $rendered; do
+            echo "paint $theme: $out/$picture.jpg"
+            mkdir -p "$(dirname "$out/$picture")"
+            magick "$scratch/png/$picture.png" -quality 92 "$out/$picture.jpg"
         done
     done
 

@@ -69,110 +69,97 @@ float kindled(float i) {
     return t < 0.0 ? 0.0 : t < 0.07 ? 1.0 : t < 0.15 ? 0.25 : 1.0;
 }
 
-vec4 bauble(vec4 o, vec2 p) {
-    float R = u.size * 0.41;
-    float r = length(p);
-    if (u.warm > 0.0) {
-        o = over(o, glow, cover(R * 1.8 - r) * 0.1 * u.warm);
-        o = over(o, glow, cover(R * 1.42 - r) * 0.16 * u.warm);
-    }
-    vec2 q = rot(p, -u.turn);
-    vec3 L = normalize(LIGHT);
-    vec3 ball = u.body.z > 0.0 ? mix(mix(theme.red, theme.crust, 0.3), gold, u.lit) : theme.red;
-    vec3 ball_deep = mix(ball, theme.crust, 0.58);
-    // ── The glass ──
-    float d = r - R;
-    if (d < 1.5) {
-        vec3 ball_light = mix(ball, theme.text, 0.3);
-        vec3 ball_shade = mix(ball, theme.crust, 0.3);
-        vec3 stripe = u.body.z > 0.0 ? mix(gold_deep, theme.red, u.lit) : gold;
-        vec3 stripe_shade = mix(stripe, theme.crust, 0.35);
-        vec3 n = vec3(p / R, sqrt(max(0.0, 1.0 - r * r / (R * R))));
-        float dif = dot(n, L);
-        vec3 c = ball;
-        c = mix(c, ball_shade, band(-dif, 0.12));
-        c = mix(c, ball_deep, band(-dif, 0.5));
-        c = mix(c, ball_light, band(dif, 0.72));
-        float bounce = band(r / R, 0.8) * band(dot(p / max(r, 1e-3), vec2(0.62, 0.78)), 0.6);
-        c = mix(c, ball_shade, bounce * 0.8);
-        vec3 nb = vec3(rot(n.xy, -u.turn), n.z);
-        float lat = dot(nb, vec3(0.0, -cos(TILT), sin(TILT)));
-        float lon = atan(nb.x, dot(nb, vec3(0.0, sin(TILT), cos(TILT))));
-        float bw = 0.19;
-        vec3 bc = mix(stripe, stripe_shade, band(-dif, 0.12));
-        bc = mix(bc, mix(stripe, theme.text, 0.45), band(dif, 0.72));
-        float cell = abs(fract(lon / (TAU / 11.0)) - 0.5) * 2.0;
-        float gem = cover((0.55 - cell - abs(lat) / bw * 0.7) * R * 0.28);
-        bc = mix(bc, mix(ball_deep, ball, band(dif, 0.12) * 0.6), gem);
-        float faceOn = smoothstep(0.0, 0.25, n.z);
-        c = mix(c, bc, cover((bw - abs(lat)) * R) * faceOn);
-        c = mix(c, bc, cover((0.035 - abs(abs(lat) - bw - 0.09)) * R) * faceOn);
-        vec3 Hv = normalize(L + vec3(0.0, 0.0, 1.0));
-        float sp = dot(n, Hv);
-        c = mix(c, theme.text, band(sp, 0.968));
-        c = mix(c, mix(c, theme.text, 0.7), cover(R * 0.075 - length(p - R * vec2(-0.12, -0.12))));
-        c = mix(c, glow, 0.2 * u.warm * (1.0 - band(-dif, 0.12)));
-        o = over(o, c, cover(-d));
-    }
-    // ── The cap, crimped round the neck, and the wire loop it hangs by ──
-    float capD = sdRoundRect(q - vec2(0.0, -R * 1.0), vec2(R * 0.26 + min(0.0, q.y + R) * 0.08, R * 0.19), R * 0.07);
-    float loopD = abs(length(q - vec2(0.0, -R * 1.3)) - R * 0.12) - max(0.35, R * 0.04);
-    if (min(capD, loopD) < 1.5) {
-        vec2 lq = rot(vec2(L.x, L.y), -u.turn);
-        float side = q.x / (R * 0.26) * sign(-lq.x + 1e-4);
-        vec3 cc = mix(gold_deep, cap_light, band(side, 0.15) * smoothstep(-0.6, 0.2, -lq.y + abs(lq.x)));
-        cc = mix(cc, mix(gold_deep, ball_deep, 0.5), band(-side, 0.55));
-        float crimp = abs(fract((q.y + R * 1.19) / (R * 0.19)) - 0.5);
-        cc = mix(cc, mix(gold_deep, ball_deep, 0.45), cover((0.12 - crimp) * R * 0.19) * step(q.y, -R * 0.85));
-        o = over(o, mix(gold_deep, ball_deep, 0.4), cover(-loopD) * smoothstep(5.0, 9.0, R));
-        o = over(o, cc, cover(-capD));
+
+// A sprig of fir as the wreath clock has them, lying along the track.
+vec2 sprig(vec2 q, float L, float W) {
+    float s = clamp(q.y / L, 0.0, 1.0);
+    float w = W * sin(PI * pow(s, 0.75)) * (1.0 - s * 0.3);
+    float teeth = fract((q.y - abs(q.x) * 1.7) / (u.unit * 0.085));
+    return vec2(min(w * (1.0 - 0.55 * teeth) - abs(q.x), min(q.y, L - q.y)), teeth);
+}
+
+vec4 garland(vec4 o, vec2 q, float len, float layer, float gap, vec3 shade, vec3 lit, vec3 deep) {
+    float k = floor(q.x / gap);
+    for (int j = -3; j <= 1; j++) {
+        float i = k + float(j);
+        float h1 = hash(vec2(i, layer + 1.0)), h2 = hash(vec2(i, layer + 7.0)), h3 = hash(vec2(i, layer + 13.0));
+        vec2 base = vec2((i + 0.6 * h1) * gap, (h2 - 0.5) * u.unit * 0.2);
+        float L = u.unit * mix(0.95, 1.3, h3), W = L * mix(0.125, 0.155, h1);
+        if (base.x < -u.unit * 0.1 || base.x + L > len + u.unit * 0.7)
+            continue;
+        float a = (h3 - 0.5) * 0.5 + (h2 - 0.5) * 0.62;
+        vec2 dir = vec2(cos(a), sin(a)), acr = vec2(-dir.y, dir.x), rel = q - base;
+        vec2 f = vec2(dot(rel, acr), dot(rel, dir));
+        vec2 sd = sprig(f, L, W);
+        vec3 c = mix(shade, lit, step(0.0, -dot(acr * sign(f.x), vec2(0.6, 0.8))));
+        c = mix(c, deep, 0.5 * (1.0 - band(sd.y, 0.16)));
+        c = mix(c, deep, 0.6 * (1.0 - band(abs(f.x), 0.35)));
+        o = over(o, theme.crust, 0.35 * cover(sd.x + 0.9));
+        o = over(o, c, cover(sd.x));
     }
     return o;
+}
+
+float starDist(vec2 q, float r) {
+    float a = abs(mod(atan(q.x, q.y) + PI / 5.0, TAU / 5.0) - PI / 5.0);
+    vec2 f = length(q) * vec2(sin(a), cos(a));
+    vec2 tip = vec2(0.0, r);
+    vec2 notch = 0.5 * r * vec2(sin(PI / 5.0), cos(PI / 5.0));
+    vec2 e = notch - tip;
+    return -sdSeg(f, tip, notch) * sign(e.x * (f.y - tip.y) - e.y * (f.x - tip.x));
+}
+
+// The gilt star from the clock's minute hand and the top of the tree, rolling along.
+vec4 bauble(vec4 o, vec2 p) {
+    float R = u.size * (u.body.z > 0.0 ? 0.62 : 0.68);
+    vec2 q = rot(p, -u.turn) * vec2(1.0, -1.0);
+    float on = u.body.z > 0.0 ? u.lit : 1.0;
+    if (u.warm > 0.0) {
+        o = over(o, glow, cover(R * 1.75 - length(p)) * 0.1 * u.warm);
+        o = over(o, glow, cover(R * 1.35 - length(p)) * 0.16 * u.warm);
+    }
+    float d = starDist(q, R);
+    float a = mod(atan(q.x, q.y) + PI / 5.0, TAU / 5.0) - PI / 5.0;
+    float ridge = atan(q.x, q.y) - a;
+    float face = ridge + (a > 0.0 ? 1.0 : -1.0) * PI * 0.5;
+    vec2 n = rot(vec2(sin(face), -cos(face)), u.turn);
+    vec3 bright = mix(mix(gold, theme.text, 0.3), pine_deep, 0.45 * (1.0 - on));
+    vec3 dull = mix(mix(gold, theme.peach, 0.35), theme.crust, 0.34 + 0.25 * (1.0 - on));
+    vec3 c = mix(dull, bright, step(0.0, dot(n, vec2(-0.6, -0.8))));
+    o = over(o, mix(theme.crust, pine_deep, 0.35), cover(d + max(1.1, R * 0.13)));
+    return over(o, c, cover(d));
 }
 
 vec4 draw() {
     vec2 p = pos - u.center;
     vec4 o = vec4(0.0);
     if (u.body.z <= 0.0) {
-        // ── A slider: the ribbon of lights from the track's start ──
+        // ── A slider: a fir garland from the track's start, strung with small lights ──
         float xs = p.x + u.back;
-        float hb = u.unit * 0.25;
-        vec2 rq = vec2(p.x + u.back * 0.5, p.y);
-        float rib = sdRoundRect(rq, vec2(u.back * 0.5 + 0.5, hb), hb);
-        if (xs > -u.unit * 0.6 && p.x < 0.0 && abs(p.y) < u.unit * 0.9) {
-            o = over(o, night_col, cover(-rib));
-            float inside = cover(-rib);
-            float P = u.unit * 0.64;
-            float i0 = floor(xs / P);
-            for (int j = -2; j <= 2; j++) {
-                float i = i0 + float(j);
-                if (i < 0.0)
-                    continue;
-                Bulb b = sliderBulb(i);
-                if (b.at.x < u.back)
-                    o = pool(o, p + vec2(u.back, 0.0), b, bulbColor(i), u.lit, inside);
-            }
+        float hb = u.unit * 0.23;
+        float rib = sdRoundRect(vec2(p.x + u.back * 0.5, p.y), vec2(u.back * 0.5 + 0.5, hb), hb);
+        if (xs > -u.unit * 0.6 && p.x < u.unit * 0.4 && abs(p.y) < u.unit) {
             vec2 ps = vec2(xs, p.y);
-            float wd = 1e3;
-            for (int j = -2; j <= 1; j++) {
-                float i = i0 + float(j);
-                if (i < -1.0)
-                    continue;
-                Bulb a = sliderBulb(i), b = sliderBulb(i + 1.0);
-                if (xs >= a.at.x - 0.5 && xs <= b.at.x + 0.5)
-                    wd = min(wd, wireDist(ps, a.at, b.at, u.unit * mix(0.06, 0.11, hash(vec2(i, 4.4)))));
-            }
-            float ww = max(0.45, u.unit * 0.04);
-            o = over(o, pine, cover(ww - wd) * step(u.unit * 0.24, xs));
-            float plug = sdRoundRect(ps - vec2(u.unit * 0.2, -u.unit * 0.04), vec2(u.unit * 0.09, u.unit * 0.1), u.unit * 0.04);
-            o = over(o, mix(pine, night_col, 0.3), cover(-plug));
+            if (p.x < 0.0)
+                o = over(o, mix(pine_deep, theme.crust, 0.3), cover(-rib));
+            vec3 mid = mix(pine, pine_light, 0.45);
+            o = garland(o, ps, u.back, 0.0, u.unit * 0.34, pine_deep, pine, theme.crust);
+            o = garland(o, ps + vec2(3.0, 0.0), u.back, 4.0, u.unit * 0.3, pine_deep, pine, theme.crust);
+            o = garland(o, ps, u.back, 1.0, u.unit * 0.3, pine, mid, pine_deep);
+            o = garland(o, ps, u.back, 2.0, u.unit * 0.5, mix(pine, mid, 0.5), pine_light, pine);
+            float P = u.unit * 1.05;
+            float i0 = floor(xs / P);
             for (int j = -1; j <= 1; j++) {
                 float i = i0 + float(j);
-                if (i < 0.0)
+                vec2 at = vec2((i + 0.6) * P, (mod(i, 2.0) - 0.5) * u.unit * 0.2 + (hash(vec2(i, 5.9)) - 0.5) * u.unit * 0.08);
+                if (i < 0.0 || at.x > u.back - u.unit * 0.45)
                     continue;
-                Bulb b = sliderBulb(i);
-                if (b.at.x < u.back)
-                    o = bulb(o, ps, b, bulbColor(i), u.lit, 0.0);
+                vec3 c = bulbColor(i);
+                float r = length(ps - at), b = u.unit * 0.135;
+                o = over(o, c, cover(b * 3.0 - r) * (0.13 + 0.08 * u.warm));
+                o = over(o, theme.crust, cover(b + 0.9 - r) * 0.55);
+                o = over(o, mix(c, theme.text, 0.12), cover(b - r));
+                o = over(o, mix(c, theme.text, 0.75), cover(b * 0.42 - length(ps - at + b * 0.3)));
             }
         }
     } else {

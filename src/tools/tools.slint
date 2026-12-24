@@ -1,7 +1,7 @@
 import { Theme } from "../components/theme.slint";
-import { Label, LabelRole, ProgressBar, ScrollView } from "../components/base.slint";
-import { Button, ButtonKind, HeaderButton } from "../components/controls.slint";
-import { PanelHeader } from "../components/layout.slint";
+import { Label, LabelRole, ProgressBar, ScrollView, Surface, Shadow } from "../components/base.slint";
+import { Button, ButtonKind, IconButton } from "../components/controls.slint";
+import { PanelTitle } from "../components/layout.slint";
 
 // A chip beside the clock while a tool works: dictation, a screen recording or a shared screen.
 export struct ActivityChipData { id: string, label: string, elapsed: string, icon: string, tone: string, busy: bool, tooltip: string }
@@ -11,7 +11,7 @@ export global Activity {
     // A click, or a right click, on a chip.
     callback act(string, bool);
     public pure function tint(tone: string) -> color {
-        tone == "warning" ? Theme.warning : tone == "error" ? Theme.error : Theme.accent
+        tone == "warning" ? Theme.warning : tone == "error" ? Theme.error : Theme.highlight
     }
 }
 
@@ -77,12 +77,13 @@ export component DictationWindow inherits Window {
         editor.set-selection-offsets(2147483647, 2147483647);
         editor.focus();
     }
-    background: transparent; default-font-family: Theme.font-family; preferred-width: 400px; preferred-height: body.preferred-height;
-    card := Rectangle {
+    background: transparent; default-font-family: Theme.font-family; preferred-width: 400px + Shadow.room * 2;
+    preferred-height: body.preferred-height + Shadow.room * 2;
+    Surface {
+        x: Shadow.room; y: Shadow.room; width: parent.width - Shadow.room * 2; height: parent.height - Shadow.room * 2;
         opacity: root.shown ? 1 : 0; transform-scale: root.shown ? 1 : 0.96;
         animate opacity { duration: root.shown ? Theme.anim : Theme.anim-exit; easing: root.shown ? ease-out : ease-in; }
         animate transform-scale { duration: root.shown ? Theme.anim : Theme.anim-exit; easing: root.shown ? ease-out-back : ease-in; }
-        border-radius: Theme.surface-radius; background: Theme.bg; border-width: Theme.outline-width; border-color: Theme.frame;
         dragger := TouchArea {
             mouse-cursor: Dictation.state.editing ? default : self.pressed ? grabbing : grab;
             pointer-event(event) => {
@@ -106,49 +107,47 @@ export component DictationWindow inherits Window {
             }
         }
         body := VerticalLayout {
-            padding: Theme.spacing-medium; spacing: Theme.spacing-small;
-            PanelHeader {
-                icon: "dictation"; title: "Dictation";
-                Label { cross-axis-self-alignment: center; horizontal-stretch: 0; role: LabelRole.caption; text: root.status; }
-                HeaderButton { icon: "close"; label: "Discard"; clicked => { Dictation.cancel(); } }
+            padding: Theme.spacing-large; spacing: Theme.spacing-medium;
+            PanelTitle {
+                title: "Dictation"; detail: root.status;
+                IconButton { icon: "close"; label: "Discard"; clicked => { Dictation.cancel(); } }
             }
             if Dictation.state.model == SpeechModel.downloading: ProgressBar { value: Dictation.state.download-progress; }
             text-box := Rectangle {
-                property <length> line-h: Theme.font-small * 1.45;
+                property <length> line-h: Theme.font-title * 1.45;
                 property <length> max-text-h: self.line-h * 6;
                 property <length> content-h: root.live
                     ? max(self.line-h, live-col.preferred-height)
                     : max(self.line-h, editor.preferred-height);
-                min-height: self.line-h + Theme.spacing-small * 2;
-                preferred-height: min(self.content-h, self.max-text-h) + Theme.spacing-small * 2; border-radius: Theme.border-radius;
-                background: Dictation.state.editing || (root.editable && box-hover.has-hover) ? Theme.control-fill : transparent;
-                border-width: Theme.border-width;
-                border-color: Dictation.state.editing ? Theme.accent : root.editable ? Theme.control-border : transparent;
+                min-height: self.line-h + Theme.spacing-medium * 2;
+                preferred-height: min(self.content-h, self.max-text-h) + Theme.spacing-medium * 2; border-radius: 16px;
+                background: root.editable && box-hover.has-hover ? Theme.card-hover : Theme.card; border-width: Theme.outline-width;
+                border-color: Dictation.state.editing ? Theme.highlight : Theme.highlight.with-alpha(0);
                 animate background, border-color { duration: Theme.anim-fast; }
                 clip: true;
                 live-scroll := ScrollView {
-                    visible: root.live; x: Theme.spacing-small; y: Theme.spacing-small; width: parent.width - Theme.spacing-small * 2;
-                    height: parent.height - Theme.spacing-small * 2; spacing: Theme.spacing-micro;
+                    visible: root.live; x: 14px; y: Theme.spacing-medium; width: parent.width - 14px * 2;
+                    height: parent.height - Theme.spacing-medium * 2; spacing: Theme.spacing-micro;
                     live-col := VerticalLayout {
                         spacing: Theme.spacing-micro;
-                        if Dictation.state.settled != "": Label { text: Dictation.state.settled; color: Theme.text; wrap: word-wrap; }
-                        if Dictation.state.pending != "": Label { text: Dictation.state.pending; color: Theme.subtext; wrap: word-wrap; }
+                        if Dictation.state.settled != "": Label { text: Dictation.state.settled; font-size: Theme.font-title; wrap: word-wrap; }
+                        if Dictation.state.pending != "": Label { text: Dictation.state.pending; font-size: Theme.font-title; color: Theme.subtext; wrap: word-wrap; }
                         if Dictation.state.settled == "" && Dictation.state.pending == "": Label {
                             text: Dictation.state.phase == DictationPhase.finishing
                                 ? "Recording stopped. Your text will appear here."
                                 : Dictation.state.model != SpeechModel.ready ? "Recording now. You can start speaking."
                                 : "Speak to see your words here.";
-                            color: Theme.overlay; wrap: word-wrap;
+                            font-size: Theme.font-title; color: Theme.subtext; wrap: word-wrap;
                         }
                     }
                 }
                 edit-scroll := ScrollView {
-                    visible: !root.live; x: Theme.spacing-small; y: Theme.spacing-small; width: parent.width - Theme.spacing-small * 2;
-                    height: parent.height - Theme.spacing-small * 2;
+                    visible: !root.live; x: 14px; y: Theme.spacing-medium; width: parent.width - 14px * 2;
+                    height: parent.height - Theme.spacing-medium * 2;
                     editor := TextInput {
                         width: 100%; min-height: text-box.line-h; single-line: false; wrap: word-wrap;
                         enabled: Dictation.state.editing && root.editable; read-only: !root.editable; font-family: Theme.font-family;
-                        font-size: Theme.font-small; color: Theme.text; selection-background-color: Theme.accent;
+                        font-size: Theme.font-title; color: Theme.text; selection-background-color: Theme.accent;
                         selection-foreground-color: Theme.text-on-accent;
                         edited => {
                             if self.has-focus {
@@ -179,23 +178,21 @@ export component DictationWindow inherits Window {
                     clicked => { Dictation.set-editing(true); }
                 }
                 if Dictation.state.phase == DictationPhase.listening: ProgressBar {
-                    x: Theme.spacing-small; y: parent.height - self.height; width: parent.width - Theme.spacing-small * 2;
-                    height: Theme.spacing-micro; min-height: Theme.spacing-micro; max-height: Theme.spacing-micro; track: false;
-                    value: root.shown-level; fill: Theme.accent.with-alpha(Theme.tint-outline);
+                    x: 0; y: parent.height - self.height; min-height: 3px; track: false; value: root.shown-level;
                 }
             }
             HorizontalLayout {
                 alignment: end; spacing: Theme.spacing-small;
                 if Dictation.state.phase == DictationPhase.listening: Button {
-                    kind: ButtonKind.primary; compact: true; icon: "record-stop"; text: "Stop";
+                    kind: ButtonKind.primary; icon: "record-stop"; text: "Stop";
                     clicked => { Dictation.stop(); }
                 }
                 if Dictation.state.phase != DictationPhase.listening && Dictation.state.can-copy: Button {
-                    compact: true; icon: "copy"; text: "Copy"; enabled: Dictation.state.phase == DictationPhase.ready;
+                    icon: "copy"; text: "Copy"; enabled: Dictation.state.phase == DictationPhase.ready;
                     clicked => { Dictation.copy(); }
                 }
                 if Dictation.state.phase != DictationPhase.listening: Button {
-                    kind: ButtonKind.primary; compact: true; icon: "keyboard"; text: "Type"; enabled: Dictation.state.phase == DictationPhase.ready;
+                    kind: ButtonKind.primary; icon: "keyboard"; text: "Type"; enabled: Dictation.state.phase == DictationPhase.ready;
                     clicked => { Dictation.type-out(); }
                 }
             }

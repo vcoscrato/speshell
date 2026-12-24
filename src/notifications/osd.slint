@@ -1,11 +1,10 @@
 import { Theme } from "../components/theme.slint";
-import { Icon, Label, LabelRole, IconDisc } from "../components/base.slint";
-import { LevelRow } from "../components/controls.slint";
+import { Icon, Label, LabelRole, Chip, Surface, Shadow } from "../components/base.slint";
+import { Slider } from "../components/controls.slint";
 
 export struct OsdState {
     level: bool,
     header: string,
-    header-icon: string,
     icon: string,
     title: string,
     detail: string,
@@ -23,41 +22,34 @@ export global Osd {
 export component OsdWindow inherits Window {
     in property <bool> shown;
     property <OsdState> s: Osd.state;
-    background: transparent; default-font-family: Theme.font-family; preferred-width: Theme.panel-width + Theme.spacing-medium * 2;
-    preferred-height: layout.preferred-height;
-    Rectangle {
+    // As wide as the longest a level reads.
+    widest := Label { visible: false; role: LabelRole.display; font-size: Theme.lettered(18px); text: "100"; }
+    background: transparent; default-font-family: Theme.font-family; preferred-width: Theme.panel-width + Shadow.room * 2;
+    preferred-height: 72px + Shadow.room * 2;
+    Surface {
+        x: Shadow.room; y: Shadow.room; width: parent.width - Shadow.room * 2; height: parent.height - Shadow.room * 2; radius: 26px;
         opacity: root.shown ? 1 : 0; transform-scale: root.shown ? 1 : 0.96;
         animate opacity { duration: root.shown ? Theme.anim : Theme.anim-exit; easing: root.shown ? ease-out : ease-in; }
         animate transform-scale { duration: root.shown ? Theme.anim : Theme.anim-exit; easing: root.shown ? ease-out-back : ease-in; }
-        Rectangle {
-            border-radius: Theme.surface-radius; background: Theme.bg; border-width: Theme.outline-width; border-color: Theme.frame;
-        }
         TouchArea {
             changed has-hover => { Osd.hovered(self.has-hover); }
-            layout := VerticalLayout {
-                padding: Theme.spacing-medium; spacing: Theme.spacing-small;
-                if root.s.level && root.s.header != "": HorizontalLayout {
-                    spacing: Theme.spacing-small; min-height: Theme.control-height-small;
-                    if root.s.header-icon != "": Icon {
-                        cross-axis-self-alignment: center; name: root.s.header-icon; size: Theme.icon-small; tint: Theme.subtext;
-                    }
-                    Label { role: LabelRole.section; text: root.s.header; }
-                }
-                if root.s.level: LevelRow {
-                    icon: root.s.icon;
-                    value <=> Osd.state.value;
-                    maximum: root.s.maximum; value-text: root.s.value-text; label: root.s.header;
+            HorizontalLayout {
+                padding-left: 20px; padding-right: 20px; spacing: 14px;
+                if root.s.level: Icon { cross-axis-self-alignment: center; name: root.s.icon; size: Theme.icon-large; }
+                if root.s.level: Slider {
+                    cross-axis-self-alignment: center; value <=> Osd.state.value; maximum: root.s.maximum; label: root.s.header;
                     changed(v) => { Osd.set(v); }
                 }
-                if !root.s.level: HorizontalLayout {
-                    spacing: Theme.spacing-medium; min-height: Theme.control-height;
-                    IconDisc { cross-axis-self-alignment: center; icon: root.s.icon; lit: true; }
-                    VerticalLayout {
-                        alignment: center; spacing: Theme.spacing-micro; horizontal-stretch: 1;
-                        Label { role: LabelRole.title; text: root.s.title; }
-                        if root.s.detail != "": Label { role: LabelRole.caption; text: root.s.detail; }
-                    }
-                    Icon { cross-axis-self-alignment: center; name: "check"; size: Theme.icon-small; tint: Theme.accent; }
+                if root.s.level && root.s.value-text != "Muted": Label {
+                    role: LabelRole.display; font-size: Theme.lettered(18px); text: root.s.value-text; horizontal-alignment: right;
+                    min-width: widest.preferred-width;
+                }
+                if root.s.level && root.s.value-text == "Muted": Label { text: "Muted"; font-weight: 600; color: Theme.subtext; }
+                if !root.s.level: Chip { cross-axis-self-alignment: center; icon: root.s.icon; lit: true; size: 42px; }
+                if !root.s.level: VerticalLayout {
+                    alignment: center; horizontal-stretch: 1;
+                    Label { role: LabelRole.title; text: root.s.title; }
+                    if root.s.detail != "": Label { role: LabelRole.caption; text: root.s.detail; }
                 }
             }
         }

@@ -127,7 +127,8 @@ pub(crate) fn placed() -> Option<(String, (f32, f32))> {
         return Some((screen, (0.0, 0.0)));
     }
     let width = platform::screen_size(Some(&screen)).0 as f32;
-    Some((screen, (((width - l.window.get_panel_width()) / 2.0).round(), l.window.get_panel_y())))
+    let room = l.window.global::<crate::Shadow>().get_room();
+    Some((screen, (((width - l.window.get_panel_width()) / 2.0).round() - room, l.window.get_panel_y() - room)))
 }
 
 /// Searches, or opens the section a main search names, as `!theme ` does.
@@ -273,8 +274,15 @@ impl Launcher {
         let stage = self.fx.is_some() && themes::active().effects.is_some();
         self.stage.set(stage);
         self.window.set_stage(stage);
-        platform::update_spec(self.window.window(), |s| s.anchor = anchor(stage));
+        let room = room(&self.window, stage);
+        platform::update_spec(self.window.window(), |s| (s.anchor, s.room) = (anchor(stage), room));
     }
+}
+
+/// The room the window leaves around the panel for its shadow. A stage has the whole screen.
+fn room(window: &LauncherWindow, stage: bool) -> (i32, i32, i32, i32) {
+    let room = if stage { 0 } else { window.global::<crate::Shadow>().get_room() as i32 };
+    (room, room, room, room)
 }
 
 fn anchor(stage: bool) -> Anchor {
@@ -436,6 +444,11 @@ fn activate(i: i32, secondary: bool) {
                 launch::in_terminal("launcher", &args, None);
             }
         }
+        Action::SwitchVersion => {
+            if let Err(error) = themes::switch_to(themes::active().version.other()) {
+                crate::notifications::toast("Couldn’t switch the theme", &error, &[], None);
+            }
+        }
         Action::Mirror => {
             crate::display::monitors::toggle_mirror();
         }
@@ -473,6 +486,8 @@ pub fn start() {
     windows::add("launcher", windows::Win::Launcher(window.clone_strong()));
     size(&window, &settings::get());
     window.set_stage(stage);
+    let room = room(&window, stage);
+    platform::update_spec(window.window(), |s| s.room = room);
     let search = Search::default();
     window.set_results(ModelRc::from(search.model.clone()));
     let fx = themes::effects_can_draw().then(|| attach_transition(&window));

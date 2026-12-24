@@ -30,19 +30,19 @@ fn month_index(day: chrono::NaiveDate) -> i32 {
     day.year() * 12 + day.month0() as i32
 }
 
-/// Six weeks of the month, from Sunday, and its title.
-fn month_days(month: i32, today: chrono::NaiveDate) -> (Vec<Day>, String) {
+/// The weeks of the month, from Sunday, and its first day.
+fn month_days(month: i32, today: chrono::NaiveDate) -> (Vec<Day>, chrono::NaiveDate) {
     let first = chrono::NaiveDate::from_ymd_opt(month.div_euclid(12), month.rem_euclid(12) as u32 + 1, 1).unwrap();
     let next = first.checked_add_months(chrono::Months::new(1)).unwrap();
     let count = (next - first).num_days() as i32;
     let blanks = first.weekday().num_days_from_sunday() as i32;
-    let days = (0..42)
+    let days = (0..(blanks + count + 6) / 7 * 7)
         .map(|i| {
             let n = i - blanks + 1;
             Day { number: if n > 0 && n <= count { n } else { 0 }, today: n > 0 && first.with_day(n as u32) == Some(today), weekend: matches!(i % 7, 0 | 6) }
         })
         .collect();
-    (days, first.format("%B %Y").to_string())
+    (days, first)
 }
 
 struct ClockPart {
@@ -71,15 +71,20 @@ impl ClockPart {
         let now = Local::now();
         let today = now.date_naive();
         let month = self.month.get();
-        let (days, title) = month_days(month, today);
+        let (days, first) = month_days(month, today);
+        let at = days.iter().position(|d| d.today).map(|i| i as i32);
+        let weeks = days.len() as i32 / 7;
         crate::components::sync_rows(&self.days, days);
         let (hour_turn, minute_turn) = hands(&now);
         let state = ClockState {
             time: now.format("%H:%M").to_string().into(),
-            date: format!("{}   ", now.format("%a %-d %b")).into(),
+            date: now.format("%a %-d %b").to_string().into(),
             long_date: today.format("%A, %-d %B").to_string().into(),
-            month: title.into(),
-            showing_today: month == month_index(today),
+            month: first.format("%B").to_string().into(),
+            year: first.format("%Y").to_string().into(),
+            weeks,
+            today_week: at.map_or(-1, |at| at / 7),
+            today_weekday: at.map_or(-1, |at| at % 7),
             hour_turn,
             minute_turn,
             has_calendar: self.has_calendar.get(),

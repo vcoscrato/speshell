@@ -106,8 +106,8 @@ fn origin(win: &Win) -> Option<Origin> {
             let bar = bar.as_weak();
             Some(Box::new(move || {
                 let monitor = bar.upgrade()?.get_monitor().to_string();
-                let rect = super::rect(&monitor);
-                Some((monitor, (rect.0, rect.1), Some(super::at_top())))
+                let origin = super::origin(&monitor);
+                Some((monitor, origin, Some(super::at_top())))
             }))
         }
         Win::Panel(_) => Some(Box::new(|| super::panels::placed().map(|(screen, at)| (screen, at, None)))),

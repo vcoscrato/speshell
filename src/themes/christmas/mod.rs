@@ -7,7 +7,7 @@ use crate::themes::fx::{
     Look, Rect, Shader,
     clock::EffectClock,
     gpu::{Sampler, Texture},
-    knob::{Hand, KnobEffect},
+    knob::{Hand, KnobEffect, Spring},
     particles::{Particle, Particles, Spawn},
     random, rnd,
     shader::{lighter, mix, shaders},
@@ -90,6 +90,8 @@ struct ChristmasKnob {
     kindle: Animated,
     swaying: Option<EffectClock>,
     frame_rate: u32,
+    trail: Spring,
+    tilt: Spring,
 }
 
 pub fn knob(hand: &Hand) -> impl KnobEffect + use<> {
@@ -102,6 +104,8 @@ pub fn knob(hand: &Hand) -> impl KnobEffect + use<> {
         kindle: Animated::new(1.0, 0.42),
         swaying: None,
         frame_rate: 0,
+        trail: Spring::new(hand.travel, 1.6, 0.22),
+        tilt: Spring::new(0.0, 2.7, 0.10),
     };
     knob.follow_size();
     knob.follow_near();
@@ -140,6 +144,7 @@ impl KnobEffect for ChristmasKnob {
                 self.kindle.set(1.0);
             }
         }
+        self.trail.set(hand.travel);
         self.warm.set(f32::from(hand.pressed));
         self.fill.set(f32::from(hand.checked));
         self.near.set(f32::from(hand.hovered));
@@ -150,6 +155,10 @@ impl KnobEffect for ChristmasKnob {
         for a in [&mut self.warm, &mut self.fill, &mut self.near, &mut self.kindle] {
             a.advance(dt);
         }
+        self.trail.advance(dt);
+        // The star hangs back as it is drawn along, then swings to rest.
+        self.tilt.set(-0.62 * ((self.hand.travel - self.trail.value) / 30.0).clamp(-1.0, 1.0));
+        self.tilt.advance(dt);
         self.follow_near();
         if let Some(c) = &mut self.swaying {
             c.advance(dt);
@@ -157,7 +166,7 @@ impl KnobEffect for ChristmasKnob {
     }
 
     fn animating(&self) -> bool {
-        self.swaying.is_some() || [&self.warm, &self.fill, &self.near, &self.kindle].iter().any(|a| a.running())
+        self.swaying.is_some() || self.trail.running() || self.tilt.running() || [&self.warm, &self.fill, &self.near, &self.kindle].iter().any(|a| a.running())
     }
 
     fn set_frame_rate(&mut self, fps: u32) {
@@ -179,8 +188,8 @@ impl KnobEffect for ChristmasKnob {
                 Rect::new(a.x - m, a.y - m, a.w + 2.0 * m, a.h + 2.0 * m)
             }
             None => {
-                let (reach, m) = (h.travel + s / 2.0, s * 0.6);
-                Rect::new(s / 2.0 - reach - m, s / 2.0 - s * 1.1, reach + m + s * 1.1, s * 2.2)
+                let (reach, m) = ((h.travel + s / 2.0).max(s * 0.7), s * 0.6);
+                Rect::new(s / 2.0 - reach - m, s / 2.0 - s * 1.35, reach + m + s * 1.35, s * 2.7)
             }
         }
     }
@@ -192,7 +201,9 @@ impl KnobEffect for ChristmasKnob {
             Some(a) => (0.0, Rect::new(at.0 + a.x, at.1 + a.y, a.w, a.h)),
             None => (h.travel + s / 2.0, Rect::default()),
         };
-        let turn = (h.travel - if switch { (area.w - s) / 2.0 } else { 0.0 }) / (self.unit * 0.41).max(1.0) + self.sway();
+        let turn = (h.travel - if switch { (area.w - s) / 2.0 } else { 0.0 }) / (self.unit * 0.54).max(1.0);
+        // A bauble rolls across a switch, and the star on a slider hangs.
+        let turn = if switch { turn } else { self.tilt.value + self.sway() * 0.6 };
         let knob = Knob {
             center: (at.0 + s / 2.0, at.1 + s / 2.0),
             body,

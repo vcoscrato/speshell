@@ -1,5 +1,5 @@
 import { Theme } from "../components/theme.slint";
-import { Icon } from "../components/base.slint";
+import { Label, LabelRole, Chip, Surface } from "../components/base.slint";
 import { Button, ButtonKind } from "../components/controls.slint";
 
 export component ConfigErrorWindow inherits Window {
@@ -14,59 +14,45 @@ export component ConfigErrorWindow inherits Window {
     callback retry();
     background: Theme.crust; default-font-family: Theme.font-family;
     init => { report-text.focus(); }
-    card := Rectangle {
-        width: min(Theme.panel-width * 2, root.width - Theme.spacing-xl * 2); height: column.preferred-height + Theme.spacing-xl * 2;
-        x: (root.width - self.width) / 2; y: (root.height - self.height) / 2; background: Theme.bg;
-        border-radius: Theme.surface-radius; border-width: Theme.outline-width; border-color: Theme.frame; clip: true;
-        Rectangle { x: 0; width: Theme.outline-width * 2; background: Theme.error; }
+    Surface {
+        width: min(780px, root.width - Theme.spacing-xl * 2); height: column.preferred-height;
+        x: (root.width - self.width) / 2; y: (root.height - self.height) / 2;
         column := VerticalLayout {
-            x: Theme.spacing-xl; y: Theme.spacing-xl; width: parent.width - Theme.spacing-xl * 2; spacing: Theme.spacing-large;
+            padding: Theme.spacing-xl; spacing: Theme.spacing-large;
             HorizontalLayout {
-                spacing: Theme.spacing-medium;
-                Icon { y: (parent.height - self.height) / 2; name: "alert"; size: Theme.icon-large; tint: Theme.error; }
+                spacing: 14px;
+                Chip { cross-axis-self-alignment: center; icon: "alert"; size: 46px; }
                 VerticalLayout {
-                    alignment: center; spacing: Theme.spacing-micro;
-                    Text { text: "Configuration invalid"; font-size: Theme.font-large; font-weight: 600; color: Theme.text; wrap: word-wrap; }
-                    Text {
+                    alignment: center; spacing: Theme.spacing-micro; horizontal-stretch: 1;
+                    Label { role: LabelRole.heading; text: "The configuration has a mistake"; wrap: word-wrap; }
+                    Label {
                         text: root.behind
-                            ? "Speshell is stopped until the configuration is corrected, and starts again once it is saved."
-                            : "Speshell is stopped until the configuration is corrected.";
-                        font-size: Theme.font-small; color: Theme.subtext; wrap: word-wrap;
+                            ? "Speshell waits until it is corrected, and starts again once it is saved."
+                            : "Speshell waits until it is corrected.";
+                        color: Theme.subtext; wrap: word-wrap;
                     }
                 }
             }
             VerticalLayout {
                 spacing: Theme.spacing-medium;
+                Label { role: LabelRole.caption; text: root.path; font-weight: 600; }
                 Rectangle {
-                    height: Theme.control-height; border-radius: Theme.border-radius; background: Theme.mantle;
-                    border-width: Theme.border-width; border-color: Theme.control-border;
-                    Text {
-                        x: Theme.spacing-medium; width: parent.width - Theme.spacing-medium * 2; vertical-alignment: center;
-                        text: root.path; font-size: Theme.font-small; color: Theme.subtext-bright; overflow: elide;
-                    }
-                }
-                Rectangle {
-                    height: max(Theme.control-height * 5, min(report-text.preferred-height + Theme.spacing-medium * 2, root.height / 2));
-                    border-radius: Theme.border-radius; background: Theme.mantle; border-width: Theme.border-width;
-                    border-color: Theme.control-border;
+                    height: max(Theme.control-height * 5, min(report-text.preferred-height + 14px * 2, root.height / 2));
+                    border-radius: Theme.card-radius; background: Theme.card; clip: true;
                     Flickable {
-                        x: Theme.border-width; y: Theme.border-width; width: parent.width - Theme.border-width * 2;
-                        height: parent.height - Theme.border-width * 2;
-                        content-height: report-text.preferred-height + Theme.spacing-medium * 2;
+                        content-height: report-text.preferred-height + 14px * 2;
                         report-text := TextInput {
-                            x: Theme.spacing-medium; y: Theme.spacing-medium; width: parent.width - Theme.spacing-medium * 2;
-                            text: root.report; read-only: true; single-line: false; wrap: word-wrap; font-family: Theme.font-mono;
-                            font-size: Theme.font-small; color: Theme.text; selection-background-color: Theme.accent;
-                            selection-foreground-color: Theme.text-on-accent;
+                            x: 14px; y: 14px; width: parent.width - 14px * 2; text: root.report; read-only: true; single-line: false;
+                            wrap: word-wrap; font-family: Theme.font-mono; font-size: Theme.font-body; color: Theme.text;
+                            selection-background-color: Theme.accent; selection-foreground-color: Theme.text-on-accent;
                         }
                     }
                 }
                 HorizontalLayout {
                     spacing: Theme.spacing-small;
-                    Text {
-                        horizontal-stretch: 1; vertical-alignment: center; text: root.feedback; font-size: Theme.font-small;
+                    Label {
+                        horizontal-stretch: 1; text: root.feedback;
                         color: root.feedback-tone == 1 ? Theme.success : root.feedback-tone == 2 ? Theme.error : Theme.subtext;
-                        overflow: elide;
                     }
                     Button { text: "Quit"; icon: "close"; clicked => { root.quit(); } }
                     Button { text: "Open config"; icon: "folder-open"; clicked => { root.open-config(); } }

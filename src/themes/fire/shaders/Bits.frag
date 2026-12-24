@@ -42,16 +42,6 @@ vec4 smoke(vec2 p, float R) {
     return over(c, mix(theme.overlay0, theme.text, 0.15), cover(-d - R * 0.25) * 0.25 * fade);
 }
 
-vec4 scorch(vec2 p, float R) {
-    float heat = 1.0 - u.age;
-    float hh = (1.2 + 1.6 * heat) * (0.75 + 0.5 * vnoise(vec2(p.x / 3.0 + u.seed * 50.0, u.age * 4.0)));
-    float d = length(vec2(max(abs(p.x) - R * 0.85, 0.0), p.y)) - hh;
-    vec3 col = heat > 0.8 ? core : heat > 0.55 ? mid : heat > 0.3 ? outer : edge;
-    float fade = 1.0 - smoothstep(0.65, 1.0, u.age);
-    vec4 c = over(vec4(0.0), outer, cover(3.0 - d) * 0.3 * heat * fade);
-    return over(c, col, cover(-d) * fade);
-}
-
 vec3 heatColor(float heat) {
     return heat > 0.75 ? core : heat > 0.5 ? mid : heat > 0.25 ? outer : edge;
 }
@@ -79,6 +69,6 @@ vec4 draw() {
     vec2 p = local;
     float R = u.rect.z * 0.5 - 1.0;
     vec4 c = u.kind < 0.5 ? tongue(p, R) : u.kind < 1.5 ? spark(p, R) : u.kind < 2.5 ? smoke(p, R)
-        : u.kind < 3.5 ? scorch(p, R) : u.kind < 4.5 ? ember(p, R) : flash(p, R);
+        : u.kind < 3.5 ? ember(p, R) : flash(p, R);
     return c * u.alpha;
 }

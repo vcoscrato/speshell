@@ -54,7 +54,8 @@ fn summary(t: &Theme) -> Option<&str> {
 }
 
 fn swatches(t: &Theme) -> ModelRc<slint::Color> {
-    let colors = [t.palette.surface2, t.palette.accent, t.palette.peach, t.palette.yellow, t.palette.text];
+    let p = t.palette(themes::version_of(t));
+    let colors = [p.surface2, p.accent, p.peach, p.yellow, p.text];
     ModelRc::from(Rc::new(VecModel::from(colors.to_vec())))
 }
 
@@ -83,8 +84,9 @@ pub(super) fn themes(library: &Library) -> Vec<Extra> {
     themes
         .into_iter()
         .map(|t| {
-            let path = library.wallpaper_for(&t.id, &saved);
-            let wallpaper = library.wallpapers_of(&t.id).find(|w| Some(&w.path) == path.as_ref());
+            let version = themes::version_of(t);
+            let palette = t.palette(version);
+            let wallpaper = library.wallpaper_for(&t.id, version, &saved);
             let detail = if !themes::draws_wallpaper() {
                 "Colors and effects · Keep current wallpaper".to_string()
             } else if let Some(w) = wallpaper {
@@ -101,11 +103,14 @@ pub(super) fn themes(library: &Library) -> Vec<Extra> {
                 result.secondary = "Choose wallpaper".into();
                 result.secondary_symbol = "photo".into();
             }
-            result.sample_base = t.palette.base;
+            result.sample_base = palette.base;
             result.swatches = swatches(t);
+            result.lettering = t.font.as_str().into();
+            entry.thumbnail = library.sky(&t.id, version, "launcher");
             if !result.palette_only {
-                entry.face = t.look();
-                entry.picture = Some(Picture::Wallpaper(path.map_or_else(|| wallpaper::Source::default_for(&t.palette), wallpaper::Source::File)));
+                entry.face = t.look(version);
+                entry.picture =
+                    Some(Picture::Wallpaper(wallpaper.map_or_else(|| wallpaper::Source::default_for(&palette), |w| wallpaper::Source::File(w.path.clone()))));
             }
             Extra::new(Scope::Themes, (result, entry), format!("theme:{}", t.id), &t.name, &t.id, "theme palette", 0.0)
         })
@@ -115,14 +120,21 @@ pub(super) fn themes(library: &Library) -> Vec<Extra> {
 pub(super) fn wallpapers(library: &Library, id: &str) -> Vec<Extra> {
     let active = themes::active();
     let theme = library.theme(id);
-    let chosen = library.wallpaper_for(id, &themes::saved());
+    let version = themes::version_of(theme);
+    let chosen = library.wallpaper_for(id, version, &themes::saved()).map(|w| &w.path);
     let mut pictures: Vec<_> = library.wallpapers_of(id).collect();
-    pictures.sort_by_key(|w| Some(&w.path) != chosen.as_ref());
+    // Those of the version worn first, and the one in use before them.
+    pictures.sort_by_key(|w| (Some(&w.path) != chosen, !w.fits(version)));
     pictures
         .into_iter()
         .map(|w| {
-            let (mut result, mut entry) =
-                row(&w.title, &format!("Wallpaper · {} colors", theme.name), "photo", "WALLPAPERS", Action::Wallpaper(w.path.clone()));
+            let (mut result, mut entry) = row(
+                &w.title,
+                &format!("Wallpaper · {} colors", w.version.map_or(theme.name.clone(), |v| format!("{} {}", theme.name, v.name()))),
+                "photo",
+                "WALLPAPERS",
+                Action::Wallpaper(w.path.clone()),
+            );
             result.in_use = active.wallpaper.as_ref() == Some(&w.path);
             result.primary = if active.id == id { "Set wallpaper".into() } else { "Apply both".into() };
             result.thumbnail = true;
@@ -156,6 +168,9 @@ pub(super) fn clipboard() -> Vec<Extra> {
                 if paste {
                     result.secondary = "Copy".into();
                     result.secondary_symbol = "copy".into();
+                }
+                if let Some(color) = themes::palette::parse_hex(e.title.trim()) {
+                    (result.colored, result.swatch) = (true, color);
                 }
                 result.body = e.body.clone();
                 result.removable = true;

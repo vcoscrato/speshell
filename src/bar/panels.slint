@@ -1,4 +1,5 @@
 import { Theme } from "../components/theme.slint";
+import { Surface, Shadow } from "../components/base.slint";
 import { ClockPanel } from "../clock/clock.slint";
 import { TimerPanel } from "../clock/timer.slint";
 import { PowerPanel, BatteryPanel } from "../power/power.slint";
@@ -24,44 +25,42 @@ export component PanelWindow inherits Window {
     in property <string> panel;
     in property <bool> from-bottom;
     in-out property <bool> entered;
-    out property <length> want-width: self.preferred-width;
+    out property <length> want-width: content.preferred-width;
     callback dismiss();
     callback resized();
     changed want-width => { root.resized(); }
     public function focus-panel() { focus.focus(); }
     background: transparent; default-font-family: Theme.font-family;
-    preferred-width: content.preferred-width + Theme.spacing-medium * 2;
-    preferred-height: content.preferred-height + Theme.spacing-medium * 2;
-    surface := Rectangle {
-        cache-rendering-hint: true;
-        opacity: root.entered ? 1 : 0;
-        animate opacity { duration: Theme.anim-fast; }
-        background: Theme.bg; border-radius: Theme.surface-radius; border-width: Theme.outline-width; border-color: Theme.frame;
-    }
+    preferred-width: content.preferred-width + Shadow.room * 2;
+    preferred-height: content.preferred-height + Shadow.room * 2;
     focus := FocusScope {
         key-pressed(event) => {
             if (event.text == Key.Escape) { root.dismiss(); return accept; }
             reject
         }
-        content := VerticalLayout {
-            x: Theme.spacing-medium;
-            y: Theme.spacing-medium + (root.entered ? 0 : root.from-bottom ? Theme.spacing-small : -Theme.spacing-small);
+        surface := Surface {
+            x: Shadow.room;
+            y: Shadow.room + (root.entered ? 0 : root.from-bottom ? Theme.spacing-small : -Theme.spacing-small);
             animate y { duration: Theme.anim; easing: ease-out; }
-            width: self.preferred-width; height: self.preferred-height; opacity: surface.opacity;
-            if root.panel == "clock": ClockPanel { fade: surface.opacity; }
-            if root.panel == "timer": TimerPanel { }
-            if root.panel == "power": PowerPanel { }
-            if root.panel == "battery": BatteryPanel { }
-            if root.panel == "audio": AudioPanel { output: true; }
-            if root.panel == "microphone": AudioPanel { output: false; }
-            if root.panel == "media": MediaPanel { }
-            if root.panel == "notifications": NotificationsPanel { }
-            if root.panel == "network": NetworkPanel { }
-            if root.panel == "bluetooth": BluetoothPanel { }
-            if root.panel == "weather": WeatherPanel { }
-            if root.panel == "keyboard": KeyboardPanel { }
-            if root.panel == "tray-menu": TrayMenuPanel { }
-            if root.panel == "display": DisplayPanel { }
+            width: content.preferred-width; height: content.preferred-height; opacity: root.entered ? 1 : 0;
+            animate opacity { duration: Theme.anim-fast; }
+            content := VerticalLayout {
+                width: self.preferred-width; height: self.preferred-height;
+                if root.panel == "clock": ClockPanel { fade: surface.opacity; }
+                if root.panel == "timer": TimerPanel { }
+                if root.panel == "power": PowerPanel { }
+                if root.panel == "battery": BatteryPanel { }
+                if root.panel == "audio": AudioPanel { output: true; }
+                if root.panel == "microphone": AudioPanel { output: false; }
+                if root.panel == "media": MediaPanel { }
+                if root.panel == "notifications": NotificationsPanel { }
+                if root.panel == "network": NetworkPanel { }
+                if root.panel == "bluetooth": BluetoothPanel { }
+                if root.panel == "weather": WeatherPanel { }
+                if root.panel == "keyboard": KeyboardPanel { }
+                if root.panel == "tray-menu": TrayMenuPanel { }
+                if root.panel == "display": DisplayPanel { }
+            }
         }
     }
 }

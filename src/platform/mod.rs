@@ -91,6 +91,9 @@ pub struct LayerSpec {
     pub exclusive_zone: i32,
     /// top, right, bottom, left
     pub margin: (i32, i32, i32, i32),
+    /// The see-through rim the window draws its shadow in: top, right, bottom, left. The size,
+    /// margin and exclusive zone here leave it out, and the pointer goes through it.
+    pub room: (i32, i32, i32, i32),
     pub keyboard: KeyboardInteractivity,
     pub input: bool,
     pub output: Option<String>,
@@ -105,6 +108,7 @@ impl Default for LayerSpec {
             size: (0, 0),
             exclusive_zone: 0,
             margin: (0, 0, 0, 0),
+            room: (0, 0, 0, 0),
             keyboard: KeyboardInteractivity::None,
             input: true,
             output: None,
@@ -270,11 +274,16 @@ impl LayerWindow {
         let WindowKind::Layer(spec) = &self.kind else { return (0, 0) };
         let spec = spec.borrow();
         let (pw, ph) = self.preferred.get();
-        let stretch_w = spec.anchor.contains(Anchor::LEFT | Anchor::RIGHT);
-        let stretch_h = spec.anchor.contains(Anchor::TOP | Anchor::BOTTOM);
-        let w = if spec.size.0 > 0 || stretch_w { spec.size.0 } else { (pw.ceil() as u32).max(1) };
-        let h = if spec.size.1 > 0 || stretch_h { spec.size.1 } else { (ph.ceil() as u32).max(1) };
-        (w, h)
+        let (top, right, bottom, left) = spec.room;
+        let side = |asked: u32, room: i32, stretched: bool, preferred: f32| match asked {
+            0 if stretched => 0,
+            0 => (preferred.ceil() as u32).max(1),
+            asked => asked + room as u32,
+        };
+        (
+            side(spec.size.0, left + right, spec.anchor.contains(Anchor::LEFT | Anchor::RIGHT), pw),
+            side(spec.size.1, top + bottom, spec.anchor.contains(Anchor::TOP | Anchor::BOTTOM), ph),
+        )
     }
 }
 
@@ -943,11 +952,22 @@ fn apply_spec(layer: &LayerSurface, spec: &LayerSpec, size: (u32, u32), composit
     layer.set_layer(spec.layer);
     layer.set_anchor(spec.anchor);
     layer.set_size(size.0, size.1);
-    layer.set_exclusive_zone(spec.exclusive_zone);
-    layer.set_margin(spec.margin.0, spec.margin.1, spec.margin.2, spec.margin.3);
+    let (margin, (top, right, bottom, left)) = (spec.margin, spec.room);
+    // The compositor counts the margin in the zone, so what the rim takes off one goes to the other.
+    let rim = if spec.anchor.contains(Anchor::TOP) { top } else { bottom };
+    layer.set_exclusive_zone(if spec.exclusive_zone > 0 { spec.exclusive_zone + rim } else { spec.exclusive_zone });
+    layer.set_margin(margin.0 - top, margin.1 - right, margin.2 - bottom, margin.3 - left);
     layer.set_keyboard_interactivity(spec.keyboard);
-    let none = (!spec.input).then(|| region(compositor, &[])).flatten();
-    layer.wl_surface().set_input_region(none.as_ref().map(Region::wl_region));
+    let input = if !spec.input {
+        region(compositor, &[])
+    } else if spec.room != (0, 0, 0, 0) {
+        // A side the compositor gives the length of has no rim across it: past any screen will do.
+        let within = |length: u32, rims: i32| if length == 0 { 1 << 16 } else { length as i32 - rims };
+        region(compositor, &[(left, top, within(size.0, left + right), within(size.1, top + bottom))])
+    } else {
+        None
+    };
+    layer.wl_surface().set_input_region(input.as_ref().map(Region::wl_region));
 }
 
 impl CompositorHandler for Shell {

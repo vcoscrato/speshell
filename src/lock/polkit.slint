@@ -1,7 +1,6 @@
 import { Theme } from "../components/theme.slint";
-import { Icon, Label, LabelRole } from "../components/base.slint";
+import { Icon, Label, LabelRole, Surface } from "../components/base.slint";
 import { Button, ButtonKind, SelectMenu } from "../components/controls.slint";
-import { SettingRow } from "../components/layout.slint";
 import { Shaker, GatePassword } from "../gate/gate.slint";
 
 export global Polkit {
@@ -35,9 +34,8 @@ export component PolkitWindow inherits Window {
         alignment: center;
         Shaker {
             count: Polkit.failures;
-            Rectangle {
-                width: Theme.panel-width + Theme.spacing-xl * 2; height: layout.preferred-height; border-radius: Theme.surface-radius;
-                background: Theme.bg; border-width: Theme.outline-width; border-color: Theme.frame;
+            Surface {
+                width: 420px; height: layout.preferred-height; radius: 32px;
                 FocusScope {
                     focus-on-click: false;
                     key-pressed(event) => {
@@ -48,21 +46,20 @@ export component PolkitWindow inherits Window {
                         reject
                     }
                     layout := VerticalLayout {
-                        padding: Theme.spacing-xl; spacing: Theme.spacing-large;
-                        HorizontalLayout {
-                            spacing: Theme.spacing-medium;
-                            Icon { cross-axis-self-alignment: center; name: "lock"; size: Theme.icon-large; tint: Theme.accent; }
-                            VerticalLayout {
-                                alignment: center; spacing: Theme.spacing-micro;
-                                Label { role: LabelRole.heading; text: "Authentication required"; wrap: word-wrap; accessible-role: none; }
-                                if Polkit.message != "": Label { text: Polkit.message; color: Theme.subtext; wrap: word-wrap; }
+                        padding: Theme.spacing-large; padding-top: 22px; spacing: Theme.spacing-large;
+                        VerticalLayout {
+                            padding-left: Theme.spacing-medium; padding-right: Theme.spacing-medium; spacing: Theme.spacing-tiny;
+                            HorizontalLayout {
+                                alignment: center; spacing: Theme.spacing-small;
+                                Icon { cross-axis-self-alignment: center; name: "lock"; size: 20px; tint: Theme.text; }
+                                Label { text: "Permission needed"; font-size: round(17 * Theme.text-scale) * 1px; font-weight: 600; horizontal-stretch: 0; accessible-role: none; }
                             }
+                            if Polkit.message != "": Label { text: Polkit.message; color: Theme.subtext; wrap: word-wrap; horizontal-alignment: center; }
                         }
-                        if Polkit.identities.length == 1: Label { text: "As " + Polkit.identities[0]; color: Theme.subtext; }
-                        if Polkit.identities.length > 1: SettingRow {
-                            label: "As";
+                        if Polkit.identities.length > 1: HorizontalLayout {
+                            alignment: center;
                             SelectMenu {
-                                options: Polkit.identities; current: Polkit.identity;
+                                options: Polkit.identities; current: Polkit.identity; max-width: 340px;
                                 selected(index) => {
                                     Polkit.pick-identity(index);
                                     password.focus-field();
@@ -71,7 +68,7 @@ export component PolkitWindow inherits Window {
                         }
                         password := GatePassword {
                             draft <=> root.draft;
-                            text-alignment: left;
+                            placeholder: Polkit.identities.length == 1 ? "Password for " + Polkit.identities[0] : "Password";
                             phase: Polkit.phase == "prompt" || Polkit.phase == "checking" ? Polkit.phase : "idle";
                             enabled: Polkit.phase != "failed"; prompt: Polkit.prompt; prompt-visible: Polkit.prompt-visible;
                             message: Polkit.note; message-is-error: Polkit.note-is-error; caps-lock: Polkit.caps-lock;
@@ -79,12 +76,8 @@ export component PolkitWindow inherits Window {
                             cancelled => { Polkit.cancel(); }
                         }
                         HorizontalLayout {
-                            spacing: Theme.spacing-small; alignment: end;
-                            Button { text: "Cancel"; clicked => { Polkit.cancel(); } }
-                            Button {
-                                text: "Authenticate"; kind: ButtonKind.primary; enabled: Polkit.phase == "prompt" && root.draft != "";
-                                clicked => { root.send(); }
-                            }
+                            alignment: center;
+                            Button { text: "Cancel"; kind: ButtonKind.flat; plain-ink: Theme.subtext; clicked => { Polkit.cancel(); } }
                         }
                     }
                 }

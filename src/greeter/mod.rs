@@ -15,7 +15,11 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::core::{compositor, desktop, files, launch, windows};
 use crate::gate::{self, Secret};
-use crate::themes::{self, fx, palette};
+use crate::themes::{
+    self, fx,
+    library::{self, Library, Saved, Version},
+    palette,
+};
 use greetd::{Client, Request, Response};
 
 const STATE_DIR: &str = "/var/lib/speshell";
@@ -142,14 +146,18 @@ fn user_theme(user: &str) -> themes::Active {
     let v = if user.is_empty() || user.contains('/') { Value::Null } else { read_json(&Path::new(STATE_DIR).join("theme").join(user).join("theme.json")) };
     let colors = v["colors"].as_object().into_iter().flatten().filter_map(|(k, c)| Some((k.as_str(), c.as_str()?)));
     let palette = palette::from_colors(colors);
-    let id = v["theme"].as_str().filter(|t| !t.is_empty()).unwrap_or("cosmos");
+    let id = v["theme"].as_str().filter(|t| !t.is_empty()).unwrap_or(library::DEFAULT);
+    let version = if palette.is_light() { Version::Light } else { Version::Dark };
     let effects = match v.get("effects") {
         Some(named) => named.as_str(),
         None => Some(id),
     };
     themes::Active {
         id: id.to_string(),
+        version,
+        has_light: false,
         palette,
+        font: v["font"].as_str().unwrap_or_default().to_string(),
         effects: effects
             .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
             .and_then(fx::Theme::named)
@@ -159,7 +167,7 @@ fn user_theme(user: &str) -> themes::Active {
             .filter(|w| !w.is_empty())
             .map(PathBuf::from)
             .filter(|w| w.is_file())
-            .or_else(|| themes::library::Library::scan().wallpaper_for(id, &themes::library::Saved::default())),
+            .or_else(|| Library::scan().wallpaper_for(id, version, &Saved::default()).map(|w| w.path.clone())),
     }
 }
 

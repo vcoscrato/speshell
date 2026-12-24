@@ -1,5 +1,4 @@
-//! Finished text for the focused field, inserted in one step as the seat's input method
-//! (`input-method-v2`).
+//! The focused text field, which Speshell writes into as the seat's input method (`input-method-v2`).
 
 use std::{cell::RefCell, time::Duration};
 
@@ -14,10 +13,10 @@ use super::{Noop, Shell};
 
 /// Wayland caps a message near 4 KB, so text travels in pieces of at most this many bytes.
 const PIECE: usize = 3800;
-/// How long finished text waits for a field to take it.
+/// How long to wait for a field to take focus.
 const FIELD_WAIT: Duration = Duration::from_secs(1);
 
-type Done = Box<dyn FnOnce(bool)>;
+type Ready = Box<dyn FnOnce(bool)>;
 
 struct InputMethod {
     conn: Connection,
@@ -31,7 +30,7 @@ struct InputMethod {
     active: bool,
     incoming: bool,
     serial: u32,
-    insert: Option<(String, Done)>,
+    waiting: Option<Ready>,
     timer: slint::Timer,
 }
 
@@ -48,28 +47,19 @@ impl InputMethod {
         self.method.as_ref()
     }
 
-    fn send_text(&self, text: &str) {
-        let Some(method) = &self.method else { return };
-        for piece in pieces(text) {
-            method.commit_string(piece.into());
-            method.commit(self.serial);
-        }
-        let _ = self.conn.flush();
-    }
-
-    /// Drops text still waiting for a field.
-    fn take_insert(&mut self) -> Option<(String, Done)> {
+    /// Ends the wait for a field.
+    fn take_waiting(&mut self) -> Option<Ready> {
         self.timer.stop();
-        self.insert.take()
+        self.waiting.take()
     }
 
-    fn drop_method(&mut self) -> Option<(String, Done)> {
+    fn drop_method(&mut self) -> Option<Ready> {
         if let Some(method) = self.method.take() {
             method.destroy();
             let _ = self.conn.flush();
         }
         (self.active, self.incoming) = (false, false);
-        self.take_insert()
+        self.take_waiting()
     }
 }
 
@@ -117,7 +107,7 @@ pub(super) fn init(conn: &Connection, globals: &GlobalList, qh: &QueueHandle<She
         active: false,
         incoming: false,
         serial: 0,
-        insert: None,
+        waiting: None,
         timer: slint::Timer::default(),
     }));
     // Held from the start: Hyprland activates an input method only for fields focused after it exists.
@@ -148,8 +138,8 @@ pub(super) fn on_seat_removed(removed: &WlSeat, replacement: Option<&WlSeat>) {
         pending
     })
     .flatten();
-    if let Some((_, done)) = pending {
-        done(false);
+    if let Some(ready) = pending {
+        ready(false);
     }
 }
 
@@ -158,21 +148,17 @@ pub fn supported() -> bool {
     with(|_| ()).is_some()
 }
 
-/// Inserts `text` into the focused field, or into one that takes focus within a second.
-/// `done` tells whether a field took it.
-pub fn insert(text: String, done: impl FnOnce(bool) + 'static) {
+/// Tells `ready` whether a text field has focus, once one does or a second has passed.
+pub fn on_field(ready: impl FnOnce(bool) + 'static) {
     match with(|i| i.method().is_some().then_some(i.active)).flatten() {
-        None => done(false),
-        Some(true) => {
-            with(|i| i.send_text(&text));
-            done(true);
-        }
+        None => ready(false),
+        Some(true) => ready(true),
         Some(false) => {
             with(|i| {
-                i.insert = Some((text, Box::new(done)));
+                i.waiting = Some(Box::new(ready));
                 i.timer.start(slint::TimerMode::SingleShot, FIELD_WAIT, || {
-                    if let Some((_, done)) = with(InputMethod::take_insert).flatten() {
-                        done(false);
+                    if let Some(ready) = with(InputMethod::take_waiting).flatten() {
+                        ready(false);
                     }
                 });
             });
@@ -180,16 +166,28 @@ pub fn insert(text: String, done: impl FnOnce(bool) + 'static) {
     }
 }
 
-/// Drops text still waiting for a field, and tries again for the seat if another input method held it.
+/// Inserts `text` into the focused field.
+pub fn insert(text: &str) {
+    with(|i| {
+        let Some(method) = &i.method else { return };
+        for piece in pieces(text) {
+            method.commit_string(piece.into());
+            method.commit(i.serial);
+        }
+        let _ = i.conn.flush();
+    });
+}
+
+/// Ends the wait for a field, and tries again for the seat if another input method held it.
 pub fn release() {
     let pending = with(|i| {
         i.unavailable = false;
         i.method();
-        i.take_insert()
+        i.take_waiting()
     })
     .flatten();
-    if let Some((_, done)) = pending {
-        done(false);
+    if let Some(ready) = pending {
+        ready(false);
     }
 }
 
@@ -205,19 +203,14 @@ impl Dispatch2<ZwpInputMethodV2, Shell> for Events {
                 with(|i| i.incoming = false);
             }
             zwp_input_method_v2::Event::Done => {
-                let inserted = with(|i| {
+                let waiting = with(|i| {
                     i.serial = i.serial.wrapping_add(1);
                     i.active = i.incoming;
-                    if !i.active {
-                        return None;
-                    }
-                    let (text, done) = i.take_insert()?;
-                    i.send_text(&text);
-                    Some(done)
+                    if i.active { i.take_waiting() } else { None }
                 })
                 .flatten();
-                if let Some(done) = inserted {
-                    done(true);
+                if let Some(ready) = waiting {
+                    ready(true);
                 }
             }
             zwp_input_method_v2::Event::Unavailable => {
@@ -227,8 +220,8 @@ impl Dispatch2<ZwpInputMethodV2, Shell> for Events {
                     pending
                 })
                 .flatten();
-                if let Some((_, done)) = pending {
-                    done(false);
+                if let Some(ready) = pending {
+                    ready(false);
                 }
             }
             _ => {}

@@ -15,6 +15,7 @@ use slint::{ModelRc, VecModel};
 use crate::bar::panels;
 use crate::components::sync_rows;
 use crate::core::{self, Task, ipc, launch, settings, windows};
+use crate::themes;
 use crate::{WeatherDay, WeatherHour, WeatherState};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30 * 60);
@@ -246,21 +247,35 @@ fn view(s: &State, now_secs: i64) -> (WeatherState, Vec<WeatherHour>, Vec<Weathe
     };
     let tz = spot_tz(r.utc_offset_seconds);
     let h_len = r.hourly.time.len().min(r.hourly.temperature_2m.len()).min(r.hourly.weather_code.len());
-    let hours = (0..h_len)
-        .filter(|&i| r.hourly.time[i] + 3600 > now_secs)
-        .skip(1)
-        .take(6)
-        .map(|i| {
+    let ahead = || (0..h_len).filter(|&i| r.hourly.time[i] + 3600 > now_secs).skip(1);
+    let sky = |i: usize| wmo(r.hourly.weather_code[i], r.hourly.is_day.get(i).copied().unwrap_or(1) == 1).1;
+    let hour = |ts| DateTime::from_timestamp(ts, 0).map_or_else(String::new, |dt| dt.with_timezone(&tz).format("%H").to_string());
+    let (condition, icon) = wmo(r.current.weather_code, r.current.is_day == 1);
+    let now = WeatherHour { time: "Now".into(), icon: icon.into(), temp: temp(r.current.temperature_2m).into(), ..Default::default() };
+    let hours = std::iter::once(now)
+        .chain(ahead().take(6).map(|i| {
             let rain = r.hourly.precipitation_probability.get(i).and_then(|v| *v).unwrap_or(0.0);
             WeatherHour {
-                time: spot_hm(r.hourly.time[i], tz).replace(":00", "h").into(),
-                icon: wmo(r.hourly.weather_code[i], r.hourly.is_day.get(i).copied().unwrap_or(1) == 1).1.into(),
+                time: hour(r.hourly.time[i]).into(),
+                icon: sky(i).into(),
                 temp: temp(r.hourly.temperature_2m[i]).into(),
                 rain: format!("{}%", rain.round() as i64).into(),
-                show_rain: rain >= 10.0,
+                show_rain: rain >= 20.0,
             }
-        })
+        }))
         .collect();
+    let falls = |icon| match icon {
+        "weather-rain" => Some("Rain"),
+        "weather-storm" => Some("Storms"),
+        "weather-snow" => Some("Snow"),
+        _ => None,
+    };
+    // When it next rains, or stops, within half a day; else how it feels.
+    let turn = ahead().take(12).find(|&i| falls(sky(i)).is_some() != falls(icon).is_some());
+    let outlook = turn.map_or_else(
+        || format!("Feels like {}", temp(r.current.apparent_temperature)),
+        |i| format!("{} from {}", falls(sky(i)).unwrap_or("Dry"), spot_hm(r.hourly.time[i], tz)),
+    );
 
     let d_len = r.daily.time.len().min(r.daily.temperature_2m_max.len()).min(r.daily.temperature_2m_min.len()).min(r.daily.weather_code.len());
     let active: Vec<(usize, NaiveDate)> = (0..d_len)
@@ -305,14 +320,13 @@ fn view(s: &State, now_secs: i64) -> (WeatherState, Vec<WeatherHour>, Vec<Weathe
         Some((false, ts)) => ("weather-sunset", spot_hm(ts, tz), "Sunset"),
         None => ("weather-sunset", "–".into(), "Sunset"),
     };
-    let (condition, icon) = wmo(r.current.weather_code, r.current.is_day == 1);
     let state = WeatherState {
         ready: true,
         place: s.spot.as_ref().map_or("", |sp| sp.place.as_str()).into(),
         current_temp: temp(r.current.temperature_2m).into(),
         current_icon: icon.into(),
         condition: condition.into(),
-        feels_like: format!("Feels like {}", temp(r.current.apparent_temperature)).into(),
+        outlook: outlook.into(),
         humidity: format!("{}%", r.current.relative_humidity_2m.round() as i64).into(),
         wind: format!("{} {}", r.current.wind_speed_10m.round() as i64, if s.imperial { "mph" } else { "km/h" }).into(),
         sun_icon: sun_icon.into(),
@@ -366,11 +380,13 @@ async fn forecast(spot: &Spot, imperial: bool) -> Result<ForecastReply, Trouble>
 }
 
 fn fetched(found: Result<(Spot, ForecastReply), Trouble>) {
+    let mut located = false;
     with(|s| {
         s.fetch = None;
         s.trouble = found.as_ref().err().copied();
         match found {
             Ok((spot, forecast)) => {
+                located = s.spot.is_none();
                 (s.spot, s.forecast) = (Some(spot), Some((SystemTime::now(), forecast)));
                 s.retry_timer.stop();
             }
@@ -386,6 +402,14 @@ fn fetched(found: Result<(Spot, ForecastReply), Trouble>) {
         }
     });
     publish();
+    if located {
+        themes::follow_day();
+    }
+}
+
+/// The latitude and longitude the forecast is for, once known.
+pub fn place() -> Option<(f64, f64)> {
+    with(|s| s.spot.as_ref().map(|spot| (spot.latitude, spot.longitude)))
 }
 
 pub fn refresh() {
@@ -558,11 +582,12 @@ mod tests {
             ..Default::default()
         };
         let (view, hours, days) = view(&state, 1700001000);
-        assert_eq!(hours.len(), 3);
-        assert_eq!(hours[0].time, "20:13"); // 1700003600 UTC is 23:13:20 -> UTC-3 is 20:13
-        assert_eq!(hours[0].temp, "23°");
-        assert!(hours[0].show_rain && !hours[1].show_rain);
-        assert_eq!(hours[2].icon, "weather-night");
+        assert_eq!(hours.len(), 4);
+        assert_eq!((hours[0].time.as_str(), hours[0].temp.as_str()), ("Now", "22°"));
+        assert_eq!(hours[1].time, "20"); // 1700003600 UTC is 23:13:20 -> UTC-3 is 20:13
+        assert_eq!(hours[1].temp, "23°");
+        assert!(hours[1].show_rain && !hours[2].show_rain);
+        assert_eq!(hours[3].icon, "weather-night");
         assert_eq!(days.len(), 2);
         assert_eq!(days[0].name, "Today");
         assert_eq!(days[1].name, "Wed"); // 2023-11-15 in UTC-3

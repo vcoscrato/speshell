@@ -1,7 +1,7 @@
 import { Theme } from "../components/theme.slint";
-import { Label, LabelRole, ScrollView } from "../components/base.slint";
-import { Button, ButtonKind, HeaderButton, ToggleSwitch } from "../components/controls.slint";
-import { PanelTitle, DeviceRow, EmptyState } from "../components/layout.slint";
+import { Label, ScrollView } from "../components/base.slint";
+import { Button, ButtonKind, IconButton, ToggleSwitch } from "../components/controls.slint";
+import { PanelTitle, SectionHeader, DeviceRow, EmptyState } from "../components/layout.slint";
 
 export struct BtDevice {
     path: string, name: string, detail: string, icon: string, connected: bool, paired: bool, pairing: bool, busy: bool,
@@ -24,14 +24,11 @@ export global Bluetooth {
 component BtSection inherits VerticalLayout {
     in property <string> title;
     in property <[BtDevice]> devices;
+    if root.title != "": SectionHeader { title: root.title; }
     spacing: Theme.spacing-tiny;
-    if root.title != "": HorizontalLayout {
-        padding-top: Theme.spacing-small; padding-left: Theme.spacing-medium;
-        Label { text: root.title; color: Theme.subtext; role: LabelRole.title; font-weight: 650; }
-    }
     for dev in root.devices: DeviceRow {
-        simple: true; show-actions: !dev.connected || dev.pairing; show-detail: dev.failed || dev.busy; battery: dev.battery;
-        title: dev.name; detail: dev.detail; detail-color: dev.failed ? Theme.error : Theme.subtext; icon: dev.icon;
+        show-actions: dev.pairing; battery: dev.battery;
+        title: dev.name; detail: dev.failed || dev.busy ? dev.detail : dev.connected ? "Connected" : ""; detail-color: dev.failed ? Theme.error : Theme.subtext; icon: dev.icon;
         current: dev.connected; busy: dev.busy; opacity: Bluetooth.state.any-busy && !dev.busy ? Theme.disabled-opacity : 1.0;
         animate opacity { duration: Theme.anim; }
         actions: dev.pairing ? [{ id: "cancel", text: "Cancel", kind: ButtonKind.secondary }]
@@ -50,17 +47,20 @@ component BtSection inherits VerticalLayout {
 
 export component BluetoothPanel inherits VerticalLayout {
     property <int> count: Bluetooth.connected.length + Bluetooth.paired.length + Bluetooth.nearby.length;
-    preferred-width: Theme.panel-width + 28px; spacing: Theme.spacing-tiny;
+    width: Theme.panel-width; padding: Theme.spacing-large; padding-bottom: Theme.spacing-medium;
     PanelTitle {
-        title: "Bluetooth";
-        if Bluetooth.state.enabled && root.count > 0: HeaderButton {
+        title: "Bluetooth"; padding-bottom: Theme.spacing-small;
+        if Bluetooth.state.enabled && root.count > 0: IconButton {
             icon: "refresh"; busy: Bluetooth.state.scanning; tooltip-below: true;
             label: Bluetooth.state.scanning ? "Stop Bluetooth scan" : "Scan for Bluetooth devices";
             clicked => { Bluetooth.toggle-scan(); }
         }
-        if Bluetooth.state.available: ToggleSwitch {
-            label: "Bluetooth"; controlled: true; checked: Bluetooth.state.enabled;
-            toggled(on) => { Bluetooth.set-enabled(on); }
+        if Bluetooth.state.available: HorizontalLayout {
+            padding-left: Theme.spacing-tiny;
+            ToggleSwitch {
+                cross-axis-self-alignment: center; label: "Bluetooth"; controlled: true; checked: Bluetooth.state.enabled;
+                toggled(on) => { Bluetooth.set-enabled(on); }
+            }
         }
     }
     if !Bluetooth.state.available: EmptyState {
@@ -73,12 +73,12 @@ export component BluetoothPanel inherits VerticalLayout {
     }
     if Bluetooth.state.enabled && Bluetooth.connected.length > 0: BtSection { devices: Bluetooth.connected; }
     if Bluetooth.state.enabled && (Bluetooth.paired.length > 0 || Bluetooth.nearby.length > 0): ScrollView {
-        max-height: 360px; spacing: Theme.spacing-small;
+        max-height: 330px; spacing: 0px;
         if Bluetooth.paired.length > 0: BtSection { title: "Paired"; devices: Bluetooth.paired; }
         if Bluetooth.nearby.length > 0: BtSection { title: "Nearby"; devices: Bluetooth.nearby; }
     }
     if Bluetooth.state.enabled && root.count == 0: HorizontalLayout {
-        spacing: Theme.spacing-small;
+        padding: Theme.spacing-tiny; spacing: Theme.spacing-small;
         Label {
             text: Bluetooth.state.scanning ? "Looking for nearby devices…" : "Put your device in pairing mode.";
             color: Theme.subtext; wrap: word-wrap; horizontal-stretch: 1;
@@ -88,7 +88,5 @@ export component BluetoothPanel inherits VerticalLayout {
             clicked => { Bluetooth.toggle-scan(); }
         }
     }
-    if root.count > 0 && Bluetooth.state.enabled && Bluetooth.state.scanning && Bluetooth.nearby.length == 0: Label {
-        text: "Looking for nearby devices…"; color: Theme.subtext;
-    }
+    if root.count > 0 && Bluetooth.state.enabled && Bluetooth.state.scanning && Bluetooth.nearby.length == 0: SectionHeader { title: "Looking for nearby devices…"; }
 }

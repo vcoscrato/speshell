@@ -18,15 +18,15 @@ use crate::themes::fx::{
 shaders! {
     // A flame's colors, from its white-hot heart out.
     colors(theme) {
-        core = lighter(mix(theme.accent, theme.text, 0.2), 1.5);
-        mid = lighter(mix(theme.accent, theme.peach, 0.35), 1.05);
+        core = lighter(mix(theme.yellow, theme.text, 0.35), 1.25);
+        mid = lighter(mix(theme.yellow, theme.peach, 0.42), 1.05);
         outer = mix(theme.red, theme.peach, 0.2);
         edge = mix(theme.red, theme.crust, 0.35);
     }
 
     Clock: Hands = "Clock.frag" {}
     Knob: Thumb = "Knob.frag" {}
-    /// Tongues of flame, sparks, smoke, scorched streaks, embers and flashes.
+    /// Tongues of flame, sparks, smoke, embers and flashes.
     Bit[many]: Particle = "Bits.frag" { alpha: f32 }
     Simulate: Burning = "Simulate.frag" {
         /// The flames as the last step left them.
@@ -82,7 +82,11 @@ params! {
 }
 
 pub fn knob(hand: &Hand) -> impl KnobEffect + use<> {
-    let bounds = |h: &Hand| Rect::new(-h.size / 2.0, h.size / 2.0 - h.size * 2.4, h.size * 2.0, h.size * 3.4);
+    let bounds = |h: &Hand| {
+        // The track burns behind it.
+        let r = if h.checked { h.travel + h.size / 2.0 + 2.0 } else { h.size };
+        Rect::new(h.size / 2.0 - r.max(h.size), h.size / 2.0 - h.size * 2.4, r.max(h.size) + h.size, h.size * 3.4)
+    };
     SimpleKnob::new::<Knob>(hand, bounds).animated().trailed(Trail::Linear(Animated::new(hand.travel, 0.14)))
 }
 
@@ -91,13 +95,11 @@ pub fn knob(hand: &Hand) -> impl KnobEffect + use<> {
 const TONGUE: f64 = 0.0;
 const SPARK: f64 = 1.0;
 const SMOKE: f64 = 2.0;
-const STREAK: f64 = 3.0;
-const EMBER: f64 = 4.0;
-const FLASH: f64 = 5.0;
+const EMBER: f64 = 3.0;
+const FLASH: f64 = 4.0;
 
 #[derive(Default)]
 struct FireOwed {
-    streak: Owed,
     flame: Owed,
 }
 
@@ -119,11 +121,6 @@ impl InteractionEffect for ParticlesOnly<Bit, FireOwed> {
     fn slide(&mut self, at: (f32, f32), dx: f32) {
         let (x, y, dx) = (at.0 as f64, at.1 as f64, dx as f64);
         let back = if dx > 0.0 { -1.0 } else { 1.0 };
-        let streaks = self.state.streak.drain(dx.abs(), 48.0, 8.0);
-        for i in 0..streaks {
-            let rem = self.state.streak.0 + (streaks - 1 - i) as f64 * 8.0;
-            self.bits.emit(STREAK, Spawn::at(x + back * (rem + 4.0), y, rnd(0.55, 0.7), 18.0));
-        }
         let flames = self.state.flame.drain(dx.abs(), 48.0, 9.0);
         for i in 0..flames {
             let rem = self.state.flame.0 + (flames - 1 - i) as f64 * 9.0;

@@ -27,7 +27,7 @@ vec3 spire(vec3 col, vec2 q, float c, float top, float w, float plateau, float s
     if (inside <= 0.0)
         return col;
     float ridgeLine = (vnoise(vec2(q.y * 14.0, seed + 1.0)) - 0.5) * w * 0.5;
-    vec3 rock = dx < ridgeLine ? lit : shade;
+    vec3 rock = mix(lit, shade, fill(ridgeLine - dx));
     float strata = vnoise(vec2(q.x * 8.0, q.y * 70.0 + seed));
     rock = mix(rock, shade * 0.8, band(strata, 0.78) * 0.7);
     float sideEdge = min(pow(max(top - q.y, 0.0) / (0.9 * top), 1.0 / 1.5), 1.0);
@@ -131,11 +131,11 @@ void main() {
     float ft = (q.x - fa.x) / (fb.x - fa.x);
     if (ft > 0.0 && ft < 1.0) {
         float ly = mix(fa.y, fb.y, ft) - 0.05 * 4.0 * ft * (1.0 - ft);
-        col = mix(col, rgb(70, 48, 62), cover(0.0012 - abs(q.y - ly)));
+        col = mix(col, rgb(70, 48, 62), fill(abs(q.y - ly) - 0.0012));
         float slot = floor((q.x - fa.x) / 0.011);
         float fx = (q.x - fa.x) - (slot + 0.5) * 0.011;
         float fl = 1.0 - abs(fx) / 0.0042;
-        float flag = cover(fl) * cover(ly - q.y) * cover(q.y - (ly - 0.013 * fl));
+        float flag = fill(-fl * 0.0042) * fill(q.y - ly) * fill((ly - 0.013 * fl) - q.y);
         int ci = int(mod(slot, 5.0));
         vec3 fc = ci == 0 ? rgb(244, 160, 60) : ci == 1 ? rgb(244, 232, 210) : ci == 2 ? rgb(106, 176, 224)
                 : ci == 3 ? rgb(196, 84, 62) : rgb(246, 204, 92);
@@ -162,7 +162,7 @@ void main() {
     float ty = (q.y - 0.17) / 0.3;
     if (ty > 0.0 && ty < 1.0) {
         float tx = 0.15 + 0.11 * ty * ty + 0.015 * sin(ty * 7.0);
-        col = mix(col, rgb(46, 32, 46), cover(mix(0.012, 0.003, ty) - abs(q.x - tx)));
+        col = mix(col, rgb(46, 32, 46), fill(abs(q.x - tx) - mix(0.012, 0.003, ty)));
     }
     for (int i = 0; i < 4; i++) {
         float fi = float(i);

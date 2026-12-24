@@ -87,16 +87,25 @@ vec4 draw() {
     o = over(o, theme.subtext0, ring * front);
     // ── The hour's planet ──
     o = planet(o, p, hourAt, R * 0.075, theme.red, theme.peach, u.hour * TAU * 3.0);
-    // ── The sun: cel-shaded bands under a slowly turning corona ──
-    float a = atan(p.y, p.x);
-    float wave = 0.035 * sin(a * 5.0 + time * 0.35) + 0.025 * sin(a * 8.0 - time * 0.5);
-    o = over(o, theme.accent, 0.12 * cover(sunR * (1.85 + wave) - r));
-    o = over(o, theme.accent, 0.22 * cover(sunR * (1.4 + wave) - r));
-    float churn = fbm(p / sunR * 1.6 + vec2(time * 0.05, 0.0)) * sunR * 0.35;
-    vec3 sun = mix(theme.accent, theme.yellow, 1.0 - band(r + churn * 0.5, sunR * 0.82));
-    sun = mix(sun, mix(theme.yellow, theme.text, 0.55), 1.0 - band(r + churn, sunR * 0.5));
-    o = over(o, theme.crust, cover(sunR + 1.0 - r));
-    o = over(o, sun, cover(sunR - 0.4 - r));
+    // ── Gargantua at the middle: its light bent over and under it, its disc across the front ──
+    float H = sunR * 1.12;
+    vec2 g = rot(p, -0.33);
+    vec3 ember = mix(theme.accent, theme.red, 0.6);
+    vec3 pale = mix(theme.yellow, theme.text, 0.45);
+    float wob = H * 0.04 * sin(atan(g.y, g.x) * 3.0 + time * 0.4);
+    o = over(o, theme.accent, 0.10 * cover(H * 2.1 - r));
+    float lens = length(p + vec2(0.0, H * 0.1));
+    o = over(o, mix(ember, theme.crust, 0.35), cover(H * 1.5 + wob - lens));
+    o = over(o, ember, cover(H * 1.38 + wob - lens));
+    o = over(o, theme.accent, cover(H * 1.24 - lens));
+    o = over(o, pale, cover(H * 1.08 - lens));
+    o = over(o, vec3(0.012, 0.016, 0.025), cover(H * 0.93 - r));
+    float ax = abs(g.x) / (H * 2.75), thin = max(0.0, 1.0 - pow(ax, 1.4));
+    float dy2 = abs(g.y - H * 0.16);
+    o = over(o, mix(ember, theme.crust, 0.45), cover(H * 0.34 * thin - dy2) * step(ax, 1.0));
+    o = over(o, ember, cover(H * 0.24 * thin - dy2) * step(ax, 0.96));
+    o = over(o, theme.accent, cover(H * 0.15 * thin - dy2) * step(ax, 0.85));
+    o = over(o, pale, cover(H * 0.07 * thin - dy2) * step(ax, 0.7));
     // ── The rim ──
     o = over(o, theme.surface2, cover(1.4 - abs(r - R + 0.7)));
     return o;

@@ -1,35 +1,35 @@
 # Speshell’s themes
 
-Each theme has its own wallpaper, palette and clock face.
+Each theme has its own paintings, palette, clock face and effects. Most have a light version for the day and a dark one for the night.
 
 ## Cosmos
 
-![Themes in the launcher showing the Cosmos palette and spiral galaxy](cosmos.jpg)
+![The launcher’s apps in a glowing frame before a black hole and its disc](cosmos.jpg)
 
 ## Fire
 
-![A ring of fire around the clock beside December’s calendar](fire.jpg)
+![A ring of fire around the clock over December’s calendar, beside a volcano and a pagoda at dusk](fire.jpg)
 
 ## Air
 
-![Microphone controls and input selection above clouds at sunset](air.jpg)
+![The weather in grey, with a temple on a pillar of rock above a sea of clouds](air.jpg)
 
 ## Water
 
-![The launcher finding the screen tools, a stream of water around it, above an igloo village under the northern lights](water.jpg)
+![The launcher finding the screen tools, a stream of water around it, above an ice village under the northern lights](water.jpg)
 
 ## Earth
 
-![A balcony garden note in the Notes drawer beside a terraced valley](earth.jpg)
+![A balcony garden note in the Notes drawer beside green fields and stone peaks](earth.jpg)
 
 ## Relâmpago
 
-![Three recent notifications above a desert thunderstorm](relampago.jpg)
+![Three recent notifications on racing red, above a car on a desert road and a bolt of lightning](relampago.jpg)
 
 ## Sugar
 
-![Speaker selection and a frosted volume slider over a landscape of macarons](sugar.jpg)
+![Speaker selection and a frosted volume slider over a rain of macarons](sugar.jpg)
 
 ## Christmas
 
-![A wreath clock beside the calendar above a village in falling snow](christmas.jpg)
+![A wreath clock over the calendar, above a village, a lit tree and a snowman in falling snow](christmas.jpg)

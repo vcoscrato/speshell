@@ -229,7 +229,7 @@ void main() {
     float ty = (q.y - 0.28) / 0.34;
     if (ty > 0.0 && ty < 1.0) {
         float tx = 0.12 + 0.2 * ty * ty;
-        col = mix(col, rgb(54, 40, 32), cover(mix(0.011, 0.003, ty) - abs(q.x - tx)));
+        col = mix(col, rgb(54, 40, 32), fill(abs(q.x - tx) - mix(0.011, 0.003, ty)));
     }
     for (int i = 0; i < 5; i++) {
         float fi = float(i);

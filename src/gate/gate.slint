@@ -1,6 +1,6 @@
 import { Theme } from "../components/theme.slint";
-import { Icon, Label, LabelRole, ClockDial } from "../components/base.slint";
-import { Field, SelectMenu, IconButton } from "../components/controls.slint";
+import { Icon, Label, LabelRole, ClockDial, Surface } from "../components/base.slint";
+import { SelectMenu, IconButton } from "../components/controls.slint";
 import { Input } from "../input/input.slint";
 
 export component Shaker inherits HorizontalLayout {
@@ -13,6 +13,7 @@ export component Shaker inherits HorizontalLayout {
     alignment: center; padding-left: root.amplitude + root.offset; padding-right: root.amplitude - root.offset;
 }
 
+// The password's field, with the keyboard's layout and the button that sends it.
 export component GatePassword inherits VerticalLayout {
     in-out property <string> draft;
     in property <string> phase: "idle";
@@ -23,30 +24,63 @@ export component GatePassword inherits VerticalLayout {
     in property <string> message;
     in property <bool> message-is-error;
     in property <bool> caps-lock;
-    in property <TextHorizontalAlignment> text-alignment: center;
     in property <bool> enabled: root.phase != "unlocking";
+    property <bool> hidden: root.phase != "prompt" || !root.prompt-visible;
+    property <string> hint: root.phase == "checking" ? root.checking-text
+        : root.phase == "prompt" ? (root.prompt != "" ? root.prompt : "Answer")
+        : root.placeholder;
     callback accepted();
     callback cancelled();
     public function focus-field() {
-        field.focus();
-        field.cursor-to-end();
+        input.focus();
+        input.set-selection-offsets(2147483647, 2147483647);
     }
-    spacing: Theme.spacing-small; forward-focus: field;
-    field := Field {
-        text <=> root.draft;
-        password: root.phase != "prompt" || !root.prompt-visible; icon: "lock"; enabled: root.enabled;
-        placeholder: root.phase == "checking" ? root.checking-text
-            : root.phase == "prompt" ? (root.prompt != "" ? root.prompt : "Answer")
-            : root.placeholder;
-        accepted => { root.accepted(); }
-        cancelled => { root.cancelled(); }
+    spacing: Theme.spacing-small; forward-focus: input;
+    Rectangle {
+        height: 58px; border-radius: self.height / 2; background: Theme.card; opacity: root.enabled ? 1 : Theme.disabled-opacity;
+        TouchArea {
+            enabled: root.enabled; mouse-cursor: MouseCursor.text;
+            clicked => { input.focus(); }
+        }
+        HorizontalLayout {
+            padding: 8px; padding-left: 22px; spacing: Theme.spacing-medium;
+            Rectangle {
+                clip: true; horizontal-stretch: 1;
+                input := TextInput {
+                    x: 0; width: parent.width - self.x; height: 100%;
+                    text <=> root.draft;
+                    enabled: root.enabled; input-type: root.hidden ? InputType.password : InputType.text; vertical-alignment: center;
+                    font-family: Theme.font-family; font-size: round(14 * Theme.text-scale) * 1px; letter-spacing: root.hidden ? 5px : 0px; color: Theme.text;
+                    text-cursor-width: 2px; selection-background-color: Theme.accent; selection-foreground-color: Theme.text-on-accent;
+                    accessible-label: root.hint; accessible-placeholder-text: root.hint;
+                    cursor-position-changed(pos) => {
+                        self.x = clamp(self.x, -pos.x, min(0px, parent.width - pos.x - 3px));
+                    }
+                    accepted => { root.accepted(); }
+                    key-pressed(event) => {
+                        if event.text != Key.Escape { return reject; }
+                        root.cancelled();
+                        accept
+                    }
+                }
+                Label {
+                    x: 0; width: 100%; visible: root.draft == "" && input.preedit-text == ""; text: root.hint; font-size: round(13 * Theme.text-scale) * 1px;
+                    color: Theme.subtext;
+                }
+            }
+            if root.caps-lock && root.phase != "unlocking": Label { text: "Caps Lock"; font-weight: 600; color: Theme.warning; horizontal-stretch: 0; }
+            if Input.layouts.length > 1: Label {
+                role: LabelRole.caption; text: Input.active-code; font-weight: 700; horizontal-stretch: 0;
+            }
+            IconButton {
+                icon: "chevron-right"; label: "Continue"; primary: true; size: 42px; icon-size: 20px; focusable: false;
+                enabled: root.enabled; busy: root.phase == "checking" || root.phase == "unlocking";
+                clicked => { root.accepted(); }
+            }
+        }
     }
     if root.message != "": Label {
-        role: LabelRole.caption; text: root.message; wrap: word-wrap; horizontal-alignment: root.text-alignment;
-        color: root.message-is-error ? Theme.error : Theme.subtext;
-    }
-    if root.caps-lock && root.phase != "unlocking": Label {
-        role: LabelRole.caption; text: "Caps Lock is on"; horizontal-alignment: root.text-alignment; color: Theme.warning;
+        text: root.message; wrap: word-wrap; horizontal-alignment: center; color: root.message-is-error ? Theme.error : Theme.subtext;
     }
 }
 
@@ -83,13 +117,14 @@ export global Gate {
     callback power(string);
 }
 
-// One screen of the lock or login gate: wallpaper, clock face, date, and card on the active output.
+// One screen of the lock or login gate: the wallpaper, and on the active output the clock over a
+// card with the date and the password.
 export component GateWindow inherits Window {
     in property <string> output;
     in property <bool> gate;
     in property <image> wallpaper;
     in property <bool> has-face;
-    property <length> face-size: round(min(Theme.panel-width, root.height * 0.32) / 1px) * 1px;
+    property <length> face-size: round(min(400px, root.height * 0.42) / 1px) * 1px;
     in-out property <string> draft;
     in property <bool> resting;
     property <GateState> s: Gate.state;
@@ -146,50 +181,42 @@ export component GateWindow inherits Window {
         }
         TouchArea { enabled: !root.gate; clicked => { Gate.claim(root.output, ""); } }
         Image { width: 100%; height: 100%; source: root.wallpaper; image-fit: cover; }
-        Rectangle {
-            background: Theme.crust.with-alpha(0.5); opacity: root.s.leaving ? 0 : 1;
-            animate opacity { duration: root.fade; }
-        }
         VerticalLayout {
-            visible: root.gate; alignment: center; spacing: Theme.spacing-xl;
-            clock := VerticalLayout {
-                spacing: Theme.spacing-medium; opacity: root.s.leaving ? 0 : 1;
+            visible: root.gate; alignment: center; spacing: 30px;
+            clock := HorizontalLayout {
+                alignment: center; opacity: root.s.leaving ? 0 : 1;
                 animate opacity { duration: root.fade; }
-                HorizontalLayout {
-                    alignment: center;
-                    ClockDial {
-                        width: root.face-size; height: self.width; hour-turn: root.s.hour-turn; minute-turn: root.s.minute-turn;
-                        has-face: root.has-face; fade: clock.opacity;
-                    }
+                ClockDial {
+                    width: root.face-size; height: self.width; hour-turn: root.s.hour-turn; minute-turn: root.s.minute-turn;
+                    has-face: root.has-face; fade: clock.opacity; drop-shadow-color: #00000059; drop-shadow-blur: 44px;
+                    drop-shadow-offset-y: 14px;
                 }
-                Label { role: LabelRole.heading; horizontal-alignment: center; text: root.s.date; }
             }
             Shaker {
                 count: root.s.failures;
-                Rectangle {
-                    cache-rendering-hint: true;
-                    width: Theme.panel-width; height: card.preferred-height; border-radius: Theme.surface-radius; background: Theme.bg;
-                    border-width: Theme.outline-width; border-color: Theme.frame; opacity: root.s.leaving ? 0 : 1;
+                Surface {
+                    width: 400px; height: card.preferred-height; radius: 32px; opacity: root.s.leaving ? 0 : 1;
                     animate opacity { duration: root.fade; }
                     card := VerticalLayout {
-                        padding: Theme.spacing-large; spacing: Theme.spacing-small;
+                        cache-rendering-hint: true; padding: Theme.spacing-large; padding-top: 22px; spacing: Theme.spacing-large;
+                        HorizontalLayout {
+                            alignment: center; spacing: Theme.spacing-small;
+                            if !root.login: Icon { cross-axis-self-alignment: center; name: "lock"; size: 20px; tint: Theme.text; }
+                            Label { text: root.s.date; font-size: round(17 * Theme.text-scale) * 1px; font-weight: 600; horizontal-stretch: 0; }
+                        }
                         if root.login && Gate.users.length > 1: HorizontalLayout {
                             alignment: center;
                             SelectMenu {
-                                options: Gate.users; current: root.s.user; enabled: root.interactive;
-                                max-width: Theme.panel-width - Theme.spacing-large * 2;
+                                options: Gate.users; current: root.s.user; enabled: root.interactive; max-width: 364px;
                                 selected(index) => {
                                     Gate.pick-user(index);
                                     password.focus-field();
                                 }
                             }
                         }
-                        if !root.login || Gate.users.length <= 1: Label {
-                            role: LabelRole.title; horizontal-alignment: center;
-                            text: root.s.user >= 0 && root.s.user < Gate.users.length ? Gate.users[root.s.user] : "";
-                        }
                         password := GatePassword {
                             draft <=> root.draft;
+                            placeholder: root.login && Gate.users.length == 1 ? "Password for " + Gate.users[0] : "Password";
                             phase: root.s.phase; prompt: root.s.prompt; prompt-visible: root.s.prompt-visible;
                             checking-text: root.login ? "Logging in…" : "Checking…"; message: root.s.message;
                             message-is-error: root.s.message-is-error; caps-lock: root.s.caps-lock;
@@ -220,12 +247,6 @@ export component GateWindow inherits Window {
                         }
                     }
                 }
-            }
-            if Input.layouts.length > 1: HorizontalLayout {
-                alignment: center; spacing: Theme.spacing-tiny; opacity: root.s.leaving ? 0 : 1;
-                animate opacity { duration: root.fade; }
-                Icon { cross-axis-self-alignment: center; name: "keyboard"; size: Theme.icon-small; tint: Theme.subtext-bright; }
-                Label { text: Input.active-code; color: Theme.subtext-bright; }
             }
         }
     }

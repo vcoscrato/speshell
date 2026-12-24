@@ -1,6 +1,6 @@
-import { Theme } from "../components/theme.slint";
+import { Theme, Versions } from "../components/theme.slint";
 import { Label, LabelRole, FocusRing } from "../components/base.slint";
-import { Pressable, Button, HeaderButton, ButtonKind, ToggleSwitch, SegmentedControl, SelectMenu, LevelRow } from "../components/controls.slint";
+import { Pressable, Button, IconButton, ButtonKind, ToggleSwitch, SegmentedControl, SelectMenu, LevelRow } from "../components/controls.slint";
 import { PanelTitle, SettingRow, Notice, EmptyState } from "../components/layout.slint";
 
 export struct DisplayTile { index: int, name: string, x: float, y: float, w: float, h: float, selected: bool }
@@ -74,17 +74,15 @@ export global Display {
 component MenuRow inherits VerticalLayout {
     in property <string> label;
     in property <bool> enabled;
-    spacing: Theme.spacing-tiny; horizontal-stretch: 1;
-    Label { text: root.label; color: Theme.subtext; font-size: Theme.font-normal - 1px; }
     in property <[string]> options;
     in-out property <int> current: -1;
     in property <string> placeholder;
     callback selected(int);
+    spacing: Theme.spacing-tiny; horizontal-stretch: 1; preferred-width: 0px;
+    HorizontalLayout { padding-left: Theme.spacing-tiny; Label { role: LabelRole.caption; text: root.label; font-weight: 600; } }
     SelectMenu {
-        max-width: Theme.panel-width; horizontal-stretch: 1; preferred-width: Theme.panel-width / 2;
-        min-height: Theme.control-height;
-        options: root.options; current <=> root.current; placeholder: root.placeholder;
-        enabled: root.enabled; selected(i) => { root.selected(i); }
+        max-width: Theme.panel-width; horizontal-stretch: 1; options: root.options; current <=> root.current;
+        placeholder: root.placeholder; enabled: root.enabled; selected(i) => { root.selected(i); }
     }
 }
 
@@ -96,24 +94,28 @@ export component DisplayPanel inherits VerticalLayout {
     changed brightness => { root.level = self.brightness; }
     property <bool> selected: root.m.shown && root.m.selected-name != "";
     property <bool> confirming: Display.seconds-left >= 0;
-    preferred-width: root.m.shown ? Theme.panel-width * 1.37 : Theme.panel-width; spacing: Theme.spacing-medium;
+    width: root.m.shown ? 500px * max(1, Theme.text-scale) : Theme.panel-width; padding: Theme.spacing-large; spacing: 14px;
     PanelTitle {
         title: "Displays";
         if root.m.pending: Button {
-            compact: true; text: "Revert"; icon: "back"; enabled: !root.m.busy;
+            text: "Revert"; icon: "back"; enabled: !root.m.busy;
             clicked => { Display.reset(); }
         }
         if root.m.pending: Button {
-            compact: true; kind: ButtonKind.primary; text: "Apply"; icon: "check"; enabled: !root.m.busy;
+            kind: ButtonKind.primary; text: "Apply"; icon: "check"; enabled: !root.m.busy;
             clicked => { Display.apply(); }
         }
         if root.m.can-retry: Button {
-            compact: true; kind: ButtonKind.danger; text: "Retry revert"; icon: "back";
+            kind: ButtonKind.danger; text: "Retry revert"; icon: "back";
             clicked => { Display.revert(); }
         }
-        if Display.night-available: HeaderButton {
+        if Versions.available: IconButton {
+            icon: "light-dark"; tooltip-below: true;
+            label: (Versions.light ? "Switch to dark" : "Switch to light") + (Versions.until != "" ? ", until " + Versions.until : "");
+            clicked => { Versions.switch(); }
+        }
+        if Display.night-available: IconButton {
             icon: "night-light"; checked: Display.night-on;
-            tint: Display.night-error != "" ? Theme.error : self.checked ? Theme.accent : self.hovered ? Theme.text : Theme.subtext;
             label: Display.night-error != "" ? "Night light failed: " + Display.night-error
                 : Display.night-on ? "Turn the night light off" : "Turn the night light on";
             tooltip-below: true;
@@ -140,14 +142,13 @@ export component DisplayPanel inherits VerticalLayout {
     }
     if Display.multiple: map := Rectangle {
         init => { Display.load-wallpaper(); }
-        property <length> pad: Theme.spacing-large;
+        property <length> pad: Theme.spacing-medium;
         property <length> unit: min((self.width - self.pad * 2) / max(1, root.m.map-width), (self.height - self.pad * 2) / max(1, root.m.map-height));
         property <length> left: (self.width - root.m.map-width * self.unit) / 2;
         property <length> top: (self.height - root.m.map-height * self.unit) / 2;
-        min-height: round(Theme.panel-width * 0.48 / 1px) * 1px; max-height: self.min-height; border-radius: 12px;
-        background: Theme.mantle; clip: true;
+        min-height: 236px; max-height: self.min-height; border-radius: Theme.card-radius; background: Theme.card; clip: true;
         if Display.tiles.length == 0: Label {
-            width: 100%; height: 100%; text: "No active displays"; color: Theme.overlay; horizontal-alignment: center;
+            width: 100%; height: 100%; text: "No active displays"; color: Theme.subtext; horizontal-alignment: center;
         }
         for tile in Display.tiles: pick := Pressable {
             x: map.left + tile.x * map.unit + 2px; y: map.top + tile.y * map.unit + 2px;
@@ -158,24 +159,23 @@ export component DisplayPanel inherits VerticalLayout {
             accessible-checkable: true; accessible-checked: tile.selected;
             clicked => { Display.select(tile.index); }
             Rectangle {
-                border-radius: 7px; clip: true; background: Theme.card;
+                border-radius: Theme.border-radius; clip: true; background: Theme.card-hover;
                 if Display.wallpaper.width > 0: Image {
                     width: 100%; height: 100%; source: Display.wallpaper; image-fit: cover;
-                    opacity: tile.selected || pick.hovered ? 1 : 0.55;
+                    opacity: tile.selected || pick.hovered ? 1 : 0.6;
                 }
                 Rectangle {
-                    border-radius: 7px; border-width: tile.selected ? Theme.outline-width : Theme.border-width;
-                    border-color: tile.selected || pick.hovered ? Theme.accent : Theme.overlay;
-                }
-                Rectangle {
-                    width: min(parent.width - Theme.spacing-small, name.preferred-width + Theme.spacing-large);
-                    height: Theme.line-title + Theme.spacing-tiny; border-radius: 5px;
-                    background: tile.selected ? Theme.accent : Theme.bg;
+                    x: 10px; y: parent.height - self.height - 10px; width: min(parent.width - 20px, name.preferred-width + 20px);
+                    height: Theme.control-height-small; border-radius: self.height / 2; background: tile.selected ? Theme.accent : Theme.bg;
                     name := Label {
-                        role: LabelRole.title; text: tile.name; font-weight: 650; horizontal-alignment: center;
+                        width: min(self.preferred-width, parent.width - 12px); text: tile.name; font-weight: 600; horizontal-alignment: center;
                         color: tile.selected ? Theme.text-on-accent : Theme.text;
                     }
                 }
+            }
+            if tile.selected: Rectangle {
+                x: -2px; y: -2px; width: parent.width + 4px; height: parent.height + 4px; border-radius: Theme.border-radius + 2px;
+                border-width: 3px; border-color: Theme.accent;
             }
             FocusRing { shown: pick.focused; }
         }
@@ -193,10 +193,10 @@ export component DisplayPanel inherits VerticalLayout {
         selected(index) => { Display.select(index); }
     }
     if root.selected: HorizontalLayout {
-        spacing: Theme.spacing-medium;
+        padding-left: Theme.spacing-tiny; spacing: Theme.spacing-medium;
         VerticalLayout {
             alignment: center; spacing: Theme.spacing-micro; horizontal-stretch: 1;
-            Label { role: LabelRole.title; font-weight: 700; font-size: Theme.font-normal + 1px; text: root.m.selected-name; }
+            Label { role: LabelRole.title; font-size: Theme.font-large; text: root.m.selected-name; }
             if root.m.selected-caption != "": Label { role: LabelRole.caption; text: root.m.selected-caption; }
         }
         if Display.multiple: ToggleSwitch {
@@ -207,7 +207,7 @@ export component DisplayPanel inherits VerticalLayout {
         }
     }
     if root.selected: HorizontalLayout {
-        spacing: Theme.spacing-large;
+        spacing: Theme.spacing-medium;
         if Display.multiple: MenuRow {
             label: "Position"; enabled: root.m.can-position && !root.m.busy;
             options: ["Left", "Right", "Above", "Below"]; current <=> Display.monitors.arrange-index; placeholder: root.m.position-label;
@@ -219,7 +219,7 @@ export component DisplayPanel inherits VerticalLayout {
         }
     }
     if root.selected: HorizontalLayout {
-        spacing: Theme.spacing-large;
+        spacing: Theme.spacing-medium;
         MenuRow {
             label: "Mode"; enabled: root.m.selected-on && Display.modes.length > 0 && !root.m.busy;
             options: Display.modes; current <=> Display.monitors.mode-index; placeholder: root.m.mode-text;
@@ -233,11 +233,11 @@ export component DisplayPanel inherits VerticalLayout {
     if Display.brightness-here: LevelRow {
         icon: "brightness";
         value <=> root.level;
-        minimum: 5; maximum: 100; step: 5; value-text: round(root.level) + "%"; label: "Brightness"; fill: Theme.warning;
+        minimum: 5; maximum: 100; step: 5; value-text: round(root.level) + "%"; label: "Brightness";
         changed(percent) => { Display.set-brightness(percent); }
     }
     if Display.brightness-here && root.b.keyboard-max > 0: SettingRow {
-        label: "Keyboard";
+        label: "Keyboard light";
         SegmentedControl {
             options: Display.keyboard-steps;
             current <=> Display.backlight.keyboard-level;

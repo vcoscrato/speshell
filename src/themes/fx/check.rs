@@ -38,17 +38,15 @@ pub(super) fn save_png(px: &[u8], w: u32, h: u32, path: &std::path::Path) -> Res
     image::ImageEncoder::write_image(png, &straight, w, h, image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())
 }
 
-/// `fx-check paint THEME out=DIR [size=WxH]`: renders `theme`'s painting to PNG.
+/// Draws a painting's shader, with these names defined, as RGBA8 rows.
 #[cfg(feature = "paint")]
-fn paint_scene<'a>(theme: Theme, get: impl Fn(&str) -> Option<&'a str>) -> Result<String, String> {
-    let out = std::path::Path::new(get("out").ok_or("out= is missing")?);
-    let size = get("size").map_or(Some((3840, 2160)), |s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))));
-    let (w, h): (u32, u32) = size.filter(|&(w, h)| w > 0 && h > 0).ok_or("size= is WIDTHxHEIGHT")?;
-    crate::platform::gl::make_current();
-    let (name, text) = theme.painting();
-    let text = text
+fn paint(shader: &str, defined: &[&str], (w, h): (u32, u32)) -> Result<Vec<u8>, String> {
+    let defines: String = defined.iter().map(|name| format!("#define {name}\n")).collect();
+    let text = shader
+        .replacen("#version 440\n", &format!("#version 440\n{defines}"), 1)
         .replace("#include \"../../fx/shaders/common.glsl\"", include_str!("shaders/common.glsl"))
-        .replace("#include \"../../fx/shaders/landscape.glsl\"", include_str!("shaders/landscape.glsl"));
+        .replace("#include \"../../fx/shaders/landscape.glsl\"", include_str!("shaders/landscape.glsl"))
+        .replace("#include \"../../fx/shaders/sky.glsl\"", include_str!("shaders/sky.glsl"));
     let gpu = gpu();
     let program = gpu.link(include_str!("shaders/painting.vert"), &text)?;
     let target = gpu.layer(w, h, false);
@@ -72,10 +70,42 @@ fn paint_scene<'a>(theme: Theme, get: impl Fn(&str) -> Option<&'a str>) -> Resul
     gpu.read_rgba(&target, &mut px);
     drop(target);
     gpu.collect();
-    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    let path = out.join(format!("{name}.png"));
-    save_png(&px, w, h, &path)?;
-    Ok(path.display().to_string())
+    Ok(px)
+}
+
+/// `fx-check paint THEME out=DIR [size=WxH]`: renders `theme`'s wallpapers to PNG, each in its
+/// version's folder, and in skies/ the pictures its panels show. Names what it wrote, from DIR.
+#[cfg(feature = "paint")]
+fn paint_scene<'a>(theme: Theme, get: impl Fn(&str) -> Option<&'a str>) -> Result<String, String> {
+    use image::{RgbaImage, imageops};
+    const WEATHER: (u32, u32) = (880, 492);
+
+    let out = std::path::Path::new(get("out").ok_or("out= is missing")?);
+    let size = get("size").map_or(Some((3840, 2160)), |s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))));
+    let (w, h): (u32, u32) = size.filter(|&(w, h)| w > 0 && h > 0).ok_or("size= is WIDTHxHEIGHT")?;
+    crate::platform::gl::make_current();
+    let mut written = Vec::new();
+    let mut save = |name: String, px: &[u8], (w, h): (u32, u32)| {
+        let path = out.join(&name).with_extension("png");
+        std::fs::create_dir_all(path.parent().unwrap_or(out)).map_err(|e| e.to_string())?;
+        written.push(name);
+        save_png(px, w, h, &path)
+    };
+    for painting in theme.paintings() {
+        let (folder, suffix) =
+            if painting.version.is_empty() { (String::new(), String::new()) } else { (format!("{}/", painting.version), format!("-{}", painting.version)) };
+        let whole = RgbaImage::from_raw(w, h, paint(painting.shader, &[], (w, h))?).ok_or("the painting came out short")?;
+        save(format!("{folder}{}", painting.name), &whole, (w, h))?;
+        let across = |px: u32| px * w / 1920;
+        let (x, y, wide) = painting.weather;
+        let part = imageops::crop_imm(&whole, across(x), across(y), across(wide), across(wide * WEATHER.1 / WEATHER.0)).to_image();
+        let part = imageops::resize(&part, WEATHER.0, WEATHER.1, imageops::FilterType::Lanczos3);
+        save(format!("skies/weather{suffix}"), &part, WEATHER)?;
+        let light: &[&str] = if painting.version == "light" { &["LIGHT"] } else { &[] };
+        save(format!("skies/clock{suffix}"), &paint(theme.sky(), light, (924, 573))?, (924, 573))?;
+        save(format!("skies/launcher{suffix}"), &paint(theme.sky(), &[light, &["LAUNCHER"]].concat(), (1280, 320))?, (1280, 320))?;
+    }
+    Ok(written.join(" "))
 }
 
 #[cfg(not(feature = "paint"))]

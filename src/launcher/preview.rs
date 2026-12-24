@@ -26,7 +26,8 @@ pub(super) enum Picture {
 }
 
 enum Job {
-    Thumbnail(PathBuf),
+    /// The picture of a row, cut to a size.
+    Thumbnail(PathBuf, (u32, u32)),
     Preview(Picture),
 }
 
@@ -34,7 +35,7 @@ impl Job {
     /// Its pixels as RGBA rows, and their size; slow, for a thread.
     fn decode(&self) -> Option<(Vec<u8>, u32, u32)> {
         match self {
-            Job::Thumbnail(path) => Some((wallpaper::decode_cover(path, 96, 56)?, 96, 56)),
+            &Job::Thumbnail(ref path, (w, h)) => Some((wallpaper::decode_cover(path, w, h)?, w, h)),
             Job::Preview(Picture::Wallpaper(source)) => Some((source.pixels(800, 450)?, 800, 450)),
             Job::Preview(Picture::Whole(path)) => {
                 let picture = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?.thumbnail(800, 450).to_rgba8();
@@ -115,13 +116,22 @@ pub(super) struct Preview {
     nearby: Vec<(Picture, Option<Image>)>,
 }
 
+/// Where a row shows its picture: in place of its icon, or as a theme's strip.
+fn slot<'a>(row: &'a mut LauncherResult, entry: &Entry) -> &'a mut Image {
+    if matches!(entry.action, Action::Theme(_)) { &mut row.strip } else { &mut row.icon }
+}
+
+fn thumbnail_size(entry: &Entry) -> (u32, u32) {
+    if matches!(entry.action, Action::Theme(_)) { (312, 102) } else { (112, 66) }
+}
+
 /// Gives new rows the thumbnails already decoded, so refiltering never blanks them.
 pub(super) fn reuse_thumbnails(rows: &mut [LauncherResult], shown: &[Entry]) {
     let Some(l) = launcher() else { return };
     let Ok(p) = l.preview.try_borrow() else { return };
     for (row, entry) in rows.iter_mut().zip(shown) {
-        if let Some(icon) = entry.thumbnail.as_ref().and_then(|path| p.thumbnails.get(path)) {
-            row.icon = icon.clone();
+        if let Some(picture) = entry.thumbnail.as_ref().and_then(|path| p.thumbnails.get(path)) {
+            *slot(row, entry) = picture.clone();
         }
     }
 }
@@ -169,17 +179,17 @@ impl Preview {
         }
     }
 
-    fn next_thumbnail(&self, l: &Launcher, search: &Search) -> Option<PathBuf> {
+    fn next_thumbnail(&self, l: &Launcher, search: &Search) -> Option<Job> {
         for (i, entry) in search.shown.iter().enumerate() {
             let Some(path) = &entry.thumbnail else { continue };
             if !l.window.invoke_row_visible(i as i32) {
                 continue;
             }
-            let Some(icon) = self.thumbnails.get(path) else { return Some(path.clone()) };
+            let Some(picture) = self.thumbnails.get(path) else { return Some(Job::Thumbnail(path.clone(), thumbnail_size(entry))) };
             if let Some(mut row) = search.model.row_data(i)
-                && row.icon != *icon
+                && *slot(&mut row, entry) != *picture
             {
-                row.icon = icon.clone();
+                *slot(&mut row, entry) = picture.clone();
                 search.model.set_row_data(i, row);
                 l.need_capture.set(true);
             }
@@ -193,8 +203,8 @@ impl Preview {
         }
         let job = if self.pending {
             self.wanted.clone().map(Job::Preview)
-        } else if let Some(path) = self.next_thumbnail(l, search) {
-            Some(Job::Thumbnail(path))
+        } else if let Some(job) = self.next_thumbnail(l, search) {
+            Some(job)
         } else {
             self.nearby.iter().find(|(_, image)| image.is_none()).map(|(key, _)| Job::Preview(key.clone()))
         };
@@ -213,7 +223,7 @@ impl Preview {
                     }
                     let image = pixels.map(Image::from_rgba8).unwrap_or_default();
                     match job {
-                        Job::Thumbnail(path) => {
+                        Job::Thumbnail(path, _) => {
                             p.thumbnails.insert(path, image);
                         }
                         Job::Preview(picture) => {

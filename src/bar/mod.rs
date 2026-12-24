@@ -58,6 +58,16 @@ thread_local! {
     static BARS: RefCell<Vec<(String, BarWindow)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// How far the bar's shadow goes from it.
+const SHADOW: i32 = 24;
+
+/// The rim for the shadow: none along the edges of the screen the bar is docked to.
+fn room(p: &Place, width: u32) -> (i32, i32, i32, i32) {
+    let edge = if p.margin == 0 { 0 } else { SHADOW };
+    let side = if width == 0 { 0 } else { SHADOW };
+    if p.top { (edge, side, SHADOW, side) } else { (SHADOW, side, edge, side) }
+}
+
 /// Lays a bar's surface on its edge, `width` wide (0 for the screen's): anchored to that edge
 /// alone, which centres it, or to both sides too while it spans the screen; `margin` off the
 /// edge, and keeping its height and the gap from the windows, to which the compositor adds the
@@ -68,6 +78,7 @@ fn lay(s: &mut LayerSpec, p: &Place, width: u32) {
     s.size = (width, p.height as u32);
     s.exclusive_zone = p.height + p.gap;
     s.margin = if p.top { (p.margin, 0, 0, 0) } else { (0, 0, p.margin, 0) };
+    s.room = room(p, width);
 }
 
 /// The width a bar asks of its surface, 0 for its screen's.
@@ -80,6 +91,7 @@ fn arrange(bar: &BarWindow, p: &Place) {
     let screen = platform::screen_size(Some(&bar.get_monitor()));
     bar.set_state(BarState {
         height: p.height as f32,
+        top: room(p, 0).0 as f32,
         screen_width: screen.0 as f32,
         width_share: p.width as f32 / 100.0,
         at_top: p.top,
@@ -91,7 +103,17 @@ fn arrange(bar: &BarWindow, p: &Place) {
 
 fn fit(bar: &BarWindow, p: &Place) {
     let width = asked(bar);
+    bar.set_side(room(p, width).1 as f32);
     platform::update_spec(bar.window(), |s| lay(s, p, width));
+}
+
+/// A bar's window's top-left on its screen, which the shadow's rim is in.
+fn origin(monitor: &str) -> (f32, f32) {
+    let p = place();
+    let (left, top, width, _) = rect(monitor);
+    let width = if width >= platform::screen_size(Some(monitor)).0 as f32 { 0 } else { width as u32 };
+    let room = room(&p, width);
+    (left - room.3 as f32, top - room.0 as f32)
 }
 
 /// A bar's rectangle on its screen: left, top, width and height.

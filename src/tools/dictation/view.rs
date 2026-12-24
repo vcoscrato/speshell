@@ -115,6 +115,8 @@ fn sync_window() {
     let spec = layer_spec_for(&screen, spot, kb);
     let w = cur.unwrap_or_else(|| {
         let made = with_spec(spec.clone(), || DictationWindow::new().expect("dictation window"));
+        let room = made.global::<crate::Shadow>().get_room() as i32;
+        platform::update_spec(made.window(), |s| s.room = (room, room, room, room));
         made.on_resized(move_window);
         windows::add("dictation", windows::Win::Dictation(made.clone_strong()));
         with(|s| s.view.window = Some(made.clone_strong()));

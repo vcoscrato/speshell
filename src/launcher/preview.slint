@@ -1,6 +1,6 @@
 import { Clock } from "../clock/clock.slint";
 import { Theme } from "../components/theme.slint";
-import { Label, Icon } from "../components/base.slint";
+import { Label, LabelRole, Icon } from "../components/base.slint";
 import { Pressable } from "../components/controls.slint";
 
 export struct LauncherResult {
@@ -11,57 +11,69 @@ export struct LauncherResult {
     body: string,
     // The row's icon is a picture's thumbnail; the preview shows the picture whole, not cropped.
     thumbnail: bool, whole: bool,
+    // A theme's painted sky, for its row and its preview, and the lettering of its titles.
+    strip: image, lettering: string,
+    // A copied color.
+    swatch: color, colored: bool,
     // Shift+Delete takes it out of its list.
     removable: bool,
 }
 
+// What a result is told by: its icon, a picture's thumbnail, or a copied color.
+export component ResultIcon inherits Rectangle {
+    in property <LauncherResult> item;
+    in property <length> size;
+    in property <color> ink;
+    min-width: root.item.thumbnail && root.item.icon.width > 0 ? root.size * 1.7 : root.size; max-width: self.min-width; min-height: root.size;
+    max-height: root.size; border-radius: root.item.thumbnail || root.item.colored ? Theme.radius-small : 0px; clip: root.item.thumbnail;
+    background: root.item.colored ? root.item.swatch : transparent;
+    if root.item.icon.width > 0: Image { width: 100%; height: 100%; source: root.item.icon; image-fit: root.item.thumbnail ? cover : contain; }
+    if root.item.icon.width == 0 && !root.item.colored: Icon { name: root.item.symbol; size: min(44px, root.size * 0.78); tint: root.ink; }
+}
+
 export component Keycap inherits Rectangle {
     in property <string> name;
-    height: Theme.line-body + 7px; width: t.preferred-width + 14px;
-    background: Theme.control-fill; border-radius: 5px;
-    border-width: Theme.border-width; border-color: Theme.control-border;
-    t := Label { text: root.name; color: Theme.subtext-bright; horizontal-alignment: center; }
+    in property <string> icon;
+    // On a row filled with the accent.
+    in property <bool> filled;
+    property <color> ink: root.filled ? Theme.text-on-accent : Theme.text;
+    height: Theme.line-caption + 9px; width: row.preferred-width; border-radius: Theme.radius-small;
+    background: root.filled ? Theme.text-on-accent.with-alpha(0.14) : Theme.card-hover;
+    row := HorizontalLayout {
+        padding-left: 9px; padding-right: 9px; spacing: 6px; alignment: center;
+        if root.name != "": Label { role: LabelRole.caption; text: root.name; font-weight: 600; color: root.ink; horizontal-stretch: 0; }
+        if root.icon != "": Icon { cross-axis-self-alignment: center; name: root.icon; size: 14px; tint: root.ink; }
+    }
 }
 
 export component Shortcuts inherits HorizontalLayout {
     in property <LauncherResult> item;
     in property <bool> alternate;
     property <bool> themes: item.swatches.length > 0;
-    height: Theme.line-body + 12px; padding-left: 10px; padding-right: 5px; spacing: Theme.spacing-small; cross-axis-alignment: center;
-    if root.width >= 535px * Theme.text-scale: Keycap { name: "↑ ↓"; }
-    if root.width >= 535px * Theme.text-scale: Label {
-        text: root.themes ? "Preview" : root.item.badge == "WALLPAPERS" ? "Preview wallpaper" : root.item.removable ? "Browse history" : "Choose action";
-        color: Theme.subtext; horizontal-stretch: 0; font-size: Theme.font-normal - 1px;
-    }
-    if root.item.secondary != "": Keycap { name: "Tab"; }
-    if root.item.secondary != "": Label {
-        text: "Switch action"; color: Theme.subtext; font-size: Theme.font-normal - 1px;
-    }
-    if root.item.removable: Keycap { name: "Shift Del"; }
-    if root.item.removable: Label { text: "Remove"; color: Theme.subtext; font-size: Theme.font-normal - 1px; }
+    spacing: Theme.spacing-small; cross-axis-alignment: center;
     Rectangle { horizontal-stretch: 1; }
-    if !root.item.busy || root.alternate: Keycap { name: "Enter"; }
-    Label { text: root.alternate ? root.item.secondary : root.themes ? "Apply" : root.item.primary; horizontal-stretch: 0; font-size: Theme.font-normal - 1px; }
+    if root.item.removable: Keycap { name: "Shift Del"; }
+    if root.item.removable: Label { text: "Remove"; color: Theme.subtext; horizontal-stretch: 0; }
+    if root.item.secondary != "": Keycap { name: "Tab"; }
+    if root.item.secondary != "": Label { text: root.alternate ? root.item.primary : root.item.secondary; color: Theme.subtext; horizontal-stretch: 0; }
+    if !root.item.busy || root.alternate: Keycap { icon: "enter"; }
+    Label { text: root.alternate ? root.item.secondary : root.themes ? "Apply" : root.item.primary; font-weight: 600; horizontal-stretch: 0; }
 }
 
 export component ActionButton inherits Pressable {
     in property <string> text;
     in property <string> symbol;
     in property <bool> chosen;
-    accessible-role: button; accessible-label: root.text; focusable: false;
-    height: Theme.line-title + 23px; horizontal-stretch: 1;
+    property <color> ink: root.chosen ? Theme.text-on-accent : Theme.text;
+    accessible-role: button; accessible-label: root.text; focusable: false; height: Theme.line-title + 23px; horizontal-stretch: 1;
     opacity: root.enabled ? 1 : Theme.disabled-opacity;
     Rectangle {
-        border-radius: 8px;
-        background: root.chosen ? Theme.primary-fill(root.pressed, root.hovered) : root.pressed ? Theme.pressed-fill
-            : root.hovered ? Theme.card-hover : Theme.control-fill;
+        border-radius: 14px;
+        background: root.chosen ? Theme.primary-fill(root.pressed, root.hovered) : root.hovered ? Theme.card-hover : Theme.card;
         HorizontalLayout {
-            alignment: center; spacing: Theme.spacing-small; cross-axis-alignment: center;
-            padding-left: Theme.spacing-small; padding-right: Theme.spacing-small;
-            if root.width > 148px * Theme.text-scale: Icon {
-                name: root.symbol; tint: root.chosen ? Theme.text-on-accent : Theme.subtext-bright;
-            }
-            Label { text: root.text; font-size: Theme.font-normal; font-weight: 600; color: root.chosen ? Theme.text-on-accent : Theme.text; }
+            alignment: center; spacing: Theme.spacing-small; padding-left: Theme.spacing-small; padding-right: Theme.spacing-small;
+            if root.width > 148px * Theme.text-scale: Icon { cross-axis-self-alignment: center; name: root.symbol; tint: root.ink; }
+            Label { text: root.text; font-weight: 600; color: root.ink; }
         }
     }
 }
@@ -71,57 +83,63 @@ component PaletteSample inherits Rectangle {
     in property <LauncherResult> item;
     property <color> accent: root.item.swatches[1];
     property <color> ink: root.item.swatches[4];
-    background: root.item.sample-base; border-width: 1px; border-color: root.item.swatches[0]; border-radius: 10px;
+    background: root.item.sample-base; border-width: 1px; border-color: Theme.hairline; border-radius: 16px;
     VerticalLayout {
-        padding: Theme.spacing-large; spacing: Theme.spacing-medium; alignment: center;
+        padding: Theme.spacing-large; spacing: Theme.spacing-large; alignment: center;
         HorizontalLayout {
-            height: Theme.line-title; spacing: Theme.spacing-small; cross-axis-alignment: center;
-            Icon { name: "audio-output"; tint: root.ink; }
+            height: Theme.line-title; spacing: Theme.spacing-medium;
+            Icon { cross-axis-self-alignment: center; name: "audio-output"; tint: root.ink; }
             Rectangle {
-                height: 5px; background: root.item.swatches[0]; border-radius: 3px;
-                Rectangle { x: 0; width: 66%; border-radius: 3px; background: root.accent; }
-                Rectangle { x: parent.width * 0.66 - self.width / 2; width: 13px; height: 13px; border-radius: 7px; background: root.ink; }
+                Rectangle { height: 6px; background: root.item.swatches[0]; border-radius: 3px; }
+                Rectangle { x: 0; width: 66%; height: 6px; border-radius: 3px; background: root.accent; }
+                Rectangle { x: parent.width * 0.66 - self.width / 2; width: 15px; height: 15px; border-radius: 8px; background: root.ink; }
             }
         }
         Rectangle {
-            height: Theme.line-title + 18px; background: root.accent.with-alpha(0.13);
-            border-color: root.accent.with-alpha(0.55); border-width: 1px; border-radius: 6px;
+            height: Theme.line-title + 24px; background: root.accent; border-radius: 14px;
             HorizontalLayout {
                 padding-left: Theme.spacing-medium; padding-right: Theme.spacing-medium; spacing: Theme.spacing-small;
-                cross-axis-alignment: center;
-                Icon { name: "device-headphones"; tint: root.accent; }
-                Label { role: title; text: "Headphones"; color: root.ink; horizontal-stretch: 1; }
-                Icon { name: "check"; tint: root.accent; }
+                Icon { cross-axis-self-alignment: center; name: "device-headphones"; tint: root.item.sample-base; }
+                Label { role: title; text: "Headphones"; color: root.item.sample-base; horizontal-stretch: 1; }
+                Icon { cross-axis-self-alignment: center; name: "check"; tint: root.item.sample-base; }
             }
         }
     }
 }
 
-// A miniature of the candidate desktop, using only the candidate's colors.
+// A miniature of the desktop as it would be, in the theme's own colors: the bar, and the clock's
+// panel under it.
 component DesktopSample inherits Rectangle {
     in property <LauncherResult> item;
     in property <image> face;
     in property <bool> has-face;
     property <color> ink: item.swatches[4];
     property <color> accent: item.swatches[1];
-    property <length> unit: min(self.width / 400, self.height / 180);
+    property <length> unit: min(self.width / 400, self.height / 210);
     Rectangle {
-        y: 0; height: 14 * root.unit; background: root.item.sample-base;
+        y: 0; height: 15 * root.unit; background: root.item.sample-base;
         if root.item.icon.width > 0: Image { x: 5 * root.unit; width: 11 * root.unit; height: self.width; source: root.item.icon; }
-        Text { text: Clock.state.date + "   " + Clock.state.time; color: root.ink; font-size: 7 * root.unit; horizontal-alignment: center; vertical-alignment: center; }
+        Text {
+            text: Clock.state.time; color: root.ink; font-family: root.item.lettering != "" ? root.item.lettering : Theme.font-family;
+            font-size: 8.5 * root.unit; font-weight: 700; horizontal-alignment: center; vertical-alignment: center;
+        }
         HorizontalLayout {
-            x: parent.width - self.preferred-width - 6 * root.unit; width: self.preferred-width; spacing: 5 * root.unit;
+            x: parent.width - self.preferred-width - 7 * root.unit; width: self.preferred-width; spacing: 6 * root.unit;
             for symbol in ["audio-output", "wifi", "bell", "power"]: Icon {
                 cross-axis-self-alignment: center; name: symbol; size: root.unit * 8; tint: root.ink;
             }
         }
     }
     Rectangle {
-        y: 16 * root.unit; width: 140 * root.unit; height: 64 * root.unit;
-        border-radius: 4 * root.unit; background: root.item.sample-base; border-width: 1px; border-color: root.item.swatches[0];
+        y: 18 * root.unit; width: 124 * root.unit; height: (84 + 11 * Clock.state.weeks) * root.unit; border-radius: 8 * root.unit;
+        background: root.item.sample-base; drop-shadow-color: #00000059; drop-shadow-blur: 14 * root.unit; drop-shadow-offset-y: 4 * root.unit;
         Rectangle {
-            x: 5 * root.unit; width: 52 * root.unit; height: self.width; border-radius: self.width / 2;
+            y: 0; height: 74 * root.unit; border-top-left-radius: 8 * root.unit; border-top-right-radius: 8 * root.unit; clip: true;
             background: root.item.swatches[0];
+            if root.item.strip.width > 0: Image { width: 100%; height: 100%; source: root.item.strip; image-fit: cover; }
+        }
+        Rectangle {
+            y: 7 * root.unit; width: 60 * root.unit; height: self.width; border-radius: self.width / 2; background: root.item.swatches[0];
             if root.has-face && root.face.width > 0: Image { source: root.face; width: 100%; height: 100%; }
             if !root.has-face || root.face.width == 0: Rectangle {
                 for hand in [{ turn: Clock.state.hour-turn, size: 0.25, ink: root.ink }, { turn: Clock.state.minute-turn, size: 0.38, ink: root.accent }]: Rectangle {
@@ -131,16 +149,11 @@ component DesktopSample inherits Rectangle {
                 }
             }
         }
-        Text {
-            x: 61 * root.unit; width: 74 * root.unit; y: 4 * root.unit; height: 9 * root.unit;
-            text: Clock.state.month; font-size: 6 * root.unit; color: root.ink; horizontal-alignment: center;
-        }
         for day[i] in Clock.days: Rectangle {
-            x: (63 + mod(i, 7) * 10) * root.unit; y: (14 + floor(i / 7) * 8) * root.unit;
-            width: 8 * root.unit; height: self.width; border-radius: root.unit;
-            background: day.today ? root.accent : transparent;
+            x: (8 + mod(i, 7) * 16) * root.unit; y: (78 + floor(i / 7) * 11) * root.unit; width: 12 * root.unit; height: 10 * root.unit;
+            Rectangle { width: 10 * root.unit; height: self.width; border-radius: self.width / 2; background: day.today ? root.accent : transparent; }
             Text {
-                text: day.number > 0 ? day.number : ""; font-size: 5 * root.unit;
+                text: day.number > 0 ? day.number : ""; font-size: 6 * root.unit; font-weight: day.today ? 700 : 500;
                 color: day.today ? root.item.sample-base : root.ink; horizontal-alignment: center; vertical-alignment: center;
             }
         }
@@ -152,16 +165,20 @@ component Artwork inherits Rectangle {
     in property <image> face;
     in property <bool> has-face;
     in property <LauncherResult> item;
-    border-radius: 10px; clip: true; background: Theme.control-fill;
+    border-radius: 16px; clip: true; background: root.item.colored ? root.item.swatch : Theme.card;
     if root.preview.width > 0: Image { width: 100%; height: 100%; image-fit: root.item.whole ? contain : cover; source: root.preview; }
     if root.preview.width > 0 && root.item.swatches.length > 0: DesktopSample {
         item: root.item; face: root.face; has-face: root.has-face;
+    }
+    // Its bar can be the color of the panel around it.
+    if root.preview.width > 0 && root.item.swatches.length > 0: Rectangle {
+        border-radius: 16px; border-width: Theme.border-width; border-color: Theme.hairline;
     }
     if root.preview.width == 0 && root.item.icon.width > 0: Image {
         width: 48px; height: 48px; image-fit: contain; source: root.item.icon;
     }
     if root.preview.width == 0 && root.item.icon.width == 0: Icon {
-        name: root.item.swatches.length > 0 ? "palette" : root.item.symbol; size: 36px; tint: Theme.accent;
+        name: root.item.swatches.length > 0 ? "palette" : root.item.symbol; size: 36px; tint: Theme.highlight;
     }
 }
 
@@ -172,30 +189,34 @@ export component Preview inherits VerticalLayout {
     in property <LauncherResult> item;
     in property <bool> alternate;
     callback activate(bool);
-    spacing: Theme.spacing-small; padding-right: 5px;
+    spacing: Theme.spacing-small;
     property <bool> stack: root.width < 298px * Theme.text-scale && item.secondary != "";
     property <bool> reading: root.item.body != "";
+    if root.item.colored: Rectangle { height: 88px; border-radius: 16px; background: root.item.swatch; }
     if root.reading: Rectangle {
-        vertical-stretch: 1; border-radius: 10px; background: Theme.control-fill; clip: true;
+        vertical-stretch: 1; border-radius: 16px; background: Theme.card; clip: true;
         Text {
-            x: Theme.spacing-medium; y: Theme.spacing-medium; width: parent.width - Theme.spacing-medium * 2; height: parent.height - Theme.spacing-medium * 2;
-            text: root.item.body; font-size: Theme.font-normal; color: Theme.text; wrap: word-wrap; overflow: elide; vertical-alignment: top;
+            x: 14px; y: Theme.spacing-medium; width: parent.width - 14px * 2; height: parent.height - Theme.spacing-medium * 2;
+            text: root.item.body; font-size: Theme.font-title; color: Theme.text; wrap: word-wrap; overflow: elide; vertical-alignment: top;
         }
     }
     if root.item.palette-only: PaletteSample { item: root.item; vertical-stretch: 1; max-height: root.height * 0.55; }
     if !root.reading && !root.item.palette-only: Artwork {
-        vertical-stretch: 1; max-height: root.height * (root.item.thumbnail ? 0.68 : root.item.swatches.length > 0 ? 0.70 : 0.51);
+        vertical-stretch: 1; max-height: root.height * (root.item.thumbnail ? 0.70 : root.item.swatches.length > 0 ? 0.74 : 0.51);
         preview: root.preview; item: root.item; face: root.face; has-face: root.has-face;
     }
     if !root.reading: HorizontalLayout {
-        height: Theme.line-title * 1.6; spacing: Theme.spacing-tiny; cross-axis-alignment: center;
-        Label { text: root.item.title; font-size: Theme.font-large * 1.25; font-weight: 650; horizontal-stretch: 1; }
+        height: 34px * max(1, Theme.text-scale); spacing: Theme.spacing-tiny; cross-axis-alignment: center;
+        Label {
+            text: root.item.title; font-family: root.item.lettering != "" ? root.item.lettering : Theme.font-family; font-size: 18px * Theme.text-scale;
+            font-weight: root.item.lettering != "" ? 400 : 700; horizontal-stretch: 1;
+        }
         for swatch in root.item.swatches: Rectangle {
             width: root.width < 330px ? 9px : 14px; height: self.width; border-radius: self.width / 2; background: swatch;
         }
     }
     if root.item.swatches.length == 0 || root.item.palette-only: Label {
-        text: root.item.subtitle; font-size: Theme.font-normal; color: Theme.subtext; wrap: word-wrap; max-lines: 2;
+        text: root.item.subtitle; color: Theme.subtext; wrap: word-wrap; max-lines: 2;
         vertical-alignment: top; height: root.reading || root.item.thumbnail ? Theme.line-title : Theme.line-title * 2 + 4px;
     }
     Rectangle { max-height: 30px; vertical-stretch: 0; }

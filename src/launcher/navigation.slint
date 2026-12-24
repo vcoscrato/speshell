@@ -1,5 +1,5 @@
 import { Theme } from "../components/theme.slint";
-import { Icon, Label } from "../components/base.slint";
+import { Icon, Label, LabelRole } from "../components/base.slint";
 import { Pressable } from "../components/controls.slint";
 
 export enum LauncherScope { all, apps, windows, clipboard, tools, themes, wallpapers, commands }
@@ -14,7 +14,8 @@ export component Sections inherits Rectangle {
     // As many to a row as fit, in rows of even length.
     property <int> fit: max(1, floor(self.width / (72px * Theme.text-scale)));
     out property <int> columns: root.count == 0 ? 1 : ceil(root.count / ceil(root.count / root.fit));
-    out property <length> stride: 42px + Theme.line-body;
+    // On the bar at the foot of the launcher, a row's height each.
+    out property <length> stride: max(74px, Theme.line-caption + 52px);
     out property <length> natural-height: self.stride * ceil(self.count / self.columns);
     public function choose(index: int) { root.browse(root.items[index].scope); }
     for item[i] in root.items: Rectangle {
@@ -24,13 +25,13 @@ export component Sections inherits Rectangle {
             width: 100%; height: 100%; focusable: false; accessible-role: button; accessible-label: item.name;
             clicked => { root.choose(i); }
             Rectangle {
-                width: control.width - Theme.spacing-tiny; height: control.height; border-radius: 8px;
-                background: root.highlighted == i ? Theme.selected-fill : control.hovered ? Theme.card-hover : transparent;
-                border-width: root.highlighted == i ? Theme.border-width : 0; border-color: Theme.selected-border;
+                width: min(control.width - Theme.spacing-tiny, 104px * Theme.text-scale); height: control.height - Theme.spacing-medium;
+                border-radius: 16px; background: Theme.card-hover.with-alpha(root.highlighted == i || control.hovered ? 1 : 0);
+                animate background { duration: Theme.anim-fast; }
                 VerticalLayout {
-                    alignment: center; spacing: Theme.spacing-tiny;
-                    Icon { cross-axis-self-alignment: center; name: item.icon; size: 20px; tint: root.highlighted == i || control.hovered ? Theme.accent : Theme.subtext-bright; }
-                    Label { text: item.name; font-size: Theme.font-normal - 1px; horizontal-alignment: center; font-weight: 500; color: root.highlighted == i ? Theme.accent : Theme.text; }
+                    alignment: center; spacing: 5px;
+                    Icon { cross-axis-self-alignment: center; name: item.icon; size: 22px; tint: root.highlighted == i ? Theme.highlight : Theme.text; }
+                    Label { role: LabelRole.caption; text: item.name; horizontal-alignment: center; font-weight: 600; color: root.highlighted == i ? Theme.highlight : Theme.text; }
                 }
             }
         }

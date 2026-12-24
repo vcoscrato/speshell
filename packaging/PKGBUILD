@@ -53,7 +53,7 @@ optdepends=(
   'tesseract: copy text tool (with a tesseract-data package per language)'
   'wf-recorder: record tool'
   'onnxruntime-cpu: local Parakeet dictation on CPU'
-  'wtype: pasting from the clipboard history'
+  'wtype: pasting from the clipboard history, and dictations with line breaks'
   'zbar: scan code tool'
 )
 provides=('speshell')
@@ -102,7 +102,7 @@ package_speshell-git() {
   install -d "$pkgdir/usr/share/doc/speshell"
   sed -E "s@\\]\\((shell/|benchmarks/|\\.github/)@]($url/blob/main/\\1@g" README.md \
     > "$pkgdir/usr/share/doc/speshell/README.md"
-  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE src/components/fonts/OFL.txt
   ln -s "../../licenses/$pkgname/LICENSE" "$pkgdir/usr/share/doc/speshell/LICENSE"
 
   install -Dm644 packaging/speshell.service "$pkgdir/usr/lib/systemd/user/speshell.service"

@@ -1,5 +1,7 @@
 import { Theme } from "../components/theme.slint";
-import { PanelHeader, DeviceRow, EmptyState } from "../components/layout.slint";
+import { Icon, Label, LabelRole, FocusRing } from "../components/base.slint";
+import { Pressable } from "../components/controls.slint";
+import { PanelTitle, EmptyState } from "../components/layout.slint";
 
 export struct KeyboardLayout { code: string, name: string }
 
@@ -12,15 +14,38 @@ export global Input {
     callback step-layout(int);
 }
 
-export component KeyboardPanel inherits VerticalLayout {
-    preferred-width: Theme.panel-width; spacing: Theme.spacing-medium;
-    PanelHeader { icon: "keyboard"; title: "Keyboard"; }
-    if Input.layouts.length == 0: EmptyState { icon: "keyboard"; title: "No keyboard layouts"; }
-    if Input.layouts.length > 0: VerticalLayout {
-        spacing: Theme.spacing-tiny;
-        for layout[index] in Input.layouts: DeviceRow {
-            title: layout.name; detail: layout.code; icon: "keyboard"; current: index == Input.active-index;
-            clicked => { Input.switch-layout(index); }
+// A key with the layout's letters on it.
+component LayoutRow inherits Pressable {
+    in property <KeyboardLayout> layout;
+    in property <bool> current;
+    min-height: 58px; picks: !root.current; pick-x: key.absolute-position.x; pick-y: key.absolute-position.y; pick-width: key.width;
+    pick-height: key.height; accessible-role: button; accessible-label: root.layout.name; accessible-checkable: true;
+    accessible-checked: root.current;
+    Rectangle {
+        border-radius: 16px; background: root.current ? Theme.card : Theme.card.with-alpha(root.hovered ? 0.5 : 0);
+        animate background { duration: Theme.anim-fast; }
+    }
+    HorizontalLayout {
+        padding: Theme.spacing-small; padding-right: Theme.spacing-medium; spacing: Theme.spacing-medium;
+        key := Rectangle {
+            width: 52px; border-radius: Theme.border-radius; background: root.current ? Theme.accent : root.hovered ? Theme.card-hover : Theme.card;
+            Label {
+                role: LabelRole.display; font-size: Theme.lettered(16px); text: root.layout.code; horizontal-alignment: center;
+                color: root.current ? Theme.text-on-accent : Theme.text; accessible-role: none;
+            }
         }
+        Label { role: LabelRole.title; text: root.layout.name; horizontal-stretch: 1; accessible-role: none; }
+        if root.current: Icon { cross-axis-self-alignment: center; name: "check"; size: 20px; tint: Theme.highlight; }
+    }
+    FocusRing { shown: root.focused; border-radius: 16px; }
+}
+
+export component KeyboardPanel inherits VerticalLayout {
+    width: Theme.panel-width; padding: Theme.spacing-large; padding-bottom: Theme.spacing-medium;
+    PanelTitle { title: "Keyboard"; padding-bottom: Theme.spacing-small; }
+    if Input.layouts.length == 0: EmptyState { icon: "keyboard"; title: "No keyboard layouts"; }
+    for layout[index] in Input.layouts: LayoutRow {
+        layout: layout; current: index == Input.active-index;
+        clicked => { Input.switch-layout(index); }
     }
 }

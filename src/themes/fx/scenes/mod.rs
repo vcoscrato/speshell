@@ -1,6 +1,7 @@
 //! Offscreen scenes use the same effect constructors and render passes as the live shell.
 use super::check::save_png;
 use crate::themes::fx::{Effect, Frame, Look, Rect, Texture, Theme, clock::EffectClock, gpu};
+use crate::themes::library::{self, Version};
 use glow::HasContext;
 use slint::Color;
 use std::{cell::RefCell, collections::VecDeque, path::Path, rc::Rc, time::Duration};
@@ -226,7 +227,8 @@ pub(super) fn run<'a>(scene: &str, theme: Theme, get: impl Fn(&str) -> Option<&'
     let out = Path::new(get("out").ok_or("out= is missing")?);
     let ini = crate::core::paths::shell_dir().join("themes").join(theme.id()).join("theme.ini");
     let ini = std::fs::read_to_string(ini).map_err(|e| e.to_string())?;
-    let look = &Look { theme, palette: crate::themes::library::Theme::parse(theme.id(), &ini).palette };
+    let version = if get("version") == Some("light") { Version::Light } else { Version::Dark };
+    let look = &Look { theme, palette: library::Theme::parse(theme.id(), &ini).palette(version) };
     let speed = get("speed").unwrap_or("1").parse::<f32>().map_err(|_| "invalid speed=")?;
     let mut values = VecDeque::new();
     if let Some(path) = get("rng") {

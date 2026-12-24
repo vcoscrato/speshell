@@ -1,11 +1,11 @@
 import { Theme } from "../components/theme.slint";
-import { BarButton } from "../components/base.slint";
-import { LevelRow, ButtonKind } from "../components/controls.slint";
+import { BarButton, Label, LabelRole } from "../components/base.slint";
+import { IconButton, Slider } from "../components/controls.slint";
 import { DeviceRow, PanelTitle, EmptyState } from "../components/layout.slint";
 
-export struct AudioDevice { name: string, label: string, detail: string }
+export struct AudioDevice { name: string, label: string, detail: string, icon: string, current: bool }
 
-export struct AudioEndpoint { present: bool, volume: float, muted: bool, label: string }
+export struct AudioEndpoint { present: bool, volume: float, muted: bool, label: string, detail: string }
 
 export struct AudioState { available: bool, step: int, output: AudioEndpoint, input: AudioEndpoint }
 
@@ -53,37 +53,47 @@ export component AudioPanel inherits VerticalLayout {
     property <AudioEndpoint> ep: root.output ? root.s.output : root.s.input;
     property <float> volume: root.ep.volume;
     property <string> kind: root.output ? "speaker" : "microphone";
-    property <string> icon: root.output ? "audio-output" : "audio-input";
+    property <string> icon: root.output ? Audio.output-icon : Audio.input-icon;
     property <int> count: root.output ? Audio.outputs.length : Audio.inputs.length;
     property <float> level: root.volume;
     changed volume => { root.level = self.volume; }
-    preferred-width: Theme.panel-width + 24px; spacing: Theme.spacing-medium;
-    PanelTitle { title: root.ep.label != "" ? root.ep.label : root.output ? "Speaker" : "Microphone"; }
+    width: Theme.panel-width; padding: Theme.spacing-large; spacing: Theme.spacing-medium;
+    if root.s.available && root.ep.present: VerticalLayout {
+        spacing: Theme.spacing-small;
+        HorizontalLayout {
+            spacing: Theme.spacing-medium;
+            PanelTitle { cross-axis-self-alignment: center; title: root.ep.label; detail: root.ep.muted ? "Muted" : root.ep.detail; horizontal-stretch: 1; }
+            Label {
+                role: LabelRole.display; text: round(root.level); color: root.ep.muted ? Theme.subtext : Theme.text; horizontal-stretch: 0;
+                accessible-role: none;
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.spacing-tiny;
+            IconButton {
+                icon: root.icon; label: (root.ep.muted ? "Unmute " : "Mute ") + root.kind; icon-size: 20px;
+                clicked => { Audio.toggle-mute(root.output); }
+            }
+            Slider {
+                value <=> root.level;
+                label: root.output ? "Speaker volume" : "Microphone volume"; step: root.s.step;
+                fill: root.ep.muted ? Theme.overlay : Theme.accent;
+                changed(percent) => { Audio.set-volume(root.output, percent); }
+            }
+        }
+    }
     if !root.s.available: EmptyState {
-        icon: root.icon + "-muted"; title: "Audio service unavailable";
+        icon: root.kind == "speaker" ? "audio-output-muted" : "audio-input-muted"; title: "Audio service unavailable";
         detail: "Check that pipewire-pulse is running.";
     }
     if root.s.available && !root.ep.present && root.count == 0: EmptyState {
-        icon: root.icon + "-muted"; title: root.output ? "No speakers" : "No microphones";
+        icon: root.kind == "speaker" ? "audio-output-muted" : "audio-input-muted"; title: root.output ? "No speakers" : "No microphones";
         detail: root.output ? "Speakers and headphones show up here when they're plugged in." : "Microphones show up here when they're plugged in.";
     }
-    if root.s.available && root.ep.present: LevelRow {
-        value <=> root.level;
-        icon: root.icon + (root.ep.muted ? "-muted" : ""); icon-label: (root.ep.muted ? "Unmute " : "Mute ") + root.kind;
-        value-text: !root.ep.present ? "—" : root.ep.muted ? "Muted" : round(root.level) + "%";
-        label: root.output ? "Speaker volume" : "Microphone volume"; enabled: root.ep.present;
-        fill: root.ep.muted ? Theme.overlay : Theme.accent; step: root.s.step;
-        changed(percent) => { Audio.set-volume(root.output, percent); }
-        icon-clicked => { Audio.toggle-mute(root.output); }
-    }
-    if root.s.available && root.count > 0: VerticalLayout {
-        spacing: Theme.spacing-tiny;
-        if root.ep.present: Rectangle { height: Theme.border-width; background: Theme.separator; }
+    if root.s.available && (root.count > 1 || !root.ep.present): VerticalLayout {
         for device in root.output ? Audio.outputs : Audio.inputs: DeviceRow {
-            simple: true; title: device.label; detail: device.detail; show-detail: false; icon: root.icon;
-            show-actions: true; actions: [{ id: "switch", text: "Switch", kind: ButtonKind.secondary }];
-            action(_) => { Audio.pick(root.output, device.name); }
-            clicked => { Audio.pick(root.output, device.name); }
+            title: device.label; detail: device.detail; icon: device.icon; current: device.current;
+            clicked => { if !device.current { Audio.pick(root.output, device.name); } }
         }
     }
 }

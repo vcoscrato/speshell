@@ -1,5 +1,10 @@
-#define smoke_light mix(theme.subtext0, theme.text, 0.25)
-#define smoke_shade mix(theme.overlay0, theme.base, 0.25)
+// Tyre smoke stays grey whatever colour the panels are.
+vec3 dust(float dark) {
+    vec3 c = mix(theme.rosewater, theme.crust, dark);
+    return mix(vec3(dot(c, vec3(0.30, 0.59, 0.11))), c, 0.22);
+}
+#define smoke_light dust(0.08)
+#define smoke_shade dust(0.42)
 
 float ink(float R) { return clamp(R * 0.045, 1.0, 3.5); }
 
@@ -8,18 +13,19 @@ vec4 inked(vec4 under, float d, vec3 fill, float ow, float a) {
     return over(c, fill, cover(-d) * a);
 }
 
+// A hot fleck of metal: a hairline streak, pointed at both ends, or a pinprick. White, then orange as it cools.
 vec4 spark(vec2 p, float R) {
-    float shrink = 1.0 - smoothstep(0.55, 1.0, u.age);
-    float xh = R * (0.55 - 0.5 * u.age);
-    float xt = -R;
-    float t = clamp((p.x - xt) / (xh - xt), 0.0, 1.0);
-    float w = max(1.4, R * 0.2) * shrink;
-    float d = length(p - vec2(mix(xt, xh, t), 0.0)) - mix(0.25, w, t * t * (3.0 - 2.0 * t));
-    if (w < 0.2)
-        return vec4(0.0);
-    vec3 col = mix(theme.peach, theme.yellow, smoothstep(0.25, 0.6, t));
-    col = mix(col, core, step(0.82, t) * (1.0 - u.age));
-    return inked(vec4(0.0), d, col, ink(R) * 0.9, 1.0);
+    float cool = smoothstep(0.35, 1.0, u.age), len = R * mix(1.0, 0.45, u.age);
+    float fleck = step(u.seed, 0.3);
+    float x = p.x / len;
+    float w = 0.95 * (1.0 - 0.45 * cool);
+    float point = max(1.0 - x * x, 0.0);
+    float d = mix(max(abs(p.y) - w * point, abs(p.x) - len), length(p) - 0.95 * w, fleck);
+    vec3 hot = mix(core, vec3(1.0), 0.6);
+    vec3 col = mix(theme.peach, mix(theme.yellow, hot, smoothstep(-0.2, 0.5, mix(x, 0.6, fleck))), 1.0 - 0.8 * cool);
+    float halo = exp(-max(d, 0.0) * 0.8) * 0.3 * mix(point, 1.0, fleck);
+    vec4 c = over(vec4(0.0), theme.yellow, halo * (1.0 - cool));
+    return over(c, col, cover(-d) * (1.0 - smoothstep(0.82, 1.0, u.age)));
 }
 
 vec4 smoke(vec2 p, float R) {
@@ -141,15 +147,6 @@ vec4 strike(vec2 p, float R, bool burst) {
     return c;
 }
 
-vec4 arc(vec2 p, float R) {
-    float on = flicker(0.3, 0.75);
-    float slot = floor(u.age * 14.0);
-    vec2 q = vec2(p.y, p.x);
-    float w = clamp(R * 0.08, 1.0, 2.4) * (1.0 - 0.4 * u.age);
-    float d = bolt(q, -R, R, R * 0.28, 0.3, w, u.seed * 10.0 + slot, 4.0);
-    return boltOver(vec4(0.0), d, ink(R) * 0.8, w, on);
-}
-
 vec4 glint(vec2 p, float R) {
     float s = R * backOut(u.age / 0.25) * (1.0 - smoothstep(0.4, 1.0, u.age));
     if (s < 0.5)
@@ -165,6 +162,6 @@ vec4 draw() {
     vec2 p = local;
     float R = u.rect.z * 0.5 - 1.0;
     return u.kind < 0.5 ? spark(p, R) : u.kind < 1.5 ? smoke(p, R) : u.kind < 2.5 ? starburst(p, R, u.age, u.seed)
-           : u.kind < 3.5 ? strike(p, R, true) : u.kind < 4.5 ? arc(p, R) : u.kind < 5.5 ? glint(p, R)
+           : u.kind < 3.5 ? strike(p, R, true) : u.kind < 4.5 ? glint(p, R)
            : strike(p, R, false);
 }

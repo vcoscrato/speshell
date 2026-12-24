@@ -412,6 +412,36 @@ vec3 lantern(vec3 col, vec2 q, vec2 b, float s) {
     return mix(col, rgb(214, 226, 228), cap);
 }
 
+float solid(float d) { return smoothstep(-PX, PX, d); }
+
+vec3 snowman(vec3 col, vec2 q, vec2 b, float s) {
+    vec2 p = (q - b) / s;
+    col = mix(col, rgb(66, 92, 106), solid((1.0 - length((p - vec2(0.95, -0.02)) / vec2(1.25, 0.15))) * 0.15 * s));
+    if (abs(p.x) > 1.9 || p.y < -0.3 || p.y > 3.7)
+        return col;
+    float arms = min(min(sdSeg(p, vec2(-0.45, 1.55), vec2(-1.25, 2.05)), sdSeg(p, vec2(-1.02, 1.90), vec2(-1.10, 2.26))), min(sdSeg(p, vec2(0.45, 1.55), vec2(1.30, 1.86)), sdSeg(p, vec2(1.05, 1.77), vec2(1.30, 1.58)))) - 0.045;
+    col = mix(col, rgb(58, 42, 38), solid(-arms * s));
+    for (int i = 0; i < 3; i++) {
+        vec2 c = i == 0 ? vec2(0.0, 0.62) : i == 1 ? vec2(0.02, 1.56) : vec2(0.0, 2.32);
+        float r = i == 0 ? 0.78 : i == 1 ? 0.58 : 0.43;
+        float d = length(p - c) - r;
+        vec3 k = mix(rgb(98, 124, 138), rgb(158, 180, 188), solid(-(length(p - c + vec2(0.20, -0.14) * r) - r * 0.93) * s));
+        k = mix(k, rgb(222, 232, 230), solid(-(length(p - c + vec2(0.34, -0.26) * r) - r * 0.74) * s));
+        col = mix(col, k, solid(-d * s));
+    }
+    float coal = min(min(length(p - vec2(-0.03, 1.72)), length(p - vec2(-0.03, 1.46))), min(length(p - vec2(-0.16, 2.44)), length(p - vec2(0.13, 2.44)))) - 0.058;
+    col = mix(col, rgb(20, 26, 32), solid(-coal * s));
+    float carrot = max(abs(p.y - 2.30 - 0.04 * p.x) - 0.075 * (1.0 - (-p.x - 0.0) / 0.46), p.x);
+    col = mix(col, rgb(222, 128, 58), solid(-carrot * s) * step(-0.46, p.x));
+    float scarf = max(abs(p.y - 1.98 - 0.08 * p.x * p.x) - 0.10, abs(p.x) - 0.42);
+    scarf = min(scarf, max(abs(p.x - 0.28 - 0.06 * (1.9 - p.y)) - 0.10, abs(p.y - 1.62) - 0.34));
+    col = mix(col, mix(rgb(178, 42, 50), rgb(206, 208, 200), step(0.62, fract((p.y + p.x * 0.4) * 4.2)) * step(p.y, 1.88) * step(0.1, p.x)), solid(-scarf * s));
+    vec2 h = rot(p - vec2(0.02, 2.66), -0.10);
+    float hat = min(max(abs(h.x) - 0.52, abs(h.y) - 0.055), max(abs(h.x) - 0.31, abs(h.y - 0.32) - 0.30));
+    col = mix(col, rgb(16, 24, 30), solid(-hat * s));
+    return mix(col, rgb(178, 42, 50), solid(-max(abs(h.x) - 0.31, abs(h.y - 0.13) - 0.075) * s));
+}
+
 void main() {
     vec2 px = qt_TexCoord0 * u.resolution;
     vec2 q = vec2(px.x, u.resolution.y - px.y) / u.resolution.y;
@@ -526,6 +556,7 @@ void main() {
     col = drawFir(col, fir(q, vec2(0.235, 0.12), 0.3, 0.075, 6.0, 12.0, eLit, eMid, eShade, esLit, esShade, eBark));
     col = drawFir(col, fir(q, vec2(aspect - 0.07, 0.12), 0.46, 0.115, 7.0, 13.0, eLit, eMid, eShade, esLit, esShade, eBark));
     col = drawFir(col, fir(q, vec2(aspect - 0.2, 0.1), 0.2, 0.055, 5.0, 14.0, eLit, eMid, eShade, esLit, esShade, eBark));
+    col = snowman(col, q, vec2(1.425, 0.128), 0.043);
     // ── Snow falling, far flakes small and dim, near ones large ──
     for (int l = 0; l < 4; l++) {
         float fl = float(l);

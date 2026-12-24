@@ -59,46 +59,32 @@ export component Button inherits Pressable {
     in property <ButtonKind> kind: secondary;
     in property <bool> checked;
     in property <bool> compact;
-    in property <bool> quiet;
-    property <bool> primary: root.kind == ButtonKind.primary;
+    // What it stands on, for a button within a filled card.
+    in property <color> fill: Theme.control-fill;
+    in property <color> plain-ink: Theme.text;
+    property <bool> primary: root.kind == ButtonKind.primary || root.checked;
     property <bool> danger: root.kind == ButtonKind.danger;
-    property <bool> flat: root.kind == ButtonKind.flat;
-    property <color> ink: root.primary ? Theme.text-on-accent
-        : root.danger ? Theme.error
-        : root.checked || root.hovered ? Theme.accent
-        : Theme.text;
+    property <color> ink: root.primary ? Theme.text-on-accent : root.danger ? Theme.error : root.plain-ink;
     picks: true; min-height: root.compact ? Theme.control-height-small : Theme.control-height; max-height: self.min-height;
-    min-width: root.quiet ? Theme.control-height * 2.5 : self.min-height; preferred-width: max(self.min-width, content.preferred-width); horizontal-stretch: 0;
+    min-width: self.min-height; preferred-width: max(self.min-width, content.preferred-width); horizontal-stretch: 0;
     opacity: root.enabled ? 1 : Theme.disabled-opacity; accessible-role: button; accessible-label: root.text;
     accessible-checked: root.checked;
     Rectangle {
-        border-radius: root.quiet ? 8px : Theme.border-radius;
+        border-radius: root.compact ? Theme.radius-small : Theme.border-radius;
         background: root.primary ? Theme.primary-fill(root.pressed, root.hovered)
-            : root.danger ? Theme.error.with-alpha(root.pressed ? Theme.tint-outline : root.hovered ? Theme.tint-strong : Theme.tint-subtle)
-            : root.pressed ? Theme.pressed-fill
-            : root.checked ? Theme.selected-fill
-            : root.hovered ? Theme.card-hover
-            : root.flat ? Theme.card-hover.with-alpha(0)
-            : Theme.control-fill;
-        border-width: root.quiet ? 0px : Theme.border-width;
-        border-color: root.primary ? Theme.crust.with-alpha(Theme.tint-outline)
-            : root.danger ? Theme.error.with-alpha(root.hovered ? Theme.tint-outline-strong : Theme.tint-outline)
-            : root.checked ? Theme.selected-border
-            : root.hovered ? Theme.accent.with-alpha(Theme.tint-outline)
-            : root.flat ? Theme.control-border.with-alpha(0)
-            : Theme.control-border;
-        animate background, border-color { duration: Theme.anim-fast; }
+            : root.danger ? Theme.error.with-alpha(root.pressed ? 0.35 : root.hovered ? 0.27 : 0.18)
+            : root.kind == ButtonKind.flat && !root.hovered ? root.fill.with-alpha(0)
+            : root.pressed ? root.fill.mix(root.plain-ink, 0.8)
+            : root.hovered && root.kind != ButtonKind.flat ? root.fill.mix(root.plain-ink, 0.9)
+            : root.fill;
+        animate background { duration: Theme.anim-fast; }
     }
     content := HorizontalLayout {
-        padding-left: root.compact ? Theme.spacing-small : Theme.spacing-medium; padding-right: self.padding-left;
-        spacing: Theme.spacing-tiny; alignment: center;
-        if root.icon != "": Icon { cross-axis-self-alignment: center; name: root.icon; size: Theme.icon-small; tint: root.ink; }
-        if root.text != "": Label {
-            text: root.text; font-size: root.quiet ? Theme.font-normal - 1px : Theme.font-small;
-            font-weight: root.quiet ? 500 : 600; color: root.ink;
-        }
+        padding-left: root.compact ? 10px : 14px; padding-right: self.padding-left; spacing: 6px; alignment: center;
+        if root.icon != "": Icon { cross-axis-self-alignment: center; name: root.icon; size: 16px; tint: root.ink; }
+        if root.text != "": Label { text: root.text; font-weight: 600; color: root.ink; }
     }
-    FocusRing { shown: root.focused; }
+    FocusRing { shown: root.focused; border-radius: root.compact ? Theme.radius-small : Theme.border-radius; }
 }
 
 export component IconButton inherits Pressable {
@@ -109,22 +95,19 @@ export component IconButton inherits Pressable {
     in property <bool> primary;
     in property <bool> checked;
     in property <bool> busy;
-    in property <color> tint: root.primary ? Theme.text-on-accent
-        : root.busy || root.checked ? Theme.accent : root.hovered ? Theme.text : Theme.subtext-bright;
-    in property <color> hover-fill: Theme.card-hover;
+    in property <color> tint: root.primary || root.checked ? Theme.text-on-accent : root.busy ? Theme.highlight : root.hovered ? Theme.text : Theme.subtext;
+    in property <color> hover-fill: Theme.card;
     in property <bool> tooltip-below;
     in property <angle> icon-rotation: 0deg;
     min-width: root.size; max-width: root.size; min-height: root.size; max-height: root.size;
     opacity: root.enabled ? 1 : Theme.disabled-opacity; accessible-role: button; accessible-label: root.label;
     accessible-checked: root.checked;
     face := Rectangle {
-        border-radius: root.primary ? root.size / 2 : Theme.border-radius;
-        background: root.primary ? Theme.primary-fill(root.pressed, root.hovered)
-            : root.pressed ? Theme.pressed-fill
-            : root.checked ? Theme.selected-fill
+        border-radius: root.primary ? root.size / 2 : min(Theme.border-radius, root.size / 3);
+        background: root.primary || root.checked ? Theme.primary-fill(root.pressed, root.hovered)
+            : root.pressed ? root.hover-fill.mix(Theme.surface2, 0.6)
             : root.hovered ? root.hover-fill
             : root.hover-fill.with-alpha(0);
-        border-width: root.checked ? Theme.border-width : 0; border-color: Theme.selected-border;
         animate background { duration: Theme.anim-fast; }
     }
     Icon {
@@ -135,11 +118,6 @@ export component IconButton inherits Pressable {
     }
     FocusRing { shown: root.focused; border-radius: face.border-radius; }
     Tooltip { width: 100%; height: 100%; text: root.label; shown: root.hovered || root.focused; below: root.tooltip-below; }
-}
-
-export component HeaderButton inherits IconButton {
-    size: Theme.control-height-small; icon-size: Theme.icon-small;
-    tint: root.busy || root.checked ? Theme.accent : root.hovered ? Theme.text : Theme.subtext;
 }
 
 export component Field {
@@ -159,19 +137,19 @@ export component Field {
     min-width: Theme.control-height * 3; preferred-width: Theme.panel-width; horizontal-stretch: 1;
     opacity: root.enabled ? 1 : Theme.disabled-opacity; forward-focus: input;
     Rectangle {
-        border-radius: Theme.border-radius; background: Theme.control-fill; border-width: Theme.border-width;
-        border-color: input.has-focus ? Theme.accent : hover.has-hover && root.enabled ? Theme.overlay.with-alpha(Theme.tint-outline) : Theme.control-border;
+        border-radius: Theme.border-radius; background: Theme.control-fill; border-width: Theme.outline-width;
+        border-color: input.has-focus ? Theme.highlight : Theme.highlight.with-alpha(0);
         animate border-color { duration: Theme.anim-fast; }
     }
     hover := TouchArea {
         enabled: root.enabled; mouse-cursor: MouseCursor.text;
         clicked => { input.focus(); }
         HorizontalLayout {
-            padding-left: Theme.spacing-small; padding-right: Theme.spacing-small;
+            padding-left: Theme.spacing-medium; padding-right: Theme.spacing-medium;
             spacing: Theme.spacing-small;
             if root.icon != "": Icon {
-                cross-axis-self-alignment: center; name: root.icon; size: Theme.icon-small;
-                tint: input.has-focus ? Theme.accent : Theme.subtext;
+                cross-axis-self-alignment: center; name: root.icon; size: 16px;
+                tint: input.has-focus ? Theme.highlight : Theme.subtext;
                 animate tint { duration: Theme.anim-fast; }
             }
             Rectangle {
@@ -180,7 +158,7 @@ export component Field {
                     width: 100%; height: 100%;
                     text <=> root.text;
                     enabled: root.enabled; vertical-alignment: center; input-type: root.password ? InputType.password : InputType.text;
-                    font-family: Theme.font-family; font-size: Theme.font-small; color: Theme.text;
+                    font-family: Theme.font-family; font-size: Theme.font-body; color: Theme.text;
                     selection-background-color: Theme.accent; selection-foreground-color: Theme.text-on-accent;
                     accessible-label: root.placeholder; accessible-placeholder-text: root.placeholder;
                     accepted => { root.accepted(self.text); }
@@ -206,11 +184,10 @@ export component ToggleSwitch inherits Pressable {
     in-out property <bool> checked;
     in property <string> label;
     callback toggled(bool);
-    property <length> thumb: Theme.icon-small;
-    property <length> inset: (self.min-height - root.thumb) / 2;
+    property <length> thumb: 20px;
+    property <length> inset: 3px;
     property <bool> themed: Fx.knobs && Theme.motion;
-    min-height: Theme.control-height-small - Theme.spacing-tiny; max-height: self.min-height;
-    min-width: self.min-height + root.thumb + Theme.spacing-micro; max-width: self.min-width;
+    min-height: root.thumb + root.inset * 2; max-height: self.min-height; min-width: 44px; max-width: self.min-width;
     opacity: root.enabled ? 1 : Theme.disabled-opacity; accessible-role: switch; accessible-label: root.label;
     accessible-checkable: true; accessible-checked: root.checked;
     clicked => {
@@ -221,15 +198,13 @@ export component ToggleSwitch inherits Pressable {
     }
     Rectangle {
         border-radius: self.height / 2;
-        background: root.checked ? (root.hovered ? Theme.accent.mix(Theme.text, 0.88) : Theme.accent) : Theme.track-fill;
-        border-width: Theme.border-width;
-        border-color: root.checked ? Theme.accent : root.hovered ? Theme.overlay.with-alpha(Theme.tint-outline) : Theme.control-border;
-        animate background, border-color { duration: Theme.anim; }
+        background: root.checked ? Theme.primary-fill(false, root.hovered) : root.hovered ? Theme.track-fill.mix(Theme.text, 0.85) : Theme.track-fill;
+        animate background { duration: Theme.anim; }
     }
     thumb := Rectangle {
         width: root.pressed ? root.thumb + Theme.spacing-micro : root.thumb; height: root.thumb;
         x: root.checked ? root.width - self.width - root.inset : root.inset; y: root.inset; border-radius: self.height / 2;
-        background: root.themed ? transparent : root.checked ? Theme.bg : root.hovered ? Theme.subtext-bright : Theme.subtext;
+        background: root.themed ? transparent : root.checked ? Theme.text-on-accent : Theme.subtext-bright;
         animate x, width { duration: Theme.anim; easing: ease-out; }
         animate background { duration: Theme.anim; }
         if root.themed: ThemeKnob {
@@ -258,11 +233,11 @@ export component SegmentedControl {
             root.selected(index);
         }
     }
-    property <length> inset: Theme.spacing-micro;
+    property <length> inset: 3px;
     property <length> segment-width: (root.width - root.inset * 2) / max(1, root.options.length);
     property <length> base-widest;
     changed options => { root.base-widest = 0px; }
-    min-height: Theme.control-height-small + root.inset * 2; max-height: self.min-height;
+    min-height: 30px + root.inset * 2; max-height: self.min-height;
     min-width: root.options.length * Theme.control-height + root.inset * 2;
     preferred-width: root.options.length * (root.base-widest * Theme.text-scale + Theme.spacing-small * 2) + root.inset * 2;
     horizontal-stretch: 0; opacity: root.enabled ? 1 : Theme.disabled-opacity; forward-focus: focus; accessible-role: radio-group;
@@ -279,24 +254,20 @@ export component SegmentedControl {
             }
             reject
         }
-        Rectangle {
-            border-radius: Theme.border-radius; background: Theme.control-fill; border-width: Theme.border-width;
-            border-color: Theme.control-border;
-        }
+        Rectangle { border-radius: 13px; background: Theme.control-fill; }
         Rectangle {
             visible: root.current >= 0 && root.current < root.options.length;
             x: root.inset + max(0, root.current) * root.segment-width; y: root.inset; width: root.segment-width;
-            height: root.height - root.inset * 2; border-radius: Theme.border-radius;
-            background: Theme.accent.with-alpha(Theme.tint-strong); border-width: Theme.border-width;
-            border-color: Theme.selected-border;
+            height: root.height - root.inset * 2; border-radius: 10px; background: Theme.accent;
             animate x { duration: Theme.anim; easing: ease-out; }
         }
         for option[index] in root.options: cell := Rectangle {
             property <bool> selected: index == root.current;
             property <string> icon: index < root.icons.length ? root.icons[index] : "";
             x: root.inset + index * root.segment-width; y: root.inset; width: root.segment-width; height: root.height - root.inset * 2;
-            border-radius: Theme.border-radius;
-            background: segment.has-hover && !self.selected && root.enabled ? (segment.pressed ? Theme.pressed-fill : Theme.control-fill) : Theme.control-fill.with-alpha(0);
+            property <color> ink: self.selected ? Theme.text-on-accent : segment.has-hover ? Theme.text : Theme.subtext;
+            border-radius: 10px;
+            background: segment.has-hover && !self.selected && root.enabled ? Theme.control-fill : Theme.control-fill.with-alpha(0);
             animate background { duration: Theme.anim-fast; }
             accessible-role: radio-button; accessible-label: option; accessible-checkable: true; accessible-checked: self.selected;
             accessible-action-default => { root.pick(index); }
@@ -304,12 +275,10 @@ export component SegmentedControl {
             content := HorizontalLayout {
                 padding-left: Theme.spacing-tiny; padding-right: Theme.spacing-tiny; spacing: Theme.spacing-tiny; alignment: center;
                 if cell.icon != "": Icon {
-                    cross-axis-self-alignment: center; name: cell.icon; size: Theme.icon-small;
-                    tint: cell.selected ? Theme.accent : segment.has-hover ? Theme.text : Theme.subtext;
+                    cross-axis-self-alignment: center; name: cell.icon; size: 16px; tint: cell.ink;
                 }
                 Label {
-                    horizontal-alignment: center; text: option; font-weight: 700;
-                    color: cell.selected || segment.has-hover ? Theme.text : Theme.subtext;
+                    horizontal-alignment: center; text: option; font-weight: 600; color: cell.ink;
                     animate color { duration: Theme.anim; }
                 }
             }
@@ -318,7 +287,7 @@ export component SegmentedControl {
                 clicked => { root.choose(index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
             }
         }
-        FocusRing { shown: focus.has-focus; }
+        FocusRing { shown: focus.has-focus; border-radius: 13px; }
     }
 }
 
@@ -346,7 +315,7 @@ export component SelectMenu inherits Pressable {
             root.selected(index);
         }
     }
-    min-height: Theme.control-height-small + Theme.spacing-micro * 2; max-height: self.min-height; min-width: Theme.control-height * 2;
+    min-height: Theme.control-height; max-height: self.min-height; min-width: Theme.control-height * 2;
     max-width: Theme.panel-width / 2; preferred-width: row.preferred-width; horizontal-stretch: 0;
     opacity: root.enabled ? 1 : Theme.disabled-opacity; accessible-role: combobox; accessible-value: root.shown-text;
     accessible-expandable: true; accessible-expanded: root.open;
@@ -361,12 +330,11 @@ export component SelectMenu inherits Pressable {
     Rectangle {
         border-radius: Theme.border-radius;
         background: root.pressed ? Theme.pressed-fill : root.hovered || root.open ? Theme.card-hover : Theme.control-fill;
-        border-width: Theme.border-width; border-color: root.open ? Theme.selected-border : Theme.control-border;
-        animate background, border-color { duration: Theme.anim-fast; }
+        animate background { duration: Theme.anim-fast; }
     }
     row := HorizontalLayout {
-        padding-left: Theme.spacing-small; padding-right: Theme.spacing-small; spacing: Theme.spacing-tiny;
-        Label { text: root.shown-text; font-weight: 700; color: root.valid ? Theme.text : Theme.subtext; }
+        padding-left: Theme.spacing-medium; padding-right: Theme.spacing-medium; spacing: Theme.spacing-tiny;
+        Label { text: root.shown-text; font-weight: 600; color: root.valid ? Theme.text : Theme.subtext; }
         Icon {
             cross-axis-self-alignment: center; name: "chevron-down"; size: Theme.icon-tiny;
             tint: root.hovered || root.open ? Theme.text : Theme.subtext; transform-rotation: root.open ? 180deg : 0deg;
@@ -402,8 +370,8 @@ export component SelectMenu inherits Pressable {
             menu := VerticalLayout {
                 padding: Theme.spacing-tiny;
                 for option[index] in root.options: Rectangle {
-                    height: max(Theme.control-height-small, item-label.preferred-height + Theme.spacing-micro * 2);
-                    border-radius: Theme.border-radius;
+                    height: max(Theme.control-height, item-label.preferred-height + Theme.spacing-micro * 2);
+                    border-radius: Theme.radius-small;
                     background: index == root.highlighted ? Theme.card-hover : Theme.card-hover.with-alpha(0);
                     accessible-role: list-item; accessible-label: option; accessible-item-selectable: true;
                     accessible-item-selected: index == root.current; accessible-item-index: index;
@@ -415,9 +383,9 @@ export component SelectMenu inherits Pressable {
                     }
                     HorizontalLayout {
                         padding-left: Theme.spacing-small; padding-right: Theme.spacing-small; spacing: Theme.spacing-small;
-                        item-label := Label { text: option; color: index == root.current ? Theme.accent : Theme.text; }
+                        item-label := Label { text: option; font-weight: index == root.current ? 600 : 400; }
                         Icon {
-                            cross-axis-self-alignment: center; name: "check"; size: Theme.icon-tiny; tint: Theme.accent;
+                            cross-axis-self-alignment: center; name: "check"; size: Theme.icon-small; tint: Theme.highlight;
                             opacity: index == root.current ? 1 : 0;
                         }
                     }

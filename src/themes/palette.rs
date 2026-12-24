@@ -32,7 +32,7 @@ macro_rules! palette {
 
 palette! {
     base mantle crust surface0 surface1 surface2 overlay0 text subtext0 subtext1
-    red peach yellow green teal sky blue pink rosewater accent
+    red peach yellow green teal sky blue pink rosewater accent highlight mark
 }
 
 static COSMOS: LazyLock<Palette> = LazyLock::new(|| {
@@ -50,7 +50,7 @@ pub(super) fn known(name: &str) -> bool {
 }
 
 /// A color written as #rrggbb.
-pub(super) fn parse_hex(text: &str) -> Option<Color> {
+pub fn parse_hex(text: &str) -> Option<Color> {
     let digits = text.strip_prefix('#').filter(|d| d.len() == 6 && d.bytes().all(|b| b.is_ascii_hexdigit()))?;
     u32::from_str_radix(digits, 16).ok().map(|n| Color::from_argb_encoded(0xff00_0000 | n))
 }
@@ -59,21 +59,84 @@ fn hex(c: Color) -> String {
     format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue())
 }
 
-/// The palette with these colors, and Cosmos's where one is missing; the accent follows peach.
+/// The palette with these colors, and Cosmos's where one is missing. The accent follows peach; the
+/// highlight, for words in the accent on a panel, follows the accent; and the mark, for small
+/// things that stand out beside the accent, the sky.
 pub fn from_colors<'a>(named: impl IntoIterator<Item = (&'a str, &'a str)>) -> Palette {
-    let (mut palette, mut accent) = (*COSMOS, None);
+    let (mut palette, mut accent, mut highlight, mut mark) = (*COSMOS, None, None, None);
     for (name, value) in named {
         if let (Some(color), Some(value)) = (palette.color_mut(name), parse_hex(value)) {
             *color = value;
             match name {
                 "accent" => accent = Some(value),
                 "peach" => accent = accent.or(Some(value)),
+                "highlight" => highlight = Some(value),
+                "mark" => mark = Some(value),
                 _ => {}
             }
         }
     }
     palette.accent = accent.unwrap_or(palette.accent);
+    palette.highlight = highlight.unwrap_or_else(|| readable(palette.accent, palette.base, palette.text));
+    palette.mark = mark.unwrap_or_else(|| readable(palette.sky, palette.base, palette.text));
     palette
+}
+
+/// The color, or the nearest one toward the text that reads on the panel.
+fn readable(color: Color, base: Color, text: Color) -> Color {
+    (0..10).map(|i| mix(color, text, i as f32 / 10.0)).find(|c| contrast(*c, base) >= 4.5).unwrap_or(text)
+}
+
+const WHITE: Color = Color::from_rgb_u8(255, 255, 255);
+
+impl Palette {
+    /// Whether it writes dark on light.
+    pub fn is_light(&self) -> bool {
+        luminance(self.base) > luminance(self.text)
+    }
+
+    /// What is written on a fill of the accent.
+    fn on_accent(&self) -> Color {
+        readable_on(self.accent, if self.is_light() { mix(self.base, WHITE, 0.75) } else { self.crust }, self.text)
+    }
+
+    /// The sun and moon among the panels' weather, as deep a yellow as shows there.
+    fn sun(&self) -> Color {
+        let deeper = (0..10).map(|i| i as f32 / 10.0);
+        let mut yellows = deeper.clone().map(|by| mix(self.yellow, self.peach, by)).chain(deeper.map(|by| mix(self.peach, self.text, by)));
+        yellows.find(|c| contrast(*c, self.base) >= 1.9).unwrap_or(self.text)
+    }
+
+    fn cloud(&self) -> Color {
+        match luminance(self.base) {
+            _ if !self.is_light() => self.text,
+            // White shows on a mid tone, but not on a pale one.
+            base if base < 0.6 => mix(self.base, WHITE, 0.82),
+            _ => mix(mix(self.surface2, self.overlay0, 0.5), self.sky, 0.4),
+        }
+    }
+
+    /// The light and the dark color to write on a picture with.
+    pub fn inks(&self) -> [Color; 2] {
+        if self.is_light() { [WHITE, self.text] } else { [self.text, self.crust] }
+    }
+
+    /// The palette as the effects paint with it. They draw things, which have dark outlines and
+    /// white highlights whatever the panels' colors.
+    pub fn for_effects(&self) -> Palette {
+        if !self.is_light() {
+            return *self;
+        }
+        let ink = self.text;
+        Palette {
+            crust: mix(Color::from_rgb_u8(0, 0, 0), ink, 0.72),
+            overlay0: mix(ink, self.surface2, 0.62),
+            subtext0: mix(WHITE, self.surface2, 0.65),
+            subtext1: mix(WHITE, self.surface2, 0.3),
+            text: WHITE,
+            ..*self
+        }
+    }
 }
 
 pub fn alpha(c: Color, a: f32) -> Color {
@@ -98,28 +161,36 @@ fn contrast(a: Color, b: Color) -> f64 {
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
+/// The one of two `inks`, light and dark, for a picture of this average color. Light words read on a
+/// brighter picture than their contrast says.
+pub fn ink_on(picture: Color, inks: [Color; 2]) -> Color {
+    inks[(luminance(picture) > 0.4) as usize]
+}
+
 pub fn readable_on(fill: Color, first: Color, second: Color) -> Color {
     if contrast(fill, first) >= contrast(fill, second) { first } else { second }
 }
 
 pub fn apply(theme: &crate::Theme, p: &Palette) {
+    let reads = |color| readable(color, p.base, p.text);
     crate::slint_set!(theme,
         set_bg => p.base, set_mantle => p.mantle, set_crust => p.crust, set_card => p.surface0,
         set_card_hover => p.surface1, set_surface2 => p.surface2, set_overlay => p.overlay0, set_text => p.text,
         set_subtext => p.subtext0, set_subtext_bright => p.subtext1, set_accent => p.accent,
-        set_text_on_accent => readable_on(p.accent, p.crust, p.text), set_success => p.green, set_warning => p.yellow,
-        set_error => p.red, set_sky => p.sky, set_control_fill => alpha(p.overlay0, 0.12),
-        set_control_border => alpha(p.overlay0, 0.24), set_selected_fill => alpha(p.accent, 0.12),
-        set_selected_border => alpha(p.accent, 0.45), set_separator => alpha(p.surface2, 0.72),
-        set_frame => mix(p.surface2, p.overlay0, 0.12), set_track_fill => alpha(p.surface2, 0.5), set_dim => alpha(p.crust, 0.30),
+        set_highlight => p.highlight, set_mark => p.mark, set_sun => p.sun(), set_cloud => p.cloud(), set_text_on_accent => p.on_accent(), set_success => reads(p.green), set_warning => reads(p.yellow),
+        set_error => reads(p.red), set_sky => reads(p.sky), set_control_fill => alpha(p.surface2, 0.4),
+        set_track_fill => alpha(p.surface2, 0.5), set_hairline => p.surface2,
+        set_shadow => if p.is_light() { alpha(p.text, 0.36) } else { alpha(Color::from_rgb_u8(0, 0, 0), 0.45) }, set_dim => alpha(p.crust, 0.30),
     );
 }
 
 /// Export named colors, tints, Material roles and base16 for matugen.
 pub fn app_palette(p: &Palette) -> (String, bool) {
-    let dark = luminance(p.base) < 0.5;
+    let dark = !p.is_light();
     let deep = if dark { p.crust } else { p.text };
     let bright = if dark { p.text } else { p.base };
+    // Apps write in the hues, which on a light panel only read once deepened.
+    let hue = |c: Color| if dark { c } else { readable(c, p.base, p.text) };
     let slot = |c: Color| json!({ "default": { "color": hex(c) }, "dark": { "color": hex(c) }, "light": { "color": hex(c) } });
 
     let mut colors: Map<String, Value> = p.colors().map(|(name, c)| (name.into(), slot(c))).collect();
@@ -178,14 +249,14 @@ pub fn app_palette(p: &Palette) -> (String, bool) {
         p.text,
         p.rosewater,
         p.subtext1,
-        p.red,
-        p.peach,
-        p.yellow,
-        p.green,
-        p.teal,
-        p.blue,
-        p.pink,
-        p.accent,
+        hue(p.red),
+        hue(p.peach),
+        hue(p.yellow),
+        hue(p.green),
+        hue(p.teal),
+        hue(p.blue),
+        hue(p.pink),
+        hue(p.accent),
     ];
     let base16: Map<String, Value> = base16.iter().enumerate().map(|(i, c)| (format!("base0{i:x}"), slot(*c))).collect();
     let root = json!({ "mode": if dark { "dark" } else { "light" }, "is_dark_mode": dark, "colors": colors, "base16": base16 });

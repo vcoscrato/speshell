@@ -151,13 +151,15 @@ fn place(w: &NotesWindow) {
     let (sw, sh) = platform::screen_size(Some(&screen));
     let width = width(sw, settings::get().notes.width);
     let (top, bottom) = if bar::at_top() { (bar::reach() + GAP, GAP) } else { (GAP, bar::reach() + GAP) };
-    w.set_screen_x((sw - GAP - width) as f32);
-    w.set_screen_y(top as f32);
+    let room = w.global::<crate::Shadow>().get_room() as i32;
+    w.set_screen_x((sw - GAP - width - room) as f32);
+    w.set_screen_y((top - room) as f32);
     let output = (!screen.is_empty()).then_some(screen);
     platform::update_spec(w.window(), |s| {
         s.output = output.clone();
         s.size = (width as u32, 0);
         s.margin = (top, GAP, bottom, 0);
+        s.room = (room, room, room, room);
         s.keyboard = KeyboardInteractivity::Exclusive;
         s.input = true;
     });

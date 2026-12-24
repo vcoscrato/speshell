@@ -239,8 +239,8 @@ fn offer(slot: usize, formats: Arc<Formats>) -> bool {
     .is_some()
 }
 
-/// Slint's copy: the clipboard, or the primary selection for selected text.
-pub(super) fn copy(text: &str, kind: Kind) {
+/// Offers `text` as the clipboard, or as the primary selection.
+pub fn copy(text: &str, kind: Kind) {
     let formats = vec![(TEXT[0].to_string(), Arc::from(text.as_bytes()))];
     match slot(kind) {
         Some(0) => {

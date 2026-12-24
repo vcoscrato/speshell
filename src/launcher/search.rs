@@ -16,7 +16,11 @@ use super::{
     preview::Picture,
 };
 use crate::core::{compositor, icon_theme, settings};
-use crate::themes::{self, fx::Look, library::Library};
+use crate::themes::{
+    self,
+    fx::Look,
+    library::{Library, Version},
+};
 use crate::{LauncherResult, LauncherScope as Scope, LauncherSection, LauncherWindow};
 
 const ICON_CACHE_MAX: usize = 512;
@@ -45,6 +49,8 @@ pub(super) enum Action {
     /// Runs a Speshell System verb in a terminal.
     System(&'static str),
     Mirror,
+    /// Changes between the theme's light and dark versions.
+    SwitchVersion,
     NewTimer,
     Web(String),
     Complete(String),
@@ -56,7 +62,7 @@ pub(super) struct Entry {
     /// What the preview shows large.
     pub picture: Option<Picture>,
     pub face: Option<Look>,
-    /// The picture of the row's thumbnail.
+    /// The picture of the row's thumbnail, or of a theme's strip.
     pub thumbnail: Option<PathBuf>,
     pub action: Action,
     pub completion: Option<String>,
@@ -124,6 +130,15 @@ pub(super) fn row(title: &str, subtitle: &str, symbol: &str, badge: &str, action
         subtitle: subtitle.into(),
         symbol: symbol.into(),
         badge: badge.into(),
+        primary: match (badge, &action) {
+            (_, Action::Complete(_)) => "Complete",
+            ("WINDOW", _) => "Switch",
+            ("COMMAND", _) => "Run",
+            ("WEB", _) => "Search",
+            ("CALC", _) => "Copy",
+            _ => "Open",
+        }
+        .into(),
         bold: matches!(action, Action::CalcCopy(_)),
         error: matches!(action, Action::NonActivatable),
         activatable: !matches!(action, Action::NonActivatable),
@@ -282,6 +297,13 @@ fn built_in_commands(lib: &Library) -> Vec<CommandSpec> {
         ));
     }
     let active = themes::active();
+    if active.has_light {
+        let (title, detail) = match active.version {
+            Version::Light => ("Switch to dark", "Wear the theme's night version"),
+            Version::Dark => ("Switch to light", "Wear the theme's day version"),
+        };
+        cmds.push(command("light-dark", title, detail, "light-dark", "light dark mode day night theme appearance colors", Action::SwitchVersion));
+    }
     if config.appearance.draw_wallpaper && lib.wallpapers_of(&active.id).nth(1).is_some() {
         let detail = format!("Pick another wallpaper of {}", lib.theme(&active.id).name);
         cmds.push(command("wallpaper", "Wallpapers", &detail, "photo", "background picture image appearance", Action::Browse(Scope::Wallpapers)));

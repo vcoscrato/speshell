@@ -1,6 +1,6 @@
 import { Theme } from "../components/theme.slint";
-import { Icon, Label, LabelRole, ScrollView, PopupFrame, Tooltip } from "../components/base.slint";
-import { Button, ButtonKind, IconButton, HeaderButton, Pressable } from "../components/controls.slint";
+import { Icon, Label, LabelRole, ScrollView, PopupFrame, Tooltip, Surface, Shadow } from "../components/base.slint";
+import { Button, ButtonKind, IconButton, Pressable } from "../components/controls.slint";
 import { Notice } from "../components/layout.slint";
 import { NoteBlock, NotePreview } from "preview.slint";
 
@@ -12,7 +12,7 @@ component Tabs inherits Rectangle {
     in property <[string]> names;
     in property <int> selected;
     callback choose(string);
-    height: 36px;
+    height: Theme.control-height;
     property <length> left;
     property <length> span;
     function reveal(x: length, w: length) {
@@ -21,12 +21,15 @@ component Tabs inherits Rectangle {
         strip.content-x = clamp(strip.content-x, -x, max(-x, strip.width - x - w));
     }
     changed width => { root.reveal(root.left, root.span); }
-    Rectangle { height: 1px; y: parent.height - 1px; background: Theme.separator; }
     strip := Flickable {
         content-width: max(self.width, row.preferred-width); content-height: root.height;
         mouse-drag-pan-enabled: false;
+        Rectangle {
+            x: root.left; width: root.span; border-radius: self.height / 2; background: Theme.card;
+            animate x, width { duration: Theme.anim-fast; easing: ease-out; }
+        }
         row := HorizontalLayout {
-            x: 0px; width: self.preferred-width; height: root.height; spacing: Theme.spacing-small;
+            x: 0px; width: self.preferred-width; height: root.height;
             for name[i] in root.names: tab := Pressable {
                 property <bool> active: root.selected == i;
                 property <length> marker: self.active ? self.x : -1px;
@@ -34,58 +37,48 @@ component Tabs inherits Rectangle {
                 init => { self.reveal(); }
                 changed marker => { self.reveal(); }
                 changed width => { self.reveal(); }
-                width: min(168px, title.preferred-width + Theme.spacing-large);
-                height: root.height; focusable: false;
+                width: min(180px, title.preferred-width + 28px); height: root.height; focusable: false;
                 accessible-role: button; accessible-label: name; accessible-checked: self.active;
                 clicked => { root.choose(name); }
                 title := Label {
-                    x: Theme.spacing-small; width: parent.width - 2 * self.x; height: parent.height - 2px;
-                    font-size: Theme.font-normal; font-weight: 600; text: name;
-                    color: tab.active ? Theme.accent : tab.hovered ? Theme.text : Theme.subtext;
-                    horizontal-alignment: center;
+                    x: 14px; width: parent.width - 2 * self.x; height: parent.height; font-weight: 600; text: name;
+                    color: tab.active || tab.hovered ? Theme.text : Theme.subtext; horizontal-alignment: center;
                 }
                 Tooltip { text: name; shown: tab.hovered && title.preferred-width > title.width; below: true; }
             }
         }
-        Rectangle {
-            x: root.left; width: root.span; height: 2px; y: root.height - self.height;
-            border-radius: 1px; background: Theme.accent;
-            animate x, width { duration: Theme.anim-fast; easing: ease-out; }
-        }
     }
     if strip.content-x < -1px: Rectangle {
-        x: 0; width: Theme.spacing-medium; height: parent.height - 2px;
-        background: @linear-gradient(90deg, Theme.bg, Theme.bg.with-alpha(0));
+        x: 0; width: Theme.spacing-large; background: @linear-gradient(90deg, Theme.bg, Theme.bg.with-alpha(0));
     }
     if strip.content-width + strip.content-x > root.width + 1px: Rectangle {
-        x: parent.width - self.width; width: Theme.spacing-medium; height: parent.height - 2px;
-        background: @linear-gradient(90deg, Theme.bg.with-alpha(0), Theme.bg);
+        x: parent.width - self.width; width: Theme.spacing-large; background: @linear-gradient(90deg, Theme.bg.with-alpha(0), Theme.bg);
     }
 }
 
-component FieldButton inherits HeaderButton { cross-axis-self-alignment: center; }
+component FieldButton inherits IconButton { cross-axis-self-alignment: center; size: Theme.control-height-small; hover-fill: Theme.card-hover; }
 
 // A row of the actions menu or the note picker.
 component Row inherits Pressable {
     in property <string> icon;
     in property <color> tint: Theme.subtext-bright;
+    in property <color> fill: Theme.card-hover;
     in property <string> text;
     in property <string> key;
     in property <bool> selected;
     in property <bool> checked;
-    height: max(32px, Theme.line-title + Theme.spacing-small);
+    height: max(34px, Theme.line-title + Theme.spacing-small);
     accessible-role: button; accessible-label: root.text; focusable: false;
     opacity: root.enabled ? 1 : Theme.disabled-opacity;
     Rectangle {
-        background: root.selected ? Theme.selected-fill : root.hovered ? Theme.card-hover : transparent;
-        border-radius: Theme.border-radius;
+        background: root.fill.with-alpha(root.selected || root.hovered ? 1 : 0); border-radius: 10px;
     }
     HorizontalLayout {
         padding-left: Theme.spacing-small; padding-right: Theme.spacing-small; spacing: Theme.spacing-small;
-        Icon { cross-axis-self-alignment: center; name: root.icon; size: Theme.icon-small; tint: root.tint; }
-        Label { horizontal-stretch: 1; text: root.text; font-size: Theme.font-normal; }
-        if root.key != "": Label { text: root.key; color: Theme.subtext; }
-        if root.checked: Icon { cross-axis-self-alignment: center; name: "check"; size: Theme.icon-small; tint: Theme.accent; }
+        Icon { cross-axis-self-alignment: center; name: root.icon; size: 16px; tint: root.tint; }
+        Label { horizontal-stretch: 1; text: root.text; font-size: Theme.font-title; }
+        if root.key != "": Label { role: LabelRole.caption; text: root.key; horizontal-stretch: 0; }
+        if root.checked: Icon { cross-axis-self-alignment: center; name: "check"; size: 16px; tint: Theme.highlight; }
     }
 }
 
@@ -135,8 +128,10 @@ export component NotesWindow inherits Window {
     property <string> status;
     property <string> rename-error;
     property <bool> undo-deletion;
-    property <length> body-size: Theme.font-normal + 1px;
+    property <length> body-size: Theme.font-title + 1px;
     property <length> pad: Theme.spacing-large + Theme.spacing-tiny;
+    // The lines of a wide drawer stay short enough to read, in its middle.
+    property <length> margin: max(0px, (sheet.width - 2 * root.pad - root.body-size * 46) / 2);
     background: transparent;
     default-font-family: Theme.font-family;
 
@@ -322,17 +317,14 @@ export component NotesWindow inherits Window {
             }
             reject
         }
-        sheet := Rectangle {
-            x: (1 - root.reveal) * root.width;
-            width: root.width; height: root.height; border-radius: Theme.surface-radius;
-            border-color: Theme.frame; border-width: Theme.outline-width; background: Theme.bg;
+        sheet := Surface {
+            x: Shadow.room + (1 - root.reveal) * root.width; y: Shadow.room;
+            width: root.width - 2 * Shadow.room; height: root.height - 2 * Shadow.room;
             VerticalLayout {
                 padding: root.pad; padding-top: Theme.spacing-large; padding-bottom: Theme.spacing-medium;
-                spacing: Theme.spacing-small;
+                spacing: Theme.spacing-medium;
                 HorizontalLayout {
                     spacing: Theme.spacing-tiny; height: Theme.control-height;
-                    Icon { cross-axis-self-alignment: center; name: "notes"; size: 21px; tint: Theme.accent; }
-                    Rectangle { width: Theme.spacing-tiny; }
                     Label { text: "Notes"; role: LabelRole.heading; horizontal-stretch: 1; }
                     IconButton { icon: "search"; label: "Switch notes  ·  Ctrl+P"; checked: root.mode == Mode.picker; clicked => { root.show(Mode.picker); } }
                     IconButton { icon: "plus"; label: "New note  ·  Ctrl+N"; clicked => { root.new-note(); } }
@@ -340,7 +332,7 @@ export component NotesWindow inherits Window {
                     IconButton { icon: "close"; label: "Close  ·  Esc"; clicked => { root.dismiss(); } }
                 }
                 Rectangle {
-                    height: 36px;
+                    height: Theme.control-height;
                     Tabs {
                         visible: !root.searching;
                         names: root.tabs; selected: root.index;
@@ -348,20 +340,19 @@ export component NotesWindow inherits Window {
                     }
                     Rectangle {
                         visible: root.searching;
-                        background: Theme.control-fill; border-width: 1px; border-color: Theme.selected-border;
-                        border-radius: Theme.border-radius;
+                        background: Theme.card; border-radius: Theme.border-radius;
                         HorizontalLayout {
-                            padding-left: Theme.spacing-small; padding-right: Theme.spacing-tiny; spacing: Theme.spacing-tiny;
-                            Icon { cross-axis-self-alignment: center; name: root.mode == Mode.rename ? "notes" : "search"; tint: Theme.accent; size: Theme.icon-small; }
+                            padding-left: Theme.spacing-medium; padding-right: 3px; spacing: Theme.spacing-tiny;
+                            Icon { cross-axis-self-alignment: center; name: root.mode == Mode.rename ? "notes" : "search"; tint: Theme.highlight; size: 16px; }
                             Rectangle {
                                 horizontal-stretch: 1; min-width: 24px; clip: true;
                                 if query.text == "" && query.preedit-text == "": Label {
                                     x: 0; width: 100%;
-                                    text: root.prompt; font-size: Theme.font-normal; color: Theme.subtext;
+                                    text: root.prompt; font-size: Theme.font-body; color: Theme.subtext;
                                 }
                                 query := TextInput {
                                     x: 0px; width: parent.width - self.x; height: 100%; vertical-alignment: center;
-                                    font-size: Theme.font-normal; color: Theme.text;
+                                    font-size: Theme.font-body; color: Theme.text;
                                     selection-background-color: Theme.accent; selection-foreground-color: Theme.text-on-accent;
                                     accessible-label: root.prompt;
                                     cursor-position-changed(pos) => {
@@ -396,14 +387,14 @@ export component NotesWindow inherits Window {
                 Rectangle {
                     vertical-stretch: 1;
                     edit-scroll := ScrollView {
-                        width: 100%; y: Theme.spacing-small; height: parent.height - self.y;
+                        x: root.margin; y: 0px; width: parent.width - root.margin; height: parent.height;
                         visible: !preview-pane.visible && root.mode != Mode.picker;
                         Rectangle {
                             preferred-height: max(edit-scroll.visible-height, editor.preferred-height);
                             editor := TextInput {
-                                width: 100%; height: 100%; single-line: false; wrap: word-wrap;
+                                x: 0; width: parent.width - root.margin; height: 100%; single-line: false; wrap: word-wrap;
                                 vertical-alignment: top; page-height: edit-scroll.visible-height;
-                                enabled: root.loaded; font-size: root.body-size; line-height-factor: 1.25;
+                                enabled: root.loaded; font-size: root.body-size; line-height-factor: 1.35;
                                 color: Theme.text; selection-background-color: Theme.accent; selection-foreground-color: Theme.text-on-accent;
                                 accessible-label: root.current;
                                 edited => { root.undo-deletion = false; root.edited(self.text); }
@@ -427,25 +418,24 @@ export component NotesWindow inherits Window {
                         }
                     }
                     preview-pane := NotePreview {
-                        width: 100%; y: Theme.spacing-small; height: parent.height - self.y;
+                        width: 100%; y: 0px; height: parent.height; margin: root.margin;
                         body-size: root.body-size; visible: root.previewing && root.mode != Mode.picker && root.mode != Mode.find;
                         edit => { root.toggle-preview(); }
                         open-link(url) => { root.open-link(url); }
                     }
                     picker := ScrollView {
-                        property <length> row-height: max(38px, Theme.line-title + Theme.spacing-medium);
+                        property <length> row-height: max(42px, Theme.line-title + Theme.spacing-medium);
                         width: 100%; height: 100%; visible: root.mode == Mode.picker; spacing: 0px;
-                        if root.results.length == 0: Label { text: "No matching notes"; color: Theme.subtext; font-size: Theme.font-normal; }
+                        if root.results.length == 0: Label { text: "No matching notes"; color: Theme.subtext; font-size: Theme.font-body; }
                         for name[i] in root.results: item := Row {
-                            height: picker.row-height; icon: "text"; text: name; key: query.text == "" && i < 9 ? "Ctrl+" + (i + 1) : "";
-                            tint: self.selected ? Theme.accent : Theme.subtext;
+                            height: picker.row-height; icon: "text"; fill: Theme.card; text: name; key: query.text == "" && i < 9 ? "Ctrl+" + (i + 1) : "";
+                            tint: self.selected ? Theme.highlight : Theme.subtext;
                             selected: root.choice == i; checked: name == root.current;
                             clicked => { root.choose(name); }
                             Tooltip { text: name; shown: item.hovered; below: true; }
                         }
                     }
                 }
-                Rectangle { height: 1px; background: Theme.separator; }
                 HorizontalLayout {
                     height: Theme.control-height; spacing: Theme.spacing-small;
                     Button {
@@ -455,7 +445,7 @@ export component NotesWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                     Label {
                         text: root.dirty ? "•" : root.status;
-                        color: root.dirty ? Theme.accent : root.status == "Copy failed" ? Theme.error : Theme.subtext;
+                        color: root.dirty ? Theme.highlight : root.status == "Copy failed" ? Theme.error : Theme.subtext;
                         opacity: root.dirty || root.status != "" ? 1 : 0;
                         animate opacity { duration: Theme.anim-fast; }
                     }
@@ -465,10 +455,10 @@ export component NotesWindow inherits Window {
             }
             if root.mode == Mode.menu: TouchArea { clicked => { root.resume-view(); } }
             if root.mode == Mode.menu: menu := PopupFrame {
-                x: parent.width - root.pad - self.width; y: 52px;
+                x: parent.width - root.pad - self.width; y: 54px;
                 width: min(parent.width - root.pad * 2, max(200px, rows.preferred-width)); height: rows.preferred-height;
                 rows := VerticalLayout {
-                    padding: Theme.spacing-tiny;
+                    padding: 5px;
                     for item[i] in [
                         { icon: "notes", text: "Rename", key: "F2", enabled: true },
                         { icon: "search", text: "Find in note", key: "Ctrl+F", enabled: root.loaded },

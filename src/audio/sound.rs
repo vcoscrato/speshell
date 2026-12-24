@@ -14,7 +14,7 @@ use std::{
 use async_io::Async;
 use futures_lite::{AsyncReadExt, AsyncWriteExt};
 use pulseaudio::protocol::{self as pa, Command, CommandTag, SubscriptionEventFacility, SubscriptionMask, TagStructRead};
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{ModelRc, VecModel};
 
 use crate::core::{Task, ipc, settings, watch, windows};
 use crate::notifications::osd;
@@ -53,14 +53,55 @@ struct Device {
     description: String,
     volume: pa::ChannelVolume,
     muted: bool,
+    shape: Shape,
+    /// How it is connected; empty when it doesn't say.
+    link: &'static str,
 }
 
 const NORM: u64 = 0x10000;
 
+/// What a device looks like in the list.
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    Plain,
+    Headphones,
+    Screen,
+}
+
 impl Device {
-    fn new(index: u32, name: &CString, description: &Option<CString>, volume: pa::ChannelVolume, muted: bool) -> Self {
+    fn new(index: u32, name: &CString, description: &Option<CString>, volume: pa::ChannelVolume, muted: bool, props: &pa::Props) -> Self {
         let description = description.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-        Device { index, name: name.to_string_lossy().into_owned(), description, volume, muted }
+        let name = name.to_string_lossy().into_owned();
+        let prop = |prop| props.get(prop).map(|v| String::from_utf8_lossy(v).trim_end_matches('\0').to_lowercase()).unwrap_or_default();
+        let (form, bus, lower) = (prop(pa::Prop::DeviceFormFactor), prop(pa::Prop::DeviceBus), name.to_lowercase());
+        let screen = lower.contains("hdmi") || lower.contains("displayport");
+        let bluetooth = bus == "bluetooth" || lower.starts_with("bluez");
+        let shape = if screen {
+            Shape::Screen
+        } else if ["headset", "headphone", "hands-free"].contains(&form.as_str())
+            || (bluetooth && !["speaker", "portable", "hifi", "car"].contains(&form.as_str()))
+        {
+            Shape::Headphones
+        } else {
+            Shape::Plain
+        };
+        let link = match bus.as_str() {
+            _ if screen => "HDMI",
+            _ if bluetooth => "Bluetooth",
+            "usb" => "USB",
+            "pci" => "Built in",
+            _ => "",
+        };
+        Device { index, name, description, volume, muted, shape, link }
+    }
+
+    fn icon(&self, kind: Kind) -> &'static str {
+        match (self.shape, kind) {
+            (Shape::Headphones, _) => "device-headphones",
+            (Shape::Screen, _) => "display",
+            (Shape::Plain, Kind::Output) => "device-speaker",
+            (Shape::Plain, Kind::Input) => "audio-input",
+        }
     }
 
     fn loudest(&self) -> u64 {
@@ -238,7 +279,7 @@ struct End {
     default: String,
     /// The default device the OSD last heard of.
     seen: String,
-    /// The others on offer, for the panel.
+    /// Those on offer, for the panel.
     list: Rc<VecModel<AudioDevice>>,
 }
 
@@ -295,7 +336,7 @@ impl End {
 
     fn endpoint(&self, names: &[(String, String)]) -> AudioEndpoint {
         match self.current() {
-            Some(d) => AudioEndpoint { present: true, volume: d.percent() as f32, muted: d.muted, label: d.label(names).into() },
+            Some(d) => AudioEndpoint { present: true, volume: d.percent() as f32, muted: d.muted, label: d.label(names).into(), detail: d.link.into() },
             None => AudioEndpoint::default(),
         }
     }
@@ -333,7 +374,7 @@ fn osd_level(kind: Kind) -> Option<osd::Level> {
         (_, false) => base.into(),
     };
     let text = if muted { "Muted".into() } else { format!("{percent}%") };
-    Some(osd::Level { header: header.into(), header_icon: base.into(), icon, value: percent as f32, maximum: 100.0, text })
+    Some(osd::Level { header: header.into(), icon, value: percent as f32, maximum: 100.0, text })
 }
 
 fn publish() {
@@ -345,11 +386,12 @@ fn publish() {
             let rows: Vec<AudioDevice> = end
                 .offered(quick)
                 .into_iter()
-                .filter(|d| d.name != end.default)
-                .map(|d| {
-                    let label = d.label(names);
-                    let detail = if label != d.raw_label() { d.raw_label().into() } else { SharedString::new() };
-                    AudioDevice { name: d.name.as_str().into(), label: label.into(), detail }
+                .map(|d| AudioDevice {
+                    name: d.name.as_str().into(),
+                    label: d.label(names).into(),
+                    detail: d.link.into(),
+                    icon: d.icon(kind).into(),
+                    current: d.name == end.default,
                 })
                 .collect();
             crate::components::sync_rows(&end.list, rows);
@@ -392,7 +434,7 @@ fn fetch(what: u8) {
             if what & SINKS != 0 {
                 match conn.request::<pa::SinkInfoList>(Command::GetSinkInfoList).await {
                     Ok(sinks) => {
-                        let outputs = sinks.iter().map(|s| Device::new(s.index, &s.name, &s.description, s.cvolume, s.muted)).collect();
+                        let outputs = sinks.iter().map(|s| Device::new(s.index, &s.name, &s.description, s.cvolume, s.muted, &s.props)).collect();
                         with(|s| s.end(Kind::Output).devices = outputs);
                     }
                     Err(e) => eprintln!("speshell: sound: sinks: {e}"),
@@ -404,7 +446,7 @@ fn fetch(what: u8) {
                         let inputs = sources
                             .iter()
                             .filter(|s| s.monitor_of_sink_index.is_none())
-                            .map(|s| Device::new(s.index, &s.name, &s.description, s.cvolume, s.muted))
+                            .map(|s| Device::new(s.index, &s.name, &s.description, s.cvolume, s.muted, &s.props))
                             .collect();
                         with(|s| s.end(Kind::Input).devices = inputs);
                     }

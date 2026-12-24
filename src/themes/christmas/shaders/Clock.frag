@@ -139,6 +139,8 @@ vec4 draw() {
     // ── The wreath's shadow on the panel, and the night inside it ──
     o = over(o, theme.crust, 0.4 * cover(R * 0.97 - length(p - vec2(R * 0.025, R * 0.04))));
     vec3 night = mix(night_col, theme.crust, 0.3 * band(length(p - vec2(R * 0.04, R * 0.06)), R * 0.5));
+    if (dot(theme.base, vec3(0.3, 0.59, 0.11)) > 0.5)
+        night = mix(mix(theme.base, theme.sky, 0.16), theme.text, 0.35 * band(R * 0.5 - length(p - vec2(R * 0.04, R * 0.06)), 0.0));
     o = over(o, night, cover(R * 0.7 - r));
     if (r < R * 0.68) {
         for (int i = 0; i < 6; i++) {

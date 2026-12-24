@@ -124,7 +124,7 @@ Enable `greetd` in place of your display manager. Enable and start
   between area and whole screen, and Enter to run it.
 - Click the cover in the bar to open Now Playing. Right-click it to play or pause.
 - Hover over the weather in the bar for wind and humidity. Click for the
-  next six hours, or switch to Week to compare daily highs and lows.
+  next hours and days, and All week to compare a week of highs and lows.
 - Click the count on a group of repeated notifications to see each message
   and dismiss them individually. Critical alerts always appear separately.
 - While you share your screen with an app, a chip beside the clock shows it.
@@ -134,7 +134,8 @@ Enable `greetd` in place of your display manager. Enable and start
 - Use `speshell help` for commands and `speshell msg` for live IPC verbs.
 
 Edit `~/.config/speshell/config.ini` after first launch. Changes apply on save.
-Invalid edits keep the last valid settings. With weather enabled, a blank
+Invalid edits keep the last valid settings. `textScale` in `[Appearance]` makes
+all of Speshell's text smaller or larger, from 0.8 to 1.5. With weather enabled, a blank
 location uses [ipinfo.io](https://ipinfo.io/) to estimate your location.
 Forecasts come from [Open-Meteo](https://open-meteo.com/).
 
@@ -195,8 +196,10 @@ speak. Fix them there, then type them into the focused field in one step.
 Speshell writes into apps as the input method, so
 the field must support Wayland's text input: GTK, Qt, Firefox, Zed and most
 terminals do. Chromium-based browsers and Electron apps need
-`--enable-wayland-ime --wayland-text-input-version=3`. Make sure `pw-record`
-is available.
+`--enable-wayland-ime --wayland-text-input-version=3`. Text with line breaks
+is pasted instead, as some apps drop an input method's line breaks, and your
+last copy then returns to the clipboard. Make sure `pw-record` is available,
+and `wtype` for the pasting.
 
 | Engine | Runs | `[Tools]` settings |
 | --- | --- | --- |
@@ -220,14 +223,23 @@ Open Themes in the launcher or run `speshell theme open`. You can also type
 `!theme` or filter by name with `!theme fire`. A theme found from the main
 search opens here first. Use ↑ and ↓ to preview and Enter to apply. Each theme remembers its last wallpaper.
 
+Most themes have a light and a dark version, each with its own wallpaper, and
+follow the day: light from sunrise to sunset, dark at night. Switch by hand
+from the Displays panel or with `speshell theme light` or `dark`. That lasts
+until the sun next rises or sets, or until `speshell theme auto`. Set `mode`
+in `[Appearance]` to keep one version. The sun's times are those of the
+weather's location, or of your time zone's city without it. Cosmos is always
+dark, and Relâmpago has one version.
+
 With `drawWallpaper = true`, Wallpapers appears when the active theme has
 multiple images. Open it directly with `speshell wallpaper open` or filter by
 name with `!wallpaper snow`. To choose a wallpaper for another theme, highlight
 that theme and press Tab then Enter. Enter applies both together. Esc returns
 to the previous results without changing your desktop.
 
-Add images to `~/.config/speshell/themes/NAME/`. Using a built-in name extends
-its wallpapers. A local `theme.ini` replaces the shipped palette.
+Add images to `~/.config/speshell/themes/NAME/`, or to `light/` or `dark/` in it
+for one version. Using a built-in name extends its wallpapers. A local
+`theme.ini` replaces the shipped palette.
 
 ```ini
 [Theme]
@@ -239,10 +251,19 @@ effects = fire
 base = #1d1315
 text = #f3e3d3
 accent = #f0702f
+
+[Light]
+base = #fbeede
+text = #3d1c14
+accent = #b8401a
 ```
 
 Use a built-in ID or `none` for effects. See [Cosmos](shell/themes/cosmos/theme.ini)
-for palette keys. An omitted accent follows `peach`. Palette changes update
+for palette keys. An omitted accent follows `peach`. `[Light]` makes a light
+version. What it leaves out stays as in `[Colors]`, except `highlight`, the
+accent for small icons and text on a panel, and `mark`, for signs such as the chance
+of rain. Speshell works those two out when they are missing. `font` under
+`[Theme]` names an installed font for titles and big numbers. Palette changes update
 GTK’s color scheme and `~/.local/share/speshell/palette.json`. With a matugen
 config, Speshell also runs `matugen json`. Templates can use Speshell names
 (`{{colors.accent.default.hex}}`), Material roles, base16, tints and `{{mode}}`.
@@ -338,7 +359,8 @@ speshell msg fx-check clock cosmos out=/tmp/speshell-clock
 
 For a built-in theme, list its module in `src/themes/mod.rs`; [AGENTS.md](AGENTS.md#writing-effects)
 shows how its effects are written. The lowercase painting shaders in
-`src/themes/NAME/shaders/` generate the static wallpapers. Run `just paint NAME`
+`src/themes/NAME/shaders/` generate the static wallpapers, and `sky.frag` the skies
+behind the clock and the launcher's search. Run `just paint NAME`
 and commit the shaders and JPEGs together. The launcher, greeter and software
 renderer can then load the same image from `shell/themes/NAME/` without GL.
 The shell renders animated effects live.
@@ -361,4 +383,5 @@ hardware, models and power settings specific to each PC.
 ## License
 
 Copyright © 2026 Victor Coscrato. Speshell is free software under the
-[GNU GPL version 3 only](LICENSE), without warranty.
+[GNU GPL version 3 only](LICENSE), without warranty. The lettering of Relâmpago,
+Sugar and Christmas uses fonts under the [SIL Open Font License](src/components/fonts/OFL.txt).

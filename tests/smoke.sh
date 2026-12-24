@@ -139,8 +139,8 @@ for name in ("screen", "snapshot"):
         scene picks cosmos
         scene paint water size=640x360
         scene paint fire size=640x360
-        scene launcher fire wall=/out/fx/paint/water/polar-night.png panel=/out/cosmos.png times=0.25,0.6 close=0.4
-        scene wallpaper christmas outgoing=/out/fx/paint/water/polar-night.png incoming=/out/fx/paint/fire/ember-dusk.png times=0.1,0.45
+        scene launcher fire wall=/out/fx/paint/water/dark/polar-night.png panel=/out/cosmos.png times=0.25,0.6 close=0.4
+        scene wallpaper christmas outgoing=/out/fx/paint/water/dark/polar-night.png incoming=/out/fx/paint/fire/dark/ember-dusk.png times=0.1,0.45
     fi
 fi
 # Start a virtual keyboard, give the compositor time to bind it, then type.
@@ -215,7 +215,7 @@ writer_size() { swaymsg -t get_tree | jq -r '.. | objects | select(.app_id == "w
 wait_for_reply 1920x1040 writer_size
 shell notes open
 sleep 0.5
-[[ $(shell msg snap notes /out/notes.png) == "384x1024 saved"* ]]
+[[ $(shell msg snap notes /out/notes.png) == "480x1120 saved"* ]]
 [[ $(writer_size) == 1920x1040 ]]
 notes_keys() { wtype -k Shift_L -s 400 -k Shift_L -s 100 "$@" -s 200; }
 notes_keys 'ab' -k Left -k Tab -M shift -k Tab -m shift 'X'
@@ -326,7 +326,7 @@ wait_for_reply 'playing: Test Tone' shell msg media
 # Browse another theme's wallpapers without committing, then apply both at once.
 other=/root/.config/speshell/themes/fire/valley.jpg
 mkdir -p "${other%/*}"
-cp /speshell/themes/earth/jade-valley.jpg "$other"
+cp /speshell/themes/earth/light/jade-valley.jpg "$other"
 sed 's/^drawWallpaper = false$/drawWallpaper = true/' "$config" > "$config.new"
 mv "$config.new" "$config"
 drawing_wallpaper() { [[ $(shell msg theme) != *'not drawn'* ]] && echo yes; }
@@ -345,7 +345,7 @@ wait_for_reply "$other" shell wallpaper get
 expect fire theme get
 shell wallpaper open
 wtype -k Shift_L -s 400 -k Shift_L -s 150 'ember' -s 150 -k Return
-wait_for_reply /speshell/themes/fire/ember-dusk.jpg shell wallpaper get
+wait_for_reply /speshell/themes/fire/dark/ember-dusk.jpg shell wallpaper get
 shell theme set cosmos
 
 # A second shell must use the existing watcher, then take over when it exits.

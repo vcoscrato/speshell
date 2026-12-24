@@ -24,7 +24,7 @@ shaders! {
         frost_shade = mix(theme.accent, theme.crust, 0.3);
         cream = mix(theme.text, theme.yellow, 0.18);
         sponge = mix(mix(theme.yellow, theme.peach, 0.35), theme.text, 0.25);
-        chocolate = mix(theme.base, theme.peach, 0.12);
+        chocolate = mix(theme.crust, theme.peach, 0.19);
         choux = mix(sponge, chocolate, 0.42);
         choux_deep = mix(sponge, chocolate, 0.72);
         sheen = lighter(theme.text, 1.04);
@@ -243,7 +243,13 @@ impl InteractionEffect for ParticlesOnly<Bit, SugarInteract> {
     }
 
     fn pick(&mut self, _area: Rect, at: (f32, f32)) {
-        self.bits.emit(SIFT, Spawn::at(at.0 as f64, at.1 as f64 + 4.0, 0.95, 48.0));
+        let (x, y) = (at.0 as f64, at.1 as f64);
+        self.bits.emit(SIFT, Spawn::at(x, y + 8.0, 1.15, 86.0));
+        for i in 0..4 {
+            let f = i as f64;
+            self.bits
+                .emit(SPARKLE, Spawn::at(x + (f - 1.5) * 13.0 + rnd(-4.0, 4.0), y + rnd(-10.0, 16.0), 0.42, rnd(9.0, 14.0).round()).delay(0.10 + f * 0.09));
+        }
     }
 
     fn toggle(&mut self, area: Rect, on: bool) {

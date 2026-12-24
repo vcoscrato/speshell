@@ -13,7 +13,7 @@ use async_process::{Child, ChildStdout};
 use futures_lite::future;
 
 use crate::core::{self, Listeners, Task, compositor};
-use crate::{DictationPhase as Phase, DictationState, SpeechModel, platform};
+use crate::{DictationPhase as Phase, DictationState, SpeechModel, clipboard, platform};
 use model::Model;
 pub(crate) use parakeet::worker;
 use view::publish;
@@ -182,11 +182,17 @@ fn type_out() {
         return;
     };
     publish();
-    platform::input_method::insert(text, |typed| {
+    platform::input_method::on_field(move |field| {
         if with(|s| s.shown.phase != Phase::Typing) {
             return;
         }
-        if typed {
+        if field {
+            // Terminals built on xterm.js, such as Orca's, drop an input method's line breaks but keep a paste's.
+            if text.contains('\n') && clipboard::can_paste() {
+                clipboard::paste_text(&text);
+            } else {
+                platform::input_method::insert(&text);
+            }
             return end();
         }
         with(|s| s.shown.phase = Phase::Ready);
@@ -202,7 +208,7 @@ fn type_out() {
 
 fn copy_text() {
     let Some(text) = with(|s| (s.shown.phase == Phase::Ready).then(|| s.shown.text.clone())) else { return };
-    crate::clipboard::copy_text(&text);
+    clipboard::copy_text(&text);
     end();
 }
 

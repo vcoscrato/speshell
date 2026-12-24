@@ -1,7 +1,7 @@
 import { Theme } from "../components/theme.slint";
-import { BarButton, Label, LabelRole, ProgressBar } from "../components/base.slint";
-import { Field, Button, ButtonKind } from "../components/controls.slint";
-import { PanelHeader } from "../components/layout.slint";
+import { BarButton, Label, LabelRole, ProgressBar, FocusRing } from "../components/base.slint";
+import { Field, Button, ButtonKind, Pressable } from "../components/controls.slint";
+import { PanelTitle } from "../components/layout.slint";
 
 export struct TimerChipData { key: int, name: string, text: string, is-set: bool, paused: bool, ends: string }
 
@@ -51,17 +51,55 @@ export component TimerPanel inherits VerticalLayout {
     property <string> draft-name;
     property <string> draft-length;
     property <bool> length-ok;
-    width: Theme.panel-width * 0.8; spacing: Theme.spacing-small;
-    init => { root.draft-name = ""; root.draft-length = ""; root.length-ok = false; }
-    changed sync-epoch => { root.draft-name = ""; root.draft-length = ""; root.length-ok = false; }
-    PanelHeader { icon: "timer"; title: root.s.open-set ? "Timer" : "New timer"; }
+    function clear() { root.draft-name = ""; root.draft-length = ""; root.length-ok = false; }
+    width: 320px * max(1, Theme.text-scale); padding: Theme.spacing-large; spacing: Theme.spacing-medium;
+    init => { root.clear(); }
+    changed sync-epoch => { root.clear(); }
+    if !root.s.open-set: PanelTitle { title: "New timer"; }
     if !root.s.open-set: VerticalLayout {
         property <int> focus-epoch: root.s.open-epoch;
-        spacing: Theme.spacing-small;
+        spacing: Theme.spacing-medium;
         init => { name-field.text = ""; len-field.text = ""; name-field.focus(); }
         changed focus-epoch => { name-field.text = ""; len-field.text = ""; name-field.focus(); }
+        HorizontalLayout {
+            spacing: Theme.spacing-small;
+            for minutes in [5, 10, 25]: preset := Pressable {
+                horizontal-stretch: 1; preferred-width: 0px; min-height: 74px; picks: true; accessible-role: button;
+                accessible-label: minutes + " minutes";
+                clicked => { Timers.begin-preset(root.s.open-key, root.draft-name, minutes * 60); }
+                Rectangle {
+                    border-radius: Theme.card-radius; background: preset.hovered ? Theme.primary-fill(preset.pressed, false) : Theme.card;
+                    animate background { duration: Theme.anim-fast; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Label {
+                        role: LabelRole.display; font-size: Theme.lettered(22px); text: minutes; horizontal-alignment: center;
+                        color: preset.hovered ? Theme.text-on-accent : Theme.text; accessible-role: none;
+                    }
+                    Label {
+                        role: LabelRole.caption; text: "min"; horizontal-alignment: center; accessible-role: none;
+                        color: preset.hovered ? Theme.text-on-accent : Theme.subtext;
+                    }
+                }
+                FocusRing { shown: preset.focused; border-radius: Theme.card-radius; }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.spacing-small;
+            len-field := Field {
+                horizontal-stretch: 1; icon: "timer"; placeholder: "Or a length, like 1h30";
+                edited(t) => { root.draft-length = t; root.length-ok = Timers.valid-length(t); }
+                accepted(t) => { root.draft-length = t; Timers.begin-typed(root.s.open-key, root.draft-name, t); }
+                cancelled => { Timers.dismiss(); }
+            }
+            Button {
+                text: "Start"; kind: ButtonKind.primary; enabled: root.length-ok;
+                clicked => { Timers.begin-typed(root.s.open-key, root.draft-name, root.draft-length); }
+            }
+        }
         name-field := Field {
-            placeholder: "Name it, like Pasta";
+            icon: "text"; placeholder: "Name it, like Pasta";
             edited(t) => { root.draft-name = t; }
             accepted(_) => {
                 if root.length-ok { Timers.begin-typed(root.s.open-key, root.draft-name, root.draft-length); }
@@ -69,41 +107,15 @@ export component TimerPanel inherits VerticalLayout {
             }
             cancelled => { Timers.dismiss(); }
         }
-        HorizontalLayout {
-            spacing: Theme.spacing-tiny;
-            for preset in [{ mins: 5, label: "5 min" }, { mins: 10, label: "10 min" }, { mins: 25, label: "25 min" }, { mins: 45, label: "45 min" }]: Button {
-                horizontal-stretch: 1; text: preset.label;
-                clicked => { Timers.begin-preset(root.s.open-key, root.draft-name, preset.mins * 60); }
-            }
-        }
-        HorizontalLayout {
-            spacing: Theme.spacing-tiny;
-            len-field := Field {
-                horizontal-stretch: 1; placeholder: "Or a length, like 1h30";
-                edited(t) => { root.draft-length = t; root.length-ok = Timers.valid-length(t); }
-                accepted(t) => { root.draft-length = t; Timers.begin-typed(root.s.open-key, root.draft-name, t); }
-                cancelled => { Timers.dismiss(); }
-            }
-            Button {
-                text: "Start"; icon: "media-play"; kind: ButtonKind.primary; enabled: root.length-ok;
-                clicked => { Timers.begin-typed(root.s.open-key, root.draft-name, root.draft-length); }
-            }
-        }
     }
     if root.s.open-set: VerticalLayout {
         property <int> run-epoch: root.s.open-epoch;
-        spacing: Theme.spacing-small;
+        spacing: Theme.spacing-medium;
         init => { rename-field.text = root.s.open-name; }
         changed run-epoch => { rename-field.text = root.s.open-name; }
         focus-sink := FocusScope { width: 0px; height: 0px; focus-on-click: false; }
-        rename-field := Field {
-            placeholder: "Add a name";
-            edited(t) => { Timers.rename(root.s.open-key, t); }
-            accepted(_) => { focus-sink.focus(); }
-            cancelled => { Timers.dismiss(); }
-        }
         Rectangle {
-            height: countdown-row.preferred-height;
+            height: digits.preferred-height;
             TouchArea {
                 scroll-event(event) => {
                     if event.delta-y > 0 { Timers.add(root.s.open-key, 60); return accept; }
@@ -111,29 +123,37 @@ export component TimerPanel inherits VerticalLayout {
                     reject
                 }
             }
-            countdown-row := HorizontalLayout {
-                Label { role: LabelRole.display; text: root.s.open-remaining; color: root.s.open-paused ? Theme.subtext : Theme.accent; horizontal-stretch: 1; }
-                Label { text: root.s.open-ends-text; color: Theme.subtext; vertical-alignment: bottom; horizontal-stretch: 0; }
+            digits := VerticalLayout {
+                Label {
+                    role: LabelRole.display; font-size: Theme.lettered(44px); text: root.s.open-remaining; horizontal-alignment: center;
+                    color: root.s.open-paused ? Theme.subtext : Theme.text;
+                }
+                Label { text: root.s.open-ends-text; color: Theme.subtext; horizontal-alignment: center; }
             }
         }
-        ProgressBar { value: root.s.open-progress; fill: root.s.open-paused ? Theme.overlay : Theme.accent; }
+        ProgressBar { min-height: 8px; value: root.s.open-progress; fill: root.s.open-paused ? Theme.overlay : Theme.accent; }
         HorizontalLayout {
-            spacing: Theme.spacing-tiny;
-            for step in [{ mins: 1, label: "+1 min" }, { mins: 5, label: "+5 min" }, { mins: 10, label: "+10 min" }]: Button {
-                horizontal-stretch: 1; text: step.label;
-                clicked => { Timers.add(root.s.open-key, step.mins * 60); }
+            spacing: Theme.spacing-small;
+            for minutes in [1, 5, 10]: Button {
+                horizontal-stretch: 1; preferred-width: 0px; text: "+" + minutes + " min";
+                clicked => { Timers.add(root.s.open-key, minutes * 60); }
             }
         }
+        rename-field := Field {
+            icon: "text"; placeholder: "Add a name";
+            edited(t) => { Timers.rename(root.s.open-key, t); }
+            accepted(_) => { focus-sink.focus(); }
+            cancelled => { Timers.dismiss(); }
+        }
         HorizontalLayout {
-            spacing: Theme.spacing-tiny;
+            spacing: Theme.spacing-small;
             Button {
-                horizontal-stretch: 1; text: root.s.open-paused ? "Resume" : "Pause";
-                icon: root.s.open-paused ? "media-play" : "media-pause";
-                kind: root.s.open-paused ? ButtonKind.primary : ButtonKind.secondary;
+                horizontal-stretch: 1; preferred-width: 0px; text: root.s.open-paused ? "Resume" : "Pause";
+                icon: root.s.open-paused ? "media-play" : "media-pause"; kind: ButtonKind.primary;
                 clicked => { Timers.toggle(root.s.open-key); }
             }
             Button {
-                horizontal-stretch: 1; text: "Stop"; icon: "record-stop"; kind: ButtonKind.danger;
+                horizontal-stretch: 1; preferred-width: 0px; text: "Stop"; icon: "record-stop";
                 clicked => { Timers.stop(root.s.open-key); }
             }
         }

@@ -11,18 +11,19 @@ The workspace builds a Wayland shell (`speshell`) and an independent Arch CLI an
 - `src/components/` holds shared widgets, glyphs (`icons.rs`) and theme tokens. `src/platform/` owns Wayland, rendering and the event loop.
 - `src/core/` contains settings, D-Bus, process launch, window state and IPC. A feature declares each of its commands as an `ipc::Command` constant, listed in `ipc::COMMANDS`. `.public(..)` makes one a `speshell NAME` command too.
 - `core/compositor.rs` is the only code that talks to the compositor (Hyprland's IPC). Features use its API in their own terms and hide what isn't available. Keep compositor names, JSON and dispatchers inside it.
-- `src/themes/` contains the themes' effects, the engine that draws them (`fx/`) and the painting shaders (lowercase `.frag`). `shell/themes/` contains palettes and rendered wallpapers. `shell/` installs to `/usr/share/speshell`, overridable with `SPESHELL_DIR`.
+- `src/themes/` contains the themes' effects, the engine that draws them (`fx/`) and the painting shaders (lowercase `.frag`). `shell/themes/` contains palettes and the pictures rendered from those: wallpapers, by `light/` and `dark/` version, and the `skies/` of the panels. `shell/` installs to `/usr/share/speshell`, overridable with `SPESHELL_DIR`.
 - `system/src/` parses modules (`config.rs`), inspects the machine (`machine.rs`), plans and applies changes (`plan.rs`, `apply.rs`). `main.rs` is the CLI.
 - `justfile` lists local tasks. `packaging/PKGBUILD` stages both packages. `.github/workflows/binary.yml` runs the build and publication scripts in `packaging/`.
 
 ## Working on the shell
 
 - Add settings in `src/core/settings/schema.rs` and `shell/config.example.ini`.
+- A panel, toast or launcher is a `Surface`. Its window leaves `Shadow.room` around it and gives the same as `LayerSpec.room`, which keeps the pointer out of it.
 - Each window has its own Slint globals. `core::windows::publish` replays the latest callback per key to new windows. Give data and handlers separate keys.
 - The dropdown, launcher, OSD and toasts each have one window, made at startup and kept hidden between uses.
 - Subscribe to events with `slint::spawn_local`. For work tied to a view, drop its `core::spawn` handle on close. A system service's state comes from a `bus::Mirror`, which only trusts the owner of the service's name; elsewhere verify the sender with `bus::Owner`.
 - Run `just lint test`. Use `just smoke` for an isolated Sway session with test services (`tests/`). `just run` shares the live compositor.
-- For effects, check `speshell msg fx-shaders` and `speshell msg fx-check SCENE THEME out=DIR` in an isolated GL session. After changing a painting shader, regenerate its JPEG with `just paint THEME`.
+- For effects, check `speshell msg fx-shaders` and `speshell msg fx-check SCENE THEME out=DIR` in an isolated GL session. After changing a painting shader, regenerate its JPEGs with `just paint THEME`.
 
 ## Writing effects
 
@@ -49,4 +50,7 @@ vec4 draw() { // Glint.frag: this pixel's color, premultiplied
 
 - `fx/shaders/prelude.glsl` says what a shader can read. Its colors come from `theme` and the `colors` its theme mixes, once a scene on the CPU.
 - Drawing is a call: keep the state that moves, not things to draw. `Frame::fill` works a texture out once for later draws to sample.
+- The theme's line in `themes!` names its paintings, one for all day or a `light` and a `dark` one, which are separate scenes. The numbers are the part of it the weather shows. `shaders/sky.frag` paints behind the clock and the launcher's search.
+- In a painting, `cover` and `band` take screen derivatives, which break inside a branch or after an early return. Use `fill` there.
+- Effects draw the same by day and night: in a light version their `theme.text` is white and `theme.crust` still a dark ink (`Palette::for_effects`).
 - A new frame of an effect may go over the window's last picture, so draw in `render` and step in `advance`.

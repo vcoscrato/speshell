@@ -17,7 +17,6 @@ use crate::{Osd, OsdState, OsdWindow};
 
 pub struct Level {
     pub header: String,
-    pub header_icon: String,
     pub icon: String,
     pub value: f32,
     pub maximum: f32,
@@ -74,7 +73,6 @@ fn fill(level: &Level, value: f32) {
     w.global::<Osd>().set_state(OsdState {
         level: true,
         header: level.header.as_str().into(),
-        header_icon: level.header_icon.as_str().into(),
         icon: level.icon.as_str().into(),
         value,
         maximum: level.maximum,
@@ -206,6 +204,8 @@ pub fn start() {
         LayerSpec { namespace: "speshell-osd".into(), layer: Layer::Overlay, anchor: Anchor::BOTTOM, margin: (0, 0, MARGIN, 0), ..Default::default() },
         || OsdWindow::new().expect("osd window"),
     );
+    let room = made.global::<crate::Shadow>().get_room() as i32;
+    platform::update_spec(made.window(), |s| s.room = (room, room, room, room));
     let osd = made.global::<Osd>();
     osd.set_state(OsdState { icon: "info".into(), maximum: 100.0, ..Default::default() });
     crate::slint_set!(osd, on_set => set, on_hovered => hovered);

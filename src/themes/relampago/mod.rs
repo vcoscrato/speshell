@@ -6,11 +6,11 @@ use crate::themes::fx::{
     Look, Rect, Shader,
     clock::EffectClock,
     gpu::{Sampler, Texture},
-    knob::{Hand, KnobEffect, SimpleKnob, Spring, Thumb, Trail},
+    knob::{Hand, KnobEffect, KnobStage, Spring},
     particles::{Particle, Particles, Spawn},
     random, rnd,
     shader::{lighter, mix, shaders},
-    stage::{Hands, LauncherBody, LauncherStage, Owed, ParticlesOnly, WallpaperBody, WallpaperStage, switch_thumb},
+    stage::{Animated, Hands, LauncherBody, LauncherStage, Owed, ParticlesOnly, WallpaperBody, WallpaperStage, switch_thumb},
     target::{Frame, InteractionEffect},
 };
 
@@ -18,10 +18,21 @@ shaders! {
     // `core` is the white-hot heart of a bolt or a spark.
     colors(theme) {
         core = lighter(mix(theme.yellow, theme.text, 0.55), 1.15);
+        car_red = mix(theme.red, theme.crust, 0.06);
     }
 
     Clock: Hands = "Clock.frag" {}
-    Knob: Thumb = "Knob.frag" {}
+    Knob = "Knob.frag" {
+        center: (f32, f32),
+        size: f32,
+        travel: f32,
+        lag: f32,
+        glow: f32,
+        dim: f32,
+        /// Which way the car faces, -1 to 1 as it turns round.
+        face: f32,
+        slider: bool,
+    }
     /// Sparks, smoke, starbursts and strikes.
     Bit[many]: Particle = "Star.glsl" "Bits.frag" {}
     /// What the panel leaves and strikes: speed lines, arcs along its border, skid marks and fire.
@@ -61,17 +72,80 @@ const SPARK: f64 = 0.0;
 const SMOKE: f64 = 1.0;
 const STAR: f64 = 2.0;
 const STRIKE: f64 = 3.0;
-const ARC: f64 = 4.0;
-const GLINT: f64 = 5.0;
-const BARE_STRIKE: f64 = 6.0;
+const GLINT: f64 = 4.0;
+const BARE_STRIKE: f64 = 5.0;
+
+struct RaceKnob {
+    stage: KnobStage,
+    dim: Animated,
+    trail: Spring,
+    face: Animated,
+}
+
+fn dim(hand: &Hand) -> f32 {
+    if hand.checked { 0.0 } else { 1.0 }
+}
+
+impl KnobEffect for RaceKnob {
+    fn set(&mut self, hand: &Hand) {
+        let moved = hand.travel - self.stage.hand.travel;
+        if moved.abs() > 0.4 {
+            self.face.set(moved.signum());
+        }
+        self.stage.set(hand);
+        self.dim.set(dim(hand));
+        self.trail.set(hand.travel);
+    }
+
+    fn advance(&mut self, dt: f64) {
+        self.stage.advance(dt);
+        self.dim.advance(dt);
+        self.trail.advance(dt);
+        self.face.advance(dt);
+    }
+
+    fn animating(&self) -> bool {
+        self.stage.animating() || self.dim.running() || self.trail.running() || self.face.running()
+    }
+
+    fn set_frame_rate(&mut self, fps: u32) {
+        self.stage.set_frame_rate(fps);
+    }
+
+    fn time(&self) -> f32 {
+        self.stage.time()
+    }
+
+    fn bounds(&self) -> Rect {
+        let h = self.stage.hand;
+        // The rail runs back along the track.
+        let r = if h.switch_area.is_none() { (h.travel + h.size / 2.0).max(h.size * 1.2) } else { h.size };
+        Rect::new(h.size / 2.0 - r - 4.0, h.size / 2.0 - h.size * 1.2, r + 4.0 + h.size * 1.3, h.size * 2.2)
+    }
+
+    fn render(&mut self, frame: &Frame, at: (f32, f32)) {
+        let (h, b) = (self.stage.hand, self.bounds());
+        let knob = Knob {
+            center: (at.0 + h.size / 2.0, at.1 + h.size / 2.0),
+            size: h.size,
+            travel: h.travel,
+            lag: h.travel - self.trail.value,
+            glow: self.stage.glow.value,
+            dim: self.dim.value,
+            face: self.face.value,
+            slider: h.switch_area.is_none(),
+        };
+        frame.draw(knob.at(Rect::new(at.0 + b.x, at.1 + b.y, b.w, b.h)));
+    }
+}
 
 pub fn knob(hand: &Hand) -> impl KnobEffect + use<> {
-    let bounds = |h: &Hand| {
-        // Its decal runs back along the track.
-        let r = if h.checked { h.travel + h.size / 2.0 } else { 0.0 };
-        Rect::new(h.size / 2.0 - r - 4.0, h.size / 2.0 - h.size * 1.2, r + 4.0 + h.size * 1.6, h.size * 2.4)
-    };
-    SimpleKnob::new::<Knob>(hand, bounds).animated().trailed(Trail::Spring(Spring::new(hand.travel, 9.0, 1.0)))
+    RaceKnob {
+        stage: KnobStage::new(hand, true),
+        dim: Animated::new(dim(hand), 0.0),
+        trail: Spring::new(hand.travel, 0.96, 0.22),
+        face: Animated::new(1.0, 0.24),
+    }
 }
 
 // ── Interactions ──
@@ -79,7 +153,6 @@ pub fn knob(hand: &Hand) -> impl KnobEffect + use<> {
 #[derive(Default)]
 struct RelampagoInteract {
     spark: Owed,
-    arc: Owed,
 }
 
 fn sparks(bits: &mut Particles<Bit>, p: Spawn, count: u32, longest: f64, velocity: impl Fn() -> (f64, f64)) {
@@ -92,31 +165,27 @@ fn sparks(bits: &mut Particles<Bit>, p: Spawn, count: u32, longest: f64, velocit
 impl InteractionEffect for ParticlesOnly<Bit, RelampagoInteract> {
     fn slide(&mut self, at: (f32, f32), dx: f32) {
         let ((x, y), fwd, d) = ((at.0 as f64, at.1 as f64), if dx > 0.0 { 1.0 } else { -1.0 }, dx.abs() as f64);
-        for _ in 0..self.state.spark.drain(d, 40.0, 11.0) {
-            let p = Spawn::at(x - fwd * rnd(4.0, 9.0), y + rnd(-2.0, 5.0), rnd(0.28, 0.45), rnd(18.0, 26.0).round())
-                .vel(-fwd * rnd(90.0, 240.0), -rnd(80.0, 220.0))
-                .gravity(800.0)
+        // Off the road behind the rear wheel, low and fast.
+        for _ in 0..self.state.spark.drain(d, 40.0, 1.9) {
+            let p = Spawn::at(x - fwd * rnd(9.0, 13.0), y + rnd(5.0, 8.0), rnd(0.14, 0.38), rnd(14.0, 28.0).round())
+                .vel(-fwd * rnd(120.0, 520.0), -rnd(0.0, 250.0))
+                .gravity(900.0)
                 .orient();
             self.bits.emit(SPARK, p);
-        }
-        if self.state.arc.trigger(d, 18.0) {
-            let size = rnd(26.0, 40.0).round();
-            let p = Spawn::at(x - fwd * size * 0.45, y + rnd(-2.0, 2.0), rnd(0.22, 0.32), size).vel(fwd * 30.0, rnd(-4.0, 4.0)).drag(3.0).orient();
-            self.bits.emit(ARC, p);
         }
     }
 
     fn release(&mut self, at: (f32, f32)) {
         let (x, y) = (at.0 as f64, at.1 as f64);
         self.bits.emit(STAR, Spawn::at(x, y, 0.38, 46.0).angle(rnd(0.0, 360.0)));
-        sparks(&mut self.bits, Spawn::at(x, y, 0.0, 20.0).gravity(700.0).delay(0.03), 3, 0.42, || (rnd(-170.0, 170.0), -rnd(80.0, 200.0)));
+        sparks(&mut self.bits, Spawn::at(x, y, 0.0, 20.0).gravity(700.0).delay(0.03), 9, 0.42, || (rnd(-170.0, 170.0), -rnd(80.0, 200.0)));
         self.bits.emit(GLINT, Spawn::at(x + rnd(8.0, 14.0), y - rnd(8.0, 14.0), 0.35, 16.0).delay(0.08));
     }
 
     fn pick(&mut self, area: Rect, at: (f32, f32)) {
         let ((cx, cy), size) = ((at.0 as f64, at.1 as f64), (area.w.max(area.h) as f64 * 3.0).clamp(70.0, 100.0).round());
         self.bits.emit(STRIKE, Spawn::at(cx, cy, 0.45, size).angle(rnd(-20.0, 20.0)));
-        sparks(&mut self.bits, Spawn::at(cx, cy, 0.0, 20.0).gravity(500.0).delay(0.05), 4, 0.42, || {
+        sparks(&mut self.bits, Spawn::at(cx, cy, 0.0, 20.0).gravity(500.0).delay(0.05), 11, 0.42, || {
             let a = -PI / 2.0 + rnd(-1.0, 1.0);
             (a.cos() * rnd(90.0, 190.0), a.sin() * rnd(120.0, 220.0))
         });
@@ -127,7 +196,7 @@ impl InteractionEffect for ParticlesOnly<Bit, RelampagoInteract> {
         let (x, cy) = switch_thumb(area, on);
         if on {
             self.bits.emit(STRIKE, Spawn::at(x, cy, 0.45, 80.0).angle(rnd(-15.0, 15.0)));
-            sparks(&mut self.bits, Spawn::at(x, cy, 0.0, 18.0).gravity(700.0).delay(0.05), 3, 0.4, || (rnd(-150.0, 150.0), -rnd(80.0, 180.0)));
+            sparks(&mut self.bits, Spawn::at(x, cy, 0.0, 18.0).gravity(700.0).delay(0.05), 9, 0.4, || (rnd(-150.0, 150.0), -rnd(80.0, 180.0)));
         } else {
             self.bits.emit(SMOKE, Spawn::at(x, cy - 4.0, 0.7, 30.0).vel(rnd(-15.0, 15.0), -rnd(25.0, 45.0)).drag(2.0));
             self.bits.emit(SMOKE, Spawn::at(x + rnd(-6.0, 6.0), cy - 2.0, 0.55, 20.0).vel(rnd(-25.0, 25.0), -rnd(15.0, 30.0)).drag(2.0).delay(0.08));
@@ -210,7 +279,7 @@ impl RelampagoLauncher {
                 .delay(0.05 + i as f64 * 0.04);
             self.bits.emit(SMOKE, p);
         }
-        for _ in 0..10 {
+        for _ in 0..26 {
             let p = Spawn::at(x0 + w * rnd(0.78, 0.95), floor_y + 6.0, rnd(0.35, 0.6), rnd(18.0, 28.0).round())
                 .vel(rnd(60.0, 320.0), rnd(-260.0, -60.0))
                 .gravity(800.0)
@@ -240,7 +309,7 @@ impl RelampagoLauncher {
         self.hits[self.next_hit] = [x as f32, y as f32, (-land) as f32, random() as f32];
         self.next_hit = 1 - self.next_hit;
         let out = angle * PI / 180.0;
-        for _ in 0..4 {
+        for _ in 0..12 {
             let (a, v) = (out - PI / 2.0 + rnd(-1.1, 1.1), rnd(120.0, 260.0));
             let p = Spawn::at(x, y, rnd(0.3, 0.5), rnd(16.0, 24.0).round()).vel(a.cos() * v, a.sin() * v).gravity(700.0).orient().delay(land);
             self.bits.emit(SPARK, p);
@@ -257,7 +326,7 @@ impl RelampagoLauncher {
                 .delay(i as f64 * 0.02);
             self.bits.emit(SMOKE, p);
         }
-        for _ in 0..8 {
+        for _ in 0..22 {
             let p = Spawn::at(rear, floor_y + 8.0, rnd(0.3, 0.5), rnd(18.0, 26.0).round()).vel(rnd(-340.0, -100.0), rnd(-220.0, -40.0)).gravity(800.0).orient();
             self.bits.emit(SPARK, p);
         }
@@ -305,7 +374,7 @@ impl LauncherBody for RelampagoLauncher {
         }
         if stage.leave == 0.0 && stage.enter < ARRIVE_END && x > -320.0 {
             let (rear, floor_y) = (self.rear(rect), rect.y as f64 + rect.h as f64);
-            for _ in 0..self.spark_owed.drain(v.abs() * dt, 260.0, 26.0) {
+            for _ in 0..self.spark_owed.drain(v.abs() * dt, 260.0, 9.0) {
                 let p = Spawn::at(rear, floor_y + rnd(4.0, 14.0), rnd(0.3, 0.5), rnd(16.0, 24.0).round())
                     .vel(rnd(-260.0, -60.0), rnd(-200.0, -40.0))
                     .gravity(700.0)

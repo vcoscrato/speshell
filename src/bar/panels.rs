@@ -134,7 +134,7 @@ fn left(window: &PanelWindow) -> i32 {
     let screen = OPEN.with(|o| o.borrow().1.clone());
     let screen_width = platform::screen_size(Some(&screen)).0 as f32;
     let (start, _, bar_width, _) = super::rect(&screen);
-    let center = start + CENTER.get().unwrap_or(bar_width / 2.0);
+    let center = CENTER.get().map_or(start + bar_width / 2.0, |x| super::origin(&screen).0 + x);
     (center - width / 2.0).clamp(MARGIN as f32, (screen_width - MARGIN as f32 - width).max(MARGIN as f32)).round() as i32
 }
 
@@ -159,18 +159,19 @@ pub fn follow_bar() {
     }
 }
 
-/// Where the dropdown shows: its screen, and its top-left there, off the bar.
+/// Where the dropdown's window is: its screen, and its top-left there, off the bar and the shadow's room.
 pub fn placed() -> Option<(String, (f32, f32))> {
     let window = window().filter(|_| !showing().is_empty())?;
     let screen = OPEN.with(|o| o.borrow().1.clone());
     let reach = (super::reach() + MARGIN) as f32;
+    let room = window.global::<crate::Shadow>().get_room();
     let top = if super::at_top() {
-        reach
+        reach - room
     } else {
         let height = window.window().size().to_logical(window.window().scale_factor()).height;
-        platform::screen_size(Some(&screen)).1 as f32 - reach - height
+        platform::screen_size(Some(&screen)).1 as f32 - reach + room - height
     };
-    Some((screen, (left(&window) as f32, top)))
+    Some((screen, (left(&window) as f32 - room, top)))
 }
 
 pub fn toggle_on_focused(name: &str) {
@@ -281,6 +282,8 @@ pub fn start() {
         },
         || PanelWindow::new().expect("panel window"),
     );
+    let room = window.global::<crate::Shadow>().get_room() as i32;
+    platform::update_spec(window.window(), |s| s.room = (room, room, room, room));
     window.on_dismiss(close);
     window.on_resized({
         let window = window.as_weak();

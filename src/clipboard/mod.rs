@@ -15,7 +15,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use slint::SharedString;
+use slint::{SharedString, platform::Clipboard};
 
 use crate::LauncherScope;
 use crate::core::{self, files, ipc, launch, paths};
@@ -30,6 +30,8 @@ const MAX_TOTAL_BYTES: usize = 128 << 20;
 /// How much of a text the launcher shows, and how much it searches.
 const SHOWN_CHARS: usize = 4000;
 const SEARCHED_CHARS: usize = 16 << 10;
+/// How long an app has to read what Speshell pastes into it.
+const PASTE_TIME: Duration = Duration::from_secs(1);
 /// Password managers mark their copies with this, and those stay out of the history.
 const SECRET: &str = "x-kde-passwordManagerHint";
 /// Picture encodings by preference. A copy keeps one of those its app offers.
@@ -322,11 +324,7 @@ fn on_selection(selection: Selection) {
             let _ = slint::spawn_local(capture(offer, generation));
         }
         Selection::Theirs(_) | Selection::Ours(_) => {}
-        Selection::Empty => {
-            if let Some(newest) = with(|h| h.entries.first().map(|e| e.id)) {
-                copy(newest);
-            }
-        }
+        Selection::Empty => restore(),
     }
 }
 
@@ -339,11 +337,23 @@ pub fn with_entries<T>(f: impl FnOnce(&[Entry]) -> T) -> T {
     HISTORY.with(|h| f(&h.borrow().entries))
 }
 
-/// Puts an entry back on the clipboard, in all its formats, and at the top of the history.
-pub fn copy(id: u64) -> bool {
+/// Puts an entry back on the clipboard, in all its formats.
+fn offer_entry(id: u64) -> bool {
     let Some(mimes) = with(|h| h.entries.iter().find(|e| e.id == id).map(|e| e.formats.clone())) else { return false };
     let formats = mimes.into_iter().enumerate().map(|(n, mime)| Some((mime, fs::read(data_path(id, n)).ok()?.into()))).collect::<Option<Formats>>();
-    if !formats.is_some_and(offer) {
+    formats.is_some_and(offer)
+}
+
+/// Puts the newest entry back on the clipboard.
+fn restore() {
+    if let Some(newest) = with(|h| h.entries.first().map(|e| e.id)) {
+        offer_entry(newest);
+    }
+}
+
+/// Puts an entry back on the clipboard and at the top of the history.
+pub fn copy(id: u64) -> bool {
+    if !offer_entry(id) {
         return false;
     }
     with(|h| {
@@ -410,9 +420,27 @@ pub fn can_paste() -> bool {
 
 /// Presses the focused app's paste shortcut: Ctrl+Shift+V in a terminal, Ctrl+V elsewhere.
 pub fn paste_into_focused(terminal: bool) {
-    let keys: &[&str] =
-        if terminal { &["-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl"] } else { &["-M", "ctrl", "-k", "v", "-m", "ctrl"] };
+    press(if terminal { &["-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl"] } else { &["-M", "ctrl", "-k", "v", "-m", "ctrl"] });
+}
+
+fn press(keys: &[&str]) {
     let _ = core::command("wtype").args(keys).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+}
+
+/// Pastes `text` into the focused field, then puts the newest copy back on the clipboard.
+pub fn paste_text(text: &str) {
+    // Shift+Insert pastes in every app: the clipboard in most, the primary selection in some terminals.
+    wayland::copy(text, Clipboard::SelectionClipboard);
+    if !offer(vec![(TEXT[0].into(), text.as_bytes().into())]) {
+        return;
+    }
+    press(&["-M", "shift", "-k", "Insert", "-m", "shift"]);
+    let generation = with(|h| h.generation);
+    slint::Timer::single_shot(PASTE_TIME, move || {
+        if with(|h| h.generation) == generation {
+            restore();
+        }
+    });
 }
 
 fn command(args: &str) -> Option<String> {

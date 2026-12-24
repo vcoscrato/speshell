@@ -1,3 +1,8 @@
+// What everything is drawn with: a theme's colors and lettering, and the sizes all themes share.
+import "fonts/RacingSansOne.ttf";
+import "fonts/BerkshireSwash.ttf";
+import "fonts/YesevaOne.ttf";
+
 // Rust supplies both palette and derived colors when a theme loads.
 export global Theme {
     in-out property <image> emblem;
@@ -13,35 +18,43 @@ export global Theme {
     in-out property <color> subtext-bright: #d5c4a1;
     in-out property <color> accent: #fe8019;
     in-out property <color> text-on-accent: #1b1b1b;
+    // Words and marks in the accent's color, as they read on a panel.
+    in-out property <color> highlight: #fe8019;
+    // Small things that stand out beside the accent: something unread, a chance of rain.
+    in-out property <color> mark: #83a598;
+    in-out property <color> sun: #fabd2f;
+    in-out property <color> cloud: #ebdbb2;
     in-out property <color> success: #b8bb26;
     in-out property <color> warning: #fabd2f;
     in-out property <color> error: #fb4934;
     in-out property <color> sky: #83a598;
-    in-out property <color> control-fill: #7c6f641f;
-    in-out property <color> control-border: #7c6f643d;
-    in-out property <color> selected-fill: #fe80191f;
-    in-out property <color> selected-border: #fe801973;
-    in-out property <color> separator: #665c54b8;
-    in-out property <color> frame: #685e56;
+    in-out property <color> control-fill: #665c5466;
     in-out property <color> track-fill: #665c5480;
+    in-out property <color> hairline: #665c54;
+    in-out property <color> shadow: #00000073;
     in-out property <color> dim: #1b1b1b4d;
-    out property <color> popup-fill: card;
-    out property <color> popup-border: surface2;
-    out property <color> pressed-fill: card-hover.mix(overlay, 0.75);
+    out property <color> pressed-fill: card-hover.mix(surface2, 0.5);
     public pure function primary-fill(pressed: bool, hovered: bool) -> color {
         pressed ? accent.mix(crust, 0.85) : hovered ? accent.mix(text, 0.88) : accent
     }
     in-out property <float> text-scale: 1.0;
+    // The family of titles and big numbers, for a theme with its own.
+    in-out property <string> lettering;
     out property <string> font-family: "Noto Sans";
     out property <string> font-mono: "Noto Sans Mono";
-    out property <length> font-caption: round(10 * text-scale) * 1px;
-    out property <length> font-small: round(11 * text-scale) * 1px;
-    out property <length> font-normal: round(13 * text-scale) * 1px;
-    out property <length> font-large: round(16 * text-scale) * 1px;
-    out property <length> font-huge: round(40 * text-scale) * 1px;
+    out property <string> title-family: lettering != "" ? lettering : font-family;
+    out property <int> title-weight: lettering != "" ? 400 : 600;
+    // A size in the lettering: a theme's own is drawn larger, to look as large.
+    public pure function lettered(size: length) -> length {
+        round(size * (lettering != "" ? 1.13 : 1) * text-scale / 1px) * 1px
+    }
+    out property <length> font-caption: round(11 * text-scale) * 1px;
+    out property <length> font-body: round(12 * text-scale) * 1px;
+    out property <length> font-title: round(13 * text-scale) * 1px;
+    out property <length> font-large: round(15 * text-scale) * 1px;
     out property <length> line-caption: round(font-caption * 1.4 / 1px) * 1px;
-    out property <length> line-body: round(font-small * 1.4 / 1px) * 1px;
-    out property <length> line-title: round(font-normal * 1.4 / 1px) * 1px;
+    out property <length> line-body: round(font-body * 1.4 / 1px) * 1px;
+    out property <length> line-title: round(font-title * 1.4 / 1px) * 1px;
     out property <length> icon-tiny: 12px;
     out property <length> icon-small: 14px;
     out property <length> icon-medium: 18px;
@@ -50,24 +63,44 @@ export global Theme {
     out property <length> spacing-tiny: 4px;
     out property <length> spacing-small: 8px;
     out property <length> spacing-medium: 12px;
-    out property <length> spacing-large: 16px;
+    out property <length> spacing-large: 18px;
     out property <length> spacing-xl: 24px;
-    out property <length> panel-width: round(340 * max(1, text-scale)) * 1px;
-    out property <length> control-height-small: 24px;
+    out property <length> panel-width: round(380 * max(1, text-scale)) * 1px;
+    out property <length> control-height-small: 26px;
     out property <length> control-height: 32px;
-    out property <length> border-radius: 3px;
-    out property <length> surface-radius: 16px;
+    // The square an icon stands on in a list.
+    out property <length> chip: 38px;
+    // Menu items and other small things, controls, the cards within a panel, and the panels.
+    out property <length> radius-small: 8px;
+    out property <length> border-radius: 12px;
+    out property <length> card-radius: 18px;
+    out property <length> surface-radius: 22px;
     out property <length> border-width: 1px;
     out property <length> outline-width: 2px;
-    out property <float> tint-subtle: 0.12;
     out property <float> tint-strong: 0.2;
-    out property <float> tint-outline: 0.45;
-    out property <float> tint-outline-strong: 0.85;
     out property <float> disabled-opacity: 0.45;
     in-out property <bool> motion: true;
     out property <duration> anim-fast: motion ? 100ms : 0ms;
     out property <duration> anim: motion ? 200ms : 0ms;
     out property <duration> anim-exit: motion ? 140ms : 0ms;
+}
+
+// A picture of the theme's sky and the color to write on it with.
+export struct Sky { picture: image, ink: color, shown: bool }
+
+export global Skies {
+    // The theme's version the pictures are of; a new one has views ask again.
+    in property <string> worn;
+    pure callback of(worn: string, place: string) -> Sky;
+}
+
+// The theme's light and dark versions.
+export global Versions {
+    in property <bool> available;
+    in property <bool> light;
+    // When it next changes by itself, if it does.
+    in property <string> until;
+    callback switch();
 }
 
 // Icon names are resolved in components/icons.rs.

@@ -1,6 +1,6 @@
-import { Theme } from "../components/theme.slint";
-import { Icon, ClockDial } from "../components/base.slint";
-import { HeaderButton } from "../components/controls.slint";
+import { Theme, Skies, Sky } from "../components/theme.slint";
+import { ClockDial, Label, LabelRole } from "../components/base.slint";
+import { Button, IconButton } from "../components/controls.slint";
 
 export struct Day { number: int, today: bool, weekend: bool }
 
@@ -9,7 +9,11 @@ export struct ClockState {
     date: string,
     long-date: string,
     month: string,
-    showing-today: bool,
+    year: string,
+    // The rows the month takes, and today's row and column in it, or -1.
+    weeks: int,
+    today-week: int,
+    today-weekday: int,
     hour-turn: float,
     minute-turn: float,
     has-calendar: bool,
@@ -25,72 +29,61 @@ export global Clock {
     callback open-calendar();
 }
 
-export component ClockPanel inherits Rectangle {
+export component ClockPanel inherits VerticalLayout {
     // The opacity of the panel's parents, for the dial's face.
     in property <float> fade: 1;
     property <ClockState> s: Clock.state;
-    property <length> cell-height: max(38px, Theme.font-small * 3.4);
-    preferred-width: content.preferred-width; preferred-height: content.preferred-height;
-    TouchArea {
-        scroll-event(event) => {
-            if (event.delta-y > 0) { Clock.shift(-1); return accept; }
-            if (event.delta-y < 0) { Clock.shift(1); return accept; }
-            reject
+    property <Sky> sky: Skies.of(Skies.worn, "clock");
+    property <length> cell-height: max(40px, Theme.font-body * 3);
+    width: 440px;
+    Rectangle {
+        height: 286px; background: Theme.card; clip: true;
+        if root.sky.shown: Image { width: 100%; height: 100%; source: root.sky.picture; image-fit: cover; }
+        ClockDial {
+            x: (parent.width - self.width) / 2; y: 20px; width: 222px; height: self.width; hour-turn: root.s.hour-turn;
+            minute-turn: root.s.minute-turn; has-face: root.s.has-face; fade: root.fade; drop-shadow-color: #00000047;
+            drop-shadow-blur: 26px; drop-shadow-offset-y: 8px;
         }
     }
-    content := HorizontalLayout {
-        spacing: Theme.spacing-xl;
-        VerticalLayout {
-            spacing: Theme.spacing-medium; alignment: start;
-            ClockDial {
-                hour-turn: root.s.hour-turn; minute-turn: root.s.minute-turn; has-face: root.s.has-face; fade: root.fade;
-                width: calendar.preferred-height - date.preferred-height - Theme.spacing-medium; height: self.width;
-            }
-            date := Text {
-                cache-rendering-hint: true;
-                horizontal-alignment: center; text: root.s.long-date; font-size: Theme.font-large; font-weight: 600; color: Theme.text;
+    VerticalLayout {
+        padding: 22px; padding-top: 8px; padding-bottom: 16px;
+        HorizontalLayout {
+            padding-left: Theme.spacing-tiny; padding-bottom: 10px; spacing: Theme.spacing-tiny;
+            Label { role: LabelRole.heading; text: root.s.month; horizontal-stretch: 0; }
+            Label { role: LabelRole.title; text: " " + root.s.year; color: Theme.subtext; horizontal-stretch: 1; }
+            if root.s.today-week < 0: Button { text: "Today"; icon: "back"; clicked => { Clock.today(); } }
+            if root.s.has-calendar: IconButton { icon: "calendar"; label: "Open calendar"; clicked => { Clock.open-calendar(); } }
+            IconButton { icon: "chevron-left"; label: "Previous month"; clicked => { Clock.shift(-1); } }
+            IconButton { icon: "chevron-right"; label: "Next month"; clicked => { Clock.shift(1); } }
+        }
+        HorizontalLayout {
+            padding-bottom: 6px;
+            for day[i] in ["S", "M", "T", "W", "T", "F", "S"]: Label {
+                role: LabelRole.caption; horizontal-stretch: 1; preferred-width: 0px; horizontal-alignment: center; text: day; font-weight: 700;
+                color: i == root.s.today-weekday ? Theme.highlight : Theme.subtext;
             }
         }
-        calendar := VerticalLayout {
-            cache-rendering-hint: true;
-            width: 340px; spacing: Theme.spacing-small;
-            HorizontalLayout {
-                height: Theme.control-height-small; spacing: Theme.spacing-tiny;
-                Text { vertical-alignment: center; text: root.s.month; font-size: Theme.font-large; font-weight: 600; color: Theme.text; }
-                Rectangle { horizontal-stretch: 1; }
-                if !root.s.showing-today: Rectangle {
-                    width: today-row.preferred-width + Theme.spacing-small * 2; border-radius: Theme.border-radius;
-                    background: today-touch.has-hover ? Theme.card-hover : Theme.control-fill; border-width: Theme.border-width;
-                    border-color: Theme.control-border;
-                    today-row := HorizontalLayout {
-                        alignment: center; spacing: Theme.spacing-tiny;
-                        Icon { y: (parent.height - self.height) / 2; name: "back"; size: Theme.icon-small; tint: Theme.text; }
-                        Text { vertical-alignment: center; text: "Today"; font-size: Theme.font-small; color: Theme.text; }
-                    }
-                    today-touch := TouchArea { mouse-cursor: pointer; clicked => { Clock.today(); } }
-                }
-                HeaderButton { icon: "chevron-left"; label: "Previous month"; clicked => { Clock.shift(-1); } }
-                HeaderButton { icon: "chevron-right"; label: "Next month"; clicked => { Clock.shift(1); } }
-                if root.s.has-calendar: HeaderButton { icon: "calendar"; label: "Open calendar"; clicked => { Clock.open-calendar(); } }
-            }
-            HorizontalLayout {
-                for w in ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]: Text {
-                    width: 340px / 7; horizontal-alignment: center; text: w; font-size: Theme.font-caption; font-weight: 600;
-                    color: Theme.overlay;
+        month := Rectangle {
+            property <length> column: self.width / 7;
+            height: root.cell-height * root.s.weeks;
+            TouchArea {
+                scroll-event(event) => {
+                    if (event.delta-y > 0) { Clock.shift(-1); return accept; }
+                    if (event.delta-y < 0) { Clock.shift(1); return accept; }
+                    reject
                 }
             }
-            Rectangle {
-                height: root.cell-height * 6;
-                for d[i] in Clock.days: Rectangle {
-                    x: mod(i, 7) * (340px / 7); y: floor(i / 7) * root.cell-height; width: 340px / 7; height: root.cell-height;
-                    if d.today: Rectangle {
-                        width: min(parent.width, parent.height) - Theme.spacing-tiny; height: self.width;
-                        border-radius: Theme.border-radius; background: Theme.accent;
-                    }
-                    if d.number > 0: Text {
-                        text: d.number; font-size: Theme.font-small; font-weight: d.today ? 700 : 400;
-                        color: d.today ? Theme.text-on-accent : (d.weekend ? Theme.subtext : Theme.text);
-                    }
+            if root.s.today-week >= 0: Rectangle {
+                y: root.s.today-week * root.cell-height; height: root.cell-height; border-radius: 15px; background: Theme.card;
+            }
+            for d[i] in Clock.days: Rectangle {
+                x: mod(i, 7) * month.column; y: floor(i / 7) * root.cell-height; width: month.column; height: root.cell-height;
+                visible: d.number > 0;
+                if d.today: Rectangle { width: root.cell-height - 7px; height: self.width; border-radius: self.width / 2; background: Theme.accent; }
+                Label {
+                    horizontal-alignment: center; text: d.number; font-size: round(13 * Theme.text-scale) * 1px;
+                    font-weight: d.today ? 700 : floor(i / 7) == root.s.today-week ? 600 : 500;
+                    color: d.today ? Theme.text-on-accent : d.weekend ? Theme.subtext : Theme.text;
                 }
             }
         }

@@ -59,7 +59,11 @@ shaders! {
 }
 
 pub fn knob(hand: &Hand) -> impl KnobEffect + use<> {
-    SimpleKnob::new::<Knob>(hand, |h| centered(h.size, 2.4))
+    let bounds = |h: &Hand| {
+        let (b, r) = (centered(h.size, 2.4), if h.size > 15.0 { h.travel + 8.0 } else { 0.0 });
+        Rect::new(b.x.min(-r), b.y, b.x + b.w - b.x.min(-r), b.h)
+    };
+    SimpleKnob::new::<Knob>(hand, bounds).animated()
 }
 
 // ── Control interactions ──

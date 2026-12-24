@@ -11,6 +11,8 @@ component EditArea inherits TouchArea { mouse-cursor: text; }
 export component NotePreview inherits ScrollView {
     in property <[NoteBlock]> blocks;
     in property <length> body-size;
+    // Empty at both sides, in a drawer wider than its lines.
+    in property <length> margin;
     callback open-link(string);
     callback edit();
     public function scroll(delta: length) {
@@ -20,42 +22,41 @@ export component NotePreview inherits ScrollView {
         preferred-height: max(root.visible-height, content.preferred-height);
         EditArea { clicked => { root.edit(); } }
         content := VerticalLayout {
-            spacing: Theme.spacing-small; alignment: start;
+            spacing: Theme.spacing-small; alignment: start; padding-left: root.margin; padding-right: root.margin;
             if root.blocks.length == 0: Label {
                 text: "Empty note"; color: Theme.subtext; font-size: root.body-size;
             }
             for b[i] in root.blocks: Rectangle {
                 property <bool> set-in: b.marker != "" || b.quoted || b.indent > 0;
-                property <length> margin: self.set-in ? Theme.spacing-micro : 0px;
+                property <length> gap: self.set-in ? Theme.spacing-micro : 0px;
                 HorizontalLayout {
                     spacing: Theme.spacing-medium;
                     padding-left: set-in ? Theme.spacing-tiny + b.indent * (root.body-size + Theme.spacing-tiny) : 0px;
-                    padding-top: margin + (i > 0 && b.kind == NoteKind.heading ? Theme.spacing-medium : 0px);
-                    padding-bottom: margin;
+                    padding-top: gap + (i > 0 && b.kind == NoteKind.heading ? Theme.spacing-medium : 0px);
+                    padding-bottom: gap;
                     if b.quoted: Rectangle { width: Theme.outline-width; horizontal-stretch: 0; background: Theme.overlay; border-radius: 1px; }
-                    if b.marker != "": Label { font-size: root.body-size; text: b.marker; color: Theme.accent; horizontal-stretch: 0; vertical-alignment: top; }
+                    if b.marker != "": Label { font-size: root.body-size; text: b.marker; color: Theme.highlight; horizontal-stretch: 0; vertical-alignment: top; }
                     if b.kind == NoteKind.paragraph || b.kind == NoteKind.heading: StyledText {
                         horizontal-stretch: 1; text: b.text;
                         default-font-family: Theme.font-family;
                         default-font-size: b.kind == NoteKind.paragraph || b.level > 2 ? root.body-size : b.level == 2 ? Theme.font-large : Theme.font-large * 1.35;
-                        default-color: b.quoted ? Theme.subtext : Theme.text; link-color: Theme.accent;
+                        default-color: b.quoted ? Theme.subtext : Theme.text; link-color: Theme.highlight;
                         link-clicked(url) => { root.open-link(url); }
                     }
                     if b.kind == NoteKind.code: Rectangle {
                         horizontal-stretch: 1;
-                        border-radius: Theme.border-radius; background: Theme.mantle;
-                        border-width: Theme.border-width; border-color: Theme.control-border;
+                        border-radius: Theme.border-radius; background: Theme.card;
                         VerticalLayout {
-                            padding: Theme.spacing-tiny; padding-left: Theme.spacing-small; padding-right: Theme.spacing-small;
+                            padding: 10px; padding-left: 14px; padding-right: 14px;
                             StyledText {
-                                text: b.text; default-font-family: Theme.font-mono; default-font-size: Theme.font-small;
+                                text: b.text; default-font-family: Theme.font-mono; default-font-size: Theme.font-body;
                                 default-color: Theme.subtext-bright;
                             }
                         }
                     }
                     if b.kind == NoteKind.rule: Rectangle {
                         horizontal-stretch: 1; height: Theme.spacing-small;
-                        Rectangle { y: (parent.height - 1px) / 2; height: 1px; background: Theme.separator; }
+                        Rectangle { y: (parent.height - 1px) / 2; height: 1px; background: Theme.hairline; }
                     }
                 }
                 // Styled text keeps every click to itself, so only rows with links are left to it.

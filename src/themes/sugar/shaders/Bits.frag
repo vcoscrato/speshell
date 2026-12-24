@@ -18,20 +18,22 @@ vec4 sparkle(vec2 p, float R) {
 vec4 sift(vec2 p, float R) {
     vec4 c = vec4(0.0);
     vec2 hz = p - vec2(0.0, -R * 0.62 + R * 0.35 * u.age);
-    float haze = exp(-dot(hz, hz) / (R * R * 0.09)) * 0.2 * (1.0 - smoothstep(0.2, 0.9, u.age));
-    c = over(c, cream, haze);
-    float gr = max(0.7, R * 0.036);
-    for (int i = 0; i < 34; i++) {
+    float haze = exp(-dot(hz, hz) / (R * R * 0.09)) * 0.55 * (1.0 - smoothstep(0.2, 0.9, u.age));
+    c = over(c, mix(theme.accent, cream, 0.72), haze);
+    float gr = max(0.8, R * 0.036);
+    vec3 rim = mix(theme.accent, cream, 0.25);
+    for (int i = 0; i < 64; i++) {
         float fi = float(i);
         vec4 h = vec4(hash(vec2(fi, u.seed)), hash(vec2(fi, u.seed + 1.3)), hash(vec2(fi, u.seed + 2.7)), hash(vec2(fi, u.seed + 4.1)));
         float t = u.age - h.z * 0.35;
         if (t <= 0.0)
             continue;
         float fade = smoothstep(0.0, 0.06, t) * (1.0 - smoothstep(0.35, 0.62, t));
-        vec2 g = vec2((h.x - 0.5) * R * 0.45 + (h.y - 0.5) * R * 1.1 * t + R * 0.04 * sin(t * 9.0 + fi),
+        vec2 g = vec2((h.x - 0.5) * R * 0.62 + (h.y - 0.5) * R * 1.3 * t + R * 0.04 * sin(t * 9.0 + fi),
                       -R * 0.7 + h.w * R * 0.12 + R * mix(1.6, 2.4, h.y) * t);
         float r = gr * mix(0.7, 1.3, h.w);
-        c = over(c, mix(cream, sheen, h.x), cover(r - length(p - g)) * fade * 0.9);
+        c = over(c, rim, cover(r + 0.75 - length(p - g)) * fade * 0.8);
+        c = over(c, mix(cream, sheen, h.x), cover(r - length(p - g)) * fade);
         if (h.w > 0.8) {
             float tw = (1.0 - smoothstep(0.0, 0.1, abs(t - 0.28)));
             vec2 q = abs(p - g) / (r * 4.5 * tw + 1e-3);

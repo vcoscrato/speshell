@@ -1,4 +1,5 @@
-//! Shipped and user themes, wallpaper discovery and the selection saved for the greeter.
+//! Shipped and user themes, their light and dark versions, wallpaper discovery and the selection
+//! saved for the greeter.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -9,15 +10,71 @@ use crate::themes::{fx, palette};
 
 pub const DEFAULT: &str = "cosmos";
 
+/// What a theme wears by day and by night.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Version {
+    Light,
+    Dark,
+}
+
+impl Version {
+    /// Also the name of the folder its pictures go in.
+    pub fn name(self) -> &'static str {
+        match self {
+            Version::Light => "light",
+            Version::Dark => "dark",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Version> {
+        [Version::Light, Version::Dark].into_iter().find(|v| v.name() == name)
+    }
+
+    pub fn other(self) -> Version {
+        if self == Version::Light { Version::Dark } else { Version::Light }
+    }
+}
+
+/// A version's colors as the theme names them, and all of them.
+#[derive(Clone)]
+struct Colors {
+    named: BTreeMap<String, String>,
+    palette: palette::Palette,
+}
+
+impl Colors {
+    fn new(named: BTreeMap<String, String>) -> Colors {
+        Colors { palette: palette::from_colors(named.iter().map(|(k, v)| (k.as_str(), v.as_str()))), named }
+    }
+}
+
 #[derive(Clone)]
 pub struct Theme {
     pub id: String,
     pub name: String,
     pub description: String,
     pub effects: String,
-    pub palette: palette::Palette,
+    /// The family of its titles and numbers; empty for the interface's own.
+    pub font: String,
     pub errors: Vec<String>,
-    colors: BTreeMap<String, String>,
+    dark: Colors,
+    light: Option<Colors>,
+}
+
+/// The colors a section names, with what is wrong in it.
+fn colors(ini: &Ini, section: &str, errors: &mut Vec<String>) -> BTreeMap<String, String> {
+    let mut colors = BTreeMap::new();
+    for (key, value, line) in ini.section(section) {
+        if !palette::known(key) {
+            errors.push(format!("line {line}: unknown color '{key}'"));
+        } else if palette::parse_hex(value).is_none() {
+            errors.push(format!("line {line}: {key} must be #rrggbb"));
+        } else {
+            colors.insert(key.to_owned(), value.to_owned());
+        }
+    }
+    colors
 }
 
 impl Theme {
@@ -36,23 +93,23 @@ impl Theme {
         if !effects.is_empty() && effects != id && fx::Theme::named(&effects).is_none() {
             errors.push(format!("theme '{effects}' has no effects"));
         }
-        let mut colors = BTreeMap::new();
-        for (key, value, line) in ini.section("Colors") {
-            if !palette::known(key) {
-                errors.push(format!("line {line}: unknown color '{key}'"));
-            } else if palette::parse_hex(value).is_none() {
-                errors.push(format!("line {line}: {key} must be #rrggbb"));
-            } else {
-                colors.insert(key.to_owned(), value.to_owned());
-            }
-        }
+        let named = colors(&ini, "Colors", &mut errors);
+        let light = colors(&ini, "Light", &mut errors);
+        // What [Light] leaves out stays as it is by night, but for the two made to read on the panel.
+        let light = (!light.is_empty()).then(|| {
+            let mut all: BTreeMap<_, _> =
+                named.iter().filter(|(name, _)| !["highlight", "mark"].contains(&name.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+            all.extend(light);
+            Colors::new(all)
+        });
         Theme {
             id: id.to_string(),
             name: if name.is_empty() { title(id) } else { name.to_string() },
             description: ini.value("Theme", "description").to_string(),
-            palette: palette::from_colors(colors.iter().map(|(k, v)| (k.as_str(), v.as_str()))),
+            font: ini.value("Theme", "font").to_string(),
+            dark: Colors::new(named),
+            light,
             effects,
-            colors,
             errors,
         }
     }
@@ -63,8 +120,9 @@ impl Theme {
             name: "Cosmos".into(),
             description: String::new(),
             effects: String::new(),
-            palette: palette::from_colors([]),
-            colors: BTreeMap::new(),
+            font: String::new(),
+            dark: Colors::new(BTreeMap::new()),
+            light: None,
             errors: Vec::new(),
         }
     }
@@ -73,9 +131,26 @@ impl Theme {
         fx::Theme::named(&self.effects)
     }
 
+    pub fn has_light(&self) -> bool {
+        self.light.is_some()
+    }
+
+    /// The version it wears when this one is asked for: its only one, without a [Light].
+    pub fn wears(&self, asked: Version) -> Version {
+        if self.has_light() { asked } else { Version::Dark }
+    }
+
+    fn colors(&self, version: Version) -> &Colors {
+        self.light.as_ref().filter(|_| version == Version::Light).unwrap_or(&self.dark)
+    }
+
+    pub fn palette(&self, version: Version) -> palette::Palette {
+        self.colors(version).palette
+    }
+
     /// How its effects look; None without them.
-    pub fn look(&self) -> Option<fx::Look> {
-        self.fx().map(|theme| fx::Look { theme, palette: self.palette })
+    pub fn look(&self, version: Version) -> Option<fx::Look> {
+        self.fx().map(|theme| fx::Look { theme, palette: self.palette(version) })
     }
 }
 
@@ -84,6 +159,21 @@ pub struct Wallpaper {
     place: String,
     pub path: PathBuf,
     pub title: String,
+    /// The version its folder, light or dark, is for; None fits both.
+    pub version: Option<Version>,
+}
+
+impl Wallpaper {
+    pub fn fits(&self, version: Version) -> bool {
+        self.version.is_none_or(|v| v == version)
+    }
+}
+
+/// A version switched to by hand, until the sun next rises or sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    pub version: Version,
+    pub until: i64,
 }
 
 #[derive(Default)]
@@ -97,16 +187,28 @@ pub struct Library {
 pub struct Saved {
     pub theme: String,
     pub wallpaper: String,
+    /// The last wallpaper of each theme, by its id, or by id/light and id/dark for one of a version.
     pub chosen: BTreeMap<String, String>,
+    pub held: Option<Held>,
+}
+
+fn version_key(id: &str, version: Version) -> String {
+    format!("{id}/{}", version.name())
 }
 
 impl Saved {
-    pub fn chosen(&self, id: &str) -> Option<&str> {
-        self.chosen.get(id).map(String::as_str)
+    fn chosen(&self, id: &str, version: Version) -> impl Iterator<Item = &str> {
+        [self.chosen.get(&version_key(id, version)), self.chosen.get(id)].into_iter().flatten().map(String::as_str)
     }
 
-    pub fn remember(&mut self, id: &str, wallpaper: &str) {
-        self.chosen.insert(id.to_string(), wallpaper.to_string());
+    pub fn remember(&mut self, wallpaper: &Wallpaper) {
+        let (id, path) = (&wallpaper.theme, wallpaper.path.display().to_string());
+        if let Some(version) = wallpaper.version {
+            self.chosen.insert(version_key(id, version), path);
+        } else {
+            [Version::Light, Version::Dark].iter().for_each(|v| _ = self.chosen.remove(&version_key(id, *v)));
+            self.chosen.insert(id.clone(), path);
+        }
     }
 }
 
@@ -122,6 +224,8 @@ struct RawSaved {
     wallpaper: String,
     #[serde(default)]
     wallpapers: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    held: Option<Held>,
 }
 
 pub fn read_saved(mut s: Saved) -> Saved {
@@ -134,6 +238,7 @@ pub fn read_saved(mut s: Saved) -> Saved {
     if let Some(wallpapers) = v.wallpapers {
         s.chosen = wallpapers;
     }
+    s.held = v.held;
     s
 }
 
@@ -142,21 +247,25 @@ struct SavedFile<'a> {
     theme: &'a str,
     wallpaper: &'a str,
     wallpapers: &'a BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    held: Option<Held>,
     snapshot: Snapshot<'a>,
 }
 
 #[derive(Serialize)]
 struct Snapshot<'a> {
     effects: &'a str,
+    font: &'a str,
     colors: &'a BTreeMap<String, String>,
 }
 
-pub fn save(saved: &Saved, theme: &Theme) -> std::io::Result<bool> {
+pub fn save(saved: &Saved, theme: &Theme, version: Version) -> std::io::Result<bool> {
     let file = SavedFile {
         theme: &saved.theme,
         wallpaper: &saved.wallpaper,
         wallpapers: &saved.chosen,
-        snapshot: Snapshot { effects: &theme.effects, colors: &theme.colors },
+        held: saved.held,
+        snapshot: Snapshot { effects: &theme.effects, font: &theme.font, colors: &theme.colors(version).named },
     };
     let text = serde_json::to_string(&file).map_err(std::io::Error::other)?;
     if std::fs::read_to_string(state_path()).is_ok_and(|old| old == text) {
@@ -177,12 +286,15 @@ fn is_image(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["jpg", "jpeg", "png", "webp"].iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
+/// The folder of a theme with the pictures its panels show, which are no wallpapers.
+const SKIES: &str = "skies";
+
 fn images(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for path in entries.flatten().map(|e| e.path()) {
         let Ok(meta) = std::fs::metadata(&path) else { continue };
         if meta.is_dir() {
-            if depth < 6 {
+            if depth < 6 && !(depth == 0 && path.ends_with(SKIES)) {
                 images(&path, depth + 1, out);
             }
         } else if is_image(&path) {
@@ -211,9 +323,11 @@ impl Library {
                     inis.entry(id.clone()).or_default();
                 }
                 for path in found {
-                    let place = format!("{id}/{}", path.strip_prefix(&folder).unwrap_or(&path).display());
+                    let within = path.strip_prefix(&folder).unwrap_or(&path);
+                    let version = within.parent().and_then(|p| p.iter().next()).and_then(|first| Version::named(first.to_str()?));
+                    let place = format!("{id}/{}", within.display());
                     wallpapers.retain(|w| w.place != place);
-                    wallpapers.push(Wallpaper { theme: id.clone(), title: title(&path.to_string_lossy()), place, path });
+                    wallpapers.push(Wallpaper { theme: id.clone(), title: title(&path.to_string_lossy()), place, path, version });
                 }
             }
         }
@@ -238,19 +352,31 @@ impl Library {
         self.themes.iter().map(|t| t.id.as_str()).collect()
     }
 
-    pub fn wallpapers_of<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Wallpaper> + 'a {
+    pub fn wallpapers_of<'a>(&'a self, id: &str) -> impl Iterator<Item = &'a Wallpaper> {
         self.wallpapers.iter().filter(move |w| w.theme == id)
     }
 
-    pub fn own(&self, id: &str, path: &str) -> Option<PathBuf> {
+    pub fn own<'a>(&'a self, id: &str, path: &str) -> Option<&'a Wallpaper> {
         if path.is_empty() {
             return None;
         }
-        self.wallpapers_of(id).find(|w| w.path.as_os_str() == path || path.ends_with(&format!("/{}", w.place))).map(|w| w.path.clone())
+        self.wallpapers_of(id).find(|w| w.path.as_os_str() == path || path.ends_with(&format!("/{}", w.place)))
     }
 
-    pub fn wallpaper_for(&self, id: &str, saved: &Saved) -> Option<PathBuf> {
-        saved.chosen(id).and_then(|p| self.own(id, p)).or_else(|| self.wallpapers_of(id).next().map(|w| w.path.clone()))
+    /// What a theme's version shows: the last one chosen for it, its first, or any there is.
+    pub fn wallpaper_for<'a>(&'a self, id: &str, version: Version, saved: &Saved) -> Option<&'a Wallpaper> {
+        saved
+            .chosen(id, version)
+            .find_map(|p| self.own(id, p).filter(|w| w.fits(version)))
+            .or_else(|| self.wallpapers_of(id).find(|w| w.fits(version)))
+            .or_else(|| self.wallpapers_of(id).next())
+    }
+
+    /// The picture a theme's version has for a panel: skies/PLACE-VERSION.jpg, or skies/PLACE.jpg.
+    pub fn sky(&self, id: &str, version: Version, place: &str) -> Option<PathBuf> {
+        let names = [format!("{place}-{}", version.name()), place.to_string()];
+        let within = |dir: &PathBuf, name: &String| dir.join(id).join(SKIES).join(name).with_extension("jpg");
+        self.dirs.iter().rev().flat_map(|dir| names.iter().map(move |name| within(dir, name))).find(|path| path.is_file())
     }
 
     pub fn theme_for(&self, path: &Path) -> Option<String> {
@@ -265,9 +391,9 @@ impl Library {
         (!pool.is_empty()).then(|| pool[random_index(pool.len())].id.clone())
     }
 
-    pub fn random_wallpaper(&self, id: &str, current: Option<&Path>) -> Option<PathBuf> {
-        let pool: Vec<&Wallpaper> = self.wallpapers_of(id).filter(|w| Some(w.path.as_path()) != current).collect();
-        (!pool.is_empty()).then(|| pool[random_index(pool.len())].path.clone())
+    pub fn random_wallpaper<'a>(&'a self, id: &str, version: Version, current: Option<&Path>) -> Option<&'a Wallpaper> {
+        let pool: Vec<&Wallpaper> = self.wallpapers_of(id).filter(|w| w.fits(version) && Some(w.path.as_path()) != current).collect();
+        (!pool.is_empty()).then(|| pool[random_index(pool.len())])
     }
 }
 
@@ -285,16 +411,55 @@ mod tests {
         assert!(theme.errors.is_empty());
         assert_eq!(theme.fx(), Some(fx::Theme::Cosmos));
         let greeter = palette::from_colors([("peach", "#4080ff")]);
-        assert_eq!(theme.palette.accent, slint::Color::from_rgb_u8(64, 128, 255));
-        assert_eq!(theme.palette, greeter);
+        assert_eq!(theme.palette(Version::Dark).accent, slint::Color::from_rgb_u8(64, 128, 255));
+        assert_eq!(theme.palette(Version::Dark), greeter);
     }
 
     #[test]
     fn rejected_overrides_do_not_reach_effects_or_the_greeter_snapshot() {
         let theme = Theme::parse("custom", "[Colors]\nbase = #ff000000\naccent = #00ff00\naccent = #ff0000\nunknown = #abcdef");
         assert_eq!(theme.errors.len(), 3);
-        assert_eq!(theme.colors, BTreeMap::from([("accent".to_string(), "#00ff00".to_string())]));
-        assert_eq!(theme.palette.base, Theme::fallback().palette.base);
-        assert_eq!(theme.palette.accent, slint::Color::from_rgb_u8(0, 255, 0));
+        assert_eq!(theme.dark.named, BTreeMap::from([("accent".to_string(), "#00ff00".to_string())]));
+        assert_eq!(theme.dark.palette.base, Theme::fallback().dark.palette.base);
+        assert_eq!(theme.dark.palette.accent, slint::Color::from_rgb_u8(0, 255, 0));
+    }
+
+    #[test]
+    fn a_light_version_keeps_the_colors_it_does_not_name() {
+        let theme = Theme::parse("custom", "[Colors]\nbase = #101010\nred = #ff0000\nhighlight = #ffeecc\n[Light]\nbase = #f0f0f0\ntext = #101010");
+        let (light, dark) = (theme.palette(Version::Light), theme.palette(Version::Dark));
+        assert!(light.is_light() && !dark.is_light());
+        assert_eq!(light.red, dark.red);
+        assert_ne!(light.highlight, dark.highlight);
+        assert_eq!(Theme::parse("custom", "[Colors]\nbase = #101010").wears(Version::Light), Version::Dark);
+    }
+
+    #[test]
+    fn each_version_keeps_its_own_wallpaper_until_one_for_both_is_chosen() {
+        let picture = |name: &str, version| Wallpaper {
+            theme: "air".into(),
+            place: format!("air/{name}"),
+            path: format!("/t/air/{name}").into(),
+            title: String::new(),
+            version,
+        };
+        let library = Library {
+            wallpapers: vec![
+                picture("light/sea.jpg", Some(Version::Light)),
+                picture("dark/moon.jpg", Some(Version::Dark)),
+                picture("dark/storm.jpg", Some(Version::Dark)),
+                picture("own.png", None),
+            ],
+            ..Library::default()
+        };
+        let shown = |saved: &Saved, version| library.wallpaper_for("air", version, saved).unwrap().path.clone();
+        let mut saved = Saved::default();
+        assert_eq!(shown(&saved, Version::Light), PathBuf::from("/t/air/light/sea.jpg"));
+        saved.remember(&library.wallpapers[2]);
+        assert_eq!(shown(&saved, Version::Light), PathBuf::from("/t/air/light/sea.jpg"));
+        assert_eq!(shown(&saved, Version::Dark), PathBuf::from("/t/air/dark/storm.jpg"));
+        saved.remember(&library.wallpapers[3]);
+        assert_eq!(shown(&saved, Version::Light), PathBuf::from("/t/air/own.png"));
+        assert_eq!(shown(&saved, Version::Dark), PathBuf::from("/t/air/own.png"));
     }
 }

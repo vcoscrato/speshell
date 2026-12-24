@@ -1,26 +1,30 @@
-// Panel structure: headers, setting/device/action rows, notices, and empty states.
+// What panels are laid out with: titles, sections, setting and device rows, notices and empty states.
 import { Theme } from "theme.slint";
-import { Icon, Label, LabelRole, FocusRing, IconDisc, Pill } from "base.slint";
+import { Icon, Label, LabelRole, FocusRing, Chip, Pill } from "base.slint";
 import { Pressable, Button, Action } from "controls.slint";
 
+// The top of a panel: its name, and what it does as a whole at the right.
 export component PanelTitle inherits HorizontalLayout {
     in property <string> title;
-    height: max(Theme.control-height, Theme.line-title + Theme.spacing-small) + Theme.spacing-small;
-    padding-bottom: Theme.spacing-small;
-    spacing: Theme.spacing-small; cross-axis-alignment: center;
-    padding-left: Theme.spacing-small; padding-right: Theme.spacing-small;
-    Label { text: root.title; role: heading; font-size: Theme.font-large + 1px; font-weight: 700; horizontal-stretch: 1; }
+    in property <string> detail;
+    spacing: Theme.spacing-tiny; padding-left: Theme.spacing-tiny; cross-axis-alignment: center;
+    // The buttons beside the name would hold it to their height.
+    min-height: max(Theme.control-height, name.preferred-height) + self.padding-top + self.padding-bottom; max-height: self.min-height;
+    name := VerticalLayout {
+        alignment: center; horizontal-stretch: 1;
+        Label { text: root.title; role: heading; }
+        if root.detail != "": Label { role: LabelRole.caption; text: root.detail; }
+    }
     @children
 }
 
-export component PanelHeader {
-    in property <string> icon;
+// The name of a group of rows.
+export component SectionHeader {
     in property <string> title;
     in property <int> count;
     min-height: Theme.control-height-small; max-height: self.min-height;
     HorizontalLayout {
-        spacing: Theme.spacing-small;
-        if root.icon != "": Icon { cross-axis-self-alignment: center; name: root.icon; size: Theme.icon-small; tint: Theme.subtext; }
+        padding-left: Theme.spacing-small; padding-right: Theme.spacing-small; spacing: Theme.spacing-small;
         Label { role: LabelRole.section; text: root.title; horizontal-stretch: 0; }
         if root.count > 0: Pill {
             cross-axis-self-alignment: center; text: root.count; tone: Theme.overlay; text-color: Theme.subtext;
@@ -33,31 +37,16 @@ export component PanelHeader {
     }
 }
 
-export component SectionHeader {
-    in property <string> title;
-    in property <int> count;
-    min-height: Theme.icon-medium + Theme.spacing-tiny * 3; max-height: self.min-height;
-    HorizontalLayout {
-        padding-bottom: Theme.spacing-tiny * 2; spacing: Theme.spacing-small;
-        Label { role: LabelRole.section; text: root.title; horizontal-stretch: 0; }
-        if root.count > 0: Pill {
-            cross-axis-self-alignment: center; text: root.count; tone: Theme.overlay; text-color: Theme.subtext;
-        }
-        Rectangle { horizontal-stretch: 1; }
-    }
-    Rectangle { y: parent.height - Theme.spacing-tiny - self.height; height: Theme.border-width; background: Theme.control-fill; }
-}
-
 export component SettingRow {
     in property <string> label;
     in property <string> caption;
     in property <bool> enabled: true;
     min-height: max(Theme.control-height, layout.min-height); preferred-height: max(Theme.control-height, layout.preferred-height);
     layout := HorizontalLayout {
-        spacing: Theme.spacing-medium;
+        padding-left: Theme.spacing-tiny; spacing: Theme.spacing-medium;
         VerticalLayout {
             alignment: center; spacing: Theme.spacing-micro; horizontal-stretch: 1; opacity: root.enabled ? 1 : Theme.disabled-opacity;
-            Label { text: root.label; }
+            Label { text: root.label; font-weight: 600; }
             if root.caption != "": Label { role: LabelRole.caption; text: root.caption; wrap: word-wrap; }
         }
         VerticalLayout {
@@ -67,15 +56,17 @@ export component SettingRow {
     }
 }
 
+// One of a list to pick from: a device, a network, a layout. What it can do beside being picked
+// shows while the pointer or the keyboard is on it.
 export component DeviceRow inherits Pressable {
     in property <string> title;
     in property <string> detail;
     in property <color> detail-color: Theme.subtext;
     in property <string> icon;
+    // The icon this one is a part of, shown faint behind it.
+    in property <string> whole;
     in property <bool> current;
-    in property <bool> simple;
     in property <bool> show-actions;
-    in property <bool> show-detail: true;
     in property <bool> secured;
     in property <int> battery: -1;
     in property <bool> busy;
@@ -87,37 +78,31 @@ export component DeviceRow inherits Pressable {
     picks: !root.current; pick-x: disc.absolute-position.x; pick-y: disc.absolute-position.y; pick-width: disc.width;
     pick-height: disc.height; min-height: layout.min-height; preferred-height: layout.preferred-height; accessible-role: button;
     accessible-label: root.title; accessible-description: root.detail; accessible-checkable: true; accessible-checked: root.current;
-    if root.simple && (root.current || root.hovered): Rectangle {
-        background: root.current ? Theme.selected-fill : Theme.control-fill; border-radius: 10px;
+    Rectangle {
+        background: root.current ? Theme.card : root.hovered ? Theme.card.with-alpha(0.5) : Theme.card.with-alpha(0); border-radius: 16px;
+        animate background { duration: Theme.anim-fast; }
     }
     layout := VerticalLayout {
-        padding-left: root.simple ? Theme.spacing-medium : 0px; padding-right: self.padding-left;
-        padding-top: Theme.spacing-tiny; padding-bottom: Theme.spacing-tiny;
+        padding: Theme.spacing-small;
         HorizontalLayout {
             spacing: Theme.spacing-medium;
-            min-height: root.simple ? max(root.current ? 40px : 34px, Theme.line-title + Theme.spacing-small)
-                : max(Theme.control-height, Theme.line-title + Theme.spacing-micro + Theme.line-caption);
-            disc := Rectangle {
-                cross-axis-self-alignment: center; width: root.simple ? Theme.icon-medium : Theme.control-height; height: self.width;
-                if root.simple: Icon { name: root.icon; busy: root.busy; tint: root.current || root.busy ? Theme.accent : Theme.subtext-bright; }
-                if !root.simple: IconDisc { icon: root.icon; busy: root.busy; lit: root.current; }
+            disc := Chip {
+                cross-axis-self-alignment: center; icon: root.icon; whole: root.whole; busy: root.busy; lit: root.current;
+                fill: root.hovered ? Theme.card-hover : Theme.card;
             }
             VerticalLayout {
-                alignment: center; spacing: Theme.spacing-micro; horizontal-stretch: 1;
-                Label {
-                    role: LabelRole.title; text: root.title;
-                    font-size: root.simple ? Theme.font-normal + 1px : Theme.font-normal;
-                    font-weight: root.simple && root.current ? 700 : 500; color: root.hovered ? Theme.accent : Theme.text; accessible-role: none;
-                }
-                if root.show-detail && root.detail != "": Label {
-                    role: LabelRole.caption; text: root.detail; color: root.detail-color; accessible-role: none;
-                }
+                alignment: center; horizontal-stretch: 1;
+                Label { role: LabelRole.title; text: root.title; accessible-role: none; }
+                if root.detail != "": Label { role: LabelRole.caption; text: root.detail; color: root.detail-color; accessible-role: none; }
             }
-            if root.secured: Icon { cross-axis-self-alignment: center; name: "lock"; size: Theme.icon-small; tint: Theme.subtext; }
-            if root.battery >= 0 && (!root.revealed || root.show-actions): HorizontalLayout {
+            if root.battery >= 0 && (!root.revealed || root.show-actions || root.actions.length == 0): HorizontalLayout {
                 cross-axis-self-alignment: center; cross-axis-alignment: center; spacing: Theme.spacing-tiny; horizontal-stretch: 0;
-                Icon { name: root.battery > 70 ? "battery-full" : root.battery > 30 ? "battery-medium" : "battery-low"; size: Theme.icon-small; tint: Theme.subtext; }
-                Label { text: root.battery + "%"; color: Theme.subtext; }
+                padding-right: Theme.spacing-tiny;
+                Icon {
+                    name: root.battery > 70 ? "battery-full" : root.battery > 30 ? "battery-medium" : "battery-low"; size: Theme.icon-medium;
+                    tint: root.battery > 15 ? Theme.subtext : Theme.error;
+                }
+                Label { text: root.battery + "%"; font-weight: 600; color: root.battery > 15 ? Theme.subtext : Theme.error; }
             }
             if root.actions.length > 0: Rectangle {
                 horizontal-stretch: 0; min-width: root.revealed ? trailing.min-width : 0px;
@@ -127,7 +112,7 @@ export component DeviceRow inherits Pressable {
                 trailing := HorizontalLayout {
                     spacing: Theme.spacing-tiny; alignment: end;
                     for action[index] in root.actions: Button {
-                        cross-axis-self-alignment: center; compact: !root.simple; quiet: root.simple;
+                        cross-axis-self-alignment: center;
                         text: action.text; icon: action.icon; kind: action.kind;
                         enabled: !action.disabled;
                         clicked => { root.action(action.id); }
@@ -138,12 +123,17 @@ export component DeviceRow inherits Pressable {
                     }
                 }
             }
-            if root.current && !root.busy: Icon {
-                cross-axis-self-alignment: center; name: "check"; size: Theme.icon-small; tint: Theme.accent;
+            if root.secured: HorizontalLayout {
+                cross-axis-self-alignment: center; padding-right: Theme.spacing-tiny;
+                Icon { name: "lock"; size: 16px; tint: Theme.subtext; }
+            }
+            if root.current && !root.busy && root.actions.length == 0: HorizontalLayout {
+                cross-axis-self-alignment: center; padding-right: Theme.spacing-tiny;
+                Icon { name: "check"; size: 20px; tint: Theme.highlight; }
             }
         }
         HorizontalLayout {
-            padding-left: disc.width + Theme.spacing-medium;
+            padding-left: Theme.chip + Theme.spacing-medium;
             VerticalLayout {
                 spacing: Theme.spacing-small;
                 Rectangle { max-height: 0px; }
@@ -151,7 +141,31 @@ export component DeviceRow inherits Pressable {
             }
         }
     }
-    FocusRing { shown: root.focused; }
+    FocusRing { shown: root.focused; border-radius: 16px; }
+}
+
+// What is connected: the accent, with the one thing to do about it.
+export component ActiveCard inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> detail;
+    in property <string> action-text;
+    in property <bool> busy;
+    callback activated();
+    min-height: layout.min-height; preferred-height: layout.preferred-height; border-radius: Theme.card-radius; background: Theme.accent;
+    layout := HorizontalLayout {
+        padding: 14px; spacing: Theme.spacing-medium;
+        Icon { cross-axis-self-alignment: center; name: root.icon; size: 32px; busy: root.busy; tint: Theme.text-on-accent; }
+        VerticalLayout {
+            alignment: center; horizontal-stretch: 1;
+            Label { role: LabelRole.title; text: root.title; font-size: Theme.font-large - 1px; color: Theme.text-on-accent; }
+            if root.detail != "": Label { role: LabelRole.caption; text: root.detail; color: Theme.text-on-accent.with-alpha(0.85); }
+        }
+        if root.action-text != "": Button {
+            cross-axis-self-alignment: center; text: root.action-text; fill: Theme.text-on-accent.with-alpha(0.16); plain-ink: Theme.text-on-accent;
+            clicked => { root.activated(); }
+        }
+    }
 }
 
 export component Notice inherits Rectangle {
@@ -163,27 +177,22 @@ export component Notice inherits Rectangle {
     in property <[Action]> actions;
     callback action(string);
     min-height: layout.min-height; preferred-height: layout.preferred-height; border-radius: Theme.border-radius;
-    background: root.tone.with-alpha(Theme.tint-subtle); border-width: Theme.border-width;
-    border-color: root.tone.with-alpha(Theme.tint-outline); clip: true; accessible-role: text;
+    background: root.tone.with-alpha(Theme.tint-strong); clip: true; accessible-role: text;
     accessible-label: root.heading != "" && root.detail != "" ? root.heading + ". " + root.detail : root.heading + root.detail;
     layout := HorizontalLayout {
-        padding: Theme.spacing-small; padding-right: root.actions.length > 0 ? Theme.spacing-tiny : Theme.spacing-small;
+        padding: Theme.spacing-medium; padding-right: root.actions.length > 0 ? Theme.spacing-small : Theme.spacing-medium;
         spacing: Theme.spacing-small;
         VerticalLayout {
             alignment: start;
             Rectangle {
-                height: Theme.line-body; width: Theme.icon-small;
-                Icon { name: root.icon; size: Theme.icon-small; tint: root.tone; }
+                height: Theme.line-body; width: Theme.icon-medium;
+                Icon { name: root.icon; size: Theme.icon-medium; tint: root.tone; }
             }
         }
         VerticalLayout {
             alignment: center; spacing: Theme.spacing-micro; horizontal-stretch: 1;
-            if root.heading != "": Label {
-                text: root.heading; font-weight: 700; color: root.tone; wrap: word-wrap; accessible-role: none;
-            }
-            if root.detail != "": Label {
-                text: root.detail; color: root.heading != "" ? Theme.text : root.tone; wrap: word-wrap; accessible-role: none;
-            }
+            if root.heading != "": Label { text: root.heading; font-weight: 600; wrap: word-wrap; accessible-role: none; }
+            if root.detail != "": Label { text: root.detail; wrap: word-wrap; accessible-role: none; }
             VerticalLayout {
                 spacing: Theme.spacing-tiny; cross-axis-alignment: start;
                 Rectangle { max-height: 0px; }
@@ -193,7 +202,8 @@ export component Notice inherits Rectangle {
         if root.actions.length > 0: HorizontalLayout {
             spacing: Theme.spacing-tiny; alignment: center;
             for action in root.actions: Button {
-                compact: true; text: action.text; icon: action.icon; kind: action.kind; enabled: !action.disabled;
+                cross-axis-self-alignment: center;
+                text: action.text; icon: action.icon; kind: action.kind; enabled: !action.disabled;
                 clicked => { root.action(action.id); }
             }
         }
@@ -214,14 +224,14 @@ export component EmptyState {
     callback activated();
     min-height: layout.min-height; preferred-height: layout.preferred-height;
     layout := HorizontalLayout {
-        padding-top: Theme.spacing-small; padding-bottom: Theme.spacing-small; spacing: Theme.spacing-medium;
-        IconDisc { cross-axis-self-alignment: center; size: Theme.control-height; icon: root.icon; busy: root.busy; }
+        padding: Theme.spacing-small; spacing: Theme.spacing-medium;
+        VerticalLayout { alignment: start; Chip { icon: root.icon; busy: root.busy; } }
         VerticalLayout {
-            spacing: Theme.spacing-tiny; alignment: center;
+            spacing: Theme.spacing-micro; alignment: center;
             Label { role: LabelRole.title; text: root.title; wrap: word-wrap; }
             if root.detail != "": Label { text: root.detail; color: Theme.subtext; wrap: word-wrap; }
             if root.action-label != "": HorizontalLayout {
-                alignment: start; padding-top: Theme.spacing-tiny;
+                alignment: start; padding-top: Theme.spacing-small;
                 Button {
                     kind: primary; text: root.action-label; icon: root.action-icon;
                     clicked => { root.activated(); }

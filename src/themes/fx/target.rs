@@ -142,8 +142,9 @@ impl<'a> Frame<'a> {
     /// Sets what the draws that follow share.
     pub fn scene(&self, look: &Look, time: f32, panel: Rect, radius: f32) {
         let mut packed = Packed::default();
-        Scene { theme: look.palette, panel, size: self.size, radius, time, scale: self.scale }.pack(&mut packed);
-        (look.theme.colors().mix)(&look.palette).iter().for_each(|color| color.pack(&mut packed));
+        let theme = look.palette.for_effects();
+        Scene { theme, panel, size: self.size, radius, time, scale: self.scale }.pack(&mut packed);
+        (look.theme.colors().mix)(&theme).iter().for_each(|color| color.pack(&mut packed));
         self.gpu.send(glow::UNIFORM_BUFFER, 0, &packed.words);
     }
 

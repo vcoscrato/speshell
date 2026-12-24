@@ -4,9 +4,29 @@ vec4 draw() {
     vec2 p = local;
     float R = u.size * 0.5 + 0.5;
     vec4 o = vec4(0.0);
+    p = pos - u.center;
+    // ── A soft tail along the track, from nothing at its start to the planet ──
+    float len = u.travel + u.size * 0.5, xs = p.x + len;
+    if (u.size > 15.0 && xs > 0.5 && p.x < 0.0) {
+        float rail = sdRoundRect(vec2(xs - len * 0.5 - 5.0, p.y), vec2(len * 0.5 + 5.0, 4.3), 4.3);
+        o = over(o, mix(theme.base, theme.surface2, 0.5), cover(-rail));
+        float f = clamp(xs / len, 0.0, 1.0);
+        float grow = pow(f, 1.25), flow = 0.5 * sin(xs * 0.09 - time * 3.0) * f;
+        float y = abs(p.y + flow);
+        vec3 ember = mix(theme.accent, theme.red, 0.55);
+        o = over(o, mix(ember, theme.crust, 0.3), cover(mix(1.2, R * 0.86, grow) - y) * mix(0.25, 0.75, f));
+        o = over(o, mix(ember, theme.accent, f), cover(mix(0.6, R * 0.52, grow) - y) * mix(0.15, 0.9, f));
+        o = over(o, mix(theme.accent, theme.text, 0.6), cover(mix(0.0, R * 0.2, grow) - y) * mix(0.0, 0.8, f * f));
+        for (int i = 0; i < 9; i++) {
+            float h = hash(vec2(float(i), 4.0));
+            vec2 at = vec2(len * (0.08 + 0.84 * hash(vec2(float(i), 2.0))), (hash(vec2(float(i), 9.0)) - 0.5) * R * 1.7);
+            float tw = 0.65 + 0.35 * sin(time * 5.0 + h * 20.0);
+            o = over(o, theme.text, cover(mix(0.45, 0.95, h) - length(vec2(xs, p.y) - at)) * tw * 0.85);
+        }
+    }
     vec2 rq = vec2(p.x * 0.94 + p.y * 0.34, -p.x * 0.34 + p.y * 0.94);
     float ringD = abs(length(rq * vec2(1.0, 3.2)) - R * 1.55) / 1.6;
-    float ring = cover(1.0 - ringD) * u.glow * (1.0 - u.dim);
+    float ring = cover(1.0 - ringD) * max(u.glow, u.size > 15.0 ? 0.85 : 0.0) * (1.0 - u.dim);
     float front = step(0.0, rq.y);
     float m = turn * 0.6 + 0.8;
     vec2 moon = vec2(cos(m), sin(m) * 0.38) * R * 1.75;

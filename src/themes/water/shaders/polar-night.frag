@@ -161,9 +161,8 @@ vec2 glitter(vec2 q, float cx, float w, float from, float reach, float seed, flo
 }
 
 vec3 berg(vec3 col, vec2 q, float c, float wl, float wr, float ht, float table, float seed, float water) {
+    vec3 behind = col;
     float dx = q.x - c;
-    if (dx < -wl * 1.15 || dx > wr * 1.15)
-        return col;
     float tf = dx < 0.0 ? -dx / (wl * 1.12) : dx / (wr * 1.12);
     float foot = cover(1.0 - tf) * cover(water - q.y) * cover(q.y - water + 0.018 * (1.0 - tf * tf));
     col = mix(col, rgb(50, 120, 140), foot * 0.55);
@@ -176,7 +175,7 @@ vec3 berg(vec3 col, vec2 q, float c, float wl, float wr, float ht, float table, 
     float down = (water + ht - y) / ht;
     float ridge = (0.1 + 0.25 * hash(vec2(seed, 1.0))) * wr * down - table * wl * 0.4;
     float ridge2 = ridge + (0.35 + 0.2 * hash(vec2(seed, 2.0))) * wr * down + table * wr * 0.3;
-    vec3 face = dx < ridge ? rgb(214, 232, 244) : (dx < ridge2 ? rgb(144, 180, 210) : rgb(96, 134, 172));
+    vec3 face = mix(rgb(214, 232, 244), mix(rgb(144, 180, 210), rgb(96, 134, 172), fill(ridge2 - dx)), fill(ridge - dx));
     float ridge0 = ridge - (0.3 + 0.3 * hash(vec2(seed, 3.0))) * wl * (down - 0.35);
     face = dx < ridge0 && down > 0.35 ? rgb(184, 208, 230) : face;
     face = mix(face, rgb(232, 242, 250), table * cover(y - h + 0.008));
@@ -187,7 +186,7 @@ vec3 berg(vec3 col, vec2 q, float c, float wl, float wr, float ht, float table, 
         float swell = band(vnoise(vec2(q.x * 14.0, log(HORIZON - q.y + 0.001) * 60.0)), 0.3);
         col = mix(col, mix(face, rgb(16, 36, 56), 0.5), below(h, y) * cover(q.y - water + ht * 0.85) * swell * 0.9);
     }
-    return col;
+    return dx < -wl * 1.15 || dx > wr * 1.15 ? behind : col;
 }
 
 vec3 dome(vec3 col, vec2 q, vec2 c, float r, float door, float dim) {
@@ -212,8 +211,8 @@ vec3 dome(vec3 col, vec2 q, vec2 c, float r, float door, float dim) {
 vec2 lampAt(int i) { return vec2(0.68 + 0.095 * float(i) + 0.02 * hash(vec2(float(i), 5.0)), HORIZON + 0.031); }
 
 vec3 town(vec3 col, vec2 q, float px) {
-    if (q.x < 0.6 || q.x > 1.24 || q.y > 0.56)
-        return col;
+    vec3 behind = col;
+    bool outside = q.x < 0.6 || q.x > 1.24 || q.y > 0.56;
     float shelf = HORIZON + 0.013 * smoothstep(0.6, 0.66, q.x) * (1.0 - smoothstep(1.18, 1.24, q.x)) + 0.003 * vnoise(vec2(q.x * 50.0, 2.0));
     col = dome(col, q, vec2(0.7, shelf + 0.006), 0.026, 0.0, 0.88);
     col = dome(col, q, vec2(0.81, shelf + 0.006), 0.036, 0.0, 0.88);
@@ -247,12 +246,11 @@ vec3 town(vec3 col, vec2 q, float px) {
         col = glow(col, length(lo), 0.009);
         col = mix(col, LAMP, cover(0.0026 - length(lo)));
     }
-    return col;
+    return outside ? behind : col;
 }
 
 float townSilhouette(vec2 p) {
-    if (p.x < 0.6 || p.x > 1.24)
-        return 0.0;
+    bool outside = p.x < 0.6 || p.x > 1.24;
     float shelf = HORIZON + 0.013 * smoothstep(0.6, 0.66, p.x) * (1.0 - smoothstep(1.18, 1.24, p.x));
     float c = below(shelf, p.y);
     c = max(c, cover(0.04 - length(p - vec2(0.87, shelf))));
@@ -264,13 +262,13 @@ float townSilhouette(vec2 p) {
     c = max(c, cover(0.025 - length(p - vec2(1.12, shelf))));
     float ty = p.y - shelf;
     c = max(c, cover(0.014 * (1.0 - ty / 0.24) - abs(p.x - 0.945)) * cover(ty) * cover(0.16 - ty));
-    return c;
+    return outside ? 0.0 : c;
 }
 
 vec3 pier(vec3 col, vec2 q, float px) {
     const float Y0 = HORIZON + 0.002, Y1 = HORIZON - 0.075;
-    if (q.y > Y0 + 0.05 || q.y < Y1 - 0.03 || q.x < 1.08 || q.x > 1.16)
-        return col;
+    vec3 behind = col;
+    bool outside = q.y > Y0 + 0.05 || q.y < Y1 - 0.03 || q.x < 1.08 || q.x > 1.16;
     float t = clamp((Y0 - q.y) / (Y0 - Y1), 0.0, 1.0);
     float left = mix(1.098, 1.112, t), right = mix(1.106, 1.136, t);
     float side = mix(0.0015, 0.004, t);
@@ -289,19 +287,19 @@ vec3 pier(vec3 col, vec2 q, float px) {
     vec2 lo = q - lp - vec2(0.0, 0.038);
     col = glow(col, length(lo), 0.016);
     col = mix(col, LAMP, cover(0.0035 - length(lo * vec2(1.0, 0.75))));
-    return col;
+    return outside ? behind : col;
 }
 
 vec3 canoe(vec3 col, vec2 q, vec2 cn, float px) {
     vec2 o = q - cn;
-    if (o.x < -0.32 || o.x > 0.12 || o.y < -0.05 || o.y > 0.07)
-        return col;
+    vec3 behind = col;
+    bool outside = o.x < -0.32 || o.x > 0.12 || o.y < -0.05 || o.y > 0.07;
     float back = -0.07 - o.x;
     if (back > 0.0 && back < 0.24) {
         float fadeW = 1.0 - back / 0.24;
         for (int i = 0; i < 2; i++) {
             float spread = i == 0 ? 0.07 : -0.12;
-            float line = cover(mix(0.0007, 0.0016, fadeW) - abs(o.y + 0.009 - spread * back));
+            float line = fill(abs(o.y + 0.009 - spread * back) - mix(0.0007, 0.0016, fadeW));
             float gaps = band(vnoise(vec2(back * 70.0, float(i) * 9.0)), 0.42 + 0.3 * (1.0 - fadeW));
             col = mix(col, rgb(104, 142, 170), line * gaps * fadeW * 0.9);
         }
@@ -338,7 +336,7 @@ vec3 canoe(vec3 col, vec2 q, vec2 cn, float px) {
     col = glow(col, length(lo), 0.022);
     col = mix(col, rgb(40, 34, 36), cover(0.0042 - max(abs(lo.x) * 1.3, abs(lo.y - 0.0005))));
     col = mix(col, LAMP, cover(0.0028 - length(lo * vec2(1.2, 0.8))));
-    return col;
+    return outside ? behind : col;
 }
 
 void main() {
@@ -366,10 +364,12 @@ void main() {
         col = mix(col, rgb(234, 242, 248), cover(0.045 - dm));
         col = mix(col, rgb(196, 212, 226), cover(0.045 - dm) * band(vnoise((q - moon) * 60.0), 0.66));
         float h0 = 0.36 + 0.2 * ridge(q.x + 1.0, 2.4, 3.0);
-        float h0L = peaks(q.x - e + 1.0, 2.4, 3.0), h0R = peaks(q.x + e + 1.0, 2.4, 3.0);
+        float s0 = (h0 - q.y) * 0.55 + 0.012 * zig(q.y * 60.0, 3.0);
+        float h0L = peaks(q.x + s0 - e + 1.0, 2.4, 3.0), h0R = peaks(q.x + s0 + e + 1.0, 2.4, 3.0);
         col = range(col, q, h0, h0L, h0R, rgb(92, 128, 164), rgb(44, 70, 104), rgb(176, 204, 228));
         float h1 = 0.34 + 0.11 * ridge(q.x + 4.0, 3.6, 5.0);
-        float h1L = peaks(q.x - e + 4.0, 3.6, 5.0), h1R = peaks(q.x + e + 4.0, 3.6, 5.0);
+        float s1 = (h1 - q.y) * 0.55 + 0.010 * zig(q.y * 70.0, 5.0);
+        float h1L = peaks(q.x + s1 - e + 4.0, 3.6, 5.0), h1R = peaks(q.x + s1 + e + 4.0, 3.6, 5.0);
         col = range(col, q, h1, h1L, h1R, rgb(56, 90, 124), rgb(26, 46, 72), rgb(140, 176, 206));
         col = town(col, q, pxs);
     } else {

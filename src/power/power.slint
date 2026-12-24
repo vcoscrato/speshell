@@ -1,7 +1,7 @@
 import { Theme } from "../components/theme.slint";
-import { Icon, Label, LabelRole, IconDisc, FocusRing } from "../components/base.slint";
-import { Pressable, HeaderButton, ToggleSwitch, SegmentedControl } from "../components/controls.slint";
-import { PanelHeader, SectionHeader, SettingRow, DeviceRow, Notice } from "../components/layout.slint";
+import { Icon, Label, LabelRole, FocusRing, ProgressBar } from "../components/base.slint";
+import { Pressable, IconButton, ToggleSwitch, SegmentedControl } from "../components/controls.slint";
+import { PanelTitle, SectionHeader, SettingRow, DeviceRow, Notice } from "../components/layout.slint";
 
 export struct PeripheralBattery { name: string, icon: string, percent: int }
 
@@ -41,134 +41,100 @@ export global Power {
 // The power mode, in the Battery panel, or in the Power panel without a battery.
 component PowerModeRow inherits VerticalLayout {
     spacing: Theme.spacing-tiny;
-    Label { text: Power.state.profiles ? "Power mode" : "Animation mode"; }
-    SegmentedControl {
-        horizontal-stretch: 1; options: ["Saver", "Balanced", "Maximum"]; current: Power.state.mode;
-        selected(i) => { Power.pick-mode(i); }
-    }
-    if Power.state.profiles || Power.state.saving: Label {
-        role: LabelRole.caption; wrap: word-wrap;
-        text: (Power.state.profiles ? "Sets the system's power profile and Speshell's animations together." : "Sets how much Speshell animates.")
-            + (Power.state.saving ? " Picked now, it lasts until plugged in." : "");
-    }
-}
-
-// The charge as a battery: a frame, the level, and the terminal.
-component BatteryGauge inherits Rectangle {
-    in property <float> fraction;
-    in property <color> tone: Theme.accent;
-    property <length> inset: Theme.spacing-micro + Theme.border-width;
-    height: Theme.control-height-small - Theme.spacing-micro; width: self.height * 3;
-    frame := Rectangle {
-        x: 0; y: 0; width: parent.width - root.inset - Theme.border-width; height: parent.height; border-radius: Theme.border-radius;
-        background: Theme.control-fill; border-width: Theme.border-width; border-color: Theme.overlay;
-        Rectangle {
-            x: root.inset; y: root.inset; width: (frame.width - root.inset * 2) * clamp(root.fraction, 0, 1);
-            height: frame.height - root.inset * 2; border-radius: max(1px, Theme.border-radius - 1px); background: root.tone;
-            animate width { duration: Theme.anim; easing: ease-out; }
+    HorizontalLayout {
+        padding-left: Theme.spacing-tiny; spacing: Theme.spacing-medium;
+        Label { text: "Mode"; font-weight: 600; color: Theme.subtext; horizontal-stretch: 0; }
+        SegmentedControl {
+            horizontal-stretch: 1; options: ["Saver", "Balanced", "Maximum"]; current: Power.state.mode;
+            selected(i) => { Power.pick-mode(i); }
         }
     }
-    Rectangle {
-        x: frame.width + Theme.border-width; y: (parent.height - self.height) / 2; width: root.inset; height: Theme.spacing-small;
-        border-radius: Theme.border-width; background: Theme.overlay;
-    }
+    if Power.state.saving: Label { role: LabelRole.caption; wrap: word-wrap; horizontal-alignment: right; text: "Picked now, it lasts until plugged in."; }
 }
 
 export component BatteryPanel inherits VerticalLayout {
-    property <color> tone: Power.battery.tone == "success" ? Theme.success
-        : Power.battery.tone == "error" ? Theme.error
-        : Power.battery.tone == "warning" ? Theme.warning
-        : Theme.accent;
-    preferred-width: Theme.panel-width; spacing: Theme.spacing-medium;
-    PanelHeader { icon: "battery"; title: "Battery"; }
+    property <color> tone: Power.battery.tone == "error" ? Theme.error : Power.battery.tone == "warning" ? Theme.warning : Theme.accent;
+    width: Theme.panel-width; padding: Theme.spacing-large; spacing: Theme.spacing-medium;
     HorizontalLayout {
-        spacing: Theme.spacing-medium;
+        PanelTitle { cross-axis-self-alignment: center; title: "Battery"; detail: Power.battery.detail; horizontal-stretch: 1; }
         Label { role: LabelRole.display; text: Power.battery.percent + "%"; horizontal-stretch: 0; }
-        Label { text: Power.battery.detail; color: Theme.subtext; horizontal-stretch: 1; wrap: word-wrap; }
-        BatteryGauge { cross-axis-self-alignment: center; fraction: Power.battery.percent / 100; tone: root.tone; }
     }
+    ProgressBar { min-height: 12px; value: Power.battery.percent / 100; fill: root.tone; }
     if Power.battery.watts != "" || Power.battery.health >= 0: HorizontalLayout {
-        spacing: Theme.spacing-large; alignment: start;
+        padding-left: Theme.spacing-tiny; padding-right: Theme.spacing-tiny; spacing: Theme.spacing-large;
         if Power.battery.watts != "": HorizontalLayout {
-            spacing: Theme.spacing-tiny;
-            Icon { cross-axis-self-alignment: center; name: "plug"; size: Theme.icon-small; tint: Theme.subtext; }
-            Label { role: LabelRole.caption; text: Power.battery.watts; }
+            spacing: 6px; horizontal-stretch: 0;
+            Icon { cross-axis-self-alignment: center; name: "plug"; size: 16px; tint: Theme.subtext; }
+            Label { text: Power.battery.watts; color: Theme.subtext; }
         }
         if Power.battery.health >= 0: HorizontalLayout {
-            spacing: Theme.spacing-tiny;
-            Icon {
-                cross-axis-self-alignment: center; name: "battery-health"; size: Theme.icon-small;
-                tint: Power.battery.health < 50 ? Theme.warning : Theme.subtext;
-            }
-            Label {
-                role: LabelRole.caption; text: "Health " + Power.battery.health + "%";
-                color: Power.battery.health < 50 ? Theme.warning : Theme.subtext;
-            }
+            property <color> ink: Power.battery.health < 50 ? Theme.warning : Theme.subtext;
+            spacing: 6px; horizontal-stretch: 0;
+            Icon { cross-axis-self-alignment: center; name: "battery-health"; size: 16px; tint: parent.ink; }
+            Label { text: "Health " + Power.battery.health + "%"; color: parent.ink; }
         }
+        Rectangle { horizontal-stretch: 1; }
     }
+    PowerModeRow {}
     if Power.battery.on-battery || Power.state.keep-awake: SettingRow {
         label: "Keep awake"; caption: "Pauses automatic dim, lock and sleep.";
         ToggleSwitch { label: "Keep awake"; checked: Power.state.keep-awake; toggled(_) => { Power.toggle-keep-awake(); } }
     }
-    PowerModeRow {}
     if Power.peripherals.length > 0: VerticalLayout {
-        spacing: Theme.spacing-tiny;
-        SectionHeader { title: "Devices"; count: Power.peripherals.length; }
-        for dev in Power.peripherals: DeviceRow {
-            title: dev.name; detail: dev.percent + "%"; detail-color: dev.percent <= Power.battery.low-level ? Theme.warning : Theme.subtext;
-            icon: dev.icon; enabled: false;
-        }
+        SectionHeader { title: "Devices"; }
+        for dev in Power.peripherals: DeviceRow { title: dev.name; icon: dev.icon; battery: dev.percent; enabled: false; }
     }
 }
 
-// A session action: armed by the first click, drains a 5 s countdown.
-component PowerTile {
+// A session action: a tile for the two that end the session, or a row's part. All but Lock ask
+// for a second click, within five seconds.
+component PowerAction inherits Pressable {
     in property <string> action;
     in property <string> name;
     in property <string> icon;
-    in property <color> tone: Theme.accent;
+    in property <bool> tile;
+    in property <bool> primary;
     in property <bool> armed;
     callback activated();
     property <bool> busy: Power.state.running == root.action;
-    property <bool> enabled: Power.state.running == "";
-    property <bool> hot: root.armed || (press.hovered && !root.busy);
-    property <string> label: root.busy ? "Working…" : root.armed ? root.name + "?" : root.name;
-    min-height: Theme.line-title + Theme.spacing-xl; max-height: self.min-height;
-    min-width: Theme.control-height * 2; horizontal-stretch: 1; opacity: root.enabled ? 1 : Theme.disabled-opacity;
-    forward-focus: press;
-    press := Pressable {
-        width: 100%; height: 100%; enabled: root.enabled; picks: !root.busy; accessible-role: button; accessible-label: root.label;
-        clicked => { if !root.busy { root.activated(); } }
+    property <string> label: root.busy ? "Working…" : root.armed ? (root.tile ? "Click again" : "Again?") : root.name;
+    property <bool> filled: root.primary || (root.armed && !root.tile);
+    property <color> ink: root.filled ? Theme.text-on-accent : Theme.text;
+    property <length> radius: root.tile ? 20px : 14px;
+    min-height: root.tile ? 112px : 44px; max-height: self.min-height; horizontal-stretch: 1; preferred-width: 0px;
+    enabled: Power.state.running == ""; picks: !root.busy; opacity: root.enabled || root.busy ? 1 : Theme.disabled-opacity;
+    accessible-role: button; accessible-label: root.label;
+    clicked => { root.activated(); }
+    Rectangle {
+        border-radius: root.radius; clip: true;
+        background: root.filled ? Theme.primary-fill(root.pressed, root.hovered)
+            : root.tile ? (root.hovered || root.armed ? Theme.card-hover : Theme.card)
+            : Theme.card.with-alpha(root.hovered ? 1 : 0);
+        animate background { duration: Theme.anim-fast; }
+        // The time left to click again.
         Rectangle {
-            border-radius: Theme.border-radius;
-            background: root.armed ? root.tone.with-alpha(Theme.tint-strong)
-                : root.hot ? root.tone.with-alpha(Theme.tint-subtle)
-                : Theme.control-fill;
-            border-width: Theme.border-width;
-            border-color: root.armed ? root.tone.with-alpha(Theme.tint-outline-strong)
-                : root.hot ? root.tone.with-alpha(Theme.tint-outline)
-                : root.tone.with-alpha(0);
-            animate background, border-color { duration: Theme.anim-fast; }
-            clip: true;
-            Rectangle {
-                property <float> left: 1;
-                visible: root.armed; x: 0; y: parent.height - self.height; width: parent.width * self.left;
-                height: Theme.outline-width; background: root.tone;
-                states [
-                    running when root.armed: {
-                        left: 0;
-                        in { animate left { duration: 5s; } }
-                    }
-                ]
-            }
+            property <float> left: 1;
+            visible: root.armed; x: 0; y: parent.height - self.height; width: parent.width * self.left; height: 4px;
+            background: root.filled ? Theme.text-on-accent : Theme.accent;
+            states [
+                running when root.armed: {
+                    left: 0;
+                    in { animate left { duration: 5s; } }
+                }
+            ]
         }
-        HorizontalLayout {
-            width: 100%; height: 100%; spacing: Theme.spacing-small; alignment: center;
-            Icon { cross-axis-self-alignment: center; name: root.icon; tint: root.hot ? root.tone : Theme.subtext-bright; busy: root.busy; }
-            Label { role: LabelRole.title; text: root.label; horizontal-alignment: center; accessible-role: none; }
-        }
-        FocusRing { shown: press.focused; }
     }
+    if root.tile: Icon { x: 16px; y: 15px; name: root.icon; size: 34px; tint: root.ink; busy: root.busy; }
+    if root.tile: Label {
+        x: 16px; y: parent.height - self.height - 14px; width: parent.width - 32px; height: self.preferred-height; text: root.label;
+        font-size: Theme.font-large; font-weight: 600; color: root.ink; accessible-role: none;
+    }
+    if !root.tile: HorizontalLayout {
+        width: 100%; height: 100%; spacing: 9px; alignment: center;
+        Icon { cross-axis-self-alignment: center; name: root.icon; size: 20px; tint: root.filled ? root.ink : Theme.subtext; busy: root.busy; }
+        Label { text: root.label; font-weight: 600; color: root.ink; accessible-role: none; }
+    }
+    FocusRing { shown: root.focused; border-radius: root.radius; }
 }
 
 export component PowerPanel inherits VerticalLayout {
@@ -198,45 +164,42 @@ export component PowerPanel inherits VerticalLayout {
     }
     countdown := Timer { interval: 5s; running: false; triggered => { root.disarm(); } }
     guard := Timer { interval: 400ms; running: false; triggered => { self.stop(); } }
-    preferred-width: Theme.panel-width; spacing: Theme.spacing-medium;
-    PanelHeader {
-        icon: "power"; title: root.armed == "" ? "Power" : "Click again to confirm";
-        HeaderButton { icon: "config"; label: "Edit config.ini"; tooltip-below: true; clicked => { Power.open-config(); } }
-        HeaderButton {
+    width: Theme.panel-width; padding: Theme.spacing-large; spacing: 10px;
+    PanelTitle {
+        title: "Power"; padding-bottom: Theme.spacing-tiny;
+        IconButton { icon: "config"; label: "Edit config.ini"; tooltip-below: true; clicked => { Power.open-config(); } }
+        IconButton {
             icon: "relaunch"; label: "Relaunch Speshell " + Power.state.version; busy: Power.state.relaunching; enabled: !Power.state.relaunching;
             tooltip-below: true;
             clicked => { Power.relaunch(); }
         }
     }
-    VerticalLayout {
-        spacing: Theme.spacing-small;
-        HorizontalLayout {
-            spacing: Theme.spacing-small;
-            for t in [
-                { action: "lock", name: "Lock", icon: "lock" },
-                { action: "sleep", name: "Sleep", icon: "sleep" },
-            ]: PowerTile {
-                action: t.action; name: t.name; icon: t.icon; tone: Theme.accent; armed: root.armed == t.action;
-                activated => { root.activate(t.action); }
-            }
-            if Power.state.can-hibernate: PowerTile {
-                action: "hibernate"; name: "Hibernate"; icon: "hibernate"; tone: Theme.accent; armed: root.armed == "hibernate";
-                activated => { root.activate("hibernate"); }
-            }
-        }
-        HorizontalLayout {
-            spacing: Theme.spacing-small;
-            for t in [
-                { action: "logout", name: "Log out", icon: "logout", danger: false },
-                { action: "restart", name: "Restart", icon: "restart", danger: false },
-                { action: "poweroff", name: "Power off", icon: "power", danger: true },
-            ]: PowerTile {
-                action: t.action; name: t.name; icon: t.icon; tone: t.danger ? Theme.error : Theme.warning;
-                armed: root.armed == t.action;
-                activated => { root.activate(t.action); }
-            }
+    HorizontalLayout {
+        spacing: 10px;
+        for t in [{ action: "poweroff", name: "Power off", icon: "power" }, { action: "restart", name: "Restart", icon: "restart" }]: PowerAction {
+            action: t.action; name: t.name; icon: t.icon; tile: true; primary: t.action == "poweroff"; armed: root.armed == t.action;
+            activated => { root.activate(t.action); }
         }
     }
-    if Power.state.error != "": Notice { tone: Theme.error; icon: "alert"; detail: Power.state.error; }
+    HorizontalLayout {
+        spacing: Theme.spacing-tiny;
+        for t in [{ action: "lock", name: "Lock", icon: "lock" }, { action: "sleep", name: "Sleep", icon: "sleep" }]: PowerAction {
+            action: t.action; name: t.name; icon: t.icon; armed: root.armed == t.action;
+            activated => { root.activate(t.action); }
+        }
+        if !Power.state.can-hibernate: PowerAction {
+            action: "logout"; name: "Log out"; icon: "logout"; armed: root.armed == "logout";
+            activated => { root.activate("logout"); }
+        }
+    }
+    if Power.state.can-hibernate: HorizontalLayout {
+        spacing: Theme.spacing-tiny;
+        for t in [{ action: "hibernate", name: "Hibernate", icon: "hibernate" }, { action: "logout", name: "Log out", icon: "logout" }]: PowerAction {
+            action: t.action; name: t.name; icon: t.icon; armed: root.armed == t.action;
+            activated => { root.activate(t.action); }
+        }
+    }
+    if Power.state.error != "": Notice { tone: Theme.error; detail: Power.state.error; }
+    if !Power.battery.available: Rectangle { height: 1px; background: Theme.hairline.with-alpha(0.6); }
     if !Power.battery.available: PowerModeRow {}
 }
