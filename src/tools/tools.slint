@@ -178,7 +178,7 @@ export component DictationWindow inherits Window {
                     clicked => { Dictation.set-editing(true); }
                 }
                 if Dictation.state.phase == DictationPhase.listening: ProgressBar {
-                    x: 0; y: parent.height - self.height; min-height: 3px; track: false; value: root.shown-level;
+                    x: 0; y: parent.height - self.height; height: 3px; track: false; value: root.shown-level;
                 }
             }
             HorizontalLayout {

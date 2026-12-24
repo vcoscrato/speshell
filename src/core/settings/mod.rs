@@ -187,8 +187,12 @@ fn changed_outside() {
         Phase::Invalid => load(),
         Phase::Valid => {
             let Ok(text) = fs::read_to_string(path()) else { return };
-            if trim(&text).is_empty() || STATE.with(|s| s.borrow().source == text) {
+            if trim(&text).is_empty() {
                 return;
+            }
+            if STATE.with(|s| s.borrow().source == text) {
+                // Nothing new, or a mistake undone.
+                return set_feedback("", Tone::Neutral);
             }
             match parse(&text) {
                 Ok(settings) => {
