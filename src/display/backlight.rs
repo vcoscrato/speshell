@@ -1,39 +1,59 @@
-//! Screen and keyboard backlights via sysfs + logind `Session.SetBrightness`, with a
-//! netlink uevent watcher for external brightness changes.
+//! The displays' brightness and the keyboard's light. A laptop's own go through sysfs and logind's
+//! `Session.SetBrightness`, with a netlink uevent watcher for changes from outside; an external
+//! monitor takes its own over the cable (`ddc`).
 
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
+    io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::PathBuf,
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 use async_io::Async;
 use slint::{ModelRc, SharedString, VecModel};
 
+use super::{ddc, monitors};
 use crate::BacklightState;
 use crate::components::sync_rows;
-use crate::core::{self, Coalesce, bus, settings, windows};
+use crate::core::{self, Coalesce, bus, compositor, settings, windows};
 use crate::notifications::osd;
+use crate::platform;
 
-const MIN: i32 = 5;
+/// How long a monitor's level is taken to be what it was set to, as asking is slow.
+const FRESH: Duration = Duration::from_secs(2);
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
+    /// The laptop's own.
     Screen,
     Keyboard,
+    /// The external monitor on this output.
+    Monitor(String),
 }
 
 impl Kind {
-    fn key(self) -> &'static str {
-        if self == Kind::Screen { "brightness" } else { "keyboard" }
+    fn key(&self) -> &'static str {
+        if *self == Kind::Keyboard { "keyboard" } else { "brightness" }
+    }
+
+    /// The lowest level: the laptop's display goes dark below it, a monitor has a lowest of its own.
+    fn min(&self) -> i32 {
+        if *self == Kind::Screen { 5 } else { 0 }
     }
 }
 
 #[derive(Clone, Debug)]
+enum At {
+    Sys { subsystem: &'static str, name: String },
+    Wire(ddc::Wire),
+}
+
+#[derive(Clone, Debug)]
 struct Device {
-    subsystem: &'static str,
-    name: String,
+    at: At,
     max: u32,
 }
 
@@ -44,11 +64,29 @@ impl Device {
         names.sort();
         let name = names.iter().find(|n| *n == wanted).or(names.first())?.clone();
         let max = std::fs::read_to_string(format!("/sys/class/{subsystem}/{name}/max_brightness")).ok()?.trim().parse().ok().filter(|m| *m > 0)?;
-        Some(Device { subsystem, name, max })
+        Some(Device { at: At::Sys { subsystem, name }, max })
     }
 
-    fn dir(&self) -> PathBuf {
-        PathBuf::from(format!("/sys/class/{}/{}", self.subsystem, self.name))
+    fn name(&self) -> String {
+        match &self.at {
+            At::Sys { name, .. } => name.clone(),
+            At::Wire(wire) => format!("{wire:?}"),
+        }
+    }
+
+    /// Where it is in sysfs.
+    fn dir(&self) -> Option<PathBuf> {
+        let At::Sys { subsystem, name } = &self.at else { return None };
+        Some(PathBuf::from(format!("/sys/class/{subsystem}/{name}")))
+    }
+
+    /// Its level now; slow, for a thread.
+    fn read(&self) -> io::Result<u32> {
+        match (&self.at, self.dir()) {
+            (At::Wire(wire), _) => Ok(wire.read()?.0),
+            (_, Some(dir)) => std::fs::read_to_string(dir.join("brightness"))?.trim().parse().map_err(io::Error::other),
+            _ => Err(io::ErrorKind::NotFound.into()),
+        }
     }
 }
 
@@ -59,31 +97,33 @@ struct Level {
     known: bool,
     wanted: Option<u32>,
     writing: bool,
+    /// When it was last set or read.
+    touched: Option<Instant>,
     read_coalesce: Coalesce,
     restore: Option<i32>,
 }
 
 impl Level {
-    fn value_of(&self, kind: Kind, raw: u32) -> i32 {
+    fn value_of(&self, kind: &Kind, raw: u32) -> i32 {
         let max = self.device.as_ref().map_or(1, |d| d.max);
         match kind {
-            Kind::Screen => ((raw as f64 * 100.0 / max as f64).round() as i32).clamp(0, 100),
             Kind::Keyboard => raw.min(max) as i32,
+            _ => ((raw as f64 * 100.0 / max as f64).round() as i32).clamp(0, 100),
         }
     }
 
-    fn clamp(&self, kind: Kind, value: i32) -> i32 {
+    fn clamp(&self, kind: &Kind, value: i32) -> i32 {
         match kind {
-            Kind::Screen => value.clamp(MIN, 100),
             Kind::Keyboard => value.clamp(0, self.device.as_ref().map_or(0, |d| d.max as i32)),
+            _ => value.clamp(kind.min(), 100),
         }
     }
 
-    fn raw(&self, kind: Kind, value: i32) -> u32 {
+    fn raw(&self, kind: &Kind, value: i32) -> u32 {
         let max = self.device.as_ref().map_or(1, |d| d.max);
         match kind {
-            Kind::Screen => (value as f64 * max as f64 / 100.0).round() as u32,
             Kind::Keyboard => value as u32,
+            _ => (value as f64 * max as f64 / 100.0).round() as u32,
         }
     }
 }
@@ -92,6 +132,9 @@ impl Level {
 struct State {
     screen: Level,
     keyboard: Level,
+    /// The external monitors that take commands, by output.
+    monitors: BTreeMap<String, Level>,
+    looking: Coalesce,
     dimmed: bool,
     plugged: Option<i32>,
     wanted: Option<String>,
@@ -103,109 +146,184 @@ thread_local! {
     static KB_STEPS: Rc<VecModel<SharedString>> = Rc::new(VecModel::default());
 }
 
-fn level<T>(kind: Kind, f: impl FnOnce(&mut Level) -> T) -> T {
+/// None for a monitor that went.
+fn level<T>(kind: &Kind, f: impl FnOnce(&mut Level) -> T) -> Option<T> {
     STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        f(if kind == Kind::Screen { &mut s.screen } else { &mut s.keyboard })
+        let s = &mut *s.borrow_mut();
+        Some(f(match kind {
+            Kind::Screen => &mut s.screen,
+            Kind::Keyboard => &mut s.keyboard,
+            Kind::Monitor(output) => s.monitors.get_mut(output)?,
+        }))
     })
 }
 
-pub fn available() -> bool {
-    level(Kind::Screen, |l| l.device.is_some())
+fn has(kind: &Kind) -> bool {
+    level(kind, |l| l.device.is_some()) == Some(true)
 }
 
-pub fn set(kind: Kind, value: i32) {
+/// What sets the brightness of the display on an output.
+fn of(output: &str) -> Option<Kind> {
+    let own = || monitors::internal(output) || platform::outputs().len() <= 1;
+    Some(Kind::Monitor(output.into())).filter(has).or_else(|| Some(Kind::Screen).filter(|k| has(k) && own()))
+}
+
+/// What the keys and the bar set: the display in use, or else one that can be.
+fn current() -> Option<Kind> {
+    let any = || STATE.with(|s| s.borrow().monitors.keys().next().cloned()).map(Kind::Monitor);
+    of(&compositor::focused_output()).or_else(|| Some(Kind::Screen).filter(has)).or_else(any)
+}
+
+/// What the panel sets: the display it is on.
+fn shown() -> Option<Kind> {
+    monitors::selected().map_or_else(current, |(output, on)| of(&output).filter(|_| on))
+}
+
+pub fn available() -> bool {
+    current().is_some()
+}
+
+pub fn set(kind: &Kind, value: i32) {
     let start = level(kind, |l| {
         l.device.as_ref()?;
         l.value = l.clamp(kind, value);
         l.wanted = Some(l.raw(kind, l.value));
+        l.touched = Some(Instant::now());
         Some(!std::mem::replace(&mut l.writing, true))
     });
-    let Some(start) = start else { return };
+    let Some(start) = start.flatten() else { return };
     osd::quiet(kind.key());
     publish();
     if start {
-        let _ = slint::spawn_local(write(kind));
+        let _ = slint::spawn_local(write(kind.clone()));
+    }
+}
+
+/// Sets the display the panel is on.
+pub fn set_shown(percent: f32) {
+    if let Some(kind) = shown() {
+        set(&kind, percent.round() as i32);
     }
 }
 
 async fn write(kind: Kind) {
-    while let Some((device, raw)) = level(kind, |l| Some((l.device.clone()?, l.wanted.take()?))) {
+    while let Some((device, raw)) = level(&kind, |l| Some((l.device.clone()?, l.wanted.take()?))).flatten() {
         if let Err(e) = set_brightness(&device, raw).await {
-            eprintln!("speshell: brightness: {}: {e}", device.name);
+            eprintln!("speshell: brightness: {}: {e}", device.name());
         }
     }
-    level(kind, |l| l.writing = false);
-    reread(kind);
+    level(&kind, |l| l.writing = false);
+    reread(&kind);
 }
 
 async fn set_brightness(device: &Device, raw: u32) -> zbus::Result<()> {
+    let (subsystem, name) = match &device.at {
+        At::Sys { subsystem, name } => (*subsystem, name.as_str()),
+        At::Wire(wire) => {
+            let wire = wire.clone();
+            return Ok(blocking::unblock(move || wire.write(raw)).await?);
+        }
+    };
     let session = crate::power::session::session();
     if session.is_empty() {
         return Err(zbus::Error::Failure("no logind session".into()));
     }
     let conn = bus::system().await?;
-    bus::call(&conn, "org.freedesktop.login1", &session, "org.freedesktop.login1.Session", "SetBrightness", &(device.subsystem, device.name.as_str(), raw))
-        .await
+    bus::call(&conn, "org.freedesktop.login1", &session, "org.freedesktop.login1.Session", "SetBrightness", &(subsystem, name, raw)).await
 }
 
-async fn read_now(kind: Kind) {
-    let Some(device) = level(kind, |l| l.device.clone()) else { return };
-    let path = device.dir().join("brightness");
-    let Some(raw) = blocking::unblock(move || std::fs::read_to_string(path).ok()?.trim().parse::<u32>().ok()).await else { return };
-    let (value, first) = level(kind, |l| {
+async fn read_now(kind: &Kind) {
+    let monitor = matches!(kind, Kind::Monitor(_));
+    let device = level(kind, |l| l.device.clone().filter(|_| !monitor || !l.writing && l.touched.is_none_or(|at| at.elapsed() > FRESH)));
+    let Some(device) = device.flatten() else { return };
+    let Ok(raw) = blocking::unblock(move || device.read()).await else { return };
+    let read = level(kind, |l| {
         let value = l.value_of(kind, raw);
         let first = !std::mem::replace(&mut l.known, true);
         if !l.writing && l.wanted.is_none() {
             l.value = value;
+            l.touched = Some(Instant::now());
         }
         (value, first)
     });
-    if osd::changed(kind.key(), Some(value as f64)) {
+    let Some((value, first)) = read else { return };
+    // Nothing tells of a monitor's own buttons, so its news is old by the time it is read.
+    if !monitor && osd::changed(kind.key(), Some(value as f64)) {
         osd::show_level(kind.key());
     }
     publish();
-    if first && kind == Kind::Screen {
+    if first && *kind == Kind::Screen {
         power_source_changed();
     }
 }
 
-fn reread(kind: Kind) {
+fn reread(kind: &Kind) {
     level(kind, |l| {
         if l.device.is_some() {
-            l.read_coalesce.run(move || read_now(kind));
+            let kind = kind.clone();
+            l.read_coalesce.run(move || {
+                let kind = kind.clone();
+                async move { read_now(&kind).await }
+            });
         }
     });
 }
 
 pub fn refresh() {
-    reread(Kind::Screen);
-    reread(Kind::Keyboard);
+    let monitors: Vec<Kind> = STATE.with(|s| s.borrow().monitors.keys().cloned().map(Kind::Monitor).collect());
+    for kind in [Kind::Screen, Kind::Keyboard].iter().chain(&monitors) {
+        reread(kind);
+    }
+    look();
+}
+
+/// Finds the external monitors that take commands, asking again those that didn't answer.
+fn look() {
+    let looking = || async {
+        let outputs: Vec<String> = platform::outputs().into_iter().filter(|o| !monitors::internal(o)).collect();
+        let new: Vec<String> = STATE.with(|s| {
+            let known = &mut s.borrow_mut().monitors;
+            known.retain(|output, _| outputs.contains(output));
+            outputs.into_iter().filter(|o| !known.contains_key(o)).collect()
+        });
+        for output in new {
+            let asked = output.clone();
+            if let Some((wire, raw, max)) = blocking::unblock(move || ddc::find(&asked)).await {
+                let mut level = Level { device: Some(Device { at: At::Wire(wire), max }), known: true, touched: Some(Instant::now()), ..Level::default() };
+                level.value = level.value_of(&Kind::Monitor(output.clone()), raw);
+                STATE.with(|s| s.borrow_mut().monitors.insert(output, level));
+            }
+        }
+        publish();
+    };
+    STATE.with(|s| s.borrow().looking.run(looking));
 }
 
 pub fn step(direction: i32) {
-    let value = level(Kind::Screen, |l| l.value);
-    set(Kind::Screen, value + direction.signum() * 5);
+    let Some(kind) = current() else { return };
+    let value = level(&kind, |l| l.value).unwrap_or_default();
+    set(&kind, value + direction.signum() * 5);
 }
 
+/// Idling dims the laptop. A monitor may keep each change in memory that wears, and it is
+/// turned off soon after.
 pub fn dim(on: bool) {
     if STATE.with(|s| std::mem::replace(&mut s.borrow_mut().dimmed, on)) == on {
         return;
     }
     for kind in [Kind::Screen, Kind::Keyboard] {
-        let next = level(kind, |l| {
+        let next = level(&kind, |l| {
             l.device.as_ref()?;
             if !on {
                 return l.restore.take();
             }
-            let floor = if kind == Kind::Screen { MIN } else { 0 };
-            (l.value > floor).then(|| {
+            (l.value > kind.min()).then(|| {
                 l.restore = Some(l.value);
                 if kind == Kind::Screen { (l.value as f64 / 4.0).round() as i32 } else { 0 }
             })
         });
-        if let Some(value) = next {
-            set(kind, value);
+        if let Some(value) = next.flatten() {
+            set(&kind, value);
         }
     }
 }
@@ -222,7 +340,7 @@ pub fn power_source_changed() {
         let dimmed = s.dimmed && s.screen.restore.is_some();
         let current = if dimmed { s.screen.restore.unwrap_or(0) } else { s.screen.value };
         let next = if on_battery {
-            let limit = limit.clamp(MIN, 100);
+            let limit = limit.clamp(Kind::Screen.min(), 100);
             if current <= limit {
                 return None;
             }
@@ -238,18 +356,18 @@ pub fn power_source_changed() {
         Some(next)
     });
     if let Some(value) = next {
-        set(Kind::Screen, value);
+        set(&Kind::Screen, value);
     }
 }
 
-fn osd_level(kind: Kind) -> Option<osd::Level> {
+fn osd_level(kind: &Kind) -> Option<osd::Level> {
     level(kind, |l| {
         let device = l.device.as_ref().filter(|_| l.known)?;
-        let max = if kind == Kind::Screen { 100 } else { device.max };
-        let (header, icon) = if kind == Kind::Screen { ("Displays", "brightness") } else { ("Keyboard", "keyboard") };
+        let (header, icon, max) = if *kind == Kind::Keyboard { ("Keyboard", "keyboard", device.max) } else { ("Displays", "brightness", 100) };
         let text = if l.value == 0 { "Off".into() } else { format!("{}%", (l.value as f64 * 100.0 / max as f64).round()) };
         Some(osd::Level { header: header.into(), icon: icon.into(), value: l.value as f32, maximum: max as f32, text })
     })
+    .flatten()
 }
 
 fn steps(max: u32) -> Vec<SharedString> {
@@ -259,56 +377,55 @@ fn steps(max: u32) -> Vec<SharedString> {
     (0..=max).map(|i| names.get(i as usize).map_or_else(|| percent(i), |n| n.to_string()).into()).collect()
 }
 
-fn view(s: &State) -> (BacklightState, Vec<SharedString>) {
-    let kb_max = s.keyboard.device.as_ref().map_or(0, |d| d.max);
+pub fn publish() {
+    let (current, shown) = (current(), shown());
+    let value = |kind: &Option<Kind>| kind.as_ref().and_then(|k| level(k, |l| l.value));
+    let (kb_max, kb_level) = level(&Kind::Keyboard, |l| (l.device.as_ref().map_or(0, |d| d.max), l.value)).unwrap_or_default();
     let state = BacklightState {
-        available: s.screen.device.is_some(),
-        brightness: s.screen.value as f32,
+        available: current.is_some(),
+        brightness: value(&current).unwrap_or_default() as f32,
+        shown_available: shown.is_some(),
+        shown_brightness: value(&shown).unwrap_or_default() as f32,
+        shown_minimum: shown.as_ref().map_or(0, Kind::min) as f32,
         keyboard_max: kb_max as i32,
-        keyboard_level: s.keyboard.value,
+        keyboard_level: kb_level,
     };
-    let kb_steps = if kb_max > 0 { steps(kb_max) } else { Vec::new() };
-    (state, kb_steps)
-}
-
-fn publish() {
-    let (state, kb_steps) = STATE.with(|s| view(&s.borrow()));
-    KB_STEPS.with(|m| sync_rows(m, kb_steps));
+    KB_STEPS.with(|m| sync_rows(m, if kb_max > 0 { steps(kb_max) } else { Vec::new() }));
     windows::publish("display.backlight", move |w| w.global::<crate::Display>().set_backlight(state.clone()));
     super::publish_bar();
 }
 
 pub fn command(args: &str) -> Option<String> {
-    let screen = available();
+    let current = current();
     let mut words = args.split_whitespace();
-    Some(match (words.next().unwrap_or("get"), words.next()) {
-        ("up" | "down", None) if !screen => String::new(),
-        ("get" | "set", _) if !screen => "error: no backlight here".into(),
-        ("get", None) => level(Kind::Screen, |l| l.value).to_string(),
-        (dir @ ("up" | "down"), None) => {
+    Some(match (words.next().unwrap_or("get"), words.next(), current) {
+        ("up" | "down", None, None) => String::new(),
+        ("get" | "set", _, None) => "error: no display here lets its brightness be set".into(),
+        ("get", None, Some(kind)) => level(&kind, |l| l.value).unwrap_or_default().to_string(),
+        (dir @ ("up" | "down"), None, Some(kind)) => {
             let direction = if dir == "up" { 1 } else { -1 };
             let _ = slint::spawn_local(async move {
-                read_now(Kind::Screen).await;
+                read_now(&kind).await;
                 step(direction);
                 osd::show_level("brightness");
             });
             String::new()
         }
-        ("set", Some(n)) => {
-            set(Kind::Screen, n.trim_end_matches('%').parse().ok()?);
+        ("set", Some(n), Some(kind)) => {
+            set(&kind, n.trim_end_matches('%').parse().ok()?);
             osd::show_level("brightness");
             String::new()
         }
-        ("keyboard", None) if level(Kind::Keyboard, |l| l.device.is_some()) => {
+        ("keyboard", None, _) if has(&Kind::Keyboard) => {
             let _ = slint::spawn_local(async {
-                read_now(Kind::Keyboard).await;
-                let (now, max) = level(Kind::Keyboard, |l| (l.value, l.device.as_ref().map_or(0, |d| d.max as i32)));
-                set(Kind::Keyboard, if now >= max { 0 } else { now + 1 });
+                read_now(&Kind::Keyboard).await;
+                let (now, max) = level(&Kind::Keyboard, |l| (l.value, l.device.as_ref().map_or(0, |d| d.max as i32))).unwrap_or_default();
+                set(&Kind::Keyboard, if now >= max { 0 } else { now + 1 });
                 osd::show_level("keyboard");
             });
             String::new()
         }
-        ("keyboard", None) => String::new(),
+        ("keyboard", None, _) => String::new(),
         _ => return None,
     })
 }
@@ -317,8 +434,17 @@ pub fn describe() -> String {
     STATE.with(|s| {
         let s = s.borrow();
         let one =
-            |l: &Level| l.device.as_ref().map_or_else(|| "none".into(), |d| format!("{} max={} value={} restore={:?}", d.name, d.max, l.value, l.restore));
-        format!("screen=({}), keyboard=({}), dimmed={}, plugged={:?}, uevents={}", one(&s.screen), one(&s.keyboard), s.dimmed, s.plugged, s.uevents.is_some())
+            |l: &Level| l.device.as_ref().map_or_else(|| "none".into(), |d| format!("{} max={} value={} restore={:?}", d.name(), d.max, l.value, l.restore));
+        let monitors: Vec<String> = s.monitors.iter().map(|(output, l)| format!("{output}: {}", one(l))).collect();
+        format!(
+            "screen=({}), keyboard=({}), monitors=[{}], dimmed={}, plugged={:?}, uevents={}",
+            one(&s.screen),
+            one(&s.keyboard),
+            monitors.join("; "),
+            s.dimmed,
+            s.plugged,
+            s.uevents.is_some()
+        )
     })
 }
 
@@ -340,7 +466,7 @@ fn uevents() -> std::io::Result<Async<OwnedFd>> {
 
 /// The start of the kernel's change uevent for a device: `change@<devpath>\0`. Reads sysfs.
 fn uevent_prefix(device: &Device) -> Option<Vec<u8>> {
-    let canonical = std::fs::canonicalize(device.dir()).ok()?;
+    let canonical = std::fs::canonicalize(device.dir()?).ok()?;
     let devpath = canonical.strip_prefix("/sys").ok()?;
     let mut prefix = format!("change@/{}", devpath.display()).into_bytes();
     prefix.push(0);
@@ -364,12 +490,12 @@ fn follow(prefixes: Vec<(Kind, Vec<u8>)>) -> Option<core::Task> {
                 let event = &buf[..n as usize];
                 for (kind, prefix) in &prefixes {
                     if event.starts_with(prefix) && !matched.contains(kind) {
-                        matched.push(*kind);
+                        matched.push(kind.clone());
                     }
                 }
             }
             for kind in matched {
-                reread(kind);
+                reread(&kind);
             }
         }
     }))
@@ -390,7 +516,7 @@ fn find() {
             (screen, keyboard, prefixes)
         })
         .await;
-        if !wanted.is_empty() && screen.as_ref().is_none_or(|d| d.name != wanted) {
+        if !wanted.is_empty() && screen.as_ref().is_none_or(|d| d.name() != wanted) {
             eprintln!("speshell: the configured backlight device '{wanted}' was not found");
         }
         let uevents = follow(prefixes);
@@ -410,9 +536,10 @@ pub fn start() {
     windows::publish("display.backlight.lists", move |w| {
         w.global::<crate::Display>().set_keyboard_steps(ModelRc::from(kb_steps.clone()));
     });
-    for kind in [Kind::Screen, Kind::Keyboard] {
-        osd::register_level(kind.key(), move || osd_level(kind), move |value| set(kind, value.round() as i32));
-    }
+    osd::register_level("brightness", || osd_level(&current()?), |value| _ = current().map(|kind| set(&kind, value.round() as i32)));
+    osd::register_level("keyboard", || osd_level(&Kind::Keyboard), |value| set(&Kind::Keyboard, value.round() as i32));
+    platform::on_outputs_changed(look);
+    compositor::on_focus_changed(publish);
     settings::on_change(|_| find());
     find();
 }

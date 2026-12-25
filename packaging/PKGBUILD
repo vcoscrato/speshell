@@ -110,6 +110,11 @@ package_speshell-git() {
   install -Dm755 packaging/speshell-greeter-theme.generator \
     "$pkgdir/usr/lib/systemd/system-generators/speshell-greeter-theme"
 
+  # The brightness of external monitors.
+  install -Dm644 packaging/60-speshell-brightness.rules "$pkgdir/usr/lib/udev/rules.d/60-speshell-brightness.rules"
+  install -d "$pkgdir/usr/lib/modules-load.d"
+  echo 'i2c-dev' >"$pkgdir/usr/lib/modules-load.d/speshell.conf"
+
   # The login screen's account, declared as greetd declares it so that it exists before
   # greetd is installed, and its one writable directory, owned by it.
   install -d "$pkgdir"/usr/lib/{sysusers,tmpfiles}.d

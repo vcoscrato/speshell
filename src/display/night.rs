@@ -1,7 +1,7 @@
 //! The night light, by [NightLight]: every output warmed to its temperature while it is
 //! enabled, through the compositor's gamma control, so nothing runs beside the shell. The
-//! Displays panel's header and `msg nightlight` switch it, writing [NightLight] enabled as
-//! Speshell does. An output another client holds keeps its colours, and the header says so.
+//! Displays panel and `msg nightlight` switch it, writing [NightLight] enabled as Speshell does.
+//! An output another client holds keeps its colours, and the panel says so.
 
 use std::cell::{Cell, RefCell};
 
@@ -51,14 +51,28 @@ fn error() -> String {
 
 fn publish() {
     let (available, on, error) = (platform::gamma_supported(), enabled() && platform::gamma_supported(), error());
+    let kelvin = settings::get().night_light.temperature as f32;
     windows::publish("display.night", move |w| {
         crate::slint_set!(w.global::<crate::Display>(),
-            set_night_available => available, set_night_on => on, set_night_error => error.as_str().into(),
+            set_night_available => available, set_night_on => on, set_night_error => error.as_str().into(), set_night_kelvin => kelvin,
         );
     });
 }
 
-/// The panel's header button.
+/// Warms the outputs while the slider moves; `keep_warmth` saves it.
+pub fn warm(kelvin: u32) {
+    if APPLIED.replace(Some(kelvin)) != Some(kelvin) {
+        platform::set_night_light(Some(kelvin));
+    }
+}
+
+pub fn keep_warmth(kelvin: u32) {
+    let result = settings::set_property("NightLight", "temperature", &kelvin.to_string());
+    ERROR.set(result.err().unwrap_or_default());
+    publish();
+}
+
+/// The panel's switch.
 pub fn toggle() {
     let _ = set_enabled(!enabled());
 }

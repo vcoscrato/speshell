@@ -57,16 +57,11 @@ enum Refresh {
 }
 
 impl Coalesce {
-    pub fn busy(&self) -> bool {
-        self.0.get() != Refresh::Idle
-    }
-
     pub fn run<F: Future<Output = ()> + 'static>(&self, work: impl FnMut() -> F + 'static) {
         self.run_then(work, || {});
     }
 
-    /// Returns true only to the caller that started the task. The final callback
-    /// runs with busy() cleared, so a view can publish both state changes.
+    /// Returns true only to the caller that started the task, which has ended when `done` runs.
     pub fn run_then<F: Future<Output = ()> + 'static>(&self, mut work: impl FnMut() -> F + 'static, done: impl FnOnce() + 'static) -> bool {
         if self.0.replace(Refresh::Queued) != Refresh::Idle {
             return false;

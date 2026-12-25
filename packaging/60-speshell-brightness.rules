@@ -1,0 +1,3 @@
+# External monitors take their brightness over the graphics card's I2C buses (DDC/CI): open
+# those to whoever sits at the computer.
+SUBSYSTEM=="i2c-dev", KERNEL=="i2c-[0-9]*", ATTRS{class}=="0x03*", TAG+="uaccess"

@@ -1,7 +1,8 @@
-//! The displays: the screen's brightness and the keyboard's backlight, the night light, and
-//! the monitors as the compositor arranges them, with the Displays panel and the bar's
-//! display button.
+//! The displays: their brightness and the keyboard's backlight, the night light, and the
+//! monitors as the compositor arranges them, with the Displays panel and the bar's display
+//! button.
 pub mod backlight;
+mod ddc;
 pub mod monitors;
 mod night;
 
@@ -47,7 +48,7 @@ fn load_wallpaper() {
     let Some(window) = panels::window() else { return };
     let display = window.global::<crate::Display>();
     display.set_wallpaper(Image::default());
-    if !themes::draws_wallpaper() || panels::showing() != "display" || display.get_tab_names().row_count() < 2 {
+    if !themes::draws_wallpaper() || panels::showing() != "display" || display.get_names().row_count() < 2 {
         return;
     }
     let source = themes::wallpaper_source(&themes::active());
@@ -69,10 +70,11 @@ pub fn start() {
     windows::publish("display.actions", |w| {
         crate::slint_set!(w.global::<crate::Display>(),
             on_load_wallpaper => load_wallpaper,
-            on_set_brightness => |v| backlight::set(Kind::Screen, v.round() as i32),
+            on_set_brightness => backlight::set_shown,
             on_step_brightness => backlight::step,
-            on_set_keyboard => |level| backlight::set(Kind::Keyboard, level),
+            on_set_keyboard => |level| backlight::set(&Kind::Keyboard, level),
             on_toggle_night => night::toggle,
+            on_warm => |k| night::warm(k.round() as u32), on_keep_warmth => |k| night::keep_warmth(k.round() as u32),
         );
     });
     // Opening reads the displays and the backlights again, for changes no event tells of.
@@ -80,6 +82,8 @@ pub fn start() {
         if shown {
             backlight::refresh();
             monitors::refresh();
+        } else {
+            monitors::refresh_soon();
         }
     });
     publish_bar();

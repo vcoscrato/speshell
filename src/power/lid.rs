@@ -36,6 +36,7 @@ pub fn follow() {
         return;
     }
     COALESCE.with(|c| c.run(sync_lid));
+    monitors::refresh_soon();
 }
 
 async fn sync_lid() {

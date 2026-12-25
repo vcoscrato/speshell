@@ -295,6 +295,8 @@ export component SelectMenu inherits Pressable {
     in property <[string]> options;
     in-out property <int> current: -1;
     in property <string> placeholder;
+    // The narrowest its menu gets.
+    in property <length> menu-width: Theme.panel-width / 2;
     callback selected(int);
     property <bool> open: popup.is-open;
     property <int> highlighted;
@@ -344,7 +346,7 @@ export component SelectMenu inherits Pressable {
     FocusRing { shown: root.focused; }
     popup := PopupWindow {
         x: root.width - self.width; y: root.height + Theme.spacing-tiny;
-        width: max(root.width, Theme.panel-width / 2, menu.preferred-width); height: menu.preferred-height;
+        width: max(root.width, root.menu-width, menu.preferred-width); height: menu.preferred-height;
         close-policy: close-on-click-outside; forward-focus: keys;
         keys := FocusScope {
             key-pressed(event) => {

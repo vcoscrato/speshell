@@ -88,6 +88,8 @@ struct RawMonitor {
     x: i64,
     y: i64,
     mirror_of: String,
+    physical_width: f64,
+    physical_height: f64,
     active_workspace: WorkspaceRef,
     special_workspace: WorkspaceRef,
 }
@@ -180,6 +182,7 @@ thread_local! {
     static FOCUSED: RefCell<String> = const { RefCell::new(String::new()) };
     static WORKSPACES_SYNC: Coalesce = Coalesce::default();
     static OUTPUT_LISTENERS: Listeners = const { Listeners::new() };
+    static RELOAD_LISTENERS: Listeners = const { Listeners::new() };
     static FOCUS_LISTENERS: Listeners = const { Listeners::new() };
     static DEVICE_LISTENERS: Listeners = const { Listeners::new() };
     static TRACKS_WORKSPACES: Cell<bool> = const { Cell::new(false) };
@@ -188,6 +191,11 @@ thread_local! {
 /// Displays came or went.
 pub fn on_outputs_changed(f: impl Fn() + 'static) {
     OUTPUT_LISTENERS.with(|l| l.add(Rc::new(f)));
+}
+
+/// The compositor read its config again, which drops what `arrange` set.
+pub fn on_reloaded(f: impl Fn() + 'static) {
+    RELOAD_LISTENERS.with(|l| l.add(Rc::new(f)));
 }
 
 /// Another screen took the focus.
@@ -272,7 +280,11 @@ fn on_event(line: &[u8]) {
         }
         "workspace" | "workspacev2" | "createworkspace" | "createworkspacev2" | "destroyworkspace" | "destroyworkspacev2" | "openwindow" | "closewindow"
         | "movewindow" | "movewindowv2" | "moveworkspace" | "moveworkspacev2" | "renameworkspace" | "windowtitle" | "windowtitlev2" => workspaces_changed(),
-        "activelayout" | "configreloaded" => DEVICE_LISTENERS.with(Listeners::notify),
+        "activelayout" => DEVICE_LISTENERS.with(Listeners::notify),
+        "configreloaded" => {
+            DEVICE_LISTENERS.with(Listeners::notify);
+            RELOAD_LISTENERS.with(Listeners::notify);
+        }
         "monitoradded" | "monitoraddedv2" | "monitorremoved" | "monitorremovedv2" => OUTPUT_LISTENERS.with(Listeners::notify),
         _ => {}
     }
@@ -366,6 +378,8 @@ pub struct Monitor {
     pub x: i64,
     pub y: i64,
     pub mirror_of: String,
+    /// Its diagonal, to the half inch; 0 when it doesn't say.
+    pub inches: f64,
 }
 
 pub fn parse_mode(text: &str) -> Option<(i64, i64, f64)> {
@@ -401,6 +415,7 @@ fn parse_monitor(m: &RawMonitor, names: &HashMap<i64, String>) -> Option<Monitor
         x: m.x,
         y: m.y,
         mirror_of: m.mirror_of.parse().ok().and_then(|id| names.get(&id).cloned()).unwrap_or_default(),
+        inches: (m.physical_width.hypot(m.physical_height) / 25.4 * 2.0).round() / 2.0,
     })
 }
 
@@ -409,9 +424,11 @@ fn parse_monitors(all: &[RawMonitor]) -> Vec<Monitor> {
     all.iter().filter_map(|m| parse_monitor(m, &names)).collect()
 }
 
-/// Every display, those turned off included; None when the compositor didn't answer.
+/// Every display, those turned off included; None when the compositor didn't answer. The one
+/// Hyprland makes up when none is on isn't a display.
 pub async fn monitors() -> Option<Vec<Monitor>> {
-    json::<Vec<RawMonitor>>("monitors all").await.map(|raw| parse_monitors(&raw))
+    let raw: Vec<RawMonitor> = json("monitors all").await?;
+    Some(parse_monitors(&raw).into_iter().filter(|m| m.name != "FALLBACK").collect())
 }
 
 fn monitor_rule(m: &Monitor) -> String {
@@ -431,12 +448,9 @@ fn monitor_rule(m: &Monitor) -> String {
     )
 }
 
-/// Sets these displays as given, one by one; the others keep theirs.
+/// Sets these displays as given, all at once, as they would overlap on the way; the others keep theirs.
 pub async fn arrange(monitors: &[Monitor]) -> Result<(), String> {
-    for m in monitors {
-        configure(&monitor_rule(m)).await?;
-    }
-    Ok(())
+    configure(&monitors.iter().map(monitor_rule).collect::<Vec<_>>().join(" ")).await
 }
 
 /// Turns every display's picture off or back on, leaving the arrangement alone.

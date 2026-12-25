@@ -1,20 +1,24 @@
-//! The compositor's displays for the Displays panel: draft of mode, scale, rotation, layout and
-//! position, applied on request with 15 s rollback confirmation.
+//! The compositor's displays, as the Displays panel shows and changes them: mode, scale, rotation,
+//! layout and position. What could leave a screen dark goes back by itself after 15 s unless it is
+//! kept. An arrangement is remembered for the displays it was made with, as the compositor
+//! forgets it when it reads its config again.
 
 use std::{
     cell::{Cell, RefCell},
+    path::PathBuf,
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use slint::{ModelRc, SharedString, VecModel};
 
+use crate::bar::panels;
 use crate::components::sync_rows;
 pub use crate::core::compositor::Monitor;
 use crate::core::compositor::{self, mode_key, parse_mode};
-use crate::core::{Coalesce, windows};
+use crate::core::{Coalesce, files, paths, windows};
 use crate::notifications::osd;
 use crate::{DisplayTile, MonitorsState};
 
@@ -22,12 +26,15 @@ const KEEP: i32 = 15;
 const SCALES: [f64; 8] = [1.0, 1.25, 1.5, 1.6, 1.75, 2.0, 2.5, 3.0];
 const ROTATIONS: [&str; 8] = ["Normal", "90°", "180°", "270°", "Flipped", "Flipped 90°", "Flipped 180°", "Flipped 270°"];
 const LAYOUTS: [&str; 3] = ["extend", "mirror", "single"];
-const EDGES: [&str; 4] = ["left", "right", "above", "below"];
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SavedMonitor {
     name: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default = "yes")]
+    on: bool,
     mode: String,
     x: f64,
     y: f64,
@@ -36,10 +43,13 @@ struct SavedMonitor {
     mirror_of: String,
 }
 
-fn mode_label(key: &str) -> String {
-    let Some((w, h, r)) = parse_mode(key) else { return "Preferred".into() };
-    let rate = if (r - r.round()).abs() < 0.01 { format!("{}", r.round()) } else { format!("{r:.2}") };
-    format!("{w} × {h} · {rate} Hz")
+fn yes() -> bool {
+    true
+}
+
+/// Whether an output is the laptop's own display.
+pub fn internal(output: &str) -> bool {
+    ["eDP-", "LVDS-", "DSI-"].iter().any(|p| output.starts_with(p))
 }
 
 impl Monitor {
@@ -52,8 +62,8 @@ impl Monitor {
         let (width, height, _) = parse_mode(&mode).unwrap_or((1, 1, 0.0));
         Some(Monitor {
             name: s.name,
-            model: String::new(),
-            on: true,
+            model: s.model,
+            on: s.on,
             focused: false,
             width,
             height,
@@ -64,12 +74,15 @@ impl Monitor {
             x: s.x.round() as i64,
             y: s.y.round() as i64,
             mirror_of: s.mirror_of,
+            inches: 0.0,
         })
     }
 
     pub fn to_json(&self) -> Value {
         serde_json::to_value(SavedMonitor {
             name: self.name.clone(),
+            model: self.model.clone(),
+            on: self.on,
             mode: self.mode.clone(),
             x: self.x as f64,
             y: self.y as f64,
@@ -81,7 +94,7 @@ impl Monitor {
     }
 
     pub fn internal(&self) -> bool {
-        ["eDP-", "LVDS-", "DSI-"].iter().any(|p| self.name.starts_with(p))
+        internal(&self.name)
     }
 
     /// Logical size after rotation and scale; falls back to first advertised mode or 1920×1080
@@ -142,21 +155,155 @@ fn scales(m: &Monitor) -> Vec<f64> {
     out
 }
 
+/// The sizes a display offers, the largest first.
+fn resolutions(m: &Monitor) -> Vec<(i64, i64)> {
+    let mut out: Vec<(i64, i64)> = m.modes.iter().filter_map(|k| parse_mode(k)).map(|(w, h, _)| (w, h)).collect();
+    out.dedup();
+    out
+}
+
+/// The refresh rates at its size, the fastest first; of those that read the same (59.94 and 60), the first.
+fn rates(m: &Monitor, size: (i64, i64)) -> Vec<f64> {
+    let mut out: Vec<f64> = m.modes.iter().filter_map(|k| parse_mode(k)).filter(|&(w, h, _)| (w, h) == size).map(|(.., r)| r).collect();
+    out.dedup_by_key(|r| r.round() as i64);
+    out
+}
+
+/// What people call it: its model, with the port when two are alike.
+fn title(m: &Monitor, all: &[Monitor]) -> String {
+    let alike = all.iter().filter(|o| o.model == m.model).count() > 1;
+    match (m.internal(), m.model.as_str()) {
+        (true, _) => "Built-in display".into(),
+        (_, "") => m.name.clone(),
+        (_, model) if alike => format!("{model} ({})", m.name),
+        (_, model) => model.into(),
+    }
+}
+
+fn detail(m: &Monitor) -> String {
+    let size = (m.inches > 0.0).then(|| format!("{}″", m.inches));
+    let mode = if m.on { parse_mode(&m.mode).map(|(w, h, r)| format!("{w} × {h} · {} Hz", r.round())) } else { Some("Off".into()) };
+    size.into_iter().chain(mode).collect::<Vec<_>>().join(" · ")
+}
+
+/// Where a display dropped at (x, y) lands: against the nearest side of another, lined up with it when close to that.
+fn land(m: &Monitor, others: &[&Monitor], (x, y): (i64, i64)) -> (i64, i64) {
+    let (w, h) = m.size();
+    let along = |at: i64, len: i64, start: i64, room: i64| {
+        let near = room.min(len) / 7;
+        let lined = [start, start + room - len, start + (room - len) / 2].into_iter().find(|to| (to - at).abs() <= near);
+        lined.unwrap_or_else(|| at.clamp(start - len + near, start + room - near))
+    };
+    let free = |&(px, py): &(i64, i64)| {
+        others.iter().all(|o| {
+            let (ow, oh) = o.size();
+            px >= o.x + ow || px + w <= o.x || py >= o.y + oh || py + h <= o.y
+        })
+    };
+    let sides = |o: &&Monitor| {
+        let (ow, oh) = o.size();
+        let (ax, ay) = (along(x, w, o.x, ow), along(y, h, o.y, oh));
+        // The side its middle is on, beside sooner than above, as displays mostly stand.
+        let (dx, dy) = ((2 * (x - o.x) + w - ow) as f64 / (w + ow) as f64, (2 * (y - o.y) + h - oh) as f64 / (h + oh) as f64);
+        let toward = if dx.abs() * 1.5 >= dy.abs() { i32::from(dx > 0.0) } else { 2 + i32::from(dy > 0.0) };
+        let far = |n: i32| if n == toward { 0 } else { w + ow + h + oh };
+        [(0, (o.x - w, ay)), (1, (o.x + ow, ay)), (2, (ax, o.y - h)), (3, (ax, o.y + oh))].map(|(n, at)| (far(n), at))
+    };
+    let near = |&(far, (px, py)): &(i64, (i64, i64))| far.pow(2) + (px - x).pow(2) + (py - y).pow(2);
+    others.iter().flat_map(sides).filter(|(_, at)| free(at)).min_by_key(near).map_or((m.x, m.y), |(_, at)| at)
+}
+
 fn rotations(m: &Monitor) -> Vec<i64> {
     (0..4).chain((m.transform >= 4).then_some(m.transform)).collect()
+}
+
+/// An arrangement someone chose, and what the compositor's config had the same displays at.
+#[derive(Clone)]
+struct Kept {
+    was: Vec<Monitor>,
+    now: Vec<Monitor>,
+}
+
+/// Whether these are the same displays, on the same outputs.
+fn same(a: &[Monitor], b: &[Monitor]) -> bool {
+    a.len() == b.len() && a.iter().all(|a| b.iter().any(|b| (&a.name, &a.model) == (&b.name, &b.model)))
+}
+
+/// Whether the displays stand the same.
+fn alike(a: &[Monitor], b: &[Monitor]) -> bool {
+    let place = |m: &Monitor| (m.mode.clone(), m.transform, m.mirror_of.clone(), if m.mirror_of.is_empty() { (m.x, m.y) } else { (0, 0) });
+    let fits = |a: &Monitor, b: &Monitor| a.on == b.on && (!a.on || (place(a) == place(b) && (a.scale - b.scale).abs() < 0.01));
+    same(a, b) && a.iter().all(|a| b.iter().any(|b| a.name == b.name && fits(a, b)))
+}
+
+/// Remembers an arrangement for its displays, unless it is the one the config has.
+fn remember(kept: &mut Vec<Kept>, was: Vec<Monitor>, now: Vec<Monitor>) {
+    let before = kept.iter().position(|k| same(&k.now, &now)).map(|i| kept.remove(i));
+    let was = before.filter(|k| alike(&k.now, &was)).map_or(was, |k| k.was);
+    if !alike(&was, &now) {
+        kept.push(Kept { was, now });
+    }
+}
+
+fn kept_path() -> PathBuf {
+    paths::data_dir().join("displays.json")
+}
+
+fn kept() -> Vec<Kept> {
+    let text = std::fs::read_to_string(kept_path()).unwrap_or_default();
+    let all: Vec<[Vec<Value>; 2]> = serde_json::from_str(&text).unwrap_or_default();
+    let monitors = |list: &[Value]| list.iter().filter_map(Monitor::from_json).collect();
+    all.iter().map(|[was, now]| Kept { was: monitors(was), now: monitors(now) }).collect()
+}
+
+fn keep_arrangement(was: Vec<Monitor>, now: Vec<Monitor>) {
+    let mut kept = kept();
+    remember(&mut kept, was, now);
+    let json = |list: &[Monitor]| Value::from_iter(list.iter().map(Monitor::to_json));
+    let text = Value::from_iter(kept.iter().map(|k| Value::from_iter([json(&k.was), json(&k.now)]))).to_string();
+    if let Err(e) = files::write_atomic(&kept_path(), text) {
+        eprintln!("speshell: {}: {e}", kept_path().display());
+    }
+}
+
+/// Puts the displays as they were kept, once each time they come or the compositor starts over
+/// with its config, and only from what that config had them at: changed since, it has its way.
+fn restore() {
+    let lid_closed = crate::power::session::lid_closed() == Some(true);
+    let now = with(|s| {
+        if s.phase.busy() || s.monitors.is_empty() || s.restored.as_ref().is_some_and(|r| same(r, &s.monitors)) {
+            return None;
+        }
+        s.restored = Some(s.monitors.clone());
+        let mut kept = kept().into_iter().find(|k| same(&k.now, &s.monitors))?;
+        let mut current = s.monitors.clone();
+        // Behind a closed lid, the laptop's own display is the lid's to turn on.
+        if lid_closed && kept.now.iter().any(|m| m.on && !m.internal()) {
+            for list in [&mut kept.was, &mut kept.now, &mut current] {
+                list.retain(|m| !m.internal());
+            }
+        }
+        alike(&kept.was, &current).then_some(kept.now)
+    });
+    if let Some(now) = now {
+        run(now, Phase::Restoring);
+    }
 }
 
 #[derive(Default)]
 enum Phase {
     #[default]
     Idle,
+    /// A change to be confirmed.
     Applying {
         rollback: Vec<Monitor>,
     },
+    /// A change that keeps every picture on.
     Layout {
         rollback: Vec<Monitor>,
         announce: bool,
     },
+    Restoring,
     Confirming {
         rollback: Vec<Monitor>,
         left: i32,
@@ -177,31 +324,22 @@ impl Phase {
     }
 
     fn running(&self) -> bool {
-        matches!(self, Self::Applying { .. } | Self::Layout { .. } | Self::Reverting { .. })
+        self.busy() && !matches!(self, Self::Confirming { .. })
     }
 
     fn seconds_left(&self) -> i32 {
         if let Self::Confirming { left, .. } = *self { left } else { -1 }
     }
 
-    fn rollback(&self) -> &[Monitor] {
-        match self {
-            Self::Idle => &[],
-            Self::Applying { rollback }
-            | Self::Layout { rollback, .. }
-            | Self::Confirming { rollback, .. }
-            | Self::Reverting { rollback, .. }
-            | Self::RetryRevert { rollback, .. } => rollback,
-        }
-    }
-
     fn label(&self) -> String {
         match self {
-            Self::Idle | Self::RetryRevert { .. } => "Idle".into(),
+            Self::Idle => "Idle".into(),
             Self::Applying { .. } => "Applying".into(),
             Self::Layout { .. } => "Layout".into(),
+            Self::Restoring => "Restoring".into(),
             Self::Confirming { left, .. } => format!("Confirming({left})"),
             Self::Reverting { .. } => "Reverting".into(),
+            Self::RetryRevert { .. } => "RetryRevert".into(),
         }
     }
 }
@@ -209,47 +347,42 @@ impl Phase {
 #[derive(Default)]
 struct State {
     monitors: Vec<Monitor>,
-    loaded: bool,
+    /// The displays as the panel shows them: as they are, or as the change under way has them.
     draft: Vec<Monitor>,
-    summary: String,
     selected: String,
     phase: Phase,
     change_error: String,
     read_error: String,
     read_coalesce: Coalesce,
     lists: Lists,
+    /// The display being dragged, and where it would land.
+    dragged: Option<(String, (i64, i64))>,
+    /// The displays `restore` last saw to.
+    restored: Option<Vec<Monitor>>,
+    /// `light_up` did, and none is on yet.
+    lit_up: bool,
+    /// The screen the panel was on for the change last made, which may take it away.
+    watched: Option<(String, Instant)>,
 }
 
 /// The panel's lists.
 #[derive(Clone, Default)]
 struct Lists {
-    tab_names: Rc<VecModel<SharedString>>,
-    tab_icons: Rc<VecModel<SharedString>>,
+    names: Rc<VecModel<SharedString>>,
     tiles: Rc<VecModel<DisplayTile>>,
-    modes: Rc<VecModel<SharedString>>,
+    resolutions: Rc<VecModel<SharedString>>,
+    rates: Rc<VecModel<SharedString>>,
     scales: Rc<VecModel<SharedString>>,
     rotations: Rc<VecModel<SharedString>>,
 }
 
 impl State {
-    fn busy(&self) -> bool {
-        self.phase.busy() || self.read_coalesce.busy()
-    }
-
-    fn pending(&self) -> bool {
-        !self.summary.is_empty()
-    }
-
     fn selected(&self) -> Option<&Monitor> {
         self.draft.iter().find(|m| m.name == self.selected)
     }
 
     fn active(&self) -> impl Iterator<Item = &Monitor> + Clone {
         self.draft.iter().filter(|m| m.on)
-    }
-
-    fn anchor(&self) -> Option<&Monitor> {
-        self.active().find(|m| m.name != self.selected)
     }
 
     fn ensure_selected(&mut self) {
@@ -262,25 +395,23 @@ impl State {
 
     fn reset_draft(&mut self) {
         self.draft = self.monitors.clone();
-        self.summary.clear();
         self.ensure_selected();
     }
 
-    fn draft(&mut self, summary: String, change: impl Fn(&mut Monitor)) {
-        let mut draft = std::mem::take(&mut self.draft);
-        draft.iter_mut().for_each(change);
-        self.draft = sorted(draft);
-        self.summary = summary;
+    fn draft(&mut self, change: impl Fn(&mut Monitor)) {
+        self.draft.iter_mut().for_each(change);
+        self.draft = sorted(std::mem::take(&mut self.draft));
         self.ensure_selected();
     }
 
-    fn resize_selected(&mut self, summary: String, change: impl Fn(&mut Monitor)) {
+    /// Changes the selected display, moving those past its edges along with them.
+    fn resize_selected(&mut self, change: impl Fn(&mut Monitor)) {
         let Some(mut next) = self.selected().cloned() else { return };
         let (old, (x, y)) = (next.size(), (next.x, next.y));
         change(&mut next);
         let new = next.size();
         let extend = layout_of(&self.draft) == "extend";
-        self.draft(summary, |m| {
+        self.draft(|m| {
             if m.name == next.name {
                 *m = next.clone();
             } else if extend && m.on {
@@ -296,13 +427,8 @@ impl State {
 
     fn draft_layout(&mut self, mode: &str) {
         let Some(selected) = self.selected().cloned() else { return };
-        let summary = match mode {
-            "single" => format!("Use only {}", selected.name),
-            "mirror" => "Mirror displays".into(),
-            _ => "Extend displays".into(),
-        };
         let next_x = Cell::new(selected.size().0);
-        self.draft(summary, |m| {
+        self.draft(|m| {
             let own = m.name == selected.name;
             m.on = mode != "single" || own;
             m.mirror_of = if mode == "mirror" && !own { selected.name.clone() } else { String::new() };
@@ -329,32 +455,36 @@ fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
 
+/// Whether a change is under way or waits to be kept, which the lid stays out of.
 pub fn holds_lid() -> bool {
-    with(|s| s.busy() || s.pending())
+    with(|s| s.phase.busy())
 }
 
-fn notice(s: &State) -> String {
-    let error = if s.change_error.is_empty() { &s.read_error } else { &s.change_error };
-    match &s.phase {
-        _ if !error.is_empty() => error.clone(),
-        Phase::Reverting { .. } | Phase::Confirming { .. } => String::new(),
-        Phase::Applying { .. } | Phase::Layout { .. } => "Applying display changes.".into(),
-        Phase::Idle | Phase::RetryRevert { .. } if s.read_coalesce.busy() && !s.loaded => "Reading display state.".into(),
-        Phase::Idle | Phase::RetryRevert { .. } if s.pending() => s.summary.clone(),
-        Phase::Idle | Phase::RetryRevert { .. } if s.loaded && s.monitors.is_empty() => "No displays reported.".into(),
-        Phase::Idle | Phase::RetryRevert { .. } => String::new(),
-    }
+/// The output of the display the panel shows, and whether that display is on.
+pub fn selected() -> Option<(String, bool)> {
+    with(|s| s.selected().map(|m| (m.name.clone(), m.on)))
+}
+
+/// The displays with one moved, the first pixel of them all at 0, 0.
+fn moved(monitors: &[Monitor], name: &str, at: (i64, i64)) -> Vec<Monitor> {
+    let mut out = monitors.to_vec();
+    out.iter_mut().filter(|m| m.name == name).for_each(|m| (m.x, m.y) = at);
+    let (left, top, ..) = bounds(out.iter().filter(|m| m.on));
+    out.iter_mut().for_each(|m| (m.x, m.y) = (m.x - left, m.y - top));
+    out
 }
 
 fn tiles(s: &State) -> (Vec<DisplayTile>, (f32, f32)) {
     let tile = |m: &Monitor, x: i64, y: i64| {
         let (w, h) = m.size();
         let index = s.draft.iter().position(|d| d.name == m.name).map_or(-1, |i| i as i32);
-        DisplayTile { index, name: m.name.as_str().into(), x: x as f32, y: y as f32, w: w as f32, h: h as f32, selected: m.name == s.selected }
+        DisplayTile { index, name: title(m, &s.draft).into(), x: x as f32, y: y as f32, w: w as f32, h: h as f32, selected: m.name == s.selected }
     };
     if layout_of(&s.draft) != "mirror" {
-        let (left, top, w, h) = bounds(s.active());
-        return (s.active().map(|m| tile(m, m.x - left, m.y - top)).collect(), (w as f32, h as f32));
+        let shown = s.dragged.as_ref().map_or_else(|| s.draft.clone(), |(name, at)| moved(&s.draft, name, *at));
+        let on = || shown.iter().filter(|m| m.on);
+        let (left, top, w, h) = bounds(on());
+        return (on().map(|m| tile(m, m.x - left, m.y - top)).collect(), (w as f32, h as f32));
     }
     let gap = s.active().map(|m| m.size().0).max().unwrap_or(1) / 10;
     let height = s.active().map(|m| m.size().1).max().unwrap_or(1);
@@ -367,38 +497,25 @@ fn tiles(s: &State) -> (Vec<DisplayTile>, (f32, f32)) {
     (out, ((x - gap).max(1) as f32, height as f32))
 }
 
-fn position_label(s: &State) -> String {
-    let (Some(m), Some(anchor)) = (s.selected(), s.anchor()) else { return "Auto".into() };
-    if !m.on || layout_of(&s.draft) != "extend" {
-        return "Auto".into();
-    }
-    let (dx, dy) = (m.x - anchor.x, m.y - anchor.y);
-    let side = match (dx.abs() >= dy.abs(), dx < 0, dy < 0) {
-        (true, true, _) => "Left of",
-        (true, false, _) => "Right of",
-        (false, _, true) => "Above",
-        (false, _, false) => "Below",
-    };
-    format!("{side} {}", anchor.name)
-}
-
 /// Fills the lists and gives the rest of what the panel shows.
 fn view(s: &State, shown: bool) -> MonitorsState {
     let (tile_rows, map_size) = tiles(s);
-
     let sel = s.selected();
-    let (on, active) = (sel.is_some_and(|m| m.on), s.active().count());
+    let (on, active, layout) = (sel.is_some_and(|m| m.on), s.active().count(), layout_of(&s.draft));
     let idx = |i: Option<usize>| i.map_or(-1, |i| i as i32);
-    let mode_keys = sel.filter(|_| on).map(|m| m.modes.as_slice()).unwrap_or_default();
+    let mode = sel.and_then(|m| parse_mode(&m.mode));
+    let sizes = sel.map(resolutions).unwrap_or_default();
+    let rate_list = sel.zip(mode).map(|(m, (w, h, _))| rates(m, (w, h))).unwrap_or_default();
     let scale_list = sel.map(scales).unwrap_or_default();
     let rotation_list = sel.map(rotations).unwrap_or_default();
-    let busy = s.busy();
+    // With one on, choosing another goes over to it, which needs no word of what is off.
+    let name = |m: &Monitor| if m.on || layout == "single" { title(m, &s.draft) } else { format!("{} · Off", title(m, &s.draft)) };
 
     let lists = &s.lists;
-    sync_rows(&lists.tab_names, s.draft.iter().map(|m| if m.on { m.name.clone() } else { format!("{} · Off", m.name) }.into()).collect());
-    sync_rows(&lists.tab_icons, s.draft.iter().map(|m| if m.on { "display".into() } else { SharedString::new() }).collect());
+    sync_rows(&lists.names, s.draft.iter().map(|m| name(m).into()).collect());
     sync_rows(&lists.tiles, tile_rows);
-    sync_rows(&lists.modes, mode_keys.iter().map(|k| mode_label(k).into()).collect());
+    sync_rows(&lists.resolutions, sizes.iter().map(|(w, h)| format!("{w} × {h}").into()).collect());
+    sync_rows(&lists.rates, rate_list.iter().map(|r| format!("{} Hz", r.round()).into()).collect());
     sync_rows(&lists.scales, scale_list.iter().map(|v| format!("{}%", (v * 100.0).round()).into()).collect());
     sync_rows(&lists.rotations, rotation_list.iter().map(|&t| ROTATIONS[t as usize].into()).collect());
 
@@ -408,25 +525,18 @@ fn view(s: &State, shown: bool) -> MonitorsState {
         selected_index: idx(s.draft.iter().position(|m| m.name == s.selected)),
         map_width: map_size.0,
         map_height: map_size.1,
-        layout: idx(LAYOUTS.iter().position(|l| *l == layout_of(&s.draft))).max(0),
-        status: notice(s).into(),
-        status_tone: if !s.change_error.is_empty() || !s.read_error.is_empty() { 2 } else { s.pending() as i32 },
-        pending: s.pending(),
-        busy,
+        layout: idx(LAYOUTS.iter().position(|l| *l == layout)).max(0),
+        error: if s.change_error.is_empty() { &s.read_error } else { &s.change_error }.into(),
         restoring: matches!(s.phase, Phase::Reverting { .. }),
         can_retry: matches!(s.phase, Phase::RetryRevert { .. }),
-        selected_name: sel.map_or("", |m| m.name.as_str()).into(),
-        selected_caption: sel.map_or(SharedString::new(), |m| if m.internal() { "Built-in".into() } else { m.model.as_str().into() }),
+        title: sel.map(|m| title(m, &s.draft)).unwrap_or_default().into(),
+        detail: sel.map(detail).unwrap_or_default().into(),
         selected_on: on,
-        can_toggle: sel.is_some() && !busy && (!on || active > 1),
-        can_position: on && s.anchor().is_some() && layout_of(&s.draft) == "extend",
-        position_label: position_label(s).into(),
-        arrange_index: -1,
-        mode_index: idx(sel.and_then(|m| mode_keys.iter().position(|k| *k == m.mode))),
-        mode_text: sel.map_or_else(SharedString::new, |m| if m.on { mode_label(&m.mode).into() } else { "Off".into() }),
+        can_turn_off: on && active > 2 && layout == "extend",
+        resolution_index: idx(mode.and_then(|(w, h, _)| sizes.iter().position(|size| *size == (w, h)))),
+        rate_index: idx(mode.and_then(|(.., r)| rate_list.iter().position(|o| o.round() == r.round()))),
         scale_index: idx(sel.and_then(|m| scale_list.iter().position(|v| (v - m.scale).abs() < 0.001))),
         rotation_index: idx(sel.and_then(|m| rotation_list.iter().position(|t| *t == m.transform))),
-        selected_brightness_ok: !shown || (on && (sel.is_some_and(Monitor::internal) || active <= 1)),
     }
 }
 
@@ -439,6 +549,7 @@ fn publish() {
     let (state, seconds_left) = with(|s| (view(s, shown), s.phase.seconds_left()));
     windows::publish("display.monitors", move |w| w.global::<crate::Display>().set_monitors(state.clone()));
     publish_countdown(seconds_left);
+    super::backlight::publish();
     let holds = holds_lid();
     if HELD.replace(holds) && !holds {
         crate::power::lid::follow();
@@ -446,8 +557,8 @@ fn publish() {
 }
 
 pub fn refresh() {
-    if compositor::available() && with(|s| s.read_coalesce.run_then(read_displays, publish)) {
-        publish();
+    if compositor::available() {
+        with(|s| s.read_coalesce.run_then(read_displays, publish));
     }
 }
 
@@ -456,22 +567,72 @@ async fn read_displays() {
     with(|s| match monitors {
         Some(monitors) => {
             s.monitors = monitors;
-            s.loaded = true;
             s.read_error.clear();
-            if !s.pending() {
+            if !s.phase.running() {
                 s.reset_draft();
-            } else {
-                s.ensure_selected();
             }
         }
         None => s.read_error = "Could not read displays.".into(),
     });
+    if !light_up() {
+        restore();
+        follow_panel();
+    }
 }
 
-fn refresh_soon() {
-    if !with(|s| s.busy()) {
-        SOON.with(|t| t.start(slint::TimerMode::SingleShot, Duration::from_millis(250), refresh));
+/// With the last display that was on unplugged, turns the others on, once; whether it had to.
+/// A closed lid can wait until it opens.
+fn light_up() -> bool {
+    let lid_closed = crate::power::session::lid_closed() == Some(true);
+    let dark = with(|s| {
+        let dark = !s.monitors.is_empty() && !s.monitors.iter().any(|m| m.on);
+        if s.phase.running() || lid_closed {
+            return false;
+        }
+        !std::mem::replace(&mut s.lit_up, dark) && dark
+    });
+    if !dark || revert() {
+        return dark;
     }
+    let draft = with(|s| {
+        s.reset_draft();
+        s.draft_layout("extend");
+        s.draft.clone()
+    });
+    run(draft, Phase::Restoring)
+}
+
+/// Brings the panel back where its screen went with the change, as it asks whether to keep that.
+fn follow_panel() {
+    if !panels::showing().is_empty() {
+        return;
+    }
+    let screen = with(|s| {
+        let shows = || s.monitors.iter().filter(|m| m.on && m.mirror_of.is_empty());
+        let (was, _) = s.watched.take_if(|(was, at)| at.elapsed() < Duration::from_secs(3) && !shows().any(|m| m.name == *was))?;
+        shows().find(|m| m.focused).or_else(|| shows().find(|m| m.name != was)).map(|m| m.name.clone())
+    });
+    if let Some(screen) = screen {
+        panels::open_at("display", &screen, None);
+    }
+}
+
+/// The compositor says so before it is done with a change.
+pub fn refresh_soon() {
+    SOON.with(|t| t.start(slint::TimerMode::SingleShot, Duration::from_millis(250), refresh));
+}
+
+/// The compositor is back at its config, and so is what waited to be kept.
+fn reloaded() {
+    COUNTDOWN.with(slint::Timer::stop);
+    with(|s| {
+        s.restored = None;
+        if matches!(s.phase, Phase::Confirming { .. }) {
+            s.phase = Phase::Idle;
+        }
+    });
+    publish();
+    refresh_soon();
 }
 
 fn run(monitors: Vec<Monitor>, phase: Phase) -> bool {
@@ -481,6 +642,7 @@ fn run(monitors: Vec<Monitor>, phase: Phase) -> bool {
     with(|s| {
         s.phase = phase;
         s.change_error.clear();
+        s.watched = panels::placed().filter(|_| panels::showing() == "display").map(|(screen, _)| (screen, Instant::now()));
     });
     publish();
     let _ = slint::spawn_local(async move {
@@ -492,7 +654,7 @@ fn run(monitors: Vec<Monitor>, phase: Phase) -> bool {
 
 fn finish(result: Result<(), String>) {
     let failure = result.err();
-    let (phase, mirrored) = with(|s| (std::mem::replace(&mut s.phase, Phase::Idle), layout_of(&s.draft) == "mirror"));
+    let (phase, draft) = with(|s| (std::mem::take(&mut s.phase), s.draft.clone()));
     match phase {
         Phase::Reverting { rollback, reason } => match failure {
             Some(e) => with(|s| {
@@ -505,34 +667,30 @@ fn finish(result: Result<(), String>) {
             if announce {
                 let title = if failure.is_some() {
                     "Display change failed"
-                } else if mirrored {
+                } else if layout_of(&draft) == "mirror" {
                     "Displays mirrored"
                 } else {
                     "Displays extended"
                 };
                 osd::show("display", title, failure.as_deref().unwrap_or(""));
             }
-            with(|s| s.summary.clear());
-            if let Some(e) = failure {
-                start_revert(rollback, e);
+            match failure {
+                Some(e) => _ = start_revert(rollback, e),
+                None => keep_arrangement(rollback, draft),
             }
         }
         Phase::Applying { rollback } => match failure {
-            Some(e) => {
-                start_revert(rollback, e);
-            }
+            Some(e) => _ = start_revert(rollback, e),
             None => {
-                with(|s| {
-                    s.summary.clear();
-                    s.phase = Phase::Confirming { rollback, left: KEEP };
-                });
+                with(|s| s.phase = Phase::Confirming { rollback, left: KEEP });
                 COUNTDOWN.with(|t| t.start(slint::TimerMode::Repeated, Duration::from_secs(1), tick));
             }
         },
-        _ => {}
+        Phase::Restoring => with(|s| s.change_error = failure.unwrap_or_default()),
+        Phase::Idle | Phase::Confirming { .. } | Phase::RetryRevert { .. } => {}
     }
     publish();
-    refresh();
+    refresh_soon();
 }
 
 fn tick() {
@@ -583,20 +741,24 @@ pub fn revert() -> bool {
 }
 
 fn keep() {
-    if !with(|s| matches!(s.phase, Phase::Confirming { .. })) {
-        return;
-    }
     COUNTDOWN.with(slint::Timer::stop);
-    with(|s| {
-        s.phase = Phase::Idle;
-        s.change_error.clear();
+    let job = with(|s| match std::mem::take(&mut s.phase) {
+        Phase::Confirming { rollback, .. } => Some((rollback, s.draft.clone())),
+        other => {
+            s.phase = other;
+            None
+        }
     });
-    publish();
-    refresh();
+    if let Some((rollback, draft)) = job {
+        keep_arrangement(rollback, draft);
+        publish();
+        refresh();
+    }
 }
 
-fn run_draft(draft: Vec<Monitor>, phase: Phase) -> bool {
-    if run(draft, phase) {
+/// Applies the draft; false, and back to what is, when it can't.
+fn run_draft(phase: Phase) -> bool {
+    if run(with(|s| s.draft.clone()), phase) {
         return true;
     }
     with(State::reset_draft);
@@ -604,26 +766,44 @@ fn run_draft(draft: Vec<Monitor>, phase: Phase) -> bool {
     false
 }
 
-fn apply_draft() {
-    let job = with(|s| (s.pending() && !s.busy()).then(|| (s.draft.clone(), s.monitors.clone())));
-    if let Some((draft, rollback)) = job {
-        run_draft(draft, Phase::Applying { rollback });
+/// Makes a change that waits to be kept. One after another, they go back to where the first began.
+fn change(f: impl FnOnce(&mut State)) {
+    let rollback = with(|s| {
+        if s.phase.running() {
+            return None;
+        }
+        let before = s.draft.clone();
+        f(s);
+        let kept = if let Phase::Confirming { rollback, .. } = &s.phase { rollback.clone() } else { s.monitors.clone() };
+        (s.draft != before).then_some(kept)
+    });
+    match rollback {
+        Some(rollback) => _ = run_draft(Phase::Applying { rollback }),
+        None => publish(),
     }
+}
+
+/// Makes a change that is kept at once, unless one that waits would be kept with it.
+fn rearrange(announce: bool, f: impl FnOnce(&mut State)) -> bool {
+    if with(|s| matches!(s.phase, Phase::Confirming { .. })) {
+        change(f);
+        return true;
+    }
+    let rollback = with(|s| {
+        (!s.phase.running() && s.monitors.len() > 1).then(|| {
+            f(s);
+            s.monitors.clone()
+        })
+    });
+    rollback.is_some_and(|rollback| run_draft(Phase::Layout { rollback, announce }))
 }
 
 fn set_layout(mode: &str, announce: bool) -> bool {
     if mode == "single" {
-        edit(|s| s.draft_layout(mode));
+        change(|s| s.draft_layout(mode));
         return true;
     }
-    let job = with(|s| {
-        (!s.busy() && s.monitors.len() > 1).then(|| {
-            s.reset_draft();
-            s.draft_layout(mode);
-            (s.draft.clone(), s.monitors.clone())
-        })
-    });
-    job.is_some_and(|(draft, rollback)| run_draft(draft, Phase::Layout { rollback, announce }))
+    rearrange(announce, |s| s.draft_layout(mode))
 }
 
 pub fn can_mirror() -> bool {
@@ -636,7 +816,7 @@ pub fn mirrored() -> bool {
 
 pub fn toggle_mirror() -> String {
     let mirrored = with(|s| {
-        (!s.busy()).then(|| {
+        (!s.phase.busy()).then(|| {
             s.selected = compositor::focused_output();
             s.reset_draft();
             layout_of(&s.monitors) == "mirror"
@@ -652,32 +832,67 @@ pub fn toggle_mirror() -> String {
     }
 }
 
-fn edit(f: impl FnOnce(&mut State)) {
-    with(|s| {
-        if !s.busy() {
-            f(s);
-        }
+/// Where a display goes when it is dropped at (x, y) on the desktop.
+fn landing(s: &State, m: &Monitor, at: (i64, i64)) -> (i64, i64) {
+    land(m, &s.active().filter(|o| o.name != m.name).collect::<Vec<_>>(), at)
+}
+
+fn place(name: &str, at: (i64, i64)) {
+    rearrange(false, |s| s.draft = moved(&s.draft, name, at));
+}
+
+/// A display is dragged on the map, which shows the others making room for it; dropped, it goes there.
+fn drag(index: i32, x: f32, y: f32, dropped: bool) {
+    let landed = with(|s| {
+        let m = s.draft.get(index as usize)?.clone();
+        let (left, top, ..) = bounds(s.active());
+        let at = landing(s, &m, (left + x.round() as i64, top + y.round() as i64));
+        s.dragged = (!dropped).then(|| (m.name.clone(), at));
+        Some((m, at))
     });
-    publish();
+    match landed {
+        Some((m, at)) if dropped && at != (m.x, m.y) => place(&m.name, at),
+        _ => publish(),
+    }
+}
+
+/// An arrow key moves the selected display to that side of the others: left, right, above or below.
+fn move_to(side: i32) {
+    let landed = with(|s| {
+        let m = s.selected().filter(|m| m.on && s.active().count() > 1 && layout_of(&s.draft) == "extend")?;
+        let (left, top, w, h) = bounds(s.active().filter(|o| o.name != m.name));
+        let (own_w, own_h) = m.size();
+        let at = [(left - own_w, top), (left + w, top), (left, top - own_h), (left, top + h)][side.clamp(0, 3) as usize];
+        Some((m.name.clone(), landing(s, m, at)))
+    });
+    if let Some((name, at)) = landed {
+        place(&name, at);
+    }
 }
 
 fn select(index: i32) {
-    with(|s| {
-        if let Some(m) = s.draft.get(index as usize) {
-            s.selected = m.name.clone();
-        }
+    let over = with(|s| {
+        let m = s.draft.get(index as usize)?;
+        let over = !m.on && layout_of(&s.draft) == "single";
+        s.selected = m.name.clone();
+        Some(over)
     });
-    publish();
+    // While only one is on, choosing another goes over to it.
+    if over == Some(true) {
+        set_layout("single", false);
+    } else {
+        publish();
+    }
 }
 
 fn set_enabled(on: bool) {
-    edit(|s| {
+    change(|s| {
         let Some(name) = s.selected().map(|m| m.name.clone()) else { return };
         if !on && s.active().count() <= 1 {
             return;
         }
         let (left, top, w, _) = bounds(s.active());
-        s.draft(format!("{} {name}", if on { "Enable" } else { "Turn off" }), |m| {
+        s.draft(|m| {
             if m.name == name {
                 m.on = on;
                 m.mirror_of.clear();
@@ -689,84 +904,44 @@ fn set_enabled(on: bool) {
     });
 }
 
-fn edit_selected<T>(pick: impl FnOnce(&Monitor) -> Option<(String, T)>, apply_fn: impl Fn(&mut Monitor, &T)) {
-    edit(|s| {
-        let Some((summary, val)) = s.selected().filter(|m| m.on).and_then(pick) else { return };
-        s.resize_selected(summary, |m| apply_fn(m, &val));
+fn change_selected<T>(pick: impl FnOnce(&Monitor) -> Option<T>, set: impl Fn(&mut Monitor, &T)) {
+    change(|s| {
+        if let Some(value) = s.selected().filter(|m| m.on).and_then(pick) {
+            s.resize_selected(|m| set(m, &value));
+        }
     });
 }
 
-fn set_mode(index: i32) {
-    edit_selected(
-        |m| {
-            let key = m.modes.get(index as usize)?;
-            let dims = parse_mode(key)?;
-            Some((format!("Set {} to {}", m.name, mode_label(key)), dims))
-        },
-        |m, &(w, h, r)| {
-            (m.mode, m.width, m.height) = (mode_key((w, h, r)), w, h);
-            let offered = scales(&Monitor { scale: 1.0, ..m.clone() });
-            if !offered.iter().any(|s| (s - m.scale).abs() < 0.001) {
-                m.scale = offered.iter().copied().min_by(|a, b| (a - m.scale).abs().total_cmp(&(b - m.scale).abs())).unwrap_or(1.0);
-            }
-        },
-    );
+fn set_mode(pick: impl FnOnce(&Monitor) -> Option<(i64, i64, f64)>) {
+    change_selected(pick, |m, &(w, h, r)| {
+        (m.mode, m.width, m.height) = (mode_key((w, h, r)), w, h);
+        let offered = scales(&Monitor { scale: 1.0, ..m.clone() });
+        if !offered.iter().any(|s| (s - m.scale).abs() < 0.001) {
+            m.scale = offered.iter().copied().min_by(|a, b| (a - m.scale).abs().total_cmp(&(b - m.scale).abs())).unwrap_or(1.0);
+        }
+    });
+}
+
+fn set_resolution(index: i32) {
+    set_mode(|m| {
+        let &(w, h) = resolutions(m).get(index as usize)?;
+        Some((w, h, *rates(m, (w, h)).first()?))
+    });
+}
+
+fn set_rate(index: i32) {
+    set_mode(|m| {
+        let (w, h, _) = parse_mode(&m.mode)?;
+        Some((w, h, *rates(m, (w, h)).get(index as usize)?))
+    });
 }
 
 fn set_scale(index: i32) {
-    edit_selected(
-        |m| {
-            let &scale = scales(m).get(index as usize)?;
-            Some((format!("Set {} to {}%", m.name, (scale * 100.0).round()), scale))
-        },
-        |m, &scale| m.scale = scale,
-    );
+    change_selected(|m| scales(m).get(index as usize).copied(), |m, &scale| m.scale = scale);
 }
 
 fn set_rotation(index: i32) {
-    edit_selected(
-        |m| {
-            let &transform = rotations(m).get(index as usize)?;
-            Some((format!("Turn {} to {}", m.name, ROTATIONS[transform as usize].to_lowercase()), transform))
-        },
-        |m, &transform| m.transform = transform,
-    );
-}
-
-/// Places the selected display beside its anchor, keeping other active displays non-overlapping.
-fn arrange(index: i32) {
-    edit(|s| {
-        let (Some(sel), Some(anchor)) = (s.selected().cloned(), s.anchor().cloned()) else { return };
-        let edge = EDGES.get(index as usize).copied().unwrap_or("right");
-        let (sw, sh) = sel.size();
-        let (aw, ah) = anchor.size();
-        let (sx, sy) = match edge {
-            "left" => (anchor.x - sw, anchor.y),
-            "above" => (anchor.x, anchor.y - sh),
-            "below" => (anchor.x, anchor.y + ah),
-            _ => (anchor.x + aw, anchor.y),
-        };
-        s.draft(format!("Place {} {edge} of {}", sel.name, anchor.name), |m| {
-            if m.name == sel.name {
-                m.on = true;
-                m.mirror_of.clear();
-                (m.x, m.y) = (sx, sy);
-            } else if m.name == anchor.name {
-                m.on = true;
-                m.mirror_of.clear();
-            } else if m.on {
-                let (mw, mh) = m.size();
-                if m.x < sx + sw && m.x + mw > sx && m.y < sy + sh && m.y + mh > sy {
-                    match edge {
-                        "left" => m.x -= sw,
-                        "above" => m.y -= sh,
-                        "below" => m.y += sh,
-                        _ => m.x += sw,
-                    }
-                }
-            }
-        });
-    });
+    change_selected(|m| rotations(m).get(index as usize).copied(), |m, &transform| m.transform = transform);
 }
 
 pub fn describe() -> String {
@@ -777,13 +952,11 @@ pub fn describe() -> String {
         };
         let list: Vec<String> = s.draft.iter().map(one).collect();
         format!(
-            "phase={}, layout={}, pending={:?}, selected={}, error={:?}, rollback={}, displays=[{}]",
+            "phase={}, layout={}, selected={}, error={:?}, displays=[{}]",
             s.phase.label(),
             layout_of(&s.monitors),
-            s.summary,
             s.selected,
-            notice(s),
-            s.phase.rollback().len(),
+            if s.change_error.is_empty() { &s.read_error } else { &s.change_error },
             list.join("; ")
         )
     })
@@ -793,13 +966,13 @@ pub fn start() {
     let lists = with(|s| s.lists.clone());
     windows::publish("display.monitors.lists", move |w| {
         crate::slint_set!(w.global::<crate::Display>(),
-            set_tab_names => ModelRc::from(lists.tab_names.clone()), set_tab_icons => ModelRc::from(lists.tab_icons.clone()),
-            set_tiles => ModelRc::from(lists.tiles.clone()), set_modes => ModelRc::from(lists.modes.clone()),
+            set_names => ModelRc::from(lists.names.clone()), set_tiles => ModelRc::from(lists.tiles.clone()),
+            set_resolutions => ModelRc::from(lists.resolutions.clone()), set_rates => ModelRc::from(lists.rates.clone()),
             set_scales => ModelRc::from(lists.scales.clone()), set_rotations => ModelRc::from(lists.rotations.clone()),
-            on_select => select, on_set_enabled => set_enabled,
+            on_select => select, on_set_enabled => set_enabled, on_drag => drag, on_move_to => move_to,
             on_set_layout => |i| { set_layout(LAYOUTS.get(i as usize).copied().unwrap_or("extend"), false); },
-            on_arrange => arrange, on_set_mode => set_mode, on_set_scale => set_scale, on_set_rotation => set_rotation,
-            on_apply => apply_draft, on_reset => || edit(State::reset_draft), on_keep => keep, on_revert => || { revert(); },
+            on_set_resolution => set_resolution, on_set_rate => set_rate, on_set_scale => set_scale, on_set_rotation => set_rotation,
+            on_keep => keep, on_revert => || { revert(); },
         );
     });
     publish();
@@ -807,6 +980,7 @@ pub fn start() {
         return;
     }
     compositor::on_outputs_changed(refresh_soon);
+    compositor::on_reloaded(reloaded);
     refresh();
 }
 
@@ -830,6 +1004,7 @@ mod tests {
             x,
             y: 0,
             mirror_of: String::new(),
+            inches: 0.0,
         }
     }
 
@@ -849,8 +1024,45 @@ mod tests {
         assert_eq!(layout_of(&[laptop.clone(), Monitor { mirror_of: String::new(), ..external }]), "extend");
 
         let json = laptop.to_json();
-        assert!(json.get("on").is_none());
         assert_eq!(Monitor::from_json(&json), Some(laptop));
         assert_eq!(Monitor::from_json(&Value::Null), None);
+    }
+
+    #[test]
+    fn modes_read_as_sizes_and_rates() {
+        let modes = ["1920x1080@300.00", "1920x1080@60.00", "1920x1080@59.94", "1280x720@60.00"].map(String::from).to_vec();
+        let m = Monitor { modes, inches: 24.5, model: "25G64".into(), ..monitor("DP-2", "1920x1080@300.00", 1.0, 0, 0) };
+        assert_eq!(resolutions(&m), [(1920, 1080), (1280, 720)]);
+        assert_eq!(rates(&m, (1920, 1080)), [300.0, 60.0]);
+        assert_eq!((title(&m, std::slice::from_ref(&m)), detail(&m)), ("25G64".into(), "24.5″ · 1920 × 1080 · 300 Hz".into()));
+        let twin = Monitor { name: "DP-3".into(), ..m.clone() };
+        assert_eq!(title(&m, &[m.clone(), twin]), "25G64 (DP-2)");
+    }
+
+    #[test]
+    fn a_dropped_display_lands_beside_another() {
+        let (still, m) = (monitor("DP-1", "1920x1080@60.00", 1.0, 0, 0), monitor("DP-2", "1920x1080@60.00", 1.0, 0, 1920));
+        let land = |at| land(&m, &[&still], at);
+        assert_eq!(land((-1500, 80)), (-1920, 0));
+        assert_eq!(land((1500, 500)), (1920, 500));
+        assert_eq!(land((100, -900)), (0, -1080));
+        let out = moved(&[still.clone(), m.clone()], "DP-2", (-1920, 0));
+        assert_eq!(out.iter().map(|m| m.x).collect::<Vec<_>>(), [1920, 0]);
+    }
+
+    #[test]
+    fn an_arrangement_is_kept_until_it_is_the_configs_again() {
+        let at = |mode| vec![monitor("DP-2", mode, 1.0, 0, 0)];
+        let (config, second, third) = (at("1920x1080@300.00"), at("1920x1080@60.00"), at("1280x720@60.00"));
+        let mut kept = Vec::new();
+        remember(&mut kept, config.clone(), second.clone());
+        remember(&mut kept, second, third.clone());
+        assert_eq!(kept.len(), 1);
+        assert!(alike(&kept[0].was, &config) && alike(&kept[0].now, &third));
+        remember(&mut kept, third, config.clone());
+        assert!(kept.is_empty());
+        let other = vec![monitor("HDMI-A-1", "1920x1080@60.00", 1.0, 0, 0)];
+        remember(&mut kept, other.clone(), vec![Monitor { scale: 1.5, ..other[0].clone() }]);
+        assert!(!same(&kept[0].now, &config));
     }
 }
