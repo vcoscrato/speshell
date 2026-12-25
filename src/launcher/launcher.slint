@@ -290,10 +290,9 @@ export component LauncherWindow inherits Window {
                     changed content-y => { root.panel-changed(); root.preview-requested(root.selected); }
                     for r[i] in root.results: line := Rectangle {
                         property <bool> chosen: root.section < 0 && i == root.selected;
-                        property <color> ink: self.chosen ? Theme.text-on-accent : Theme.text;
                         x: root.grid ? mod(i, root.columns) * (root.tile-width + root.gap) : 0px; y: root.row-top(i);
                         width: root.grid ? root.tile-width : list.width; height: root.item-height; border-radius: root.grid ? 20px : 16px;
-                        opacity: r.activatable ? 1 : 0.72; background: self.chosen ? Theme.accent : Theme.card.with-alpha(touch.has-hover ? 1 : 0);
+                        opacity: r.activatable ? 1 : 0.72; background: self.chosen ? Theme.card-hover : Theme.card.with-alpha(root.expanded && touch.has-hover ? 0.5 : 0);
                         touch := TouchArea {
                             enabled: r.activatable; mouse-cursor: r.activatable ? pointer : default;
                             moved => { if !root.expanded { root.section = -1; root.selected = i; } }
@@ -305,38 +304,34 @@ export component LauncherWindow inherits Window {
                         }
                         if root.grid: VerticalLayout {
                             alignment: center; spacing: 9px; padding-left: 6px; padding-right: 6px;
-                            HorizontalLayout { alignment: center; ResultIcon { item: r; size: 54px; ink: line.ink; } }
-                            Label { text: r.title; horizontal-alignment: center; role: LabelRole.title; color: line.ink; }
+                            HorizontalLayout { alignment: center; ResultIcon { item: r; size: 54px; ink: Theme.text; } }
+                            Label { text: r.title; horizontal-alignment: center; role: LabelRole.title; }
                         }
                         if !root.grid: HorizontalLayout {
                             padding-left: root.expanded ? 10px : Theme.spacing-medium; padding-right: 10px; spacing: root.expanded ? 10px : 14px;
                             ResultIcon {
                                 cross-axis-self-alignment: center; item: r; size: root.expanded ? 28px : root.icon-size;
-                                ink: line.chosen ? Theme.text-on-accent : r.error ? Theme.error : Theme.subtext-bright;
+                                ink: r.error ? Theme.error : Theme.subtext-bright;
                             }
                             VerticalLayout {
                                 alignment: center; horizontal-stretch: 1;
-                                Label { role: LabelRole.title; text: r.title; color: line.ink; font-weight: r.bold ? 700 : 600; }
+                                Label { role: LabelRole.title; text: r.title; font-weight: r.bold ? 700 : 600; }
                                 if !root.expanded && r.subtitle != "": Label {
                                     role: LabelRole.caption; text: r.subtitle;
-                                    color: line.chosen ? Theme.text-on-accent.with-alpha(0.82) : r.error ? Theme.error : Theme.subtext;
+                                    color: r.error ? Theme.error : Theme.subtext;
                                 }
                             }
-                            if root.expanded && r.in-use: Icon { cross-axis-self-alignment: center; name: "check"; size: 18px; tint: line.chosen ? Theme.text-on-accent : Theme.highlight; }
-                            if root.expanded && r.strip.width > 0: Rectangle {
-                                cross-axis-self-alignment: center; width: 104px; height: 34px; border-radius: 10px; clip: true;
-                                Image { width: 100%; height: 100%; source: r.strip; image-fit: cover; }
-                            }
+                            if root.expanded && r.in-use: Icon { cross-axis-self-alignment: center; name: "check"; size: 18px; tint: Theme.highlight; }
                             // The selected item's action; Tab or a click here switches it.
                             if !root.expanded && line.chosen && r.activatable: HorizontalLayout {
                                 cross-axis-self-alignment: center; spacing: 6px; horizontal-stretch: 0;
                                 if r.secondary != "": Rectangle {
                                     width: tab-key.width; height: tab-key.height;
-                                    tab-key := Keycap { name: "Tab"; filled: true; }
+                                    tab-key := Keycap { name: "Tab"; fill: Theme.bg; }
                                     TouchArea { mouse-cursor: pointer; clicked => { root.alternate = !root.alternate; } }
                                 }
                                 Keycap {
-                                    filled: true; icon: "enter";
+                                    action: true; icon: "enter";
                                     name: root.alternate ? r.secondary : r.primary;
                                 }
                             }

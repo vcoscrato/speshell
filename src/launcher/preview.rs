@@ -116,13 +116,13 @@ pub(super) struct Preview {
     nearby: Vec<(Picture, Option<Image>)>,
 }
 
-/// Where a row shows its picture: in place of its icon, or as a theme's strip.
+/// Where a row has its picture: in place of its icon, or a theme's sky for its preview.
 fn slot<'a>(row: &'a mut LauncherResult, entry: &Entry) -> &'a mut Image {
-    if matches!(entry.action, Action::Theme(_)) { &mut row.strip } else { &mut row.icon }
+    if matches!(entry.action, Action::Theme(_)) { &mut row.sky } else { &mut row.icon }
 }
 
 fn thumbnail_size(entry: &Entry) -> (u32, u32) {
-    if matches!(entry.action, Action::Theme(_)) { (312, 102) } else { (112, 66) }
+    if matches!(entry.action, Action::Theme(_)) { (248, 148) } else { (112, 66) }
 }
 
 /// Gives new rows the thumbnails already decoded, so refiltering never blanks them.

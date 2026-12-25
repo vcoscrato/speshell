@@ -11,8 +11,8 @@ export struct LauncherResult {
     body: string,
     // The row's icon is a picture's thumbnail; the preview shows the picture whole, not cropped.
     thumbnail: bool, whole: bool,
-    // A theme's painted sky, for its row and its preview, and the lettering of its titles.
-    strip: image, lettering: string,
+    // A theme's painted sky, behind its preview's clock, and the lettering of its titles.
+    sky: image, lettering: string,
     // A copied color.
     swatch: color, colored: bool,
     // Shift+Delete takes it out of its list.
@@ -34,11 +34,12 @@ export component ResultIcon inherits Rectangle {
 export component Keycap inherits Rectangle {
     in property <string> name;
     in property <string> icon;
-    // On a row filled with the accent.
-    in property <bool> filled;
-    property <color> ink: root.filled ? Theme.text-on-accent : Theme.text;
+    // What pressing it does to the selected row, over its quiet fill.
+    in property <bool> action;
+    in property <color> fill: root.action ? Theme.accent : Theme.card-hover;
+    property <color> ink: root.action ? Theme.text-on-accent : Theme.text;
     height: Theme.line-caption + 9px; width: row.preferred-width; border-radius: Theme.radius-small;
-    background: root.filled ? Theme.text-on-accent.with-alpha(0.14) : Theme.card-hover;
+    background: root.fill;
     row := HorizontalLayout {
         padding-left: 9px; padding-right: 9px; spacing: 6px; alignment: center;
         if root.name != "": Label { role: LabelRole.caption; text: root.name; font-weight: 600; color: root.ink; horizontal-stretch: 0; }
@@ -136,7 +137,7 @@ component DesktopSample inherits Rectangle {
         Rectangle {
             y: 0; height: 74 * root.unit; border-top-left-radius: 8 * root.unit; border-top-right-radius: 8 * root.unit; clip: true;
             background: root.item.swatches[0];
-            if root.item.strip.width > 0: Image { width: 100%; height: 100%; source: root.item.strip; image-fit: cover; }
+            if root.item.sky.width > 0: Image { width: 100%; height: 100%; source: root.item.sky; image-fit: cover; }
         }
         Rectangle {
             y: 7 * root.unit; width: 60 * root.unit; height: self.width; border-radius: self.width / 2; background: root.item.swatches[0];

@@ -62,7 +62,7 @@ pub(super) struct Entry {
     /// What the preview shows large.
     pub picture: Option<Picture>,
     pub face: Option<Look>,
-    /// The picture of the row's thumbnail, or of a theme's strip.
+    /// The picture of the row's thumbnail, or of a theme's sky.
     pub thumbnail: Option<PathBuf>,
     pub action: Action,
     pub completion: Option<String>,

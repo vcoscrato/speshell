@@ -106,9 +106,9 @@ pub(super) fn themes(library: &Library) -> Vec<Extra> {
             result.sample_base = palette.base;
             result.swatches = swatches(t);
             result.lettering = t.font.as_str().into();
-            entry.thumbnail = library.sky(&t.id, version, "launcher");
             if !result.palette_only {
                 entry.face = t.look(version);
+                entry.thumbnail = library.sky(&t.id, version, "clock");
                 entry.picture =
                     Some(Picture::Wallpaper(wallpaper.map_or_else(|| wallpaper::Source::default_for(&palette), |w| wallpaper::Source::File(w.path.clone()))));
             }
