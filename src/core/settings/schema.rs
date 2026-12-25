@@ -24,7 +24,7 @@ macro_rules! choice {
             const ALL: &'static [Self] = &[$(Self::$variant),+];
             pub fn parse(text: &str) -> Option<Self> { Self::ALL.iter().copied().find(|v| v.name() == text) }
             pub fn name(self) -> &'static str { match self { $(Self::$variant => $text),+ } }
-            fn read(text: &str, _: &Self) -> Result<Self, String> {
+            fn read<T>(text: &str, _: &T) -> Result<Self, String> {
                 Self::parse(text).ok_or_else(|| format!("Expected one of: {}.", Self::ALL.iter().map(|v| v.name()).collect::<Vec<_>>().join(", ")))
             }
         }
@@ -35,6 +35,25 @@ choice!(ThemeMode { Auto = "auto", Light = "light", Dark = "dark" });
 choice!(Shuffle { Off = "off", Wallpaper = "wallpaper", Theme = "theme", Both = "both" });
 choice!(BarPosition { Top = "top", Bottom = "bottom" });
 choice!(BarOutline { Edges = "edges", Full = "full" });
+choice!(BarWidget {
+    Launcher = "launcher",
+    Workspaces = "workspaces",
+    Media = "media",
+    Clock = "clock",
+    Weather = "weather",
+    Activity = "activity",
+    Tray = "tray",
+    Keyboard = "keyboard",
+    Audio = "audio",
+    Microphone = "microphone",
+    Display = "display",
+    Network = "network",
+    Bluetooth = "bluetooth",
+    Notifications = "notifications",
+    Awake = "awake",
+    Battery = "battery",
+    Power = "power",
+});
 choice!(PowerMode { Maximum = "maximum", Balanced = "balanced", Saver = "saver" });
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -52,6 +71,16 @@ impl DictationModel {
             _ => Err("Expected gemini, parakeet or nothing. Whisper is no longer supported.".into()),
         }
     }
+}
+
+/// The groups of widgets at one part of the bar.
+pub type BarGroups = Vec<Vec<BarWidget>>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BarWidgets {
+    pub left: BarGroups,
+    pub center: BarGroups,
+    pub right: BarGroups,
 }
 
 macro_rules! settings_schema {
@@ -111,6 +140,8 @@ settings_schema! {
         margin: i64 => "margin", 0, integer(0, 64);
         gap: i64 => "gap", 0, integer(0, 64);
         outline: BarOutline => "outline", BarOutline::Edges, BarOutline::read;
+        spacing: i64 => "spacing", 4, integer(0, 24);
+        widgets: BarWidgets => bar_widgets("Bar");
     },
     audio: Audio ("Audio") {
         scroll_step: i64 => "scrollStep", 5, integer(1, 100);
@@ -369,6 +400,27 @@ fn tesseract_languages(text: &str, fallback: &String) -> Result<String, String> 
     Ok(if codes.is_empty() { fallback.into() } else { codes.join("+") })
 }
 
+/// Widgets apart by spaces, their groups by `|`; none may be among those `placed`.
+fn bar_groups(text: &str, placed: &[BarWidget]) -> Result<BarGroups, String> {
+    let mut placed = placed.to_vec();
+    let mut groups = Vec::new();
+    for names in text.split('|') {
+        let mut group = Vec::new();
+        for name in names.split(|c: char| c.is_whitespace() || c == ',').filter(|n| !n.is_empty()) {
+            let widget = BarWidget::read(name, &()).map_err(|expected| format!("'{name}' is not a bar widget. {expected}"))?;
+            if placed.contains(&widget) {
+                return Err(format!("'{name}' is in the bar already."));
+            }
+            placed.push(widget);
+            group.push(widget);
+        }
+        if !group.is_empty() {
+            groups.push(group);
+        }
+    }
+    Ok(groups)
+}
+
 struct Builder {
     doc: Ini,
     errors: Vec<Diagnostic>,
@@ -416,6 +468,29 @@ impl Builder {
 
     fn map(&mut self, section: &str) -> Vec<(String, String)> {
         self.pairs(section, |_, v| if v.is_empty() { vec!["Value must not be empty."] } else { vec![] })
+    }
+
+    /// A part the file leaves out has its usual widgets, less those the file puts elsewhere.
+    fn bar_widgets(&mut self, section: &str) -> BarWidgets {
+        let mut placed = Vec::new();
+        let [left, center, right] = ["left", "center", "right"].map(|part| {
+            let groups: Option<BarGroups> = self.value(section, part, None, |text, _| bar_groups(text, &placed).map(Some));
+            placed.extend(groups.iter().flatten().flatten());
+            groups
+        });
+        let or_usual = |groups: Option<BarGroups>, usual| {
+            groups.unwrap_or_else(|| {
+                let mut groups = bar_groups(usual, &[]).expect("the usual widgets");
+                groups.iter_mut().for_each(|group| group.retain(|widget| !placed.contains(widget)));
+                groups.retain(|group| !group.is_empty());
+                groups
+            })
+        };
+        BarWidgets {
+            left: or_usual(left, "launcher | workspaces"),
+            center: or_usual(center, "media clock weather activity"),
+            right: or_usual(right, "tray | keyboard audio microphone display | network bluetooth | notifications awake battery power"),
+        }
     }
 
     fn unknown(&mut self) {

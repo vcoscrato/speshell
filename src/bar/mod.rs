@@ -1,7 +1,8 @@
 //! The bar on each screen, made as screens come and dropped as they go, and the panels it
 //! opens. [Bar] places it: along the top or the bottom of the screen, `margin` off that edge
 //! (0 docks it there), its share of the screen's width and centred, growing to fit what it
-//! holds, and keeping `gap` more from the windows.
+//! holds, and keeping `gap` more from the windows. `left`, `center` and `right` have its
+//! widgets (widgets.slint), a clock in the center staying in the middle of the screen.
 pub mod panels;
 pub mod tooltip;
 pub mod tray;
@@ -9,15 +10,15 @@ mod tray_menu;
 
 use std::cell::RefCell;
 
-use slint::ComponentHandle;
+use slint::{ComponentHandle, ModelRc, SharedString};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer};
 
 use crate::core::{
-    settings::{self, BarOutline, BarPosition},
+    settings::{self, BarOutline, BarPosition, BarWidget},
     windows,
 };
 use crate::platform::{self, LayerSpec, with_spec};
-use crate::{BarState, BarWindow};
+use crate::{BarState, BarWidgets, BarWindow};
 
 /// Where the bar sits, as [Bar] has it.
 #[derive(Clone, Copy, PartialEq)]
@@ -28,6 +29,7 @@ struct Place {
     width: i32,
     margin: i32,
     gap: i32,
+    spacing: i32,
     full_outline: bool,
 }
 
@@ -39,7 +41,39 @@ fn place() -> Place {
         width: bar.width as i32,
         margin: bar.margin as i32,
         gap: bar.gap as i32,
+        spacing: bar.spacing as i32,
         full_outline: bar.outline == BarOutline::Full,
+    }
+}
+
+/// The widgets as [Bar] places them, those of the center split around a clock there.
+fn widgets() -> BarWidgets {
+    let placed = &settings::get().bar.widgets;
+    let has = |groups: &[Vec<BarWidget>], widget| groups.iter().flatten().any(|w| *w == widget);
+    let names = |groups: &[Vec<BarWidget>]| {
+        let groups: Vec<_> = groups.iter().map(|group| ModelRc::from(&*group.iter().map(|w| SharedString::from(w.name())).collect::<Vec<_>>())).collect();
+        ModelRc::from(&*groups)
+    };
+    let mut before = Vec::new();
+    let mut after = placed.center.clone();
+    let clock = after.iter().enumerate().find_map(|(g, group)| Some((g, group.iter().position(|w| *w == BarWidget::Clock)?)));
+    if let Some((group, at)) = clock {
+        before = after.drain(..group).collect();
+        let rest = after[0].split_off(at + 1);
+        after[0].pop();
+        before.push(std::mem::replace(&mut after[0], rest));
+    }
+    let anywhere = |widget| [&placed.left, &placed.center, &placed.right].iter().any(|groups| has(groups, widget));
+    BarWidgets {
+        clock_centered: clock.is_some(),
+        clock: anywhere(BarWidget::Clock),
+        weather: anywhere(BarWidget::Weather),
+        activity: anywhere(BarWidget::Activity),
+        activity_first: has(&placed.left, BarWidget::Activity) || has(&before, BarWidget::Activity),
+        left: names(&placed.left),
+        before: names(&before),
+        after: names(&after),
+        right: names(&placed.right),
     }
 }
 
@@ -92,6 +126,7 @@ fn arrange(bar: &BarWindow, p: &Place) {
     bar.set_state(BarState {
         height: p.height as f32,
         top: room(p, 0).0 as f32,
+        spacing: p.spacing as f32,
         screen_width: screen.0 as f32,
         width_share: p.width as f32 / 100.0,
         at_top: p.top,
@@ -145,6 +180,7 @@ fn make_bar(monitor: &str) -> BarWindow {
     });
     windows::add(format!("bar:{monitor}"), windows::Win::Bar(bar.clone_strong()));
     // With every part's state, so it knows what it holds.
+    bar.set_widgets(widgets());
     arrange(&bar, &p);
     let _ = bar.show();
     bar
@@ -181,12 +217,13 @@ fn follow_outputs() {
     });
 }
 
-/// [Bar] changed: each bar takes its new place, and what hangs from it follows.
+/// [Bar] changed: each bar takes its new place and widgets, and what hangs from it follows.
 fn rearrange() {
     let p = place();
     tooltip::hide();
     BARS.with(|bars| {
         for (_, bar) in bars.borrow().iter() {
+            bar.set_widgets(widgets());
             arrange(bar, &p);
         }
     });
@@ -199,9 +236,10 @@ pub fn start() {
     tray::start();
     platform::on_outputs_changed(follow_outputs);
     follow_outputs();
-    let shown = std::cell::Cell::new(place());
+    let shown = RefCell::new(settings::get().bar.clone());
     settings::on_change(move |_| {
-        if shown.replace(place()) != place() {
+        let bar = settings::get().bar.clone();
+        if shown.replace(bar.clone()) != bar {
             rearrange();
         }
     });

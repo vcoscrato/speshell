@@ -1,0 +1,289 @@
+// The bar's widgets, by the names [Bar] has for them, and the groups it sets them in.
+import { Theme } from "../components/theme.slint";
+import { Fx } from "../components/fx.slint";
+import { Separator, SpeshellMark, BarButton, Tooltip } from "../components/base.slint";
+import { Workspaces } from "../core/compositor.slint";
+import { Agenda } from "../clock/agenda.slint";
+import { Clock } from "../clock/clock.slint";
+import { Timers, TimerChip } from "../clock/timer.slint";
+import { Media, NowPlayingButton } from "../audio/media.slint";
+import { Audio } from "../audio/audio.slint";
+import { Launcher } from "../launcher/launcher.slint";
+import { Power } from "../power/power.slint";
+import { Bluetooth } from "../network/bluetooth.slint";
+import { Network } from "../network/network.slint";
+import { Panels } from "panels.slint";
+import { Notifications } from "../notifications/notifications.slint";
+import { Weather, WeatherGlyph } from "../weather/weather.slint";
+import { Input } from "../input/input.slint";
+import { Activity } from "../tools/tools.slint";
+import { Tray, TrayIcon } from "tray.slint";
+import { Display } from "../display/display.slint";
+
+export struct BarState {
+    height: length,
+    // The room over it for its shadow.
+    top: length,
+    // Between the widgets of a group.
+    spacing: length,
+    screen-width: length,
+    width-share: float,
+    at-top: bool,
+    docked: bool,
+    full-outline: bool,
+}
+
+// The groups of widgets at each part of the bar.
+export struct BarWidgets {
+    left: [[string]],
+    // Around a clock in the center: the last group before it and the first after it are its own.
+    // Without one, the whole center is in `after`.
+    before: [[string]],
+    after: [[string]],
+    right: [[string]],
+    clock-centered: bool,
+    // The ones here that have a short form.
+    clock: bool,
+    weather: bool,
+    activity: bool,
+    // Activity is left of the center.
+    activity-first: bool,
+}
+
+// The bar its window holds: each window has its own.
+export global Bar {
+    in-out property <string> monitor;
+    in-out property <BarState> state: { height: 40px, spacing: 4px, screen-width: 1920px, width-share: 1, at-top: true, docked: true };
+    in-out property <BarWidgets> widgets;
+    // Short forms, while the bar is crowded.
+    in-out property <bool> compact;
+    in-out property <bool> compact-chips;
+    out property <bool> fold-timers: root.compact && Timers.chips.length > 1;
+    out property <length> size: min(30px, root.state.height - Theme.spacing-micro * 2);
+    out property <length> spacing: root.state.spacing;
+    // From one group to the next, with the divider in the middle.
+    out property <length> division: 9px + (root.spacing + Theme.spacing-tiny) * 2;
+    out property <length> time-size: min(Theme.lettered(15px), root.state.height * 0.62);
+    out property <length> weather-size: min(22px, root.size - Theme.spacing-tiny);
+    out property <string> open-panel: Panels.screen == root.monitor ? Panels.open : "";
+    out property <bool> show-weather: Weather.state.enabled && (Weather.state.ready || Weather.state.phase == "unknown" || root.open-panel == "weather");
+    out property <int> chip-count: Timers.chips.length + Activity.chips.length + (Agenda.state.soon == "" ? 0 : 1);
+}
+
+component PanelButton inherits BarButton {
+    in property <string> panel;
+    size: Bar.size; open: Bar.open-panel == root.panel;
+    clicked => { Panels.toggle(root.panel, Bar.monitor, self.center-x); }
+    positioned(x) => { Panels.align(root.panel, Bar.monitor, x); }
+}
+
+component WorkspaceButtons inherits HorizontalLayout {
+    spacing: Bar.spacing;
+    for ws in Workspaces.list(Bar.monitor): Rectangle {
+        width: max(Bar.size, name.preferred-width + Theme.spacing-small * 2); horizontal-stretch: 0;
+        border-radius: min(10px, Bar.size / 3);
+        background: ws.active ? Theme.accent : ws-touch.has-hover ? Theme.card : Theme.card.with-alpha(0);
+        animate background { duration: Theme.anim-fast; }
+        name := Text {
+            text: ws.name; font-size: Theme.font-body; font-weight: 600;
+            color: ws.active ? Theme.text-on-accent : ws.occupied ? Theme.text : Theme.subtext; horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        ws-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                if !ws.active {
+                    Fx.pick(parent.absolute-position.x, parent.absolute-position.y, parent.width, parent.height, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+                Workspaces.focus(ws.id);
+            }
+        }
+        Tooltip { width: 100%; height: 100%; text: ws.title; shown: ws-touch.has-hover; delay: 0ms; }
+    }
+}
+
+export component ClockButton inherits PanelButton {
+    panel: "clock"; preferred-width: content.preferred-width; label: Bar.compact ? Clock.state.long-date : "";
+    content := HorizontalLayout {
+        padding-left: Theme.spacing-medium; padding-right: Theme.spacing-medium; spacing: Theme.spacing-small; alignment: start;
+        if !Bar.compact: Text { text: Clock.state.date; font-size: Theme.font-body; font-weight: 600; color: Theme.subtext; vertical-alignment: center; }
+        Text {
+            text: Clock.state.time; font-family: Theme.title-family; font-size: Bar.time-size; font-weight: Theme.title-weight;
+            color: Theme.text; vertical-alignment: center;
+        }
+    }
+}
+
+component WeatherButton inherits PanelButton {
+    property <string> summary: !Weather.state.ready ? "" : root.joined(root.joined(Weather.state.condition, Weather.state.current-temp), Weather.state.place)
+        + "\nHumidity " + Weather.state.humidity + " · Wind " + Weather.state.wind;
+    pure function joined(a: string, b: string) -> string {
+        a == "" ? b : b == "" ? a : a + " · " + b
+    }
+    panel: "weather"; preferred-width: max(self.size, content.preferred-width);
+    label: Weather.state.phase == "unknown" ? "Weather: location not found" : root.summary != "" ? root.summary : "Weather";
+    content := HorizontalLayout {
+        alignment: center; spacing: Theme.spacing-small;
+        padding-left: Bar.compact || Weather.state.current-temp == "" ? 0px : Theme.spacing-small; padding-right: self.padding-left;
+        WeatherGlyph { cross-axis-self-alignment: center; name: Weather.state.current-icon; size: Bar.weather-size; }
+        if !Bar.compact && Weather.state.current-temp != "": Text {
+            text: Weather.state.current-temp; font-size: Theme.font-body; font-weight: 600; color: Theme.text; vertical-alignment: center;
+        }
+    }
+}
+
+// The next event, timers, and the tools at work.
+component ActivityChips inherits Rectangle {
+    property <length> chip-size: Bar.size - Theme.spacing-micro * 2;
+    border-radius: min(10px, Bar.size / 3); background: Theme.card;
+    HorizontalLayout {
+        padding: Theme.spacing-micro; spacing: Theme.spacing-micro;
+        if Agenda.state.soon != "": BarButton {
+            size: root.chip-size; compact: Bar.compact-chips; panel-button: false; tone: Theme.highlight;
+            icon: Agenda.state.soon-call ? "video" : "calendar"; detail: Agenda.state.soon + "  "; text: Agenda.state.soon-when; label: Agenda.state.soon-tip;
+            open: !Agenda.state.soon-call && Bar.open-panel == "clock";
+            clicked => {
+                // The panel moves to the clock's button, where there is one.
+                if Agenda.state.soon-call { Agenda.join-soon(); } else { Panels.toggle("clock", Bar.monitor, self.center-x); }
+            }
+        }
+        for timer in (Bar.fold-timers ? [Timers.state.next-chip] : Timers.chips): TimerChip {
+            chip: timer; monitor: Bar.monitor; size: root.chip-size; compact: Bar.compact-chips;
+            more: Bar.fold-timers ? Timers.chips.length - 1 : 0;
+            open: Bar.open-panel == "timer" && (Bar.fold-timers || Timers.state.open-key == timer.key);
+            positioned(x) => { Panels.align("timer", Bar.monitor, x); }
+        }
+        for chip in Activity.chips: BarButton {
+            size: root.chip-size; compact: Bar.compact-chips; panel-button: false;
+            icon: chip.icon; busy: chip.busy; tone: Activity.tint(chip.tone); detail: chip.label + "  "; text: chip.elapsed; label: chip.tooltip;
+            clicked => { Activity.act(chip.id, false); }
+            right-clicked => { Activity.act(chip.id, true); }
+        }
+    }
+}
+
+// A widget and the space between it and its neighbor. One with nothing to show takes no room.
+component Widget inherits Rectangle {
+    in property <string> name;
+    // The space is after it, not before it.
+    in property <bool> trailing;
+    width: content.preferred-width > 0px ? ceil(content.preferred-width / 1px) * 1px + Bar.spacing : 0px;
+    content := HorizontalLayout {
+        x: root.trailing ? 0px : Bar.spacing; width: self.preferred-width; alignment: start;
+        if root.name == "launcher": BarButton {
+            size: Bar.size; label: "Launcher"; open: Launcher.open && Launcher.screen == Bar.monitor;
+            clicked => { Launcher.toggle(Bar.monitor); }
+            SpeshellMark {
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                size: min(28px, Bar.size - Theme.spacing-micro); emblem: Theme.emblem;
+            }
+        }
+        if root.name == "workspaces": WorkspaceButtons { }
+        if root.name == "media" && Media.state.available: NowPlayingButton {
+            size: Bar.size; open: Bar.open-panel == "media";
+            clicked => { Panels.toggle("media", Bar.monitor, self.center-x); }
+            positioned(x) => { Panels.align("media", Bar.monitor, x); }
+        }
+        if root.name == "clock": ClockButton { }
+        if root.name == "weather" && Bar.show-weather: WeatherButton { }
+        if root.name == "activity" && Bar.chip-count > 0: ActivityChips { }
+        if root.name == "tray": HorizontalLayout {
+            spacing: Bar.spacing;
+            for item in Tray.items: TrayIcon {
+                item: item; monitor: Bar.monitor; size: Bar.size;
+                menu-open: Bar.open-panel == "tray-menu" && Tray.menu.item-key == item.key;
+            }
+        }
+        if root.name == "keyboard" && Input.layouts.length > 1: PanelButton {
+            panel: "keyboard"; panel-button: false; text: Input.active-code; label: "Keyboard: " + Input.active-name;
+            scrolled(dir) => { Input.step-layout(-dir); }
+        }
+        if root.name == "audio": PanelButton {
+            panel: "audio"; icon: Audio.output-icon;
+            label: (Audio.state.output.label != "" ? Audio.state.output.label : "Volume") + ": " + round(Audio.state.output.volume) + "%";
+            scrolled(direction) => { Audio.step-volume(true, direction); }
+            right-clicked => { Audio.cycle(true); }
+        }
+        if root.name == "microphone": PanelButton {
+            panel: "microphone"; icon: Audio.input-icon;
+            label: (Audio.state.input.label != "" ? Audio.state.input.label : "Mic") + ": " + round(Audio.state.input.volume) + "%";
+            scrolled(direction) => { Audio.step-volume(false, direction); }
+            right-clicked => { Audio.cycle(false); }
+        }
+        if root.name == "display" && Display.available: PanelButton {
+            panel: "display"; icon: Display.bar-icon;
+            label: Display.backlight.available ? "Brightness: " + round(Display.backlight.brightness) + "%" : "Displays";
+            scrolled(direction) => { Display.step-brightness(direction); }
+        }
+        if root.name == "network": PanelButton {
+            panel: "network"; icon: Network.state.icon;
+            label: Network.state.airplane ? "Airplane mode"
+                : Network.state.wired != "" ? "Ethernet"
+                : Network.state.connected != "" ? "Wi-Fi: " + Network.state.connected
+                : Network.state.wifi-enabled ? "Disconnected" : "Wi-Fi off";
+        }
+        if root.name == "bluetooth" && Bluetooth.state.available: PanelButton {
+            panel: "bluetooth"; icon: Bluetooth.state.enabled ? "bluetooth" : "bluetooth-off";
+            label: Bluetooth.state.enabled ? "Bluetooth on" : "Bluetooth off";
+        }
+        if root.name == "notifications": PanelButton {
+            panel: "notifications"; icon: Notifications.state.dnd ? "bell-off" : "bell";
+            label: Notifications.state.dnd ? "Do not disturb"
+                : Notifications.state.count == 0 ? "Notifications"
+                : Notifications.state.count + (Notifications.state.count == 1 ? " notification" : " notifications");
+            if Notifications.state.count > 0: Rectangle {
+                x: parent.width / 2 + 2px; y: parent.height / 2 - 12px; width: 12px; height: self.width; border-radius: self.width / 2;
+                background: Theme.mark; border-width: 2px; border-color: parent.open ? Theme.card : Theme.bg;
+            }
+        }
+        if root.name == "awake" && (Power.battery.on-battery || Power.state.keep-awake): BarButton {
+            size: Bar.size; icon: "awake"; label: Power.state.keep-awake ? "Keep awake: on" : "Keep awake: off";
+            tone: Power.state.keep-awake ? Theme.highlight : transparent;
+            clicked => { Power.toggle-keep-awake(); }
+        }
+        if root.name == "battery" && Power.battery.available: PanelButton {
+            panel: "battery"; icon: Power.battery.icon; text: Power.battery.bar-text;
+            label: Power.battery.detail != "" ? "Battery: " + Power.battery.percent + "% · " + Power.battery.detail : "Battery: " + Power.battery.percent + "%";
+            tone: Power.battery.alert-tone == "error" ? Theme.error : Power.battery.alert-tone == "warning" ? Theme.warning : transparent;
+        }
+        if root.name == "power": PanelButton { panel: "power"; icon: "power"; label: "Power"; }
+    }
+}
+
+// Widgets side by side, and the divider between them and the next group. The clock's own group
+// has none.
+component Group inherits Rectangle {
+    in property <[string]> names;
+    in property <bool> trailing;
+    in property <bool> clocks;
+    in property <bool> divided;
+    property <length> room: root.clocks ? 0px : Bar.division - Bar.spacing;
+    width: row.preferred-width > 0px ? row.preferred-width + root.room : 0px;
+    row := HorizontalLayout {
+        x: root.trailing ? 0px : root.room; width: self.preferred-width;
+        for name in root.names: Widget { name: name; trailing: root.trailing; }
+    }
+    Separator {
+        visible: root.divided && !root.clocks && root.width > 0px;
+        x: root.trailing ? root.width - (Bar.division + self.width) / 2 : (Bar.division - self.width) / 2;
+        height: min(Theme.icon-medium, round(root.height * 0.6 / 1px) * 1px);
+    }
+}
+
+// The groups at one part of the bar: on their own, or on either side of the centered clock.
+export component Groups inherits Rectangle {
+    in property <[[string]]> groups;
+    in property <bool> before-clock;
+    in property <bool> after-clock;
+    property <bool> alone: !root.before-clock && !root.after-clock;
+    // On their own, the first that shows has nothing to be divided from.
+    property <length> spare: root.alone ? Bar.division : 0px;
+    width: max(0px, row.preferred-width - root.spare); height: Bar.size;
+    row := HorizontalLayout {
+        x: -root.spare; width: self.preferred-width;
+        for names[i] in root.groups: Group {
+            names: names; trailing: root.before-clock; divided: !root.alone || self.x > 0px;
+            clocks: root.after-clock ? i == 0 : root.before-clock && i == root.groups.length - 1;
+        }
+    }
+}

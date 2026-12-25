@@ -1,5 +1,5 @@
 import { Theme } from "../components/theme.slint";
-import { BarButton, Label, LabelRole } from "../components/base.slint";
+import { Label, LabelRole } from "../components/base.slint";
 import { IconButton, Slider } from "../components/controls.slint";
 import { DeviceRow, PanelTitle, EmptyState } from "../components/layout.slint";
 
@@ -20,31 +20,6 @@ export global Audio {
     callback step-volume(bool, int);
     callback pick(bool, string);
     callback cycle(bool);
-}
-
-export component AudioButtons inherits HorizontalLayout {
-    in property <length> size;
-    in property <string> open-panel;
-    callback toggle(string, length);
-    callback positioned(string, length);
-    BarButton {
-        size: root.size; icon: Audio.output-icon;
-        label: (Audio.state.output.label != "" ? Audio.state.output.label : "Volume") + ": " + round(Audio.state.output.volume) + "%";
-        open: root.open-panel == "audio";
-        clicked => { root.toggle("audio", self.center-x); }
-        positioned(x) => { root.positioned("audio", x); }
-        scrolled(direction) => { Audio.step-volume(true, direction); }
-        right-clicked => { Audio.cycle(true); }
-    }
-    BarButton {
-        size: root.size; icon: Audio.input-icon;
-        label: (Audio.state.input.label != "" ? Audio.state.input.label : "Mic") + ": " + round(Audio.state.input.volume) + "%";
-        open: root.open-panel == "microphone";
-        clicked => { root.toggle("microphone", self.center-x); }
-        positioned(x) => { root.positioned("microphone", x); }
-        scrolled(direction) => { Audio.step-volume(false, direction); }
-        right-clicked => { Audio.cycle(false); }
-    }
 }
 
 export component AudioPanel inherits VerticalLayout {

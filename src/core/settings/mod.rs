@@ -359,6 +359,20 @@ mod tests {
     }
 
     #[test]
+    fn bar_widgets_are_grouped_and_each_has_one_place() {
+        use BarWidget::*;
+        let bar = |text: &str| parse(&format!("[Bar]\n{text}")).map(|s| s.bar.widgets);
+        // One moved to the left leaves its usual group, and an empty part is empty.
+        let widgets = bar("left = launcher | clock, network |\ncenter =").unwrap();
+        assert_eq!(widgets.left, [vec![Launcher], vec![Clock, Network]]);
+        assert!(widgets.center.is_empty());
+        assert_eq!(widgets.right[2], [Bluetooth]);
+        for (invalid, line) in [("left = clock clock", 2), ("left = clock\ncenter = media clock", 3), ("right = clok", 2)] {
+            assert_eq!(bar(invalid).unwrap_err()[0].line, line);
+        }
+    }
+
+    #[test]
     fn a_removed_model_is_an_error_and_an_empty_leftover_key_is_not() {
         let error = parse("[Tools]\ndictationModel = whisper").unwrap_err();
         assert!(error[0].text().starts_with("line 2: Expected gemini, parakeet or nothing."), "{}", error[0].text());

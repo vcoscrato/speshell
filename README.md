@@ -57,6 +57,15 @@ Turn off any other notification daemon, polkit agent, locker or idle manager. Af
 Everything is in `~/.config/speshell/config.ini` and applies when you save.
 [The example](shell/config.example.ini) explains every setting.
 
+Choose the bar's widgets and their groups by name:
+
+```ini
+[Bar]
+left = launcher | workspaces
+center = media clock weather activity
+right = tray | audio network | notifications battery power
+```
+
 To see your calendars, add their iCal links. In Google Calendar, that is the "Secret address in iCal
 format" in the calendar's settings. Anyone who has it can read the calendar.
 

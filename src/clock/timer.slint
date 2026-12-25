@@ -1,11 +1,13 @@
 import { Theme } from "../components/theme.slint";
 import { BarButton, Label, LabelRole, ProgressBar, FocusRing } from "../components/base.slint";
-import { Field, Button, ButtonKind, Pressable } from "../components/controls.slint";
+import { Field, Button, ButtonKind, IconButton, Pressable } from "../components/controls.slint";
 import { PanelTitle } from "../components/layout.slint";
 
 export struct TimerChipData { key: int, name: string, text: string, is-set: bool, paused: bool, ends: string }
 
 export struct TimersState {
+    next-chip: TimerChipData,
+    open-index: int,
     open-key: int,
     open-epoch: int,
     open-set: bool,
@@ -20,6 +22,7 @@ export global Timers {
     in property <TimersState> state;
     in property <[TimerChipData]> chips;
     callback open-panel(int, string, length);
+    callback step(int);
     callback add(int, int);
     callback toggle(int);
     callback stop(int);
@@ -35,12 +38,16 @@ export global Timers {
 
 export component TimerChip inherits BarButton {
     in property <TimerChipData> chip;
+    in property <int> more;
     in property <string> monitor;
     panel-button: false; icon: root.chip.is-set && root.chip.paused ? "media-pause" : "timer"; tone: Theme.accent;
     horizontal-padding: root.compact ? Theme.spacing-tiny : Theme.spacing-small;
-    detail: Timers.prefix(root.chip); text: root.chip.text;
+    detail: Timers.prefix(root.chip); text: root.chip.text + (root.more > 0 ? " +" + root.more : "");
     label: !root.chip.is-set ? "Set this timer" : (root.chip.name != "" ? root.chip.name : "Timer") + " · " + (root.chip.paused ? "paused" : "ends at " + root.chip.ends);
-    clicked => { Timers.open-panel(root.chip.key, root.monitor, self.center-x); }
+    clicked => {
+        if root.more > 0 && root.open { Timers.dismiss(); }
+        else { Timers.open-panel(root.chip.key, root.monitor, self.center-x); }
+    }
     right-clicked => { Timers.toggle(root.chip.key); }
     scrolled(dir) => { Timers.add(root.chip.key, dir * 60); }
 }
@@ -55,6 +62,11 @@ export component TimerPanel inherits VerticalLayout {
     width: 320px * max(1, Theme.text-scale); padding: Theme.spacing-large; spacing: Theme.spacing-medium;
     init => { root.clear(); }
     changed sync-epoch => { root.clear(); }
+    if Timers.chips.length > 1 && root.s.open-set: HorizontalLayout {
+        IconButton { icon: "chevron-left"; label: "Previous timer"; clicked => { Timers.step(-1); } }
+        Label { text: "Timer " + (root.s.open-index + 1) + " of " + Timers.chips.length; horizontal-alignment: center; horizontal-stretch: 1; }
+        IconButton { icon: "chevron-right"; label: "Next timer"; clicked => { Timers.step(1); } }
+    }
     if !root.s.open-set: PanelTitle { title: "New timer"; }
     if !root.s.open-set: VerticalLayout {
         property <int> focus-epoch: root.s.open-epoch;

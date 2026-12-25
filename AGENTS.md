@@ -19,6 +19,7 @@ The workspace builds a Wayland shell (`speshell`) and an independent Arch CLI an
 ## Working on the shell
 
 - Add settings in `src/core/settings/schema.rs` and `shell/config.example.ini`.
+- A bar widget is a name in `BarWidget` (`schema.rs`) and what it shows in `Widget` (`src/bar/widgets.slint`).
 - A panel, toast or launcher is a `Surface`. Its window leaves `Shadow.room` around it and gives the same as `LayerSpec.room`, which keeps the pointer out of it.
 - Each window has its own Slint globals. `core::windows::publish` replays the latest callback per key to new windows. Give data and handlers separate keys.
 - The dropdown, launcher, OSD and toasts each have one window, made at startup and kept hidden between uses.

@@ -127,17 +127,24 @@ fn parse_timer(text: &str, now: DateTime<Local>) -> (u64, String) {
         return at;
     }
     const MAX_WORDS: usize = 6;
+    let mut bare = None;
     for count in (1..=words.len().min(MAX_WORDS)).rev() {
-        let lead = parse_duration(&words[..count].join(" "));
-        if lead > 0 {
-            return (lead, words[count..].join(" "));
-        }
-        let trail = parse_duration(&words[words.len() - count..].join(" "));
-        if trail > 0 {
-            return (trail, words[..words.len() - count].join(" "));
+        let (lead, after) = words.split_at(count);
+        let (before, trail) = words.split_at(words.len() - count);
+        for (duration, name) in [(lead, after), (trail, before)] {
+            let text = duration.join(" ");
+            let seconds = parse_duration(&text);
+            if seconds > 0 {
+                // A name can start with a number, as in "2 eggs 10m".
+                if text.bytes().any(|b| b.is_ascii_alphabetic()) {
+                    return (seconds, name.join(" "));
+                }
+                bare.get_or_insert((seconds, name));
+            }
         }
     }
-    (0, words.join(" "))
+    let (seconds, name) = bare.unwrap_or((0, &words));
+    (seconds, name.join(" "))
 }
 
 #[derive(Clone, Copy)]
@@ -178,7 +185,7 @@ impl Countdown {
 
     fn ends_hm(&self) -> String {
         match self.phase {
-            Phase::Running(ends_at) => DateTime::<Local>::from(ends_at).format("%H:%M").to_string(),
+            Phase::Running(ends_at) => (Local::now() + ends_at.duration_since(SystemTime::now()).unwrap_or_default()).format("%H:%M").to_string(),
             _ => String::new(),
         }
     }
@@ -234,9 +241,17 @@ fn with<T>(f: impl FnOnce(&mut Store) -> T) -> T {
 }
 
 fn view(st: &Store, now: SystemTime) -> (TimersState, Vec<TimerChipData>) {
-    let chips = st.timers.iter().map(|t| t.to_chip(now)).collect();
-    let base = TimersState { open_key: st.open_key, open_epoch: st.open_epoch, ..Default::default() };
-    let state = match st.timers.iter().find(|t| t.key == st.open_key) {
+    let chips: Vec<_> = st.timers.iter().map(|t| t.to_chip(now)).collect();
+    let next = st.timers.iter().enumerate().min_by_key(|(_, t)| (!t.running(), t.left(now)));
+    let open = st.timers.iter().position(|t| t.key == st.open_key);
+    let base = TimersState {
+        open_key: st.open_key,
+        open_epoch: st.open_epoch,
+        open_index: open.unwrap_or_default() as i32,
+        next_chip: next.map(|(i, _)| chips[i].clone()).unwrap_or_default(),
+        ..Default::default()
+    };
+    let state = match open.map(|i| &st.timers[i]) {
         Some(t) if t.is_set() => TimersState {
             open_set: true,
             open_paused: t.paused(),
@@ -478,6 +493,16 @@ pub fn start() {
         crate::slint_set!(w.global::<crate::Timers>(),
             set_chips => ModelRc::from(chips.clone()),
             on_open_panel => |k, s, x| open_panel(k, &s, Some(x)),
+            on_step => |by| {
+                with(|st| {
+                    if let Some(i) = st.timers.iter().position(|t| t.key == st.open_key) {
+                        let next = (i as i32 + by).rem_euclid(st.timers.len() as i32);
+                        st.open_key = st.timers[next as usize].key;
+                        st.open_epoch = st.open_epoch.wrapping_add(1);
+                    }
+                });
+                publish();
+            },
             on_add => |k, d| { add_timer(k, d as i64); },
             on_toggle => |k| { set_paused(k, None); },
             on_stop => |k| { stop(k); },
@@ -540,6 +565,8 @@ mod tests {
     fn parses_timer_text_and_at_clause() {
         let now = Local.with_ymd_and_hms(2026, 12, 9, 20, 0, 0).unwrap();
         assert_eq!(parse_timer("10 pasta", now), (600, "pasta".into()));
+        assert_eq!(parse_timer("2 eggs 10m", now), (600, "2 eggs".into()));
+        assert_eq!(parse_timer("10m eggs 2", now), (600, "eggs 2".into()));
         assert_eq!(parse_timer("tea 4m", now), (240, "tea".into()));
         assert_eq!(parse_timer("1h30", now), (5400, "".into()));
         assert_eq!(parse_timer("bread at 21:30", now), (5400, "bread".into()));
