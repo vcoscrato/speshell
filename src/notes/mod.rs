@@ -125,7 +125,11 @@ pub(super) fn titles() -> Vec<String> {
 }
 
 fn list_disk() -> Vec<String> {
-    let Ok(read) = fs::read_dir(notes_dir()) else { return Vec::new() };
+    list_disk_in(&notes_dir())
+}
+
+fn list_disk_in(dir: &std::path::Path) -> Vec<String> {
+    let Ok(read) = fs::read_dir(dir) else { return Vec::new() };
     let mut names: Vec<String> = read
         .flatten()
         .filter_map(|e| {
@@ -240,7 +244,7 @@ fn on_fs_change() {
                 return Act::Publish;
             }
             if st.dirty() {
-                st.error = format!("{} changed outside Speshell. Your unsaved text is still open and will replace that change when saved.", st.current);
+                st.error = format!("{} changed outside Speshell. Your edits will be saved separately.", st.current);
                 return Act::Publish;
             }
             return Act::Reload(disk);
@@ -262,14 +266,45 @@ fn on_fs_change() {
     }
 }
 
+// A close or tab switch can beat the file watcher. Check the last saved version
+// just before replacing the file, keeping our draft separately if it moved on.
+fn save_draft(dir: &std::path::Path, name: &str, base: &str, draft: &str, reserved: Option<&str>) -> std::io::Result<Option<String>> {
+    let path = dir.join(format!("{name}.txt"));
+    let staged = files::stage(&path, draft)?;
+    match fs::read(&path) {
+        Ok(bytes) if bytes == draft.as_bytes() => return Ok(None),
+        Ok(bytes) if bytes == base.as_bytes() => {
+            staged.persist(path)?;
+            return Ok(None);
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let suffix = " (conflict)";
+    let stem = format!("{}{suffix}", truncate_chars(name, MAX_NAME_CHARS - suffix.len()));
+    let copy = unique_note_name(&stem, &list_disk_in(dir), reserved);
+    staged.persist_noclobber(dir.join(format!("{copy}.txt")))?;
+    Ok(Some(copy))
+}
+
 fn save() -> bool {
-    let Some((name, text)) = with(|st| (st.phase == Phase::Ready && st.dirty()).then(|| (st.current.clone(), st.text.clone()))) else { return true };
-    match files::write_atomic(&note_path(&name), &text) {
-        Ok(()) => {
+    let Some((name, base, text, reserved)) = with(|st| {
+        (st.phase == Phase::Ready && st.dirty())
+            .then(|| (st.current.clone(), st.saved_text.clone(), st.text.clone(), st.pending_delete.as_ref().map(|d| d.name.clone())))
+    }) else {
+        return true;
+    };
+    match save_draft(&notes_dir(), &name, &base, &text, reserved.as_deref()) {
+        Ok(copy) => {
             with(|st| {
-                if st.current == name {
-                    st.saved_text = text;
-                    st.error.clear();
+                st.saved_text = text;
+                st.error.clear();
+                if let Some(copy) = copy {
+                    st.tabs = list_disk();
+                    let _ = files::write_atomic(&notes_dir().join(".active"), &copy);
+                    st.error = format!("{name} changed outside Speshell. Your edits are in {copy}.");
+                    st.current = copy;
                 }
             });
             drawer::update(false);
@@ -349,13 +384,13 @@ fn rename(raw: &str) -> Result<(), String> {
         return Err("The notes directory can't be used.".into());
     }
     let name = raw.trim();
-    let old = with(|st| st.current.clone());
-    if name == old {
+    if with(|st| name == st.current) {
         return Ok(());
     }
     if !flush() {
         return Err("Could not save the current note.".into());
     }
+    let old = with(|st| st.current.clone());
     if name.is_empty() || matches!(name, "." | "..") || name.contains('/') || name.chars().any(char::is_control) || name.chars().count() > MAX_NAME_CHARS {
         return Err("Use 1–60 characters without slashes or line breaks.".into());
     }
@@ -397,7 +432,7 @@ fn delete_note(name: &str) -> bool {
         (Some(idx), 2.., is_cur) => (idx, is_cur),
         _ => return false,
     };
-    if is_cur && !flush() {
+    if is_cur && (!flush() || with(|st| st.current != name)) {
         return false;
     }
     let path = note_path(name);
@@ -511,6 +546,24 @@ pub fn start() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saves_keep_external_edits_deletions_and_existing_copies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let path = dir.join("Plan.txt");
+        fs::write(&path, "base").unwrap();
+        let save = |draft| save_draft(dir, "Plan", "base", draft, None).unwrap();
+        assert_eq!(save("external"), None);
+        assert_eq!(save("external"), None);
+        assert_eq!(save("local"), Some("Plan (conflict)".into()));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "external");
+        fs::remove_file(&path).unwrap();
+        assert_eq!(save("another"), Some("Plan (conflict) (1)".into()));
+        assert!(!path.exists());
+        assert_eq!(fs::read_to_string(dir.join("Plan (conflict).txt")).unwrap(), "local");
+        assert_eq!(fs::read_to_string(dir.join("Plan (conflict) (1).txt")).unwrap(), "another");
+    }
 
     #[test]
     fn rename_never_replaces_an_existing_note() {
