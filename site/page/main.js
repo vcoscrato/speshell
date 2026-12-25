@@ -1,9 +1,8 @@
-// Three screens, each a workspace whose first window is the page's own card. Without the desktop, they have pictures.
+// Three workspaces, each with one of the page's own cards as its first window. Without the desktop, they are pictures below each other.
 import * as desk from './desk.js';
 
 const root = document.documentElement;
 const steps = [...document.querySelectorAll('.step')];
-const calmly = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 for (const button of document.querySelectorAll('[data-copy]')) {
   button.addEventListener('click', async () => {
@@ -30,7 +29,7 @@ function turn(button) {
   set(button.dataset.values.split(' ').find((v) => v !== value));
 }
 
-// ── What each screen shows by itself, once ──────────────────
+// ── The parts ───────────────────────────────────────────────
 
 /** What is under way: a newer one, or the visitor, ends it. */
 let turnOf = 0;
@@ -38,66 +37,6 @@ const later = (ms, f) => {
   const mine = turnOf;
   setTimeout(() => mine === turnOf && f(), ms);
 };
-const scenes = {
-  welcome() {
-    const { api } = desk.open('terminal');
-    later(500, () => api.type('fastfetch'));
-    later(2600, () => api.type('speshell timer start 5m Tea'));
-  },
-  parts() {
-    later(700, () => desk.msg('launcher open'));
-    [...'docs'].forEach((c, i) => later(1700 + i * 110, () => desk.type(c)));
-    later(2900, () => desk.type('Enter'));
-  },
-  yours() {
-    const position = values.find((b) => b.dataset.key === 'position');
-    const back = () => (turn(position), (undo = null));
-    later(900, () => (turn(position), (undo = back)));
-    later(3300, back);
-    later(4300, () => desk.find('terminal')?.api.type('speshell theme list'));
-  },
-};
-/** Ends a scene that was left halfway. */
-let undo = null;
-
-const played = new Set();
-function play() {
-  const { id } = steps[here];
-  if (calmly || played.has(id)) return;
-  played.add(id);
-  scenes[id]();
-}
-
-let here = 0;
-function arrive(n) {
-  if (n === here) return;
-  turnOf++;
-  undo?.();
-  here = n;
-  document.activeElement?.blur();
-  desk.use(false);
-  desk.shell.calm();
-  desk.go(n + 1);
-  play();
-}
-
-const visit = (n) => scrollTo({ top: n * innerHeight, behavior: calmly ? 'instant' : 'smooth' });
-
-let turned = 0;
-function wheel(e) {
-  const notch = e.deltaMode ? e.deltaY : Math.trunc(e.deltaY / 100);
-  if (!notch || e.ctrlKey || e.defaultPrevented) return;
-  for (let el = e.target; el instanceof Element; el = el.parentElement) {
-    if (getComputedStyle(el).overflowY === 'auto' && (notch > 0 ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : el.scrollTop > 0)) return;
-  }
-  e.preventDefault();
-  if (e.timeStamp - turned < 450) return;
-  turned = e.timeStamp;
-  visit(Math.max(0, Math.min(steps.length - 1, here + Math.sign(notch))));
-}
-
-// ── The parts ───────────────────────────────────────────────
-
 const show = (line) => () => (desk.shell.calm(), later(120, () => desk.msg(line)));
 const parts = {
   launcher: show('launcher open'),
@@ -117,39 +56,28 @@ const parts = {
 
 function live() {
   root.classList.add('ready');
+  desk.open('terminal').api.run('fastfetch');
   desk.open('text', 2);
-  const console = desk.open('terminal', 3);
-  if (calmly) (desk.open('docs', 2), desk.open('terminal').api.run('fastfetch'));
+  desk.open('docs', 2);
+  desk.open('terminal', 3).api.run('speshell theme list');
   for (const button of document.querySelectorAll('[data-part]')) {
     button.addEventListener('click', () => {
-      turnOf++;
       desk.use(true);
       parts[button.dataset.part]();
     });
   }
   const read = () => values.forEach((b) => (b.textContent = setting(b).value));
-  values.forEach((b) => b.addEventListener('click', () => (turnOf++, (undo = null), turn(b))));
+  values.forEach((b) => b.addEventListener('click', () => turn(b)));
   desk.on('file', (path) => path === desk.CONFIG && read());
 
   const worn = [...document.querySelectorAll('[data-theme-id]')];
   const mark = () => worn.forEach((b) => b.setAttribute('aria-pressed', b.dataset.themeId === root.dataset.theme));
-  worn.forEach((b) => b.addEventListener('click', () => (turnOf++, console.api.type('speshell theme set ' + b.dataset.themeId))));
+  worn.forEach((b) => b.addEventListener('click', () => desk.open('terminal').api.type('speshell theme set ' + b.dataset.themeId)));
   desk.on('theme', mark);
   mark();
 
   desk.on('use', () => turnOf++);
-  desk.on('workspace', (space) => visit(space - 1));
-  document.querySelector('[data-next]').addEventListener('click', () => visit(1));
-  const follow = () => {
-    desk.slide(scrollY / innerHeight);
-    arrive(Math.min(steps.length - 1, Math.round(scrollY / innerHeight)));
-  };
-  addEventListener('scroll', follow, { passive: true });
-  // A notch of a mouse's wheel is a screen; a touchpad scrolls between them.
-  addEventListener('wheel', wheel, { passive: false });
-  addEventListener('resize', follow);
-  follow();
-  play();
+  document.querySelector('[data-next]').addEventListener('click', () => desk.go(2));
 }
 
 /** A tap on a part shows its picture. */
@@ -187,8 +115,7 @@ else {
   const grown = () => {
     const seen = steps.findLastIndex((step) => step.getBoundingClientRect().top < innerHeight / 2);
     root.classList.add('live');
-    scrollTo({ top: seen * innerHeight, behavior: 'instant' });
-    begin();
+    begin().then(() => desk.go(seen + 1));
   };
   room.addEventListener('change', grown, { once: true });
 }

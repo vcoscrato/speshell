@@ -1,9 +1,8 @@
 //! The desktop's wallpaper and animated theme wallpaper transitions.
 use std::{
     cell::{Cell, RefCell},
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::Rc,
-    sync::Arc,
     time::Duration,
 };
 
@@ -11,8 +10,11 @@ use slint::ComponentHandle;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::FxWindow;
-use crate::core::settings;
-use crate::platform::{self, LayerSpec, Paint, gl};
+use crate::core::{
+    pictures::{self, Pixels},
+    settings,
+};
+use crate::platform::{self, LayerSpec, gl};
 use crate::themes::{
     fx::{self, Copy, Effect, Frame, Look, Rect, Shader, Texture, gpu, host::HostHandle},
     palette::{Palette, mix},
@@ -34,34 +36,22 @@ impl Source {
     }
 
     /// Its picture covering `w` × `h` px, as RGBA rows; slow, for a thread.
-    pub fn pixels(&self, w: u32, h: u32) -> Option<Vec<u8>> {
+    pub fn decode(&self, w: u32, h: u32) -> Option<Vec<u8>> {
         match self {
-            Source::File(path) => decode_cover(path, w, h),
-            Source::Default(crust, left, right) => Some(paint_default(*crust, *left, *right, w, h)),
+            Source::File(path) => pictures::decode_cover(path, w, h),
+            &Source::Default(crust, left, right) => Some(paint_default(crust, left, right, w, h)),
         }
     }
 
-    fn paint(&self) -> Paint {
-        let source = self.clone();
-        Arc::new(move |w, h| source.pixels(w, h))
+    /// The same, off the loop.
+    pub async fn pixels(&self, w: u32, h: u32) -> Option<Pixels> {
+        match self {
+            Source::File(path) => pictures::cover(path.clone(), w, h).await,
+            &Source::Default(crust, left, right) => {
+                blocking::unblock(move || Some(Pixels::clone_from_slice(&paint_default(crust, left, right, w, h), w, h))).await
+            }
+        }
     }
-}
-
-/// Decodes a picture scaled to cover `w` × `h` and cropped to it about its middle, as RGBA rows.
-pub fn decode_cover(path: &Path, w: u32, h: u32) -> Option<Vec<u8>> {
-    if w == 0 || h == 0 {
-        return None;
-    }
-    let image = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
-    let (iw, ih) = (image.width(), image.height());
-    if iw == 0 || ih == 0 {
-        return None;
-    }
-    let scale = (w as f32 / iw as f32).max(h as f32 / ih as f32);
-    let (cw, ch) = (((w as f32 / scale).round() as u32).clamp(1, iw), ((h as f32 / scale).round() as u32).clamp(1, ih));
-    let cropped = image.crop_imm((iw - cw) / 2, (ih - ch) / 2, cw, ch);
-    drop(image);
-    Some(cropped.resize_exact(w, h, image::imageops::FilterType::Triangle).to_rgba8().into_raw())
 }
 
 /// Draw the fallback wallpaper in `crust`, with the Speshell mark in the middle.
@@ -256,7 +246,7 @@ pub fn show(source: Option<Source>, look: Option<Look>, instant: bool, force: bo
     let plays = !instant && speed > 0.0 && fx::host::frame_rate().is_some() && crate::themes::effects_can_draw() && was.is_some() && source.is_some();
     let (Some(source), true) = (source.clone(), plays) else {
         end_all();
-        platform::set_wallpaper(source.map(|s| s.paint()));
+        platform::set_wallpaper(source);
         return;
     };
     let was = was.expect("plays");
@@ -280,38 +270,40 @@ pub fn show(source: Option<Source>, look: Option<Look>, instant: bool, force: bo
         let frozen = screen.picture.borrow().effect.is_some();
         let outgoing = (!frozen).then(|| was.clone());
         let incoming = source.clone();
-        std::thread::spawn(move || {
-            let old = outgoing.map(|s| s.pixels(pw, ph));
-            let new = incoming.pixels(pw, ph);
-            let _ = slint::invoke_from_event_loop(move || {
-                let Some(screen) = self::screen(&output).filter(|s| s.asked.get() == asked) else { return };
-                let (Some(new), Some(old)) = (new, old.unwrap_or(Some(Vec::new()))) else {
-                    return finish(&screen);
-                };
-                gl::make_current();
-                let gpu = gpu();
-                let outgoing = if old.is_empty() { screen.picture.borrow_mut().snapshot() } else { Some(gpu.texture_rgba(&old, pw, ph)) };
-                let Some(outgoing) = outgoing else { return finish(&screen) };
-                let incoming = Rc::new(gpu.texture_rgba(&new, pw, ph));
-                drop(new);
-                let clock = fx::clock::EffectClock::new(fx::host::frame_rate().unwrap_or(0), speed);
-                let transition: Box<dyn Effect> = match look {
-                    Some(look) => {
-                        gpu.prewarm(look.theme);
-                        look.wallpaper_transition((w as f32, h as f32), outgoing, &incoming, clock)
-                    }
-                    None => Box::new(Fade::new(outgoing, clock)),
-                };
-                let mut p = screen.picture.borrow_mut();
-                p.effect = Some(Change { incoming, transition });
-                p.drawn = false;
-                drop(p);
-                screen.waiting.set(false);
-                if !screen.window.window().is_visible() {
-                    let _ = screen.window.show();
+        let _ = slint::spawn_local(async move {
+            let old = match &outgoing {
+                Some(outgoing) => outgoing.pixels(pw, ph).await,
+                None => None,
+            };
+            let new = incoming.pixels(pw, ph).await;
+            let Some(screen) = self::screen(&output).filter(|s| s.asked.get() == asked) else { return };
+            let Some(new) = new.filter(|_| old.is_some() || outgoing.is_none()) else { return finish(&screen) };
+            gl::make_current();
+            let gpu = gpu();
+            let outgoing = match old {
+                Some(old) => Some(gpu.texture_rgba(old.as_bytes(), pw, ph)),
+                None => screen.picture.borrow_mut().snapshot(),
+            };
+            let Some(outgoing) = outgoing else { return finish(&screen) };
+            let incoming = Rc::new(gpu.texture_rgba(new.as_bytes(), pw, ph));
+            drop(new);
+            let clock = fx::clock::EffectClock::new(fx::host::frame_rate().unwrap_or(0), speed);
+            let transition: Box<dyn Effect> = match look {
+                Some(look) => {
+                    gpu.prewarm(look.theme);
+                    look.wallpaper_transition((w as f32, h as f32), outgoing, &incoming, clock)
                 }
-                screen.window.window().request_redraw();
-            });
+                None => Box::new(Fade::new(outgoing, clock)),
+            };
+            let mut p = screen.picture.borrow_mut();
+            p.effect = Some(Change { incoming, transition });
+            p.drawn = false;
+            drop(p);
+            screen.waiting.set(false);
+            if !screen.window.window().is_visible() {
+                let _ = screen.window.show();
+            }
+            screen.window.window().request_redraw();
         });
     }
     let timer = slint::Timer::default();
@@ -381,7 +373,7 @@ fn settle() {
     if screens.iter().all(|s| s.covered())
         && let Some(source) = PENDING.take()
     {
-        platform::set_wallpaper(Some(source.paint()));
+        platform::set_wallpaper(Some(source));
         screens.iter().for_each(|s| s.shown.set(false));
     }
     if PENDING.with(|p| p.borrow().is_some()) {
@@ -399,7 +391,7 @@ fn settle() {
 
 fn end_all() {
     if let Some(source) = PENDING.take() {
-        platform::set_wallpaper(Some(source.paint()));
+        platform::set_wallpaper(Some(source));
     }
     SCREENS.with(|s| s.borrow_mut().clear());
     SAFETY.set(None);

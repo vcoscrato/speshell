@@ -2,13 +2,14 @@
 //! loaded when a panel first shows one.
 use std::{cell::RefCell, collections::BTreeMap};
 
-use slint::Image;
-
 use super::{
     library::{Library, Version},
     palette::{self, Palette},
 };
-use crate::{Sky, core::windows};
+use crate::{
+    Sky,
+    core::{pictures, windows},
+};
 
 #[derive(Default)]
 struct Worn {
@@ -39,13 +40,17 @@ pub(super) fn start() {
 fn sky(place: &str) -> Sky {
     WORN.with_borrow_mut(|worn| {
         let Some((&place, path)) = worn.paths.get_key_value(place) else { return Sky::default() };
-        let inks = worn.inks;
-        worn.loaded.entry(place).or_insert_with(|| load(path, inks).unwrap_or_default()).clone()
+        if let Some(sky) = worn.loaded.get(place) {
+            return sky.clone();
+        }
+        let Some(sky) = load(path, worn.inks) else { return Sky::default() };
+        worn.loaded.insert(place, sky.clone());
+        sky
     })
 }
 
 fn load(path: &std::path::Path, inks: [slint::Color; 2]) -> Option<Sky> {
-    let picture = Image::load_from_path(path).ok()?;
+    let picture = pictures::open(path)?;
     let pixels = picture.to_rgb8()?;
     let (w, h) = (pixels.width() as usize, pixels.height() as usize);
     // The words are at the left, off the ground.

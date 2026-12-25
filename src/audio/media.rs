@@ -8,14 +8,14 @@ use std::{
 };
 
 use futures_lite::StreamExt;
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use slint::Image;
 use zbus::{
     Connection,
     zvariant::{ObjectPath, OwnedValue, Value},
 };
 
 use crate::MediaState;
-use crate::core::{Coalesce, Listeners, bus, ipc, paths, windows, within};
+use crate::core::{Coalesce, Listeners, bus, ipc, paths, pictures, windows, within};
 
 #[derive(Default, PartialEq)]
 struct Track {
@@ -174,12 +174,7 @@ fn show((track, position): (Track, i64)) {
     }
     let Some(path) = paths::from_file_url(&art) else { return publish_cover(Image::default()) };
     let _ = slint::spawn_local(async move {
-        let cover = blocking::unblock(move || {
-            let decoded = image::ImageReader::open(&path).and_then(|r| r.with_guessed_format()).ok()?.decode().ok()?;
-            let rgba = decoded.thumbnail(COVER_SIZE, COVER_SIZE).into_rgba8();
-            Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height()))
-        })
-        .await;
+        let cover = pictures::within(path, COVER_SIZE, COVER_SIZE).await;
         if STATE.with(|s| s.borrow().shown.art == art) {
             publish_cover(cover.map(Image::from_rgba8).unwrap_or_default());
         }

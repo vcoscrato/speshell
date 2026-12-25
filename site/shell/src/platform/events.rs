@@ -1,44 +1,15 @@
-//! What the shell asks of the page, and hears from it.
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+//! What the shell asks of the page.
+use std::cell::{Cell, RefCell};
 
 use slint::Window;
 
-use super::{Paint, screens, wake};
-use crate::core::Listeners;
+use super::{
+    listeners::{Dim, emit_caps_lock},
+    screens, wake,
+};
+use crate::themes::wallpaper::Source;
 
-pub enum LockEvent {
-    Locked,
-    #[allow(dead_code)] // A compositor's; a page never takes the lock away.
-    Finished {
-        was_locked: bool,
-    },
-    Unlocked,
-}
-
-pub type Dim = ([f32; 4], Option<String>, Option<(i32, i32, i32, i32)>);
 type Ask = (Option<&'static str>, Box<dyn FnOnce()>);
-
-macro_rules! events {
-    ($($static_name:ident ($($arg:ident: $ty:ty),*) => $on:ident, $emit:ident);+ $(;)?) => {
-        thread_local! { $(static $static_name: Listeners<dyn Fn($($ty),*)> = const { Listeners::new() };)+ }
-        $(
-            pub fn $on(f: impl Fn($($ty),*) + 'static) { $static_name.with(|l| l.add(Rc::new(f))); }
-            pub(super) fn $emit($($arg: $ty),*) { $static_name.with(|l| l.each(|f| f($($arg),*))); }
-        )+
-    };
-}
-
-events! {
-    OUTPUT_LISTENERS() => on_outputs_changed, emit_outputs_changed;
-    DIM_LISTENERS() => on_dim_clicked, emit_dim_clicked;
-    CLOSED_LISTENERS(window: &Window) => on_closed, emit_closed;
-    LOCK_LISTENERS(event: &LockEvent) => on_lock, emit_lock;
-    CAPS_LISTENERS(on: bool) => on_caps_lock, emit_caps_lock;
-    WALLPAPER_LISTENERS(name: &str) => on_wallpaper_shown, emit_wallpaper_shown;
-}
 
 thread_local! {
     static CAPS_LOCK: Cell<bool> = const { Cell::new(false) };
@@ -69,7 +40,7 @@ pub fn set_dim(dim: Option<Dim>) {
     ask(Some("dim"), move || screens::set_dim(dim));
 }
 
-pub fn set_wallpaper(paint: Option<Paint>) {
+pub fn set_wallpaper(paint: Option<Source>) {
     ask(Some("wallpaper"), move || screens::set_wallpaper(paint));
 }
 
@@ -81,7 +52,6 @@ pub fn set_night_light(kelvin: Option<u32>) {
 pub fn gamma_supported() -> bool {
     true
 }
-pub fn on_gamma_failed(_: impl Fn(&str)) {}
 
 pub type IdleWatchId = u32;
 

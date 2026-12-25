@@ -9,7 +9,7 @@ use crate::bar::panels;
 use crate::core::{compositor, ipc, windows};
 use crate::{platform, themes};
 use backlight::Kind;
-use slint::{ComponentHandle, Image, Model, Rgba8Pixel, SharedPixelBuffer};
+use slint::{ComponentHandle, Image, Model};
 
 pub const BRIGHTNESS: ipc::Command = ipc::Command::new("brightness", "[get | up | down | set PERCENT | keyboard]", backlight::command).public("").early();
 pub const NIGHTLIGHT: ipc::Command = ipc::Command::new("nightlight", ipc::SWITCH, night::command).public("").early();
@@ -51,18 +51,15 @@ fn load_wallpaper() {
         return;
     }
     let source = themes::wallpaper_source(&themes::active());
-    std::thread::spawn(move || {
-        let Some(pixels) = source.pixels(480, 270) else { return };
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(window) = panels::window()
-                && panels::showing() == "display"
-                && themes::draws_wallpaper()
-                && themes::wallpaper_source(&themes::active()) == source
-            {
-                let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&pixels, 480, 270));
-                window.global::<crate::Display>().set_wallpaper(image);
-            }
-        });
+    let _ = slint::spawn_local(async move {
+        let Some(pixels) = source.pixels(480, 270).await else { return };
+        if let Some(window) = panels::window()
+            && panels::showing() == "display"
+            && themes::draws_wallpaper()
+            && themes::wallpaper_source(&themes::active()) == source
+        {
+            window.global::<crate::Display>().set_wallpaper(Image::from_rgba8(pixels));
+        }
     });
 }
 

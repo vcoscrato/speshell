@@ -214,6 +214,12 @@ pub fn egl() -> Option<Rc<Egl>> {
     EGL.with(|e| e.borrow().clone())
 }
 
+/// A texture of the shell's context, which Slint draws with too, for an image of it.
+pub fn borrow(texture: glow::Texture, size: (u32, u32)) -> slint::BorrowedOpenGLTextureBuilder {
+    // SAFETY: the texture is the context's.
+    unsafe { slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(texture.0, size.into()) }
+}
+
 /// Makes the context current if it isn't, without a surface.
 pub fn make_current() {
     EGL.with(|e| {

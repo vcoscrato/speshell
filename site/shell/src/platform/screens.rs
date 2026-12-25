@@ -1,4 +1,4 @@
-//! The page's screens: elements the shell calls outputs. What the shell shows on one is stacked in it, in the
+//! The page's screen: an element the shell calls an output. What the shell shows is stacked in it, in the
 //! layers of a compositor, with the page's own app windows between the bottom ones and the top.
 use std::{
     cell::{Cell, RefCell},
@@ -14,11 +14,12 @@ use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{CanvasRenderingContext2d, Document, Element, HtmlCanvasElement, HtmlElement, HtmlImageElement, KeyboardEvent, PointerEvent, WheelEvent};
 
 use super::{
-    LayerWindow, Paint, WindowKind, adapters, clipboard,
-    events::{Dim, emit_dim_clicked, emit_wallpaper_shown, set_caps_lock},
-    mark_sync, pictures, resize, wake,
+    LayerWindow, WindowKind, adapters, clipboard,
+    events::set_caps_lock,
+    listeners::{Dim, emit_dim_clicked, emit_wallpaper_shown},
+    mark_sync, resize, wake,
 };
-use crate::themes::wallpaper::Source;
+use crate::{core::pictures, themes::wallpaper::Source};
 
 #[wasm_bindgen]
 extern "C" {
@@ -28,14 +29,14 @@ extern "C" {
 
     /// Starts an app, or anything else the shell would run.
     #[wasm_bindgen(method)]
-    pub fn run(this: &Host, output: &str, argv: Vec<String>);
+    pub fn run(this: &Host, argv: Vec<String>);
     #[wasm_bindgen(method)]
     pub fn focus(this: &Host, window: &str);
     #[wasm_bindgen(method)]
-    pub fn workspace(this: &Host, output: &str, id: i32);
+    pub fn workspace(this: &Host, id: i32);
     /// Text for the app that has the keyboard.
     #[wasm_bindgen(method)]
-    pub fn paste(this: &Host, output: &str, text: &str);
+    pub fn paste(this: &Host, text: &str);
     /// The theme worn, its version and its colors, for the page to wear too.
     #[wasm_bindgen(method)]
     pub fn worn(this: &Host, theme: &str, version: &str, colors: Vec<String>);
@@ -48,20 +49,20 @@ extern "C" {
     /// How bright the screens are, in percent.
     #[wasm_bindgen(method)]
     pub fn brightness(this: &Host, percent: i32);
-    /// Whether the shell takes the keyboard on a screen.
+    /// Whether the shell takes the keyboard.
     #[wasm_bindgen(method)]
-    pub fn keyboard(this: &Host, output: &str, taken: bool);
+    pub fn keyboard(this: &Host, taken: bool);
 }
 
+/// What the shell calls the screen.
+pub const OUTPUT: &str = "DP-1";
+
 pub struct Screen {
-    pub name: String,
     element: HtmlElement,
     wallpaper: HtmlElement,
     /// Its size in the shell's pixels.
     size: Cell<(i32, i32)>,
     scale: Cell<f64>,
-    /// Whether it is in view: nothing is drawn on one that isn't.
-    pub shown: Cell<bool>,
     /// What bars reserve: top, right, bottom, left.
     reserved: Cell<[i32; 4]>,
     /// The window with the keyboard.
@@ -72,12 +73,11 @@ pub struct Screen {
 }
 
 thread_local! {
-    static SCREENS: RefCell<Vec<Rc<Screen>>> = const { RefCell::new(Vec::new()) };
+    static SCREEN: RefCell<Option<Rc<Screen>>> = const { RefCell::new(None) };
     static CHANGED: Cell<bool> = const { Cell::new(false) };
     static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
     static STACK: Cell<u32> = const { Cell::new(0) };
-    static WALLPAPER: RefCell<Option<Paint>> = const { RefCell::new(None) };
-    static NIGHT: Cell<Option<u32>> = const { Cell::new(None) };
+    static WALLPAPER: RefCell<Option<Source>> = const { RefCell::new(None) };
 }
 
 pub fn host() -> Host {
@@ -118,33 +118,30 @@ fn depth(layer: Layer) -> u32 {
     base + STACK.get()
 }
 
-pub fn screens() -> Vec<Rc<Screen>> {
-    SCREENS.with_borrow(Clone::clone)
-}
-
-pub fn named(name: &str) -> Option<Rc<Screen>> {
-    SCREENS.with_borrow(|s| s.iter().find(|s| s.name == name).cloned())
+/// The screen, once the page has made it.
+pub(super) fn the() -> Option<Rc<Screen>> {
+    SCREEN.with_borrow(Clone::clone)
 }
 
 pub fn outputs() -> Vec<String> {
-    screens().iter().map(|s| s.name.clone()).collect()
+    vec![OUTPUT.into()]
 }
 
-pub fn scale_of(name: &str) -> f64 {
-    named(name).map_or(1.0, |s| s.scale.get())
+pub fn scale_of(_: &str) -> f64 {
+    the().map_or(1.0, |s| s.scale.get())
 }
 
-pub fn screen_size(name: Option<&str>) -> (i32, i32) {
-    name.and_then(named).or_else(|| screens().into_iter().next()).map_or((1920, 1080), |s| s.size.get())
+pub fn screen_size(_: Option<&str>) -> (i32, i32) {
+    the().map_or((1920, 1080), |s| s.size.get())
 }
 
 pub(super) fn take_changed() -> bool {
     CHANGED.replace(false)
 }
 
-/// Makes an element of the page a screen, or takes its new size.
-pub fn add_screen(name: &str, element: HtmlElement, width: i32, height: i32, scale: f64) {
-    if let Some(screen) = named(name) {
+/// Makes an element of the page the screen, or takes its new size.
+pub fn screen(element: HtmlElement, width: i32, height: i32, scale: f64) {
+    if let Some(screen) = the() {
         if screen.size.replace((width, height)) != (width, height) || screen.scale.replace(scale) != scale {
             for a in adapters() {
                 a.spec_dirty.set(true);
@@ -158,58 +155,41 @@ pub fn add_screen(name: &str, element: HtmlElement, width: i32, height: i32, sca
     let night = self::element("div", "speshell-night");
     let _ = element.append_child(&wallpaper);
     let _ = element.append_child(&night);
-    let listener = |pressed: bool| {
-        let name = name.to_string();
-        Closure::<dyn FnMut(KeyboardEvent)>::new(move |event: KeyboardEvent| key(&name, &event, pressed))
-    };
+    let listener = |pressed: bool| Closure::<dyn FnMut(KeyboardEvent)>::new(move |event: KeyboardEvent| key(&event, pressed));
     let listeners = vec![listener(true), listener(false)];
     for (kind, listener) in ["keydown", "keyup"].into_iter().zip(&listeners) {
         let _ = element.add_event_listener_with_callback(kind, listener.as_ref().unchecked_ref());
     }
-    let screen = Rc::new(Screen {
-        name: name.into(),
+    SCREEN.set(Some(Rc::new(Screen {
         element,
         wallpaper,
         size: Cell::new((width, height)),
         scale: Cell::new(scale),
-        shown: Cell::new(false),
         reserved: Cell::default(),
         focus: RefCell::default(),
         dim: RefCell::default(),
         night,
         _listeners: listeners,
-    });
-    SCREENS.with_borrow_mut(|s| s.push(screen.clone()));
-    if let Some(paint) = WALLPAPER.with_borrow(Clone::clone) {
-        paint_wallpaper(&screen, &paint);
-    }
-    warm(&screen);
+    })));
     CHANGED.set(true);
     mark_sync();
 }
 
-/// Whether the visitor sees the screen.
-pub fn show_screen(name: &str, shown: bool) {
-    if let Some(screen) = named(name)
-        && screen.shown.replace(shown) != shown
-    {
-        wake();
-    }
-}
-
-fn paint_wallpaper(screen: &Rc<Screen>, paint: &Paint) {
-    let Source::File(path) = &paint.0 else {
-        if let Source::Default(crust, ..) = &paint.0 {
-            style(&screen.wallpaper, &[("background", &format!("rgb({} {} {})", crust[0], crust[1], crust[2]))]);
+pub(super) fn set_wallpaper(source: Option<Source>) {
+    WALLPAPER.set(source.clone());
+    let Some(screen) = the() else { return };
+    let path = match source {
+        None => return screen.wallpaper.set_inner_html(""),
+        Some(Source::Default([r, g, b], ..)) => {
+            style(&screen.wallpaper, &[("background", &format!("rgb({r} {g} {b})"))]);
             screen.wallpaper.set_inner_html("");
+            return emit_wallpaper_shown(OUTPUT);
         }
-        emit_wallpaper_shown(&screen.name);
-        return;
+        Some(Source::File(path)) => path,
     };
-    let (screen, path) = (screen.clone(), path.clone());
     let _ = slint::spawn_local(async move {
         let picture = pictures::load(pictures::address(&path, false)).await;
-        let current = WALLPAPER.with_borrow(|w| matches!(w, Some(Paint(Source::File(p))) if *p == path));
+        let current = WALLPAPER.with_borrow(|w| *w == Some(Source::File(path)));
         if let Some(picture) = picture.filter(|_| current) {
             let shown: HtmlImageElement = picture.clone_node().expect("a picture").unchecked_into();
             shown.set_alt("");
@@ -218,18 +198,8 @@ fn paint_wallpaper(screen: &Rc<Screen>, paint: &Paint) {
             let _ = wasm_bindgen_futures::JsFuture::from(shown.decode()).await;
             screen.wallpaper.replace_children_with_node_1(&shown);
         }
-        emit_wallpaper_shown(&screen.name);
+        emit_wallpaper_shown(OUTPUT);
     });
-}
-
-pub(super) fn set_wallpaper(paint: Option<Paint>) {
-    WALLPAPER.set(paint.clone());
-    for screen in screens() {
-        match &paint {
-            Some(paint) => paint_wallpaper(&screen, paint),
-            None => screen.wallpaper.set_inner_html(""),
-        }
-    }
 }
 
 /// What white turns to at a color temperature, from 1000 to 6600 K.
@@ -240,29 +210,20 @@ fn warmth(kelvin: u32) -> [f64; 3] {
     [255.0, green, blue]
 }
 
-fn warm(screen: &Screen) {
-    let color = NIGHT.get().map_or("transparent".into(), |k| {
+pub(super) fn set_night_light(kelvin: Option<u32>) {
+    let Some(screen) = the() else { return };
+    let color = kelvin.map_or("transparent".into(), |k| {
         let [r, g, b] = warmth(k);
         format!("rgb({r:.0} {g:.0} {b:.0})")
     });
     style(&screen.night, &[("background", &color)]);
 }
 
-pub(super) fn set_night_light(kelvin: Option<u32>) {
-    NIGHT.set(kelvin);
-    screens().iter().for_each(|s| warm(s));
-}
-
 pub(super) fn set_dim(dim: Option<Dim>) {
-    let on = dim.as_ref().map(|(_, output, _)| output.clone().or_else(|| outputs().into_iter().next()).unwrap_or_default());
-    for screen in screens() {
-        if Some(&screen.name) != on.as_ref()
-            && let Some(old) = screen.dim.take()
-        {
-            old.remove();
-        }
-    }
-    let (Some(([r, g, b, a], _, hole)), Some(screen)) = (dim, on.and_then(|name| named(&name))) else { return };
+    let Some(screen) = the() else { return };
+    let Some(([r, g, b, a], _, hole)) = dim else {
+        return screen.dim.take().iter().for_each(Element::remove);
+    };
     let made = screen.dim.borrow().clone();
     let shade: HtmlElement = made.map(JsCast::unchecked_into).unwrap_or_else(|| {
         let shade = element("div", "speshell-dim");
@@ -449,15 +410,8 @@ impl LayerWindow {
         wake();
     }
 
-    /// A wheel over the shell moves the page, unless the visitor is using the screen or is at the
-    /// bar, too thin to be in anyone's way.
     fn wheel(&self, event: &WheelEvent) {
-        let bar = matches!(&self.kind, WindowKind::Layer(spec) if spec.borrow().namespace == "speshell-bar");
-        let using = self.mapped.borrow().as_ref().is_some_and(|m| {
-            let has = document().active_element();
-            has.is_some_and(|has| m.screen.element.contains(Some(&has)))
-        });
-        let Some(position) = self.position(event.client_x(), event.client_y()).filter(|_| bar || using) else { return };
+        let Some(position) = self.position(event.client_x(), event.client_y()) else { return };
         event.prevent_default();
         let lines = if event.delta_mode() == WheelEvent::DOM_DELTA_LINE { 20.0 } else { 1.0 };
         let delta = |v: f64| -(v * lines) as f32;
@@ -501,45 +455,39 @@ fn give_keyboard(screen: &Screen, to: Option<Rc<LayerWindow>>) {
     if let Some(now) = to {
         now.window.dispatch_event(WindowEvent::WindowActiveChanged(true));
     }
-    host().keyboard(&screen.name, taken);
+    host().keyboard(taken);
 }
 
-/// Gives each screen's keyboard to the window on it that wants it, the last mapped of several.
+/// Gives the keyboard to the window that wants it, the last mapped of several.
 pub(super) fn focus() {
+    let Some(screen) = the() else { return };
     let all = adapters();
-    for screen in screens() {
-        let here = |a: &&Rc<LayerWindow>| a.mapped.borrow().as_ref().is_some_and(|m| Rc::ptr_eq(&m.screen, &screen));
-        let depth = |a: &&Rc<LayerWindow>| {
-            a.mapped.borrow().as_ref().and_then(|m| m.canvas.style().get_property_value("z-index").ok()?.parse::<u32>().ok()).unwrap_or(0)
-        };
-        let held = screen.focus.borrow().clone();
-        let next = all.iter().filter(here).filter(|a| a.wants_keyboard().1).max_by_key(depth).cloned();
-        let next = next.or_else(|| held.filter(|h| all.iter().filter(here).any(|a| Rc::ptr_eq(a, h)) && h.wants_keyboard().0));
-        give_keyboard(&screen, next);
-    }
+    let here = |a: &&Rc<LayerWindow>| a.mapped.borrow().is_some();
+    let depth = |a: &&Rc<LayerWindow>| {
+        a.mapped.borrow().as_ref().and_then(|m| m.canvas.style().get_property_value("z-index").ok()?.parse::<u32>().ok()).unwrap_or(0)
+    };
+    let held = screen.focus.borrow().clone();
+    let next = all.iter().filter(here).filter(|a| a.wants_keyboard().1).max_by_key(depth).cloned();
+    let next = next.or_else(|| held.filter(|h| h.mapped.borrow().is_some() && h.wants_keyboard().0));
+    give_keyboard(&screen, next);
 }
 
 /// Has the screen's page element take the room its bars reserve; true where that changed.
 pub(super) fn reserve() -> bool {
-    let mut changed = false;
-    for screen in screens() {
-        let mut reserved = [0; 4];
-        for a in adapters() {
-            let WindowKind::Layer(spec) = &a.kind else { continue };
-            if !a.mapped.borrow().as_ref().is_some_and(|m| Rc::ptr_eq(&m.screen, &screen)) {
-                continue;
-            }
-            let spec = spec.borrow();
-            if spec.exclusive_zone > 0 {
-                let edge = if spec.anchor.contains(Anchor::TOP) { 0 } else { 2 };
-                let margin = if edge == 0 { spec.margin.0 } else { spec.margin.2 };
-                reserved[edge] = reserved[edge].max(spec.exclusive_zone + margin);
-            }
+    let Some(screen) = the() else { return false };
+    let mut reserved = [0; 4];
+    for a in adapters() {
+        let WindowKind::Layer(spec) = &a.kind else { continue };
+        let spec = spec.borrow();
+        if a.mapped.borrow().is_some() && spec.exclusive_zone > 0 {
+            let edge = if spec.anchor.contains(Anchor::TOP) { 0 } else { 2 };
+            let margin = if edge == 0 { spec.margin.0 } else { spec.margin.2 };
+            reserved[edge] = reserved[edge].max(spec.exclusive_zone + margin);
         }
-        if screen.reserved.replace(reserved) != reserved {
-            changed = true;
-            style(&screen.element, &[("--reserved-top", &format!("{}px", reserved[0])), ("--reserved-bottom", &format!("{}px", reserved[2]))]);
-        }
+    }
+    let changed = screen.reserved.replace(reserved) != reserved;
+    if changed {
+        style(&screen.element, &[("--reserved-top", &format!("{}px", reserved[0])), ("--reserved-bottom", &format!("{}px", reserved[2]))]);
     }
     changed
 }
@@ -569,10 +517,10 @@ fn key_text(key: &str) -> Option<SharedString> {
     })
 }
 
-/// A key pressed on a screen, for the window that has its keyboard.
-fn key(name: &str, event: &KeyboardEvent, pressed: bool) {
+/// A key pressed on the screen, for the window that has the keyboard.
+fn key(event: &KeyboardEvent, pressed: bool) {
     set_caps_lock(event.get_modifier_state("CapsLock"));
-    let Some(window) = named(name).and_then(|s| s.focus.borrow().clone()) else { return };
+    let Some(window) = the().and_then(|s| s.focus.borrow().clone()) else { return };
     let key = event.key();
     let command = event.ctrl_key() || event.meta_key();
     // The browser's own, and pasting, which it tells of apart (`paste`).
@@ -596,8 +544,8 @@ fn press(window: &Window, text: SharedString, pressed: bool, repeated: bool) {
 }
 
 /// Presses keys for the visitor: a named key, or each of a text's characters.
-pub fn type_text(name: &str, text: &str) {
-    let Some(window) = named(name).and_then(|s| s.focus.borrow().clone()) else { return };
+pub fn type_text(text: &str) {
+    let Some(window) = the().and_then(|s| s.focus.borrow().clone()) else { return };
     let keys: Vec<SharedString> = key_text(text).map_or_else(|| text.chars().map(|c| c.to_string().into()).collect(), |key| vec![key]);
     for key in keys {
         press(&window.window, key.clone(), true, false);
@@ -606,8 +554,8 @@ pub fn type_text(name: &str, text: &str) {
 }
 
 /// Pastes what the browser's clipboard holds into the window with the keyboard; false when none has it.
-pub fn paste(name: &str, text: &str) -> bool {
-    let Some(window) = named(name).and_then(|s| s.focus.borrow().clone()) else { return false };
+pub fn paste(text: &str) -> bool {
+    let Some(window) = the().and_then(|s| s.focus.borrow().clone()) else { return false };
     if clipboard::text().as_deref() != Some(text) {
         clipboard::copied(text);
     }

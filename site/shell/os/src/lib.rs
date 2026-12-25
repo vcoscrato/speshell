@@ -18,11 +18,6 @@ pub use process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 pub mod time {
     pub use ::std::time::Duration;
     pub use web_time::{Instant, SystemTime, SystemTimeError, UNIX_EPOCH};
-
-    /// For what knows only std's.
-    pub fn plain(time: SystemTime) -> ::std::time::SystemTime {
-        ::std::time::UNIX_EPOCH + time.duration_since(UNIX_EPOCH).unwrap_or_default()
-    }
 }
 
 pub mod os {

@@ -5,12 +5,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
+use slint::{Image, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlImageElement};
 
-use crate::themes::wallpaper::Source;
+pub type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
 thread_local! {
     static LOADED: RefCell<HashMap<String, HtmlImageElement>> = RefCell::default();
@@ -45,20 +45,25 @@ pub async fn bring(paths: impl IntoIterator<Item = PathBuf>) {
     crate::core::all(files).await;
 }
 
-/// Waits for a picture to preview.
-pub async fn bring_small(path: &Path) {
-    if !path.as_os_str().is_empty() && loaded(&address(path, false)).is_none() {
-        load(address(path, true)).await;
+/// The widest a small one is, as build.py makes them.
+const SMALL: u32 = 800;
+
+/// A picture covering `w` × `h`.
+pub async fn cover(path: PathBuf, w: u32, h: u32) -> Option<Pixels> {
+    if loaded(&address(&path, false)).is_none() {
+        load(address(&path, w <= SMALL)).await;
     }
+    Some(Pixels::clone_from_slice(&decode_cover(&path, w, h)?, w, h))
 }
 
-/// The file of a wallpaper that has one.
-pub fn file(source: &Source) -> Option<PathBuf> {
-    if let Source::File(path) = source { Some(path.clone()) } else { None }
+/// A whole picture among the computer's files, made to fit in `w` × `h`.
+pub async fn within(path: PathBuf, w: u32, h: u32) -> Option<Pixels> {
+    let small = image::load_from_memory(&std::fs::read(path).ok()?).ok()?.thumbnail(w, h).into_rgba8();
+    Some(Pixels::clone_from_slice(small.as_raw(), small.width(), small.height()))
 }
 
 /// A picture's rows, covering `w` × `h` about its middle.
-fn cover(picture: &HtmlImageElement, w: u32, h: u32) -> Option<Vec<u8>> {
+fn rows(picture: &HtmlImageElement, w: u32, h: u32) -> Option<Vec<u8>> {
     let canvas: HtmlCanvasElement = web_sys::window()?.document()?.create_element("canvas").ok()?.unchecked_into();
     canvas.set_width(w);
     canvas.set_height(h);
@@ -72,14 +77,15 @@ fn cover(picture: &HtmlImageElement, w: u32, h: u32) -> Option<Vec<u8>> {
     Some(context.get_image_data(0.0, 0.0, w, h).ok()?.data().0)
 }
 
-/// What the shell decodes on a thread: here from what was brought, whole or small.
-pub fn pixels(path: &Path, w: u32, h: u32) -> Option<Vec<u8>> {
-    cover(&loaded(&address(path, false)).or_else(|| loaded(&address(path, true)))?, w, h)
+/// The same of a file, from what was brought, whole or small.
+pub fn decode_cover(path: &Path, w: u32, h: u32) -> Option<Vec<u8>> {
+    rows(&loaded(&address(path, false)).or_else(|| loaded(&address(path, true)))?, w, h)
 }
 
-pub fn image(path: &Path) -> Option<Image> {
+/// A picture that was brought.
+pub fn open(path: &Path) -> Option<Image> {
     let there = loaded(&address(path, false))?;
     let (w, h) = (there.natural_width(), there.natural_height());
-    let rows: Vec<u8> = cover(&there, w, h)?.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let rows: Vec<u8> = rows(&there, w, h)?.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
     Some(Image::from_rgb8(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(&rows, w, h)))
 }

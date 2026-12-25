@@ -68,14 +68,14 @@ for (const [name, { part = name, x, after = 1800 }] of Object.entries(TAKES)) {
   await sleep(800);
   // The windows, without the page's own.
   await run('document.querySelectorAll(".card").forEach((card) => (card.style.visibility = "hidden"))');
-  await run(`scrollTo({ top: innerHeight * ${part === 'yours' ? 2 : 1}, behavior: 'instant' })`);
-  await sleep(5500);
+  await run(`for (let n = ${part === 'yours' ? 2 : 1}; n--;) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown' }))`);
+  await sleep(1200);
   if (part === 'yours') {
     await run(`document.querySelector('[data-theme-id=water]').click();
       for (const key of ['width', 'margin', 'outline']) document.querySelector(\`[data-key=\${key}]\`).click()`);
   } else await run(`document.querySelector('[data-part=${part}]').click()`);
   await sleep(after);
-  const { data } = await call('Page.captureScreenshot', { format: 'jpeg', quality: 82, clip: { x, y: await run('scrollY'), width: SIDE, height: SIDE, scale: 1 } });
+  const { data } = await call('Page.captureScreenshot', { format: 'jpeg', quality: 82, clip: { x, y: 0, width: SIDE, height: SIDE, scale: 1 } });
   fs.writeFileSync(path.join(pictures, name + '.jpg'), Buffer.from(data, 'base64'));
   console.log(name);
 }

@@ -1,5 +1,5 @@
 //! The shell in a web page: its own sources, on a computer that isn't there. The page makes elements into
-//! screens, tells which windows its apps have, and gives commands as `speshell msg` does.
+//! screen, tells which windows its apps have, and gives commands as `speshell msg` does.
 #![allow(dead_code, unused_imports)] // The parts of the shell only a real computer uses.
 
 extern crate gl as glow;
@@ -56,16 +56,10 @@ fn wear() {
     platform::host().worn(&active.id, active.version.name(), colors.collect());
 }
 
-/// Makes an element the screen `name`, or gives it a new size.
+/// Makes an element the shell's screen, or gives it a new size.
 #[wasm_bindgen]
-pub fn screen(name: &str, element: web_sys::HtmlElement, width: i32, height: i32, scale: f64) {
-    platform::add_screen(name, element, width, height, scale);
-}
-
-/// Whether the visitor sees the screen: only those are drawn.
-#[wasm_bindgen]
-pub fn show(name: &str, shown: bool) {
-    platform::show_screen(name, shown);
+pub fn screen(element: web_sys::HtmlElement, width: i32, height: i32, scale: f64) {
+    platform::screen(element, width, height, scale);
 }
 
 /// The windows and workspaces of the page's apps, as JSON.
@@ -99,29 +93,22 @@ pub fn list(path: &str) -> Vec<String> {
     names
 }
 
-/// Presses a named key on a screen, or types a text's characters.
+/// Presses a named key, or types a text's characters.
 #[wasm_bindgen(js_name = typeText)]
-pub fn type_text(screen: &str, text: &str) {
-    platform::type_text(screen, text);
+pub fn type_text(text: &str) {
+    platform::type_text(text);
 }
 
 /// Pastes into the shell's window with the keyboard; false when none has it.
 #[wasm_bindgen]
-pub fn paste(screen: &str, text: &str) -> bool {
-    platform::paste(screen, text)
+pub fn paste(text: &str) -> bool {
+    platform::paste(text)
 }
 
 /// Something copied in one of the page's apps.
 #[wasm_bindgen]
 pub fn copied(text: &str) {
     platform::clipboard::copied(text);
-}
-
-/// What is wrong in the config file, if anything is.
-#[wasm_bindgen]
-pub fn mistake() -> String {
-    let (text, tone) = core::settings::feedback();
-    if tone == core::settings::Tone::Error { text } else { String::new() }
 }
 
 /// A notification from one of the page's apps.

@@ -14,7 +14,7 @@ use std::{fs, io::Write, process::Run, time::Duration};
 
 use serde_json::json;
 
-use crate::{core::compositor, notifications, platform};
+use crate::{notifications, platform};
 
 /// The programs there are. What the shell only looks for does nothing.
 const PROGRAMS: [(&str, fn(Run)); 16] = [
@@ -63,13 +63,16 @@ fn still_here() {
 /// `systemd-run … -- program arguments`, as the shell starts apps: the page has them.
 fn launch(run: Run) {
     let argv = run.args.iter().skip_while(|a| *a != "--").skip(1).cloned().collect();
-    platform::host().run(&compositor::focused_output(), argv);
+    platform::host().run(argv);
 }
 
-/// Presses the paste shortcut of the app with the keyboard.
-fn paste(_: Run) {
+/// Presses keys in the app with the keyboard, which only knows its paste shortcuts.
+fn paste(run: Run) {
+    if !run.args.iter().any(|key| key == "v" || key == "Insert") {
+        return;
+    }
     let text = platform::clipboard::text().unwrap_or_default();
-    platform::host().paste(&compositor::focused_output(), &text);
+    platform::host().paste(&text);
 }
 
 fn curl(mut run: Run) {

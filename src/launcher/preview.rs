@@ -2,12 +2,13 @@
 //! thumbnails. Match completions by source so filtering can't swap pictures.
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
-use slint::{Image, Model, Rgba8Pixel, SharedPixelBuffer};
+use slint::{Image, Model};
 
+use crate::core::pictures::{self, Pixels};
 use crate::themes::{
     self,
     fx::{self, Look},
-    wallpaper::{self, Source},
+    wallpaper::Source,
 };
 use crate::{LauncherResult, LauncherWindow};
 
@@ -32,16 +33,11 @@ enum Job {
 }
 
 impl Job {
-    /// Its pixels as RGBA rows, and their size; slow, for a thread.
-    fn decode(&self) -> Option<(Vec<u8>, u32, u32)> {
+    async fn decode(&self) -> Option<Pixels> {
         match self {
-            &Job::Thumbnail(ref path, (w, h)) => Some((wallpaper::decode_cover(path, w, h)?, w, h)),
-            Job::Preview(Picture::Wallpaper(source)) => Some((source.pixels(800, 450)?, 800, 450)),
-            Job::Preview(Picture::Whole(path)) => {
-                let picture = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?.thumbnail(800, 450).to_rgba8();
-                let (w, h) = picture.dimensions();
-                Some((picture.into_raw(), w, h))
-            }
+            &Job::Thumbnail(ref path, (w, h)) => pictures::cover(path.clone(), w, h).await,
+            Job::Preview(Picture::Wallpaper(source)) => source.pixels(800, 450).await,
+            Job::Preview(Picture::Whole(path)) => pictures::within(path.clone(), 800, 450).await,
         }
     }
 }
@@ -210,37 +206,33 @@ impl Preview {
         };
         let Some(job) = job else { return };
         self.pending = false;
-        self.loading = std::thread::Builder::new()
-            .name("launcher-preview".into())
-            .spawn(move || {
-                let pixels = job.decode().map(|(px, w, h)| SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px, w, h));
-                let _ = slint::invoke_from_event_loop(move || {
-                    let Some(l) = launcher() else { return };
-                    let mut p = l.preview.borrow_mut();
-                    p.loading = false;
-                    if !l.shown.get() {
-                        return;
+        self.loading = slint::spawn_local(async move {
+            let pixels = job.decode().await;
+            let Some(l) = launcher() else { return };
+            let mut p = l.preview.borrow_mut();
+            p.loading = false;
+            if !l.shown.get() {
+                return;
+            }
+            let image = pixels.map(Image::from_rgba8).unwrap_or_default();
+            match job {
+                Job::Thumbnail(path, _) => {
+                    p.thumbnails.insert(path, image);
+                }
+                Job::Preview(picture) => {
+                    if let Some((_, slot)) = p.nearby.iter_mut().find(|(key, _)| *key == picture) {
+                        *slot = Some(image.clone());
                     }
-                    let image = pixels.map(Image::from_rgba8).unwrap_or_default();
-                    match job {
-                        Job::Thumbnail(path, _) => {
-                            p.thumbnails.insert(path, image);
-                        }
-                        Job::Preview(picture) => {
-                            if let Some((_, slot)) = p.nearby.iter_mut().find(|(key, _)| *key == picture) {
-                                *slot = Some(image.clone());
-                            }
-                            if p.wanted.as_ref() == Some(&picture) {
-                                p.pending = false;
-                                l.window.set_preview(image);
-                                l.need_capture.set(true);
-                            }
-                        }
+                    if p.wanted.as_ref() == Some(&picture) {
+                        p.pending = false;
+                        l.window.set_preview(image);
+                        l.need_capture.set(true);
                     }
-                    p.load(&l, &l.search.borrow());
-                });
-            })
-            .is_ok();
+                }
+            }
+            p.load(&l, &l.search.borrow());
+        })
+        .is_ok();
     }
 
     pub fn clear(&mut self, l: &Launcher) {

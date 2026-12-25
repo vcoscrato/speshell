@@ -131,10 +131,7 @@ impl Texture {
     /// The texture as a Slint image, top row first, which Slint takes in straight alpha.
     /// Whoever holds the texture keeps it until every window showing the image has let it go.
     pub fn image(&self) -> slint::Image {
-        // SAFETY: the texture is the shell's context's, which Slint draws with.
-        unsafe { slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(self.id.0, (self.width, self.height).into()) }
-            .origin(slint::BorrowedOpenGLTextureOrigin::TopLeft)
-            .build()
+        crate::platform::gl::borrow(self.id, (self.width, self.height)).origin(slint::BorrowedOpenGLTextureOrigin::TopLeft).build()
     }
 }
 

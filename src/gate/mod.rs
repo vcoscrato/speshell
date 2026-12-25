@@ -15,11 +15,11 @@ use std::{
     time::Duration,
 };
 
-use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, SharedString};
+use slint::{ComponentHandle, Image, SharedString};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::clock;
-use crate::core::{compositor, windows};
+use crate::core::{compositor, pictures, windows};
 use crate::platform::{self, IdleWatchId, LayerSpec};
 use crate::themes::{self, fx};
 use crate::{Gate, GateRole, GateState, GateWindow};
@@ -398,24 +398,22 @@ fn show_wallpaper(output: &str, window: &GateWindow) {
         None => {
             pictures(|p| p.push(Picture { key: key.clone(), image: None }));
             let generation = GENERATION.get();
-            std::thread::spawn(move || {
-                let pixels = themes::wallpaper::decode_cover(&key.0, key.1, key.2).map(|p| SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&p, key.1, key.2));
-                let _ = slint::invoke_from_event_loop(move || {
-                    if GENERATION.get() != generation {
-                        return;
+            let _ = slint::spawn_local(async move {
+                let pixels = pictures::cover(key.0.clone(), key.1, key.2).await;
+                if GENERATION.get() != generation {
+                    return;
+                }
+                let Some(pixels) = pixels else { return pictures(|p| p.retain(|p| p.key != key)) };
+                let image = Image::from_rgba8(pixels);
+                pictures(|p| {
+                    if let Some(p) = p.iter_mut().find(|p| p.key == key) {
+                        p.image = Some(image.clone());
                     }
-                    let Some(pixels) = pixels else { return pictures(|p| p.retain(|p| p.key != key)) };
-                    let image = Image::from_rgba8(pixels);
-                    pictures(|p| {
-                        if let Some(p) = p.iter_mut().find(|p| p.key == key) {
-                            p.image = Some(image.clone());
-                        }
-                    });
-                    screens(|s| {
-                        for screen in s.iter().filter(|s| physical_size(&s.output) == (key.1, key.2)) {
-                            screen.window.set_wallpaper(image.clone());
-                        }
-                    });
+                });
+                screens(|s| {
+                    for screen in s.iter().filter(|s| physical_size(&s.output) == (key.1, key.2)) {
+                        screen.window.set_wallpaper(image.clone());
+                    }
                 });
             });
         }

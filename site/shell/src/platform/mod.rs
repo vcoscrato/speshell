@@ -6,11 +6,14 @@ pub mod clipboard;
 mod events;
 pub mod gl;
 pub mod input_method;
-pub mod pictures;
+mod listeners;
 mod screens;
+mod spec;
 
 pub use events::*;
-pub use screens::{Host, add_screen, host, outputs, paste, scale_of, screen_size, set_host, show_screen, type_text};
+pub use listeners::{LockEvent, on_caps_lock, on_closed, on_dim_clicked, on_gamma_failed, on_lock, on_outputs_changed, on_wallpaper_shown};
+pub use screens::{Host, OUTPUT, host, outputs, paste, scale_of, screen, screen_size, set_host, type_text};
+pub use spec::{LayerSpec, with_lock, with_spec};
 
 use std::{
     cell::{Cell, RefCell},
@@ -24,56 +27,13 @@ use slint::{
     EventLoopError, PhysicalSize, PlatformError, Window,
     platform::{EventLoopProxy, Platform, WindowAdapter, WindowEvent, WindowProperties},
 };
-use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use wasm_bindgen::{JsCast, prelude::*};
 
+use listeners::{emit_lock, emit_outputs_changed};
 use screens::Mapped;
-
-/// A wallpaper, for the browser to show.
-#[derive(Clone)]
-pub struct Paint(pub crate::themes::wallpaper::Source);
-
-#[derive(Clone)]
-pub struct LayerSpec {
-    pub namespace: String,
-    pub layer: Layer,
-    pub anchor: Anchor,
-    pub size: (u32, u32),
-    pub exclusive_zone: i32,
-    /// top, right, bottom, left
-    pub margin: (i32, i32, i32, i32),
-    /// The see-through rim the window draws its shadow in, which the size, margin and zone leave out.
-    pub room: (i32, i32, i32, i32),
-    pub keyboard: KeyboardInteractivity,
-    pub input: bool,
-    pub output: Option<String>,
-}
-
-impl Default for LayerSpec {
-    fn default() -> Self {
-        Self {
-            namespace: "speshell".into(),
-            layer: Layer::Overlay,
-            anchor: Anchor::empty(),
-            size: (0, 0),
-            exclusive_zone: 0,
-            margin: (0, 0, 0, 0),
-            room: (0, 0, 0, 0),
-            keyboard: KeyboardInteractivity::None,
-            input: true,
-            output: None,
-        }
-    }
-}
-
-enum WindowKind {
-    Layer(RefCell<LayerSpec>),
-    /// A lock screen, on the output named.
-    Lock(String),
-}
+use spec::{WindowKind, next_kind};
 
 thread_local! {
-    static NEXT_KIND: RefCell<Option<WindowKind>> = const { RefCell::new(None) };
     static ADAPTERS: RefCell<Vec<Rc<LayerWindow>>> = const { RefCell::new(Vec::new()) };
     static SYNC_DIRTY: Cell<bool> = const { Cell::new(true) };
     static LOCKED: Cell<bool> = const { Cell::new(false) };
@@ -85,21 +45,6 @@ pub fn give_memory_back() {}
 fn mark_sync() {
     SYNC_DIRTY.set(true);
     wake();
-}
-
-fn with_kind<T>(kind: WindowKind, create: impl FnOnce() -> T) -> T {
-    NEXT_KIND.set(Some(kind));
-    let made = create();
-    NEXT_KIND.set(None);
-    made
-}
-
-pub fn with_spec<T>(spec: LayerSpec, create: impl FnOnce() -> T) -> T {
-    with_kind(WindowKind::Layer(RefCell::new(spec)), create)
-}
-
-pub fn with_lock<T>(output: impl Into<String>, create: impl FnOnce() -> T) -> T {
-    with_kind(WindowKind::Lock(output.into()), create)
 }
 
 fn adapters() -> Vec<Rc<LayerWindow>> {
@@ -194,11 +139,6 @@ impl LayerWindow {
         if !self.ready.replace(true) {
             self.renderer.set_opengl_context(gl::canvas()).expect("FemtoVG");
         }
-    }
-
-    /// Whether the window is on a screen the visitor sees.
-    fn on_show(&self) -> bool {
-        self.mapped.borrow().as_ref().is_some_and(|m| m.screen.shown.get())
     }
 
     fn render(&self) {
@@ -315,7 +255,7 @@ impl EventLoopProxy for Post {
 
 impl Platform for Page {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
-        let window = LayerWindow::new(NEXT_KIND.take().unwrap_or_else(|| WindowKind::Layer(RefCell::default())));
+        let window = LayerWindow::new(next_kind());
         ADAPTERS.with_borrow_mut(|a| a.push(window.clone()));
         mark_sync();
         Ok(window)
@@ -394,14 +334,14 @@ fn turn(painting: bool) {
             if a.animating.replace(false) {
                 a.needs_redraw.set(true);
             }
-            if a.needs_redraw.get() && a.on_show() {
+            if a.needs_redraw.get() && a.mapped.borrow().is_some() {
                 a.render();
             }
         }
         // What drawing changed: a window that hid, or one of another size.
         sync();
     }
-    let moving = adapters().iter().any(|a| (a.needs_redraw.get() || a.animating.get()) && a.on_show());
+    let moving = adapters().iter().any(|a| (a.needs_redraw.get() || a.animating.get()) && a.mapped.borrow().is_some());
     WAKE.with_borrow(|w| {
         let w = w.as_ref().expect("started");
         if moving && !w.framing.replace(true) {
@@ -423,25 +363,17 @@ fn sync() {
         return;
     }
     for a in adapters() {
-        let want = a.visible.get();
-        let output = match &a.kind {
-            WindowKind::Lock(_) if !LOCKED.get() => None,
-            WindowKind::Lock(output) => Some(output.clone()),
-            WindowKind::Layer(spec) => spec.borrow().output.clone().or_else(|| outputs().into_iter().next()),
-        };
-        let screen = output.filter(|_| want).and_then(|name| screens::named(&name));
-        let moved = a.mapped.borrow().as_ref().is_some_and(|m| screen.as_ref().is_none_or(|s| !Rc::ptr_eq(s, &m.screen)));
-        if moved {
-            a.unmap();
-        }
-        if let Some(screen) = screen
-            && a.mapped.borrow().is_none()
-        {
-            a.map(screen);
-            a.spec_dirty.set(true);
+        let want = a.visible.get() && (LOCKED.get() || !matches!(a.kind, WindowKind::Lock(_)));
+        match screens::the() {
+            Some(screen) if want && a.mapped.borrow().is_none() => {
+                a.map(screen);
+                a.spec_dirty.set(true);
+            }
+            Some(_) if want => {}
+            _ => a.unmap(),
         }
     }
-    // Who takes room from a screen comes before who is placed in what is left.
+    // Who takes room from the screen comes before who is placed in what is left.
     let reserved = screens::reserve();
     for a in adapters() {
         if a.mapped.borrow().is_some() && (a.spec_dirty.replace(false) || reserved) {

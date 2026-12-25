@@ -90,7 +90,7 @@ function terminal(el, close) {
 // ── Browser ─────────────────────────────────────────────────
 
 function docs(el) {
-  el.innerHTML = '<p>speshell.vcoscrato.com/docs</p><iframe src="docs.html" title="Docs"></iframe>';
+  el.innerHTML = '<header>speshell.vcoscrato.com/docs</header><iframe src="docs.html" title="Docs"></iframe>';
   const frame = el.querySelector('iframe');
   const wear = () => frame.contentDocument && (frame.contentDocument.documentElement.style.cssText = root.style.cssText + ';overscroll-behavior: contain');
   frame.addEventListener('load', () => {
@@ -99,9 +99,6 @@ function docs(el) {
     frame.contentDocument.querySelector('a[href="./"]').removeAttribute('href');
   });
   on('theme', wear);
-  // The wheel turns the page's screens until the docs are clicked.
-  el.addEventListener('click', () => el.classList.add('held'));
-  document.addEventListener('pointermove', (e) => el.contains(e.target) || el.classList.remove('held'));
   return {};
 }
 

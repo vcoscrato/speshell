@@ -15,7 +15,7 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{Connection, Proxy, QueueHandle, globals::GlobalList, protocol::wl_output::WlOutput};
 
-use super::{Noop, Shell, event_loop, memfd};
+use super::{Noop, Shell, listeners, memfd};
 
 struct Control {
     output: WlOutput,
@@ -139,7 +139,7 @@ impl Dispatch2<ZwlrGammaControlV1, Shell> for GammaData {
                 let failed = gamma.controls.remove(at);
                 let name =
                     shell.output_state.info(&failed.output).and_then(|i| i.name).unwrap_or_else(|| format!("output {}", failed.output.id().protocol_id()));
-                event_loop::emit_gamma_failed(&name);
+                listeners::emit_gamma_failed(&name);
             }
             _ => {}
         }

@@ -197,7 +197,7 @@ async fn serve(stream: Async<UnixStream>) {
     within(Duration::from_secs(3), (&stream).write_all(answer.as_bytes())).await;
 }
 
-fn dispatch(line: &str) -> String {
+pub fn dispatch(line: &str) -> String {
     let (name, args) = line.split_once(' ').map_or((line, ""), |(name, args)| (name, args.trim_start()));
     let ready = settings::phase() == settings::Phase::Valid;
     let known = COMMANDS.iter().filter(|c| c.early || ready);

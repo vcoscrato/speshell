@@ -3,7 +3,8 @@
 
 use std::{fs::File, os::fd::AsFd};
 
-use super::{Noop, Scaler, Shell, event_loop, memfd, output_scale, physical, scale_surface, scaler};
+use super::{Noop, Scaler, Shell, listeners, memfd, output_scale, physical, scale_surface, scaler};
+use crate::themes::wallpaper::Source;
 use smithay_client_toolkit::shell::{
     WaylandSurface,
     wlr_layer::{Layer, LayerSurface},
@@ -17,7 +18,6 @@ use wayland_client::{
     },
 };
 
-pub type Paint = std::sync::Arc<dyn Fn(u32, u32) -> Option<Vec<u8>> + Send + Sync>;
 /// A painted wallpaper: output name, physical size, generation, and the memfd holding its
 /// XRGB8888 rows.
 pub(super) type Painted = (String, u32, u32, u64, File);
@@ -49,10 +49,10 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<WlBuffer, Shell> for StillBuff
     }
 }
 
-fn paint_on_thread(still: &mut Still, paint: &Paint, generation: u64, sender: &calloop::channel::Sender<Painted>) {
-    let (name, paint, (w, h), sender) = (still.name.clone(), paint.clone(), physical(still.size, still.scale), sender.clone());
+fn paint_on_thread(still: &mut Still, source: &Source, generation: u64, sender: &calloop::channel::Sender<Painted>) {
+    let (name, source, (w, h), sender) = (still.name.clone(), source.clone(), physical(still.size, still.scale), sender.clone());
     std::thread::spawn(move || {
-        if let Some(mut pixels) = paint(w, h).filter(|p| p.len() == w as usize * h as usize * 4) {
+        if let Some(mut pixels) = source.decode(w, h).filter(|p| p.len() == w as usize * h as usize * 4) {
             for px in pixels.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
             }
@@ -72,16 +72,16 @@ fn paint_on_thread(still: &mut Still, paint: &Paint, generation: u64, sender: &c
 }
 
 impl Shell {
-    pub fn set_wallpaper(&mut self, paint: Option<Paint>) {
+    pub fn set_wallpaper(&mut self, source: Option<Source>) {
         self.wallpaper_generation += 1;
-        self.wallpaper = paint.clone();
-        let Some(paint) = paint else {
+        self.wallpaper = source.clone();
+        let Some(source) = source else {
             self.stills.clear();
             self.sync_idle_inhibitor();
             return;
         };
         for still in self.stills.iter_mut().filter(|s| s.size.0 > 0) {
-            paint_on_thread(still, &paint, self.wallpaper_generation, &self.still_sender);
+            paint_on_thread(still, &source, self.wallpaper_generation, &self.still_sender);
         }
         self.sync_stills();
         self.sync_idle_inhibitor();
@@ -136,7 +136,7 @@ impl Shell {
         if let Some(old) = still.buffer.replace(buffer) {
             old.destroy();
         }
-        event_loop::emit_wallpaper_shown(name);
+        listeners::emit_wallpaper_shown(name);
     }
 
     fn release_still(&mut self, buffer: &WlBuffer) {
@@ -152,9 +152,9 @@ impl Shell {
         {
             still.scale = scale;
             if still.size.0 > 0
-                && let Some(paint) = &self.wallpaper
+                && let Some(source) = &self.wallpaper
             {
-                paint_on_thread(still, paint, self.wallpaper_generation, &self.still_sender);
+                paint_on_thread(still, source, self.wallpaper_generation, &self.still_sender);
             }
         }
     }
@@ -163,8 +163,8 @@ impl Shell {
         let Some(still) = self.stills.iter_mut().find(|s| &s.layer == layer) else { return false };
         if size != still.size && size.0 > 0 && size.1 > 0 {
             still.size = size;
-            if let Some(paint) = &self.wallpaper {
-                paint_on_thread(still, paint, self.wallpaper_generation, &self.still_sender);
+            if let Some(source) = &self.wallpaper {
+                paint_on_thread(still, source, self.wallpaper_generation, &self.still_sender);
             }
         } else if still.buffer.is_none() {
             still.layer.commit();

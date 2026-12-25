@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::still_here;
-use crate::platform::{self, host};
+use crate::platform::{self, OUTPUT, host};
 
 #[derive(Deserialize)]
 struct Window {
@@ -24,10 +24,9 @@ struct Space {
     title: String,
 }
 
-/// What the page tells: the windows, the most recently focused first, and its screen's workspaces.
+/// What the page tells: the windows, the most recently focused first, and the workspaces.
 #[derive(Default, Deserialize)]
 struct Desk {
-    output: String,
     windows: Vec<Window>,
     workspaces: Vec<Space>,
 }
@@ -40,18 +39,18 @@ thread_local! {
 pub fn tell(desk: &str) {
     let desk: Desk = serde_json::from_str(desk).expect("the desk");
     let active = desk.workspaces.iter().find(|w| w.active).map_or(1, |w| w.id);
-    let news = format!("focusedmon>>{},{active}\n", desk.output);
+    let news = format!("focusedmon>>{OUTPUT},{active}\n");
     DESK.set(desk);
     LISTENERS.with_borrow_mut(|l| l.retain_mut(|to| to.write_all(news.as_bytes()).is_ok()));
 }
 
 fn monitors(desk: &Desk) -> Value {
-    let scale = platform::scale_of(&desk.output);
-    let (w, h) = platform::screen_size(Some(&desk.output));
+    let scale = platform::scale_of(OUTPUT);
+    let (w, h) = platform::screen_size(None);
     let [w, h] = [w, h].map(|side| (f64::from(side) * scale).round() as i64);
     let active = desk.workspaces.iter().find(|w| w.active).map_or(1, |w| w.id);
     json!([{
-        "id": 0, "name": desk.output, "model": "Your browser", "focused": true, "width": w, "height": h, "refreshRate": 60.0,
+        "id": 0, "name": OUTPUT, "model": "Your browser", "focused": true, "width": w, "height": h, "refreshRate": 60.0,
         "availableModes": [format!("{w}x{h}@60.00Hz")], "scale": scale, "mirrorOf": "none", "activeWorkspace": { "id": active, "name": active.to_string() },
     }])
 }
@@ -62,7 +61,7 @@ fn answer(asked: &str) -> String {
         "j/workspaces" => DESK.with_borrow(|desk| {
             let windows = |id| desk.windows.iter().filter(|w| w.workspace == id).count();
             let space =
-                |w: &Space| json!({ "id": w.id, "name": w.id.to_string(), "monitor": desk.output, "windows": windows(w.id), "lastwindowtitle": w.title });
+                |w: &Space| json!({ "id": w.id, "name": w.id.to_string(), "monitor": OUTPUT, "windows": windows(w.id), "lastwindowtitle": w.title });
             Value::from_iter(desk.workspaces.iter().map(space)).to_string()
         }),
         "j/clients" => DESK.with_borrow(|desk| {
@@ -82,11 +81,15 @@ fn answer(asked: &str) -> String {
         _ => {
             let within = |from: &str, to: &str| asked.split_once(from)?.1.split_once(to).map(|(inside, _)| inside.to_string());
             if let Some(space) = within("focus({ workspace = ", " }").and_then(|id| id.parse().ok()) {
-                host().workspace(&DESK.with_borrow(|desk| desk.output.clone()), space);
+                host().workspace(space);
             } else if let Some(window) = within("window = \"address:", "\"") {
                 host().focus(&window);
-            } else if asked.starts_with("/eval hl.monitor(") && !as_it_is(asked) {
-                return "error: This screen is a page in your browser.".into();
+            } else if asked.starts_with("/eval hl.monitor(") {
+                if !as_it_is(asked) {
+                    return "error: This screen is a page in your browser.".into();
+                }
+            } else {
+                eprintln!("The page's Hyprland has no answer to {asked}");
             }
             "ok".into()
         }
@@ -95,7 +98,7 @@ fn answer(asked: &str) -> String {
 
 /// Whether a rule for the screen says what it is already.
 fn as_it_is(rule: &str) -> bool {
-    let scale = DESK.with_borrow(|desk| platform::scale_of(&desk.output));
+    let scale = platform::scale_of(OUTPUT);
     [format!("scale = {scale},"), "transform = 0,".into(), "disabled = false".into()].iter().all(|part| rule.contains(part))
 }
 

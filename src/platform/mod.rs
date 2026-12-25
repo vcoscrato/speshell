@@ -10,20 +10,23 @@ mod gamma;
 pub mod gl;
 mod idle;
 pub mod input_method;
+mod listeners;
 mod lock;
 pub mod proxy;
 mod seat;
+mod spec;
 mod wallpaper;
 
 pub use event_loop::{
-    activation_token, caps_lock, gamma_supported, init, lock_session, lock_supported, on_caps_lock, on_closed, on_dim_clicked, on_exit, on_gamma_failed,
-    on_lock, on_outputs_changed, on_wallpaper_shown, outputs, scale_of, screen_size, set_dim, set_night_light, set_wallpaper, unlock_session,
+    activation_token, caps_lock, gamma_supported, init, lock_session, lock_supported, on_exit, outputs, scale_of, screen_size, set_dim, set_night_light,
+    set_wallpaper, unlock_session,
 };
 pub use idle::{
     IdleWatchId, idle_inhibit_supported, idle_inhibited, idle_inhibitor_active, idle_notify_supported, set_idle_inhibited, unwatch_idle, watch_idle,
 };
-pub use lock::LockEvent;
-pub use wallpaper::Paint;
+pub use listeners::{LockEvent, on_caps_lock, on_closed, on_dim_clicked, on_gamma_failed, on_lock, on_outputs_changed, on_wallpaper_shown};
+pub use spec::{LayerSpec, with_lock, with_spec};
+use spec::{WindowKind, next_kind};
 use wallpaper::{Painted, Still};
 
 use std::{
@@ -36,6 +39,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::themes::wallpaper::Source;
 use i_slint_renderer_femtovg::{FemtoVGOpenGLRenderer, FemtoVGOpenGLRendererExt, FemtoVGRendererExt, opengl::OpenGLInterface};
 use slint::{
     PhysicalSize, PlatformError, Window,
@@ -82,42 +86,7 @@ use wayland_protocols::{
 };
 use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2::ZwpInputMethodManagerV2;
 
-#[derive(Clone)]
-pub struct LayerSpec {
-    pub namespace: String,
-    pub layer: Layer,
-    pub anchor: Anchor,
-    pub size: (u32, u32),
-    pub exclusive_zone: i32,
-    /// top, right, bottom, left
-    pub margin: (i32, i32, i32, i32),
-    /// The see-through rim the window draws its shadow in: top, right, bottom, left. The size,
-    /// margin and exclusive zone here leave it out, and the pointer goes through it.
-    pub room: (i32, i32, i32, i32),
-    pub keyboard: KeyboardInteractivity,
-    pub input: bool,
-    pub output: Option<String>,
-}
-
-impl Default for LayerSpec {
-    fn default() -> Self {
-        Self {
-            namespace: "speshell".into(),
-            layer: Layer::Overlay,
-            anchor: Anchor::empty(),
-            size: (0, 0),
-            exclusive_zone: 0,
-            margin: (0, 0, 0, 0),
-            room: (0, 0, 0, 0),
-            keyboard: KeyboardInteractivity::None,
-            input: true,
-            output: None,
-        }
-    }
-}
-
 thread_local! {
-    static NEXT_KIND: RefCell<Option<WindowKind>> = const { RefCell::new(None) };
     static ADAPTERS: RefCell<Vec<Rc<LayerWindow>>> = const { RefCell::new(Vec::new()) };
     /// Whether anything `Shell::sync` reconciles changed since it last ran: windows, their
     /// visibility, specs and cursors, outputs, and the session lock.
@@ -142,21 +111,6 @@ fn mark_sync() {
 
 fn sync_pending() -> bool {
     SYNC_DIRTY.get()
-}
-
-fn with_kind<T>(kind: WindowKind, create: impl FnOnce() -> T) -> T {
-    NEXT_KIND.set(Some(kind));
-    let made = create();
-    NEXT_KIND.set(None);
-    made
-}
-
-pub fn with_spec<T>(spec: LayerSpec, create: impl FnOnce() -> T) -> T {
-    with_kind(WindowKind::Layer(RefCell::new(spec)), create)
-}
-
-pub fn with_lock<T>(output: impl Into<String>, create: impl FnOnce() -> T) -> T {
-    with_kind(WindowKind::Lock(output.into()), create)
 }
 
 pub fn adapter_of(window: &Window) -> Option<Rc<LayerWindow>> {
@@ -186,12 +140,6 @@ enum Draw {
     Soft(SoftwareRenderer),
     /// The renderer, what it draws to, and whether it has its GL context.
     Gl(FemtoVGOpenGLRenderer, gl::Slot, Cell<bool>),
-}
-
-enum WindowKind {
-    Layer(RefCell<LayerSpec>),
-    /// A lock screen, on the output named.
-    Lock(String),
 }
 
 pub struct LayerWindow {
@@ -377,7 +325,7 @@ impl SlintPlatform {
 
 impl Platform for SlintPlatform {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
-        let window = LayerWindow::new(NEXT_KIND.take().unwrap_or_else(|| WindowKind::Layer(RefCell::default())));
+        let window = LayerWindow::new(next_kind());
         ADAPTERS.with(|a| a.borrow_mut().push(window.clone()));
         mark_sync();
         Ok(window)
@@ -596,7 +544,7 @@ pub struct Shell {
     activation: Option<smithay_client_toolkit::activation::ActivationState>,
     surfaces: Vec<Surf>,
     dim: Option<Dim>,
-    wallpaper: Option<Paint>,
+    wallpaper: Option<Source>,
     wallpaper_generation: u64,
     stills: Vec<Still>,
     still_sender: calloop::channel::Sender<Painted>,
@@ -867,7 +815,7 @@ impl Shell {
         self.surfaces.iter().any(|s| s.mapped.is_some() && (s.adapter.window.has_active_animations() || s.adapter.hook_animating.get()))
     }
 
-    pub fn set_dim(&mut self, dim: Option<event_loop::Dim>) {
+    pub fn set_dim(&mut self, dim: Option<listeners::Dim>) {
         match (dim, &mut self.dim) {
             (Some((rgba, output, hole)), Some(dim)) if dim.output == output => {
                 dim.rgba = rgba;
@@ -1033,12 +981,12 @@ impl LayerShellHandler for Shell {
             self.surfaces[i].adapter.clone()
         });
         if let Some(adapter) = closed {
-            event_loop::emit_closed(&adapter.window);
+            listeners::emit_closed(&adapter.window);
         }
         self.stills.retain(|s| &s.layer != layer);
         if self.dim.as_ref().is_some_and(|d| &d.layer == layer) {
             self.dim = None;
-            event_loop::emit_dim_clicked();
+            listeners::emit_dim_clicked();
         }
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {

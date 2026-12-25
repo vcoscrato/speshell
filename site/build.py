@@ -29,79 +29,23 @@ DISK = re.compile(r"\.(is_file|is_dir|is_absolute|exists|symlink_metadata|canoni
 
 # File, what is there, and what a page has instead.
 RULES = [
-    # Beside the tour's card, a wide launcher has less of the screen.
-    ("launcher/launcher.slint", "774px * max(1, Theme.text-scale)", "min(774px, root.stage-width - 880px)"),
-    (
-        "themes/wallpaper.rs",
-        "Arc::new(move |w, h| source.pixels(w, h))",
-        "Paint(source)",
-    ),
-    (
-        "themes/wallpaper.rs",
-        re.compile(r"(pub fn decode_cover\(.*?\{\n).*?\n\}\n", re.S),
-        r"\1    crate::platform::pictures::pixels(path, w, h)\n}\n",
-    ),
-    (
-        "themes/wallpaper.rs",
-        "std::thread::spawn(move || {",
-        "let _ = slint::spawn_local(async move {\n"
-        "            crate::platform::pictures::bring([outgoing.as_ref(), Some(&incoming)].into_iter().flatten().filter_map(crate::platform::pictures::file)).await;",
-    ),
-    (
-        "gate/mod.rs",
-        "std::thread::spawn(move || {",
-        "let _ = slint::spawn_local(async move {\n"
-        "                crate::platform::pictures::bring([key.0.clone()]).await;",
-    ),
-    (
-        "launcher/preview.rs",
-        re.compile(r'std::thread::Builder::new\(\)\s*\.name\("launcher-preview"\.into\(\)\)\s*\.spawn\(move \|\| \{'),
-        "slint::spawn_local(async move {\n                crate::platform::pictures::bring_small(match &job {\n"
-        "                    Job::Thumbnail(path, _) | Job::Preview(Picture::Wallpaper(Source::File(path))) => path,\n"
-        '                    _ => std::path::Path::new(""),\n                })\n                .await;',
-    ),
-    ("themes/skies.rs", "Image::load_from_path(path).ok()?", "crate::platform::pictures::image(path)?"),
-    (
-        "themes/skies.rs",
-        "worn.loaded.entry(place).or_insert_with(|| load(path, inks).unwrap_or_default()).clone()",
-        "worn.loaded.get(place).cloned().or_else(|| {\n            let sky = load(path, inks)?;\n"
-        "            worn.loaded.insert(place, sky.clone());\n            Some(sky)\n        }).unwrap_or_default()",
-    ),
     # lib.rs has the rest of what starts the shell here.
     ("main.rs", re.compile(r"^(//!.*\n)+"), ""),
     ("main.rs", "mod greeter;\n", ""),
     ("main.rs", re.compile(r"\nfn main\(\) \{\n.*?\n\}\n", re.S), ""),
-    ("core/ipc.rs", "\nfn dispatch(", "\npub fn dispatch("),
     ("core/bus.rs", "shared(&SESSION, Builder::session)", "shared(&SESSION, crate::desktop::bus::connect)"),
     ("core/bus.rs", "shared(&SYSTEM, Builder::system)", "shared(&SYSTEM, crate::desktop::bus::connect)"),
-    (
-        "audio/media.rs",
-        "image::ImageReader::open(&path)",
-        "std::fs::read(&path).map(|bytes| image::ImageReader::new(std::io::Cursor::new(bytes)))",
-    ),
-    # The model itself, which another process runs.
-    ("tools/dictation/parakeet.rs", re.compile(r"use parakeet_rs::.*\n"), ""),
-    (
-        "tools/dictation/parakeet.rs",
-        re.compile(r"(pub\(crate\) fn worker\(.*?\{\n).*?\n\}\n", re.S),
-        r"\1    Err(dir.display().to_string().into())\n}\n",
-    ),
     # logind's hold on sleep, which is a file descriptor.
     ("power/session.rs", "zvariant::{OwnedFd, ", "zvariant::{OwnedValue as OwnedFd, "),
-    ("clock/timers.rs", "DateTime::<Local>::from(ends_at)", "DateTime::<Local>::from(std::time::plain(ends_at))"),
+    # Its pictures come over the network.
     (
         "themes/skies.rs",
         '    windows::publish("theme.skies", move |w| w.global::<crate::Skies>().set_worn(name.clone()));',
         "    let paths: Vec<_> = WORN.with_borrow(|worn| worn.paths.values().cloned().collect());\n"
         "    let _ = slint::spawn_local(async move {\n"
-        "        crate::platform::pictures::bring(paths).await;\n"
+        "        crate::core::pictures::bring(paths).await;\n"
         '        windows::publish("theme.skies", move |w| w.global::<crate::Skies>().set_worn(name.clone()));\n'
         "    });",
-    ),
-    (
-        "themes/fx/gpu.rs",
-        "unsafe { slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(self.id.0, (self.width, self.height).into()) }",
-        "slint::BorrowedOpenGLTextureBuilder::new_webgl_2d_rgba_texture(gpu().gl.handle(self.id), (self.width, self.height).into())",
     ),
 ]
 

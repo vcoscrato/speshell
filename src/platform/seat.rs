@@ -15,7 +15,7 @@ use wayland_client::{
     protocol::{wl_keyboard, wl_pointer, wl_seat, wl_surface::WlSurface},
 };
 
-use super::{Shell, clipboard, cursor, event_loop, idle, input_method};
+use super::{Shell, clipboard, cursor, event_loop, idle, input_method, listeners};
 
 impl Shell {
     /// Shows the cursor that the surface under the pointer wants, unless it shows.
@@ -189,7 +189,7 @@ impl PointerHandler for Shell {
                 && dim.layer.wl_surface() == &event.surface
             {
                 if let PointerEventKind::Press { .. } = event.kind {
-                    event_loop::emit_dim_clicked();
+                    listeners::emit_dim_clicked();
                 }
                 continue;
             }

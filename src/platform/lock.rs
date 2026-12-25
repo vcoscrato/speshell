@@ -12,14 +12,11 @@ use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_v1::{self, ExtSessionLockV1},
 };
 
-use super::{ADAPTERS, Mapped, Noop, Role, Shell, WindowKind, event_loop, mark_sync, output_named};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LockEvent {
-    Locked,
-    Finished { was_locked: bool },
-    Unlocked,
-}
+use super::{
+    ADAPTERS, Mapped, Noop, Role, Shell, WindowKind,
+    listeners::{self, LockEvent},
+    mark_sync, output_named,
+};
 
 pub(super) struct LockSurface {
     pub(super) surface: WlSurface,
@@ -82,12 +79,12 @@ impl SessionLock {
 impl Shell {
     /// Locks the session; already locked, tells so again.
     pub(super) fn lock(&mut self) {
-        let Some(manager) = &self.lock.manager else { return event_loop::emit_lock(&LockEvent::Finished { was_locked: false }) };
+        let Some(manager) = &self.lock.manager else { return listeners::emit_lock(&LockEvent::Finished { was_locked: false }) };
         mark_sync();
         match &mut self.lock.phase {
             Phase::Unlocked => self.lock.phase = Phase::Locking { lock: manager.lock(&self.qh, LockData), pending_unlock: false },
             Phase::Locking { pending_unlock, .. } => *pending_unlock = false,
-            Phase::Locked(_) => event_loop::emit_lock(&LockEvent::Locked),
+            Phase::Locked(_) => listeners::emit_lock(&LockEvent::Locked),
         }
     }
 
@@ -99,7 +96,7 @@ impl Shell {
                 self.end_lock(LockEvent::Unlocked);
             }
             Phase::Locking { lock, .. } => self.lock.phase = Phase::Locking { lock, pending_unlock: true },
-            Phase::Unlocked => event_loop::emit_lock(&LockEvent::Unlocked),
+            Phase::Unlocked => listeners::emit_lock(&LockEvent::Unlocked),
         }
     }
 
@@ -129,7 +126,7 @@ impl Shell {
             let _ = w.window.hide();
         }
         let _ = self.conn.flush();
-        event_loop::emit_lock(&event);
+        listeners::emit_lock(&event);
     }
 
     fn on_locked(&mut self, lock: &ExtSessionLockV1) {
@@ -141,7 +138,7 @@ impl Shell {
             }
             Phase::Locking { lock: current, pending_unlock: false } if current == *lock => {
                 self.lock.phase = Phase::Locked(current);
-                event_loop::emit_lock(&LockEvent::Locked);
+                listeners::emit_lock(&LockEvent::Locked);
             }
             other => self.lock.phase = other,
         }

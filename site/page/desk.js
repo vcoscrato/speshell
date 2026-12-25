@@ -4,7 +4,6 @@ import { apps } from './apps.js';
 
 export { shell };
 export const CONFIG = '/home/you/.config/speshell/config.ini';
-const OUTPUT = 'DP-1';
 const GAP = 10;
 
 const root = document.documentElement;
@@ -14,7 +13,7 @@ let running = false;
 let using = false;
 /** Whether the shell waits for words. */
 let taken = false;
-const listeners = { workspace: [], file: [], theme: [], use: [] };
+const listeners = { file: [], theme: [], use: [] };
 
 export const on = (what, f) => listeners[what].push(f);
 const tell = (what, ...args) => listeners[what].forEach((f) => f(...args));
@@ -22,7 +21,7 @@ const tell = (what, ...args) => listeners[what].forEach((f) => f(...args));
 /** What the shell answers to `speshell msg LINE`. */
 export const msg = (line) => (running ? shell.msg(line) : '');
 
-// ── Workspaces, one above the other, and their windows ──────
+// ── Workspaces, side by side, and their windows ─────────────
 
 const strip = document.createElement('div');
 let spaces = [];
@@ -30,6 +29,8 @@ let active = 1;
 /** Newest focus first. */
 let windows = [];
 let made = 0;
+/** How high the window last pressed is over the others. */
+let lifted = 0;
 
 const here = (space = active) => windows.filter((w) => w.space === space);
 export const find = (app, space = active) => here(space).find((w) => w.app === app);
@@ -39,10 +40,10 @@ function report() {
   if (!running) return;
   const list = windows.map((w) => ({ id: w.id, app_id: w.app, title: w.title, workspace: w.space }));
   const workspaces = spaces.map((_, i) => ({ id: i + 1, active: i + 1 === active, title: here(i + 1).map((w) => w.title).join(', ') }));
-  shell.desk(JSON.stringify({ output: OUTPUT, windows: list, workspaces }));
+  shell.desk(JSON.stringify({ windows: list, workspaces }));
 }
 
-/** The card floats on the left, without reaching the middle, where the launcher opens. One more window floats in the corner; several share the room, newest first. */
+/** The card floats on the left, without reaching the middle, where the launcher opens. One more window floats in the corner; several share the room, newest first. One that was dragged stays where it was put. */
 function layout() {
   const style = getComputedStyle(stage);
   const [top, bottom] = ['--reserved-top', '--reserved-bottom'].map((name) => parseFloat(style.getPropertyValue(name)) || 0);
@@ -50,11 +51,17 @@ function layout() {
   const edge = Math.max(16, Math.min(40, w * 0.024));
   const card = Math.max(296, Math.min(372, (w - 640) / 2 - edge - 20));
   const x = Math.round(edge + card + 24);
+  for (const { el, at } of windows.filter((o) => o.at)) {
+    const within = (v, low, high) => Math.max(low, Math.min(high, v)) + 'px';
+    el.style.left = within(at[0], 80 - el.offsetWidth, w - 80);
+    el.style.top = within(at[1], top, top + h - 40);
+  }
   const place = ({ el }, sides) => Object.entries(sides).forEach(([side, length]) => (el.style[side] = length + 'px'));
   spaces.forEach((_, i) => {
-    const [first, ...others] = here(i + 1).sort((a, b) => a.made - b.made);
+    const [first, ...rest] = here(i + 1).sort((a, b) => a.made - b.made);
     if (!first) return;
-    place(first, { left: edge, top: y + h / 2, width: card });
+    place(first, { width: card, ...(first.at ? {} : { left: edge, top: y + (h - first.el.offsetHeight) / 2 }) });
+    const others = rest.filter((o) => !o.at);
     if (others.length === 1) {
       const [width, height] = others[0].alone.map((size, n) => Math.min(size, [w - x - edge, h][n]));
       return place(others[0], { left: w - edge - width, top: y + h + GAP - edge - height, width, height });
@@ -89,6 +96,7 @@ function add(el, window) {
   Object.assign(window, { id: 'w' + ++made, made, el });
   el.classList.add('window', window.app + '-window');
   el.setAttribute('aria-label', window.title);
+  el.addEventListener('pointerdown', (e) => drag(window, e));
   el.addEventListener('pointerenter', () => window.space === active && windows.includes(window) && focus(window));
   windows = window.space === active ? [window, ...windows] : [...windows, window];
   spaces[window.space - 1].append(el);
@@ -97,10 +105,39 @@ function add(el, window) {
   return window;
 }
 
-/** Opens an app on a workspace, or finds it there. */
+/** Raises a window that is pressed, and moves it with a pointer that holds it by its edge or anywhere empty. */
+function drag(window, down) {
+  const { el } = window;
+  el.style.zIndex = ++lifted;
+  if (down.button || down.target.closest('a, button, input, textarea, code, pre, p, h4, .fetch')) return;
+  const grip = [down.clientX - el.offsetLeft, down.clientY - el.offsetTop];
+  const move = (e) => {
+    if (!window.at) {
+      if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 5) return;
+      el.style.width = el.offsetWidth + 'px';
+    }
+    el.classList.add('held');
+    window.at = [e.clientX - grip[0], e.clientY - grip[1]];
+    layout();
+  };
+  const end = () => {
+    el.classList.remove('held');
+    for (const kind of ['pointerup', 'pointercancel']) el.removeEventListener(kind, end);
+    el.removeEventListener('pointermove', move);
+  };
+  el.setPointerCapture(down.pointerId);
+  el.addEventListener('pointermove', move);
+  for (const kind of ['pointerup', 'pointercancel']) el.addEventListener(kind, end);
+}
+
+/** Finds an app on a workspace, or opens it there. */
 export function open(app, space = active) {
   const there = find(app, space);
-  if (there) return focus(there), there;
+  return there ? (focus(there), there) : launch(app, space);
+}
+
+/** Opens another window of an app. */
+function launch(app, space = active) {
   const el = document.createElement('section');
   const { make, ...about } = apps[app];
   const window = { app, space, ...about };
@@ -123,7 +160,7 @@ function settle(cards) {
   spaces = cards.map((_, i) => {
     const space = document.createElement('div');
     space.className = 'space';
-    space.style.top = i * 100 + '%';
+    space.style.left = i * 100 + '%';
     space.inert = i > 0;
     strip.append(space);
     return space;
@@ -131,11 +168,12 @@ function settle(cards) {
   cards.forEach((el, i) => add(el, { app: 'speshell', space: i + 1, title: el.querySelector('h1, h2').textContent }));
 }
 
-/** Moves the workspaces with the page: `at` is 1.5 halfway from the second to the third. */
-export const slide = (at) => (strip.style.transform = `translateY(${-100 * at}%)`);
-
+/** Slides to a workspace, where there is one. */
 export function go(space) {
+  if (space === active || !spaces[space - 1]) return;
   active = space;
+  document.activeElement?.blur();
+  strip.style.transform = `translateX(${-100 * (space - 1)}%)`;
   spaces.forEach((el, i) => (el.inert = i + 1 !== active));
   changed();
 }
@@ -147,10 +185,10 @@ const SITE = 'https://speshell.vcoscrato.com/docs';
 const CALL = /^https:\/\/(meet\.google\.com|zoom\.us)\//;
 
 const host = {
-  run(_, [program, ...args]) {
-    if (program === 'terminal') open('terminal').api.run(args.slice(1).join(' '));
+  run([program, ...args]) {
+    if (program === 'terminal') launch('terminal').api.run(args.slice(1).join(' '));
     // The config file is on the last screen.
-    else if (args[0].startsWith('/')) tell('workspace', spaces.length);
+    else if (args[0].startsWith('/')) go(spaces.length);
     else if (args[0] === SITE) open('docs');
     else if (CALL.test(args[0])) shell.notify('speshell', 'Speshell', 'No one to call', 'The calendar on this page is made up.');
     else window.open(args[0], '_blank', 'noopener');
@@ -158,11 +196,11 @@ const host = {
   focus(id) {
     const window = windows.find((w) => w.id === id);
     if (!window) return;
-    if (window.space !== active) tell('workspace', window.space);
+    go(window.space);
     focus(window);
   },
-  workspace: (_, space) => tell('workspace', space),
-  paste: (_, text) => here().find((w) => w.api?.insert)?.api.insert(text),
+  workspace: go,
+  paste: (text) => here().find((w) => w.api?.insert)?.api.insert(text),
   worn(theme, version, colors) {
     root.dataset.theme = theme;
     root.style.colorScheme = version;
@@ -173,7 +211,7 @@ const host = {
     tell('theme', theme);
   },
   changed: (path) => tell('file', path),
-  keyboard(_, has) {
+  keyboard(has) {
     taken = has;
     if (has && using) stage.focus({ preventScroll: true });
   },
@@ -181,8 +219,6 @@ const host = {
   copied: (text) => void (navigator.userActivation?.isActive && navigator.clipboard?.writeText(text).catch(() => {})),
   brightness: (percent) => stage.style.setProperty('--dark', (1 - percent / 100) * 0.75),
 };
-
-export const type = (text) => shell.typeText(OUTPUT, text);
 
 export function use(now) {
   using = now;
@@ -200,6 +236,29 @@ function configured(files, changes) {
   return JSON.stringify(list);
 }
 
+const turns = { PageUp: -1, PageDown: 1 };
+
+/** How far the wheel went, when it last moved, and when it last turned to a workspace: 0 once it has rested. */
+let [travel, moved, turned] = [0, 0, 0];
+
+/** The wheel over the desktop, or over a window with nothing left to scroll, goes to the next workspace. */
+function wheel(e) {
+  if (e.defaultPrevented || e.ctrlKey || taken) return;
+  for (let el = e.target; el !== stage; el = el.parentElement) {
+    if (getComputedStyle(el).overflowY === 'auto' && (e.deltaY > 0 ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : el.scrollTop > 0)) return;
+  }
+  e.preventDefault();
+  const step = e.deltaMode ? 100 * Math.sign(e.deltaY) : e.deltaY;
+  if (e.timeStamp - moved > 150) [travel, turned] = [0, 0];
+  moved = e.timeStamp;
+  // What a touchpad still rolls after a turn is no other.
+  if (turned && (Math.abs(step) < 100 || e.timeStamp - turned < 300)) return;
+  travel += step;
+  if (Math.abs(travel) < 100) return;
+  go(active + Math.sign(travel));
+  [travel, turned] = [0, e.timeStamp];
+}
+
 const typing = () => document.activeElement?.matches('textarea, input');
 
 /** Starts the shell on the stage, with a workspace for each card; false when this browser can't. */
@@ -215,11 +274,10 @@ export async function start(cards) {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) changes.push(['mode = maximum', 'mode = saver']);
   if (innerWidth < 1320) changes.push(['width = 640', 'width = 560']);
 
-  const size = () => shell.screen(OUTPUT, stage, stage.clientWidth, stage.clientHeight, devicePixelRatio);
+  const size = () => shell.screen(stage, stage.clientWidth, stage.clientHeight, devicePixelRatio);
   size();
   if (!shell.start(host, configured(files, changes), faces)) return false;
   running = true;
-  shell.show(OUTPUT, true);
   settle(cards);
   COPIES.forEach((text, i) => setTimeout(() => shell.copied(text), 120 * i));
   new ResizeObserver(() => (size(), layout())).observe(stage);
@@ -233,8 +291,9 @@ export async function start(cards) {
   });
   document.addEventListener('paste', (e) => {
     const text = e.clipboardData?.getData('text/plain');
-    if (text && taken && !typing() && shell.paste(OUTPUT, text)) e.preventDefault();
+    if (text && taken && !typing() && shell.paste(text)) e.preventDefault();
   });
+  stage.addEventListener('wheel', wheel, { passive: false });
   document.addEventListener('keydown', (e) => {
     if (e.shiftKey || e.altKey) return;
     if (e.ctrlKey || e.metaKey) {
@@ -242,12 +301,15 @@ export async function start(cards) {
       e.preventDefault();
       use(true);
       shell.msg('launcher toggle');
+    } else if (!taken && !typing() && turns[e.key]) {
+      e.preventDefault();
+      go(active + turns[e.key]);
     } else if (taken && document.activeElement === document.body && ((e.key.length === 1 && e.key !== ' ') || ['Escape', 'Enter', 'Backspace'].includes(e.key))) {
       // The shell is waiting for words, though nobody clicked it.
       e.preventDefault();
       use(true);
       stage.focus({ preventScroll: true });
-      type(e.key);
+      shell.typeText(e.key);
     }
   });
   return true;

@@ -85,3 +85,8 @@ pub fn desktop() -> bool {
 }
 
 pub fn make_current() {}
+
+/// A texture of the shell's context, for an image of it.
+pub fn borrow(texture: glow::Texture, size: (u32, u32)) -> slint::BorrowedOpenGLTextureBuilder {
+    slint::BorrowedOpenGLTextureBuilder::new_webgl_2d_rgba_texture(egl().expect("started").gl.handle(texture), size.into())
+}

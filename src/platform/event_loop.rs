@@ -3,7 +3,6 @@
 
 use std::{
     cell::{Cell, RefCell},
-    rc::Rc,
     time::Duration,
 };
 
@@ -11,11 +10,14 @@ use calloop_wayland_source::WaylandSource;
 use slint::Window;
 use wayland_client::{Connection, globals::registry_queue_init};
 
-use crate::core::Listeners;
+use crate::themes::wallpaper::Source;
 
-use super::{LockEvent, Paint, Shell, SlintPlatform, gl, proxy::Proxy, sync_pending};
-
-pub type Dim = ([f32; 4], Option<String>, Option<(i32, i32, i32, i32)>);
+use super::{
+    Shell, SlintPlatform, gl,
+    listeners::{Dim, emit_caps_lock, emit_outputs_changed},
+    proxy::Proxy,
+    sync_pending,
+};
 
 /// Something asked of the shell. One with a key replaces any still waiting under it: only
 /// the latest dim, wallpaper or night light matters.
@@ -28,30 +30,10 @@ macro_rules! flags {
     };
 }
 
-macro_rules! events {
-    ($($static_name:ident ($($arg:ident: $ty:ty),*) => $on:ident, $emit:ident);+ $(;)?) => {
-        thread_local! { $(static $static_name: Listeners<dyn Fn($($ty),*)> = const { Listeners::new() };)+ }
-        $(
-            pub fn $on(f: impl Fn($($ty),*) + 'static) { $static_name.with(|l| l.add(Rc::new(f))); }
-            pub(super) fn $emit($($arg: $ty),*) { $static_name.with(|l| l.each(|f| f($($arg),*))); }
-        )+
-    };
-}
-
 flags! {
     LOCK_SUPPORTED => lock_supported,
     GAMMA_SUPPORTED => gamma_supported,
     CAPS_LOCK => caps_lock,
-}
-
-events! {
-    OUTPUT_LISTENERS() => on_outputs_changed, emit_outputs_changed;
-    DIM_LISTENERS() => on_dim_clicked, emit_dim_clicked;
-    CLOSED_LISTENERS(window: &Window) => on_closed, emit_closed;
-    LOCK_LISTENERS(event: &LockEvent) => on_lock, emit_lock;
-    CAPS_LISTENERS(on: bool) => on_caps_lock, emit_caps_lock;
-    GAMMA_LISTENERS(name: &str) => on_gamma_failed, emit_gamma_failed;
-    WALLPAPER_LISTENERS(name: &str) => on_wallpaper_shown, emit_wallpaper_shown;
 }
 
 thread_local! {
@@ -78,7 +60,7 @@ fn asked() -> bool {
 pub fn set_dim(dim: Option<Dim>) {
     ask(Some("dim"), move |shell| shell.set_dim(dim));
 }
-pub fn set_wallpaper(paint: Option<Paint>) {
+pub fn set_wallpaper(paint: Option<Source>) {
     ask(Some("wallpaper"), move |shell| shell.set_wallpaper(paint));
 }
 pub fn set_night_light(kelvin: Option<u32>) {
