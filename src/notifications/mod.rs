@@ -810,7 +810,9 @@ pub fn start() {
     });
     settings::on_phase(|| {
         let (text, tone) = settings::feedback();
-        if tone == settings::Tone::Error && !text.is_empty() && with(|s| std::mem::replace(&mut s.told, text.clone()) != text) {
+        if tone != settings::Tone::Error || text.is_empty() {
+            with(|s| s.told.clear());
+        } else if with(|s| std::mem::replace(&mut s.told, text.clone()) != text) {
             notice("config", "Speshell config", &text, false, false);
         }
     });

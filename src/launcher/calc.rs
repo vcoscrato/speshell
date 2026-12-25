@@ -191,17 +191,12 @@ fn apply_fn(name: &str, args: &[f64]) -> Result<f64, String> {
 }
 
 fn format_num(v: f64) -> String {
-    if v == 0.0 {
-        return "0".into();
+    // Keep every digit of an exact integer before rounding fractional results for display.
+    if v.fract() == 0.0 && v.abs() <= (1u64 << f64::MANTISSA_DIGITS) as f64 {
+        return (v as i64).to_string();
     }
     let sci = format!("{v:.11e}");
     let r: f64 = sci.parse().unwrap_or(v);
-    if r == 0.0 {
-        return "0".into();
-    }
-    if r.fract() == 0.0 && r.abs() < 1e15 {
-        return format!("{}", r as i64);
-    }
     if r.abs() >= 1e-6 && r.abs() < 1e21 {
         return format!("{r}");
     }
@@ -287,6 +282,8 @@ mod tests {
         assert_eq!(ok("2^-3"), "0.125");
         assert_eq!(ok("10 % 3"), "1");
         assert_eq!(ok("0.1 + 0.2"), "0.3");
+        assert_eq!(ok("2^40"), "1099511627776");
+        assert_eq!(ok("-(2^53 - 1)"), "-9007199254740991");
         assert_eq!(evaluate("sin(pi)"), CalcResult::NotCandidate);
         assert_eq!(ok("=sin(pi)"), "0");
         assert_eq!(ok("=cos(pi / 2)"), "0");
