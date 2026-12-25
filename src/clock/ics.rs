@@ -10,6 +10,8 @@ use jiff::{
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event {
+    /// Shared by calendar copies. A moved occurrence keeps its original start.
+    pub occurrence: Option<(String, Timestamp)>,
     pub start: ZonedDateTime,
     pub end: ZonedDateTime,
     pub all_day: bool,
@@ -295,7 +297,7 @@ struct Raw {
     uid: String,
     start: Option<When>,
     end: Option<When>,
-    minutes: Option<i64>,
+    duration: Option<jiff::Span>,
     rule: Option<String>,
     extra: Vec<When>,
     except: Vec<When>,
@@ -308,28 +310,6 @@ struct Raw {
     /// Whether I declined, and how many others were asked and declined.
     declined: bool,
     others: (usize, usize),
-}
-
-/// `P1DT2H30M` in minutes.
-fn duration(text: &str) -> Option<i64> {
-    let (mut total, mut number) = (0, String::new());
-    for c in text.trim_start_matches(['+', 'P']).chars() {
-        match c {
-            '0'..='9' => number.push(c),
-            'T' => {}
-            _ => {
-                let n: i64 = std::mem::take(&mut number).parse().ok()?;
-                total += n * match c {
-                    'W' => 10_080,
-                    'D' => 1440,
-                    'H' => 60,
-                    'M' => 1,
-                    _ => 0,
-                };
-            }
-        }
-    }
-    Some(total)
 }
 
 fn read(text: &str, me: &str, local: &TimeZone) -> Vec<Raw> {
@@ -351,7 +331,7 @@ fn read(text: &str, me: &str, local: &TimeZone) -> Vec<Raw> {
                     "UID" => e.uid = value.into(),
                     "DTSTART" => e.start = When::parse(&line, local),
                     "DTEND" => e.end = When::parse(&line, local),
-                    "DURATION" => e.minutes = duration(value),
+                    "DURATION" => e.duration = value.parse::<jiff::Span>().ok().filter(|s| s.is_positive()),
                     "RRULE" => e.rule = Some(value.into()),
                     "RDATE" => e.extra.extend(times()),
                     "EXDATE" => e.except.extend(times()),
@@ -387,9 +367,19 @@ pub fn events(text: &str, me: &str, from: Date, to: Date, local: &TimeZone) -> V
     let mut out = Vec::new();
     for raw in raws.iter().filter(|r| !r.cancelled && !r.declined) {
         let Some(start) = &raw.start else { continue };
-        let length = raw.end.as_ref().and_then(|end| Some(end.moment()?.duration_since(start.moment()?))).or(raw.minutes.map(jiff::SignedDuration::from_mins));
-        let days =
-            raw.end.as_ref().filter(|_| start.all_day).and_then(|end| start.at.date().until(end.at.date()).ok()).map_or(1, |s| i64::from(s.get_days()).max(1));
+        // All-day events follow calendar days, even over a clock change.
+        let length = raw
+            .end
+            .as_ref()
+            .and_then(|end| {
+                if start.all_day {
+                    start.at.date().until(end.at.date()).ok().map(|s| s.get_days().max(1).days())
+                } else {
+                    Some(end.moment()?.duration_since(start.moment()?).as_secs().seconds())
+                }
+            })
+            .or(raw.duration)
+            .unwrap_or_else(|| if start.all_day { 1.day() } else { jiff::Span::new() });
         let mut starts = vec![start.clone()];
         if let Some(rule) = raw.rule.as_ref().filter(|_| raw.instead.is_none()).and_then(|r| Rule::parse(r, &start.zone)) {
             // A zone ahead of this one may be a day on.
@@ -402,15 +392,15 @@ pub fn events(text: &str, me: &str, from: Date, to: Date, local: &TimeZone) -> V
             if except.contains(&moment) || raw.instead.is_none() && replaced.contains(&(raw.uid.as_str(), moment)) {
                 continue;
             }
-            let end = if at.all_day { begin.checked_add(days.days()) } else { begin.checked_add(length.unwrap_or_default()) };
-            let end = end.unwrap_or_else(|_| begin.clone());
+            let end = begin.checked_add(length).unwrap_or_else(|_| begin.clone());
             let title = if raw.title.trim().is_empty() { "Untitled".into() } else { raw.title.trim().to_owned() };
             let link = raw.link.clone().or_else(|| call(&raw.place));
             let alone = raw.others.0 > 0 && raw.others.0 == raw.others.1;
             let place = raw.place.lines().next().unwrap_or("").trim();
             // The call's address says nothing its button doesn't.
             let place = if link.is_some() && place.starts_with("https://") { "" } else { place }.to_owned();
-            let event = Event { start: begin, end, all_day: at.all_day, title, place, link, alone };
+            let occurrence = (!raw.uid.is_empty()).then(|| (raw.uid.clone(), raw.instead.as_ref().and_then(When::moment).unwrap_or(moment)));
+            let event = Event { occurrence, start: begin, end, all_day: at.all_day, title, place, link, alone };
             if event.start.date() <= to && from <= event.last_day() {
                 out.push(event);
             }
@@ -430,6 +420,16 @@ mod tests {
         let text = format!("BEGIN:VCALENDAR\r\n{}\r\nEND:VCALENDAR\r\n", body.trim().replace('\n', "\r\n"));
         let events = events(&text, "me@example.org", date(2026, 3, 2), date(2026, 3, 15), &TimeZone::get("America/Sao_Paulo").unwrap());
         events.iter().map(|e| format!("{} {}{}", e.start.strftime("%-d %H:%M"), e.title, if e.link.is_some() { " (call)" } else { "" })).collect()
+    }
+
+    #[test]
+    fn durations_keep_seconds_and_whole_days_across_dst() {
+        let body = "BEGIN:VEVENT\nDTSTART;VALUE=DATE:20260307\nDURATION:P3D\nEND:VEVENT\n\
+                    BEGIN:VEVENT\nDTSTART:20260307T130000\nDURATION:PT90S\nEND:VEVENT";
+        let list = events(body, "", date(2026, 3, 7), date(2026, 3, 10), &TimeZone::get("America/New_York").unwrap());
+        assert_eq!(list[0].last_day(), date(2026, 3, 9));
+        assert_eq!(list[0].end.hour(), 0);
+        assert_eq!(list[1].end.strftime("%H:%M:%S").to_string(), "13:01:30");
     }
 
     /// Weekly in New York, whose clocks change on 8 March: a day is called off, another moved.

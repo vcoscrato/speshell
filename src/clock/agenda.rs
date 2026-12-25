@@ -3,7 +3,7 @@
 //!
 //! None of them tells of a change, so each is asked when the answer can matter: as the panel opens, and just
 //! before the bar would show that something begins.
-use std::{cell::RefCell, path::PathBuf, process::Stdio, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::HashSet, path::PathBuf, process::Stdio, rc::Rc, time::Duration};
 
 use chrono::{Datelike, NaiveDate};
 use futures_lite::AsyncWriteExt;
@@ -191,9 +191,23 @@ impl State {
         }
         self.window = window;
         let zone = TimeZone::system();
-        self.events = self.calendars.iter().flat_map(|c| ics::events(&c.text, &owner(&c.source), from, to, &zone)).collect();
+        let events = self.calendars.iter().flat_map(|c| ics::events(&c.text, &owner(&c.source), from, to, &zone));
+        let mut seen = HashSet::new();
+        self.events = events.filter(|e| e.occurrence.as_ref().is_none_or(|id| seen.insert(id.clone()))).collect();
         self.events.sort_by(|a, b| a.order().cmp(&b.order()));
-        self.events.dedup_by(|a, b| a.order() == b.order() && a.end == b.end);
+    }
+
+    /// The next start, falling back to the most recent one still in its grace period.
+    fn reminder(&self, now: &ZonedDateTime) -> Option<&Event> {
+        self.events
+            .iter()
+            .filter(|e| !e.all_day && !e.alone && e.end > *now && self.joined.as_ref() != Some(e))
+            .filter_map(|e| {
+                let minutes = until(e, now);
+                (-SOON.1 + 1..=SOON.0).contains(&minutes).then_some((minutes, e))
+            })
+            .min_by_key(|(minutes, _)| (*minutes < 0, minutes.abs()))
+            .map(|(_, e)| e)
     }
 
     fn on(&self, day: Date) -> impl Iterator<Item = &Event> {
@@ -266,8 +280,7 @@ pub fn publish(first: NaiveDate, day: NaiveDate) {
             };
             format!("Nothing today. Next is {}, {on} at {}.", e.title, hour(&e.start))
         });
-        let soon = |e: &&Event| !e.all_day && !e.alone && e.end > now && (-SOON.1 + 1..=SOON.0).contains(&until(e, &now)) && s.joined.as_ref() != Some(e);
-        s.soon = s.events.iter().filter(soon).max_by_key(|e| e.start.timestamp()).cloned();
+        s.soon = s.reminder(&now).cloned();
         let mut state = AgendaState {
             available: !s.calendars.is_empty(),
             day: name(day).into(),
@@ -347,4 +360,38 @@ pub fn start() {
     adopt(&settings::get());
     settings::on_change(adopt);
     crate::power::session::on_resume(ask);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agenda(events: &[(&str, &str)]) -> State {
+        let mut state = State::default();
+        let text = events
+            .iter()
+            .map(|(uid, time)| format!("BEGIN:VEVENT\nUID:{uid}\nSUMMARY:Meeting\nDTSTART:20260302T{time}00\nDURATION:PT30M\nEND:VEVENT\n"))
+            .collect();
+        state.calendars.push(Calendar { text, name: String::new(), source: String::new(), asking: false, due: false, trouble: None, fetch: None });
+        let day = Date::constant(2026, 3, 2);
+        state.cover(day.first_of_month(), day);
+        state
+    }
+
+    #[test]
+    fn only_copies_of_the_same_occurrence_are_merged() {
+        let state = agenda(&[("a", "1300"), ("b", "1300"), ("a", "1300"), ("a", "1400")]);
+        assert_eq!(state.events.len(), 3);
+    }
+
+    #[test]
+    fn reminder_prefers_the_next_start_then_the_latest_in_progress() {
+        let mut state = agenda(&[("started", "1258"), ("next", "1302"), ("later", "1309")]);
+        let now = Date::constant(2026, 3, 2).at(13, 0, 0, 0).to_zoned_datetime(TimeZone::system()).unwrap();
+        assert_eq!(state.reminder(&now).unwrap().start.minute(), 2);
+        state.joined = state.reminder(&now).cloned();
+        assert_eq!(state.reminder(&now).unwrap().start.minute(), 9);
+        state.events.pop();
+        assert_eq!(state.reminder(&now).unwrap().start.minute(), 58);
+    }
 }

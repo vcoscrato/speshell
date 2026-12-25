@@ -83,11 +83,15 @@ export component DayAgenda inherits VerticalLayout {
         function settle() { self.content-y = -clamp(Agenda.state.current * root.row-height, 0px, max(0px, Agenda.rows.length * root.row-height - self.max-height)); }
         property <string> day: root.day;
         property <int> current: Agenda.state.current;
-        // Whole rows, of which two always fit.
-        spacing: 0px; max-height: clamp(floor(root.events-room / root.row-height), 2, 6) * root.row-height;
+        // Short displays may only have space for one full row.
+        spacing: 0px; min-height: root.row-height;
+        max-height: clamp(floor(root.events-room / root.row-height), 1, 6) * root.row-height;
+        property <int> count: Agenda.rows.length;
         init => { self.settle(); }
         changed day => { self.settle(); }
         changed current => { self.settle(); }
+        changed count => { self.settle(); }
+        changed max-height => { self.settle(); }
         for event[i] in Agenda.rows: EventRow { height: root.row-height; event: event; join => { Agenda.join(i); } }
     }
     if Agenda.state.trouble != "": Label { role: LabelRole.caption; text: Agenda.state.trouble; wrap: word-wrap; }

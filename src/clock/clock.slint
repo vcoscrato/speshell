@@ -42,15 +42,16 @@ export component ClockPanel inherits VerticalLayout {
     in property <length> room;
     property <ClockState> s: Clock.state;
     property <Sky> sky: Skies.of(Skies.worn, "clock");
-    property <length> cell-height: max(40px, Theme.font-body * 3);
-    // On a low screen the sky makes room for what's on.
-    property <length> least-sky: 160px;
+    property <length> cell-height: max(40px, Theme.font-body * (root.room < 640px ? 2.5 : 3));
+    // Reserve a dial if possible, but keep an entire appointment reachable first.
+    property <length> sky-room: root.room - under.preferred-height;
     width: 440px;
     Rectangle {
-        height: clamp(root.room - under.preferred-height, root.least-sky, 286px); background: Theme.card; clip: true;
+        height: root.sky-room < 88px ? 0px : min(root.sky-room, 286px); background: Theme.card; clip: true;
         if root.sky.shown: Image { width: 100%; height: 100%; source: root.sky.picture; image-fit: cover; }
         ClockDial {
-            x: (parent.width - self.width) / 2; y: 20px; width: parent.height - 64px; height: self.width; hour-turn: root.s.hour-turn;
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 3;
+            width: max(0px, parent.height - min(64px, parent.height * 0.3)); height: self.width; hour-turn: root.s.hour-turn;
             minute-turn: root.s.minute-turn; has-face: root.s.has-face; fade: root.fade; drop-shadow-color: #00000047;
             drop-shadow-blur: 26px; drop-shadow-offset-y: 8px;
         }
@@ -119,7 +120,7 @@ export component ClockPanel inherits VerticalLayout {
         }
         if Agenda.state.available: HorizontalLayout {
             padding: Theme.spacing-tiny; padding-top: Theme.spacing-medium; padding-bottom: 0px;
-            DayAgenda { room: root.room - root.least-sky - heading.preferred-height - weekdays.preferred-height - month.height - 36px; }
+            DayAgenda { room: root.room - 160px - heading.preferred-height - weekdays.preferred-height - month.height - 36px; }
         }
     }
 }
