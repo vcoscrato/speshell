@@ -550,7 +550,9 @@ impl State {
 
     fn rows(&self) -> Vec<WifiNetwork> {
         let (connected, connecting) = (self.connected(), self.connecting());
-        let listed = self.nearby.iter().filter(|p| p.name != connected && (p.live || p.seen.elapsed() <= KEEP));
+        // The panel shows this one above the list.
+        let current = if connected.is_empty() { &connecting } else { &connected };
+        let listed = self.nearby.iter().filter(|p| p.name != *current && (p.live || p.seen.elapsed() <= KEEP));
         let mut listed: Vec<(bool, &Point)> = listed.map(|p| (self.saved(p).is_some(), p)).collect();
         listed.sort_by(|(a_saved, a), (b_saved, b)| b_saved.cmp(a_saved).then(b.strength.cmp(&a.strength)).then(a.name.cmp(&b.name)));
         let row = |(saved, p): (bool, &Point)| {
