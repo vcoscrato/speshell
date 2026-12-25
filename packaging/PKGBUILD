@@ -53,7 +53,7 @@ optdepends=(
   'tesseract: copy text tool (with a tesseract-data package per language)'
   'wf-recorder: record tool'
   'onnxruntime-cpu: local Parakeet dictation on CPU'
-  'wtype: pasting from the clipboard history, and dictations with line breaks'
+  'wtype: pasting from the clipboard history, and typing dictations in terminals'
   'zbar: scan code tool'
 )
 provides=('speshell')

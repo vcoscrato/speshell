@@ -26,15 +26,14 @@ export struct DictationState {
     // The words so far: those that will stay, and those still being heard.
     settled: string,
     pending: string,
-    // The final text, and how many there have been: the editor takes each once.
-    text: string,
-    edit-epoch: int,
     editing: bool,
     can-copy: bool,
 }
 
 export global Dictation {
     in property <DictationState> state;
+    // The final text, as edited.
+    in-out property <string> text;
     in property <float> level;
     callback stop();
     callback cancel();
@@ -53,15 +52,12 @@ export component DictationWindow inherits Window {
     property <bool> editable: Dictation.state.phase == DictationPhase.ready;
     property <float> shown-level: Dictation.level;
     animate shown-level { duration: Theme.anim-fast; }
-    property <int> sync-epoch: Dictation.state.edit-epoch;
-    changed sync-epoch => { editor.text = Dictation.state.text; }
     // Follows the newest words as the text grows, and again once the window has grown with it.
+    // Between dictations too, or the next one would start where the last one scrolled to.
     property <length> live-end: min(0px, live-scroll.visible-height - live-col.preferred-height);
-    changed live-end => {
-        if root.live {
-            live-scroll.content-y = self.live-end;
-        }
-    }
+    changed live-end => { live-scroll.content-y = self.live-end; }
+    property <length> edit-end: min(0px, edit-scroll.visible-height - editor.preferred-height);
+    changed edit-end => { edit-scroll.content-y = max(edit-scroll.content-y, self.edit-end); }
     out property <length> card-height: body.preferred-height;
     callback resized();
     changed card-height => { root.resized(); }
@@ -73,7 +69,6 @@ export component DictationWindow inherits Window {
         : Dictation.state.phase == DictationPhase.typing ? "Typing"
         : "Ready to type";
     public function focus-editor() {
-        editor.text = Dictation.state.text;
         editor.set-selection-offsets(2147483647, 2147483647);
         editor.focus();
     }
@@ -145,7 +140,7 @@ export component DictationWindow inherits Window {
                     visible: !root.live; x: 14px; y: Theme.spacing-medium; width: parent.width - 14px * 2;
                     height: parent.height - Theme.spacing-medium * 2;
                     editor := TextInput {
-                        width: 100%; min-height: text-box.line-h; single-line: false; wrap: word-wrap;
+                        text <=> Dictation.text; width: 100%; min-height: text-box.line-h; single-line: false; wrap: word-wrap;
                         enabled: Dictation.state.editing && root.editable; read-only: !root.editable; font-family: Theme.font-family;
                         font-size: Theme.font-title; color: Theme.text; selection-background-color: Theme.accent;
                         selection-foreground-color: Theme.text-on-accent;

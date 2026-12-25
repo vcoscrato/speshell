@@ -45,7 +45,7 @@ Turn off any other notification daemon, polkit agent, locker or idle manager. Af
 
 | Tool | Packages |
 | --- | --- |
-| Paste from the clipboard history | `wtype` |
+| Paste from the clipboard history, and type dictations reliably in terminals | `wtype` |
 | Screenshot | `grim slurp`, and `swappy` to draw on it |
 | Record the screen | `wf-recorder slurp` |
 | Copy text from the screen | `grim slurp tesseract tesseract-data-eng` |

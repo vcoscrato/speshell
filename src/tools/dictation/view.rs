@@ -76,9 +76,10 @@ fn layer_spec_for(screen: &str, spot: Option<(i32, i32)>, keyboard: KeyboardInte
     }
 }
 
-/// Whether the card shows. While the text is typed it is out of the way.
+/// Whether the card shows. It stays until the text is typed: as it goes, a window under the
+/// pointer can take the focus from the field.
 fn wanted(phase: Phase) -> bool {
-    !matches!(phase, Phase::Idle | Phase::Typing)
+    phase != Phase::Idle
 }
 
 fn wanted_keyboard(phase: Phase, editing: bool) -> KeyboardInteractivity {
@@ -140,8 +141,9 @@ fn sync_window() {
 }
 
 pub(super) fn publish() {
-    let state = with(|s| DictationState { can_copy: crate::clipboard::available(), ..s.shown.clone() });
-    windows::publish("dictation", move |w| w.global::<crate::Dictation>().set_state(state.clone()));
+    let (state, text) = with(|s| (DictationState { can_copy: crate::clipboard::available(), ..s.shown.clone() }, s.text.clone()));
+    // Both at once: Hyprland can leave the card at the size it has between two changes.
+    windows::publish("dictation", move |w| crate::slint_set!(w.global::<crate::Dictation>(), set_text => text.clone(), set_state => state.clone()));
     sync_window();
     LISTENERS.with(Listeners::notify);
 }
@@ -196,7 +198,7 @@ pub(super) fn start() {
     windows::publish("dictation.actions", |w| {
         crate::slint_set!(w.global::<crate::Dictation>(),
             on_stop => stop, on_cancel => cancel, on_copy => copy_text, on_type_out => type_out,
-            on_set_text => |t| with(|s| if s.shown.phase == Phase::Ready { s.shown.text = t; }),
+            on_set_text => |t| with(|s| if s.shown.phase == Phase::Ready { s.text = t; }),
             on_set_editing => |ed| if with(|s| { let n = ed && s.shown.phase == Phase::Ready; std::mem::replace(&mut s.shown.editing, n) != n }) { publish(); },
             on_drag_start => drag_start,
             on_drag_move => drag_move, on_drag_end => drag_end,

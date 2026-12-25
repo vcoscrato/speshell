@@ -420,22 +420,33 @@ pub fn can_paste() -> bool {
 
 /// Presses the focused app's paste shortcut: Ctrl+Shift+V in a terminal, Ctrl+V elsewhere.
 pub fn paste_into_focused(terminal: bool) {
-    press(if terminal { &["-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl"] } else { &["-M", "ctrl", "-k", "v", "-m", "ctrl"] });
+    let keys: &[&str] =
+        if terminal { &["-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl"] } else { &["-M", "ctrl", "-k", "v", "-m", "ctrl"] };
+    let _ = slint::spawn_local(press(keys));
 }
 
-fn press(keys: &[&str]) {
-    let _ = core::command("wtype").args(keys).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+/// Presses `keys`, which the focused app has been sent once this ends.
+async fn press(keys: &'static [&'static str]) {
+    if let Ok(mut wtype) = core::command("wtype").args(keys).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        core::within(PASTE_TIME, wtype.status()).await;
+    }
+}
+
+/// Has the focused app take new text. Terminals built on xterm.js, such as Orca's, drop it while they
+/// think a key is down, as after one released in another of them. The release of any key ends that.
+pub async fn tap_shift() {
+    press(&["-k", "Shift_L"]).await;
 }
 
 /// Pastes `text` into the focused field, then puts the newest copy back on the clipboard.
-pub fn paste_text(text: &str) {
+pub async fn paste_text(text: &str) {
     // Shift+Insert pastes in every app: the clipboard in most, the primary selection in some terminals.
     wayland::copy(text, Clipboard::SelectionClipboard);
     if !offer(vec![(TEXT[0].into(), text.as_bytes().into())]) {
         return;
     }
-    press(&["-M", "shift", "-k", "Insert", "-m", "shift"]);
     let generation = with(|h| h.generation);
+    press(&["-M", "shift", "-k", "Insert", "-m", "shift"]).await;
     slint::Timer::single_shot(PASTE_TIME, move || {
         if with(|h| h.generation) == generation {
             restore();

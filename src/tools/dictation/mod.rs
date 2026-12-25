@@ -6,21 +6,24 @@ mod model;
 mod parakeet;
 mod transcript;
 mod view;
+pub(crate) mod worker;
 
 use std::cell::RefCell;
 
 use async_process::{Child, ChildStdout};
 use futures_lite::future;
+use slint::SharedString;
 
 use crate::core::{self, Listeners, Task, compositor};
 use crate::{DictationPhase as Phase, DictationState, SpeechModel, clipboard, platform};
 use model::Model;
-pub(crate) use parakeet::worker;
 use view::publish;
 
 #[derive(Default)]
 struct State {
     shown: DictationState,
+    /// The final text, as edited.
+    text: SharedString,
     /// From the microphone to the final text. Dropping it cancels whatever it waits for.
     session: Option<Task>,
     recorder: Option<Child>,
@@ -160,7 +163,7 @@ fn finish(text: String) {
     }
     let type_now = with(|s| {
         reset(s);
-        (s.shown.phase, s.shown.text, s.shown.edit_epoch) = (Phase::Ready, text.into(), s.shown.edit_epoch.wrapping_add(1));
+        (s.shown.phase, s.text) = (Phase::Ready, text.into());
         std::mem::take(&mut s.type_request)
     });
     publish();
@@ -170,14 +173,27 @@ fn finish(text: String) {
     }
 }
 
+/// Writes `text` into the focused field.
+async fn write(text: &str) {
+    let keys = clipboard::can_paste();
+    // Terminals built on xterm.js, such as Orca's, drop an input method's line breaks but keep a paste's.
+    if keys && text.contains('\n') {
+        return clipboard::paste_text(text).await;
+    }
+    if keys {
+        clipboard::tap_shift().await;
+    }
+    platform::input_method::insert(text);
+}
+
 /// Puts the text into the focused field, once the card lets go of the keyboard.
 fn type_out() {
     let Some(text) = with(|s| {
-        if s.shown.phase != Phase::Ready || s.shown.text.trim().is_empty() {
+        if s.shown.phase != Phase::Ready || s.text.trim().is_empty() {
             return None;
         }
         (s.shown.editing, s.shown.phase) = (false, Phase::Typing);
-        Some(s.shown.text.to_string())
+        Some(s.text.to_string())
     }) else {
         return;
     };
@@ -187,13 +203,11 @@ fn type_out() {
             return;
         }
         if field {
-            // Terminals built on xterm.js, such as Orca's, drop an input method's line breaks but keep a paste's.
-            if text.contains('\n') && clipboard::can_paste() {
-                clipboard::paste_text(&text);
-            } else {
-                platform::input_method::insert(&text);
-            }
-            return end();
+            let typing = core::spawn(async move {
+                write(&text).await;
+                end();
+            });
+            return with(|s| s.session = Some(typing));
         }
         with(|s| s.shown.phase = Phase::Ready);
         let why = if platform::input_method::supported() {
@@ -207,7 +221,7 @@ fn type_out() {
 }
 
 fn copy_text() {
-    let Some(text) = with(|s| (s.shown.phase == Phase::Ready).then(|| s.shown.text.clone())) else { return };
+    let Some(text) = with(|s| (s.shown.phase == Phase::Ready).then(|| s.text.clone())) else { return };
     clipboard::copy_text(&text);
     end();
 }
@@ -234,7 +248,7 @@ fn end() {
 }
 
 fn reset(s: &mut State) {
-    s.shown = DictationState { edit_epoch: s.shown.edit_epoch, ..Default::default() };
+    (s.shown, s.text) = Default::default();
     (s.session, s.recorder) = (None, None);
 }
 
