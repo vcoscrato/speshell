@@ -107,7 +107,8 @@ const parts = {
   weather: show('panel open weather'),
   dictation() {
     show('tool dictate')();
-    later(9000, () => (desk.open('text'), desk.msg('tool dictate')));
+    later(9000, () => desk.msg('tool dictate'));
+    later(10600, () => (desk.open('text'), desk.msg('tool dictate')));
   },
   sound: show('panel open audio'),
   wifi: show('panel open network'),

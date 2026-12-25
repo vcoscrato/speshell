@@ -37,9 +37,9 @@ export const find = (app, space = active) => here(space).find((w) => w.app === a
 /** Tells the shell what is open. */
 function report() {
   if (!running) return;
-  const list = windows.map((w) => ({ id: w.id, app_id: w.app, title: w.title, workspace: String(w.space), output: OUTPUT }));
-  const workspaces = spaces.map((_, i) => ({ id: i + 1, active: i + 1 === active, occupied: here(i + 1).length > 0, title: here(i + 1).map((w) => w.title).join(', ') }));
-  shell.desk(JSON.stringify({ focused: OUTPUT, windows: list, workspaces: { [OUTPUT]: workspaces } }));
+  const list = windows.map((w) => ({ id: w.id, app_id: w.app, title: w.title, workspace: w.space }));
+  const workspaces = spaces.map((_, i) => ({ id: i + 1, active: i + 1 === active, title: here(i + 1).map((w) => w.title).join(', ') }));
+  shell.desk(JSON.stringify({ output: OUTPUT, windows: list, workspaces }));
 }
 
 /** The card floats on the left, without reaching the middle, where the launcher opens. One more window floats in the corner; several share the room, newest first. */
@@ -148,10 +148,11 @@ const CALL = /^https:\/\/(meet\.google\.com|zoom\.us)\//;
 
 const host = {
   run(_, [program, ...args]) {
-    if (program === 'terminal') open('terminal').api.run(args.join(' '));
-    else if (program !== 'xdg-open') tell('workspace', spaces.length);
+    if (program === 'terminal') open('terminal').api.run(args.slice(1).join(' '));
+    // The config file is on the last screen.
+    else if (args[0].startsWith('/')) tell('workspace', spaces.length);
     else if (args[0] === SITE) open('docs');
-    else if (CALL.test(args[0])) shell.notify('speshell', 'Speshell', 'No one to call', 'The calendar on this page is made up.', []);
+    else if (CALL.test(args[0])) shell.notify('speshell', 'Speshell', 'No one to call', 'The calendar on this page is made up.');
     else window.open(args[0], '_blank', 'noopener');
   },
   focus(id) {

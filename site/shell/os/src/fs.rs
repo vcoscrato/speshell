@@ -7,7 +7,10 @@ use ::std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     rc::Rc,
+    task::Waker,
 };
+
+use crate::net::{UnixStream, Waits};
 
 pub const HOME: &str = "/home/you";
 
@@ -163,7 +166,12 @@ impl Metadata {
     pub fn permissions(&self) -> Permissions {
         Permissions
     }
+    pub fn file_type(&self) -> FileType {
+        FileType
+    }
 }
+
+pub struct FileType;
 
 #[derive(Clone)]
 pub struct Permissions;
@@ -203,20 +211,47 @@ impl DirBuilder {
     }
 }
 
-/// A file being read, or written: that shows once it is flushed or let go.
+/// A file being read, or written: that shows once it is flushed or let go. A device is a stream.
 pub struct File {
     path: PathBuf,
     bytes: Vec<u8>,
     at: usize,
     dirty: bool,
+    stream: Option<UnixStream>,
+}
+
+impl From<UnixStream> for File {
+    fn from(stream: UnixStream) -> File {
+        let mut file = File::at("");
+        file.stream = Some(stream);
+        file
+    }
 }
 
 impl File {
+    fn at(path: impl AsRef<Path>) -> File {
+        File { path: path.as_ref().into(), bytes: Vec::new(), at: 0, dirty: false, stream: None }
+    }
+
     pub fn open(path: impl AsRef<Path>) -> io::Result<File> {
-        Ok(File { path: path.as_ref().into(), bytes: read(&path)?, at: 0, dirty: false })
+        if let Ok(device) = UnixStream::connect(&path) {
+            return Ok(device.into());
+        }
+        let bytes = read(&path)?;
+        let mut file = File::at(path);
+        file.bytes = bytes;
+        Ok(file)
     }
     pub fn create(path: impl AsRef<Path>) -> io::Result<File> {
-        Ok(File { path: path.as_ref().into(), bytes: Vec::new(), at: 0, dirty: true })
+        if let Ok(device) = UnixStream::connect(&path) {
+            return Ok(device.into());
+        }
+        let mut file = File::at(path);
+        file.dirty = true;
+        Ok(file)
+    }
+    pub fn options() -> OpenOptions {
+        OpenOptions::new()
     }
     pub fn metadata(&self) -> io::Result<Metadata> {
         Ok(Metadata { len: Some(self.bytes.len() as u64), modified: SystemTime::now(), ino: 0 })
@@ -226,6 +261,21 @@ impl File {
     }
     pub fn sync_all(&self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+/// As an `Async` reads a device.
+impl Read for &File {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        self.stream.as_ref().map_or(Ok(0), |mut stream| stream.read(out))
+    }
+}
+
+impl Waits for File {
+    fn wait(&self, waker: &Waker) {
+        if let Some(stream) = &self.stream {
+            stream.wait(waker);
+        }
     }
 }
 
@@ -239,6 +289,9 @@ impl Read for File {
 
 impl Write for File {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if let Some(stream) = &mut self.stream {
+            return stream.write(bytes);
+        }
         self.bytes.extend_from_slice(bytes);
         self.dirty = true;
         Ok(bytes.len())
@@ -257,7 +310,6 @@ impl Drop for File {
 #[derive(Default)]
 pub struct OpenOptions {
     append: bool,
-    new: bool,
 }
 
 impl OpenOptions {
@@ -280,14 +332,7 @@ impl OpenOptions {
         self.append = append;
         self
     }
-    pub fn create_new(&mut self, new: bool) -> &mut Self {
-        self.new = new;
-        self
-    }
     pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        if self.new && node(path.as_ref()).is_ok() {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
         if self.append { File::open(&path).or_else(|_| File::create(path)) } else { File::create(path) }
     }
 }
@@ -308,11 +353,13 @@ impl From<PersistError> for io::Error {
 
 impl NamedTempFile {
     pub fn new_in(folder: impl AsRef<Path>) -> io::Result<NamedTempFile> {
-        let file = File { path: folder.as_ref().join(".new"), bytes: Vec::new(), at: 0, dirty: false };
-        Ok(NamedTempFile(Vec::new(), file))
+        Ok(NamedTempFile(Vec::new(), File::at(folder.as_ref().join(".new"))))
     }
     pub fn as_file(&self) -> &File {
         &self.1
+    }
+    pub fn path(&self) -> &Path {
+        &self.1.path
     }
     pub fn persist(self, path: impl AsRef<Path>) -> Result<(), PersistError> {
         write(path, self.0).map_err(|error| PersistError { error })

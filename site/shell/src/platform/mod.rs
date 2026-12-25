@@ -5,6 +5,7 @@
 pub mod clipboard;
 mod events;
 pub mod gl;
+pub mod input_method;
 pub mod pictures;
 mod screens;
 

@@ -42,6 +42,7 @@ events! {
 
 thread_local! {
     static CAPS_LOCK: Cell<bool> = const { Cell::new(false) };
+    static INHIBITED: Cell<bool> = const { Cell::new(false) };
     static ASKED: RefCell<Vec<Ask>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -77,6 +78,11 @@ pub fn set_night_light(kelvin: Option<u32>) {
     ask(Some("night"), move || screens::set_night_light(kelvin));
 }
 
+pub fn gamma_supported() -> bool {
+    true
+}
+pub fn on_gamma_failed(_: impl Fn(&str)) {}
+
 pub type IdleWatchId = u32;
 
 /// The visitor's own computer looks after its idling.
@@ -85,6 +91,22 @@ pub fn watch_idle(_: u32, _: impl Fn(bool) + 'static) -> Option<IdleWatchId> {
 }
 
 pub fn unwatch_idle(_: IdleWatchId) {}
+
+pub fn set_idle_inhibited(on: bool) {
+    INHIBITED.set(on);
+}
+pub fn idle_inhibited() -> bool {
+    INHIBITED.get()
+}
+pub fn idle_inhibitor_active() -> bool {
+    INHIBITED.get()
+}
+pub fn idle_notify_supported() -> bool {
+    false
+}
+pub fn idle_inhibit_supported() -> bool {
+    true
+}
 
 pub fn activation_token(_: &Window, done: impl FnOnce(Option<String>) + 'static) {
     done(None);

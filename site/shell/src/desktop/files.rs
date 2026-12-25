@@ -1,5 +1,4 @@
-//! What the made-up computer holds: its files, a day in its calendar, the sky outside, and answers to the
-//! programs the shell runs.
+//! The computer's files: the site's own, a day in the calendar, and the sky outside.
 use std::{fmt::Write as _, fs, path::Path};
 
 use chrono::{Local, NaiveTime, TimeDelta, Timelike as _};
@@ -61,7 +60,7 @@ fn calendar() -> String {
 }
 
 /// The forecast as Open-Meteo gives it: a mild day with rain in the evening.
-fn weather() -> Value {
+pub fn weather() -> Value {
     const HOUR: i64 = 3600;
     let now = Local::now();
     let offset = i64::from(now.offset().local_minus_utc());
@@ -106,22 +105,4 @@ fn weather() -> Value {
             "sunset": days(&|d| day(d, 19).into()),
         },
     })
-}
-
-/// What the programs here answer.
-pub fn answer(program: &str, args: &[String]) -> Option<Vec<u8>> {
-    match program {
-        "curl" => {
-            let url = args.last()?;
-            let place = json!({ "results": [{ "latitude": 41.15, "longitude": -8.63, "name": "Porto", "admin1": "Porto" }] });
-            Some(if url.contains("geocoding") { place } else { weather() }.to_string().into_bytes())
-        }
-        // Presses the paste shortcut of the app with the keyboard.
-        "wtype" => {
-            let text = crate::platform::clipboard::text().unwrap_or_default();
-            crate::platform::host().paste(&crate::core::compositor::focused_output(), &text);
-            Some(Vec::new())
-        }
-        _ => None,
-    }
 }

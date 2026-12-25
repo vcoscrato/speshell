@@ -1,4 +1,38 @@
 //! What std::os::unix adds, as far as the shell asks for it.
+pub mod net {
+    pub use crate::net::{SocketAddr, UnixListener, UnixStream};
+}
+
+pub mod process {
+    use ::std::io;
+
+    use crate::process::{Command, ExitStatus};
+
+    pub trait CommandExt {
+        unsafe fn pre_exec(&mut self, f: impl FnMut() -> io::Result<()>) -> &mut Self;
+        fn process_group(&mut self, group: i32) -> &mut Self;
+    }
+
+    impl CommandExt for Command {
+        unsafe fn pre_exec(&mut self, _: impl FnMut() -> io::Result<()>) -> &mut Self {
+            self
+        }
+        fn process_group(&mut self, _: i32) -> &mut Self {
+            self
+        }
+    }
+
+    pub trait ExitStatusExt {
+        fn signal(&self) -> Option<i32>;
+    }
+
+    impl ExitStatusExt for ExitStatus {
+        fn signal(&self) -> Option<i32> {
+            None
+        }
+    }
+}
+
 pub mod ffi {
     use ::std::ffi::{OsStr, OsString};
 
@@ -24,7 +58,17 @@ pub mod ffi {
 }
 
 pub mod fs {
-    use crate::fs::{DirBuilder, Metadata, OpenOptions, Permissions};
+    use crate::fs::{DirBuilder, FileType, Metadata, OpenOptions, Permissions};
+
+    pub trait FileTypeExt {
+        fn is_socket(&self) -> bool;
+    }
+
+    impl FileTypeExt for FileType {
+        fn is_socket(&self) -> bool {
+            false
+        }
+    }
 
     pub trait DirBuilderExt {
         fn mode(&mut self, mode: u32) -> &mut Self;

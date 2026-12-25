@@ -14,8 +14,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import markdown
-
 HERE = Path(__file__).parent
 ROOT = HERE.parent
 SOURCE = "https://github.com/vcoscrato/speshell"
@@ -69,7 +67,27 @@ RULES = [
         "worn.loaded.get(place).cloned().or_else(|| {\n            let sky = load(path, inks)?;\n"
         "            worn.loaded.insert(place, sky.clone());\n            Some(sky)\n        }).unwrap_or_default()",
     ),
-    ("notifications/mod.rs", "\nmod server;", "\npub mod server;"),
+    # lib.rs has the rest of what starts the shell here.
+    ("main.rs", re.compile(r"^(//!.*\n)+"), ""),
+    ("main.rs", "mod greeter;\n", ""),
+    ("main.rs", re.compile(r"\nfn main\(\) \{\n.*?\n\}\n", re.S), ""),
+    ("core/ipc.rs", "\nfn dispatch(", "\npub fn dispatch("),
+    ("core/bus.rs", "shared(&SESSION, Builder::session)", "shared(&SESSION, crate::desktop::bus::connect)"),
+    ("core/bus.rs", "shared(&SYSTEM, Builder::system)", "shared(&SYSTEM, crate::desktop::bus::connect)"),
+    (
+        "audio/media.rs",
+        "image::ImageReader::open(&path)",
+        "std::fs::read(&path).map(|bytes| image::ImageReader::new(std::io::Cursor::new(bytes)))",
+    ),
+    # The model itself, which another process runs.
+    ("tools/dictation/parakeet.rs", re.compile(r"use parakeet_rs::.*\n"), ""),
+    (
+        "tools/dictation/parakeet.rs",
+        re.compile(r"(pub\(crate\) fn worker\(.*?\{\n).*?\n\}\n", re.S),
+        r"\1    Err(dir.display().to_string().into())\n}\n",
+    ),
+    # logind's hold on sleep, which is a file descriptor.
+    ("power/session.rs", "zvariant::{OwnedFd, ", "zvariant::{OwnedValue as OwnedFd, "),
     ("clock/timers.rs", "DateTime::<Local>::from(ends_at)", "DateTime::<Local>::from(std::time::plain(ends_at))"),
     (
         "themes/skies.rs",
@@ -86,6 +104,55 @@ RULES = [
         "slint::BorrowedOpenGLTextureBuilder::new_webgl_2d_rgba_texture(gpu().gl.handle(self.id), (self.width, self.height).into())",
     ),
 ]
+
+# Crates that know only of real computers, and what makes them fit a page.
+CRATES = {
+    "zbus": [
+        (
+            "Cargo.toml",
+            re.compile(r"(?ms)^\[dependencies\.async-io\]\n.*?(?=^\[)"),
+            '[dependencies.async-io]\npackage = "os"\npath = "../os"\noptional = true\n\n',
+        ),
+        ("Cargo.toml", re.compile(r"(?ms)^\[dependencies\.(async-process|blocking)\]\n.*?(?=^\[)"), ""),
+        ("Cargo.toml", '    "async-process",\n    "blocking",\n', ""),
+        (
+            "src/abstractions/executor.rs",
+            "Self::from_async_io(blocking::unblock(f))",
+            'panic!("{}", std::any::type_name_of_val(&f))',
+        ),
+        ("src/connection/handshake/mod.rs", re.compile(r"(?s)(let id = \{).*?(\n    \};)"), r"\1 String::new()\2"),
+        # Its own half of a pair of sockets is all that ever asks.
+        (
+            "src/connection/handshake/server.rs",
+            re.compile(r"(?s)(let auth_ok = )\{.*?\n        \};"),
+            r"\1sasl_id.is_empty();",
+        ),
+        ("src/connection/builder.rs", '#[cfg(any(unix, not(feature = "tokio")))]', "#[cfg(unix)]"),
+        ("src/fdo/peer.rs", "        get_platform_machine_id()\n", "        Ok(String::new())\n"),
+        # Only a socket that is given to it leads anywhere.
+        (
+            "src/address/mod.rs",
+            re.compile(r"            _ => \{\n"),
+            "            _ => {\n                return Err(Error::Unsupported);\n",
+        ),
+        (
+            "src/address/transport/mod.rs",
+            re.compile(
+                r"(?s)(async fn connect\(self, address: Address\) -> Result<Stream> \{).*?(\n    \}\n\n    // Helper for)"
+            ),
+            r"\1 Err(Error::Address(address.to_string()))\2",
+        ),
+        (
+            "src/address/transport/mod.rs",
+            re.compile(r'(?s)#\[cfg\(feature = "async-io"\)\]\nfn unix_stream_to_async_io.*?\n\}\n'),
+            "",
+        ),
+    ],
+    "pulseaudio": [
+        ("Cargo.toml", re.compile(r"(?ms)^\[dependencies\.(mio|futures)\]\n.*?(?=^\[)"), ""),
+        ("src/lib.rs", re.compile(r"(?m)^(mod client;|pub use client::\*;)\n"), ""),
+    ],
+}
 
 
 def run(*command, **options):
@@ -104,20 +171,34 @@ def put(path, data):
         path.write_bytes(data)
 
 
+def change(text, there, instead, file):
+    pattern = there if isinstance(there, re.Pattern) else re.compile(re.escape(there))
+    found = len(pattern.findall(text))
+    if not found or (found > 1 and there is not pattern):
+        raise SystemExit(f"{file}: a rule fits {found} times: {pattern.pattern}")
+    return pattern.sub(instead if there is pattern else lambda _: instead, text)
+
+
 def fit(name, text):
     for file, there, instead in RULES:
-        if file != name:
-            continue
-        found = len(there.findall(text)) if isinstance(there, re.Pattern) else text.count(there)
-        if found != 1:
-            raise SystemExit(
-                f"src/{file}: a rule fits {found} times: {there if isinstance(there, str) else there.pattern}"
-            )
-        text = there.sub(instead, text) if isinstance(there, re.Pattern) else text.replace(there, instead)
+        if file == name:
+            text = change(text, there, instead, f"src/{file}")
     if not name.endswith(".rs"):
         return text
     text, disk = DISK.subn(r".web_\1()", text)
     return text + ("\nuse std::WebPath as _;\n" if disk else "")
+
+
+def borrow(wanted):
+    """Puts copies of the CRATES beside the shell's, at the versions it has."""
+    packages = json.loads(output("cargo", "metadata", "--locked", "--format-version", "1"))["packages"]
+    for name, rules in CRATES.items():
+        folder = Path(next(p["manifest_path"] for p in packages if p["name"] == name)).parent
+        for path in [folder / "Cargo.toml", folder / "README.md", *(folder / "src").rglob("*.rs")]:
+            text, file = path.read_text(), str(path.relative_to(folder))
+            for there, instead in (rule[1:] for rule in rules if rule[0] == file):
+                text = change(text, there, instead, f"{name}/{file}")
+            wanted[f"{name}/{file}"] = (("#![allow(warnings)]\n" if file == "src/lib.rs" else "") + text).encode()
 
 
 def assemble():
@@ -125,16 +206,19 @@ def assemble():
     wanted = {}
     for path in (ROOT / "src").rglob("*"):
         name = str(path.relative_to(ROOT / "src"))
-        if path.is_file() and name != "main.rs" and not name.startswith("greeter/"):
+        if path.is_file() and not name.startswith("greeter/"):
             wanted[f"src/{name}"] = (
                 fit(name, path.read_text()) if path.suffix in {".rs", ".slint"} else path.read_bytes()
             )
     for path in (HERE / "shell").rglob("*"):
         if path.is_file():
             wanted[str(path.relative_to(HERE / "shell"))] = path.read_bytes()
+    # The shell's modules and how it starts are as its main.rs has them.
+    wanted["src/lib.rs"] = wanted["src/lib.rs"].replace(b'include!("main.rs");\n', wanted.pop("src/main.rs").encode())
     wanted["build.rs"] = (ROOT / "build.rs").read_bytes()
     for path in (ROOT / "shell").glob("**/*.ini"):  # The defaults the shell has within it.
         wanted[str(path.relative_to(ROOT))] = path.read_bytes()
+    borrow(wanted)
     for path in CRATE.rglob("*"):
         if path.is_file() and str(path.relative_to(CRATE)) not in wanted and path.name != "Cargo.lock":
             path.unlink()
@@ -142,7 +226,8 @@ def assemble():
         put(CRATE / name, data)
 
 
-def compile_shell(out, dev):
+def cargo(*command):
+    """Runs cargo for the browser's shell."""
     assemble()
     count, commit = output("git", "rev-list", "--count", "HEAD"), output("git", "rev-parse", "--short=7", "HEAD")
     # What is published names no folder of whoever builds it.
@@ -153,8 +238,11 @@ def compile_shell(out, dev):
         "RUSTFLAGS": flags,
         "SPESHELL_DIR": "/speshell",
     }
-    kind = [] if dev else ["--release"]
-    run("cargo", "build", "--locked", "--target", "wasm32-unknown-unknown", *kind, cwd=CRATE, env=env)
+    run("cargo", *command, "--locked", "--target", "wasm32-unknown-unknown", cwd=CRATE, env=env)
+
+
+def compile_shell(out, dev):
+    cargo("build", *([] if dev else ["--release"]))
     built = WORK / "cargo/wasm32-unknown-unknown" / ("debug" if dev else "release") / "speshell_web.wasm"
     slim = [] if dev else ["--remove-name-section", "--remove-producers-section"]
     run(
@@ -244,8 +332,29 @@ def palette():
     return "\n".join(f"  --{name}: {color};" for name, color in colors.items())
 
 
+def themes():
+    """A button for each theme, Cosmos's first as the page wears it."""
+    buttons = []
+    for emblem in sorted((ROOT / "src/themes").glob("*/emblem.svg"), key=lambda e: (e.parent.name != "cosmos", e)):
+        theme = emblem.parent.name
+        name = re.search(r"(?m)^name\s*=\s*(.+)$", (ROOT / f"shell/themes/{theme}/theme.ini").read_text())[1]
+        picture = f'<img src="themes/{theme}.svg" alt="" width="22" height="22">'
+        buttons.append(
+            f'<button type="button" data-theme-id="{theme}" aria-label="{name}" title="{name}">{picture}</button>'
+        )
+    return "".join(buttons)
+
+
+def memory():
+    """What the shell takes at rest, in MiB, as last measured on a desktop."""
+    measured = re.search(r"(?m)^\| Idle PSS \(MiB\) \|.*\| ([\d.]+) \|$", (ROOT / "benchmarks/README.md").read_text())
+    return str(round(float(measured[1])))
+
+
 def documentation(readme):
     """The README as a page, with its parts listed beside it."""
+    import markdown
+
     text = readme[readme.index("## Install") :]
     text = text[: text.index("## Development")] if "## Development" in text else text
     text = re.sub(r"\]\((?!https?:|#)([^)]+)\)", rf"]({SOURCE}/blob/main/\1)", text)
@@ -258,9 +367,10 @@ def documentation(readme):
 def pages(out):
     for path in (HERE / "page").iterdir():
         if path.suffix in {".js", ".css"}:
-            put(out / path.name, path.read_text().replace("@COLORS@", palette()))
+            put(out / path.name, path.read_text().replace("@COLORS@", palette()).replace("@MEMORY@", memory()))
     readme = (ROOT / "README.md").read_text()
-    put(out / "index.html", (HERE / "page/index.html").read_text())
+    page = (HERE / "page/index.html").read_text()
+    put(out / "index.html", page.replace("@THEMES@", themes()).replace("@MEMORY@", memory()))
     body, links = documentation(readme)
     put(out / "docs.html", (HERE / "page/docs.html").read_text().replace("@LINKS@", links).replace("@BODY@", body))
     for emblem in (ROOT / "src/themes").glob("*/emblem.svg"):
@@ -272,10 +382,13 @@ def pages(out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("out", nargs="?", type=Path, default=WORK / "out", help="where the site goes")
+    parser.add_argument("--check", action="store_true", help="only see whether the shell still compiles for it")
     parser.add_argument("--dev", action="store_true", help="build the shell quickly, and big")
     parser.add_argument("--pages", action="store_true", help="only the pages and files, with the shell built before")
     parser.add_argument("--serve", action="store_true", help="then show it at http://localhost:8080")
     args = parser.parse_args()
+    if args.check:
+        return cargo("check", "--quiet")
     args.out.mkdir(parents=True, exist_ok=True)
     furnish(args.out)
     pages(args.out)

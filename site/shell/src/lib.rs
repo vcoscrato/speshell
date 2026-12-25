@@ -4,6 +4,7 @@
 
 extern crate gl as glow;
 extern crate os as async_io;
+extern crate os as async_process;
 extern crate os as blocking;
 extern crate os as libc;
 extern crate os as smithay_client_toolkit;
@@ -15,28 +16,10 @@ macro_rules! eprintln {
     ($($arg:tt)*) => { ::web_sys::console::warn_1(&format!($($arg)*).into()) };
 }
 
-mod audio;
-mod bar;
-mod clipboard;
-mod clock;
-mod components;
-mod core;
 mod desktop;
-mod display;
-mod gate;
-mod input;
-mod launcher;
-mod lock;
-mod network;
-mod notes;
-mod notifications;
-mod platform;
-mod power;
-mod themes;
-mod tools;
-mod weather;
 
-slint::include_modules!();
+// The parts of the shell, and how it starts, as build.py leaves them.
+include!("main.rs");
 
 use wasm_bindgen::prelude::*;
 
@@ -48,8 +31,6 @@ pub fn start(host: platform::Host, files: &str, fonts: Vec<js_sys::Uint8Array>) 
         return false;
     }
     platform::set_host(host);
-    desktop::fill(files);
-    std::process::answers(desktop::answer);
     platform::init();
     let mut collection = slint::fontique_012::shared_collection();
     for font in fonts {
@@ -61,27 +42,9 @@ pub fn start(host: platform::Host, files: &str, fonts: Vec<js_sys::Uint8Array>) 
         }
         platform::host().changed(&path.to_string_lossy());
     });
-    core::settings::start();
-    components::icons::start();
-    core::icon_theme::start();
-    themes::start();
-    lock::start();
-    power::start();
-    core::compositor::start();
-    notifications::start();
-    core::config_error::start();
-    core::settings::when_valid(|| {
-        audio::start();
-        bar::start();
-        clipboard::start();
-        clock::start();
-        display::start();
-        launcher::start();
-        network::start();
-        notes::start();
-        tools::start();
-        weather::start();
-    });
+    desktop::start(files);
+    core::launch::keep_start_env();
+    start_shell();
     wear();
     true
 }
@@ -108,14 +71,13 @@ pub fn show(name: &str, shown: bool) {
 /// The windows and workspaces of the page's apps, as JSON.
 #[wasm_bindgen]
 pub fn desk(json: &str) {
-    core::compositor::tell(json);
-    platform::wake();
+    desktop::hyprland::tell(json);
 }
 
 /// Runs a command as `speshell msg` does.
 #[wasm_bindgen]
 pub fn msg(line: &str) -> String {
-    let answer = core::ipc::answer(line);
+    let answer = core::ipc::dispatch(line.trim());
     platform::wake();
     answer
 }
@@ -123,15 +85,9 @@ pub fn msg(line: &str) -> String {
 /// Runs what a terminal has after `speshell`.
 #[wasm_bindgen]
 pub fn cli(line: &str) -> String {
-    let line = line.trim();
-    let (name, rest) = line.split_once(' ').unwrap_or((line, ""));
-    let public = || core::ipc::COMMANDS.iter().filter_map(|c| Some((c, c.alone?)));
-    match (name, public().find(|(c, _)| c.name == name)) {
-        ("msg", _) => msg(rest),
-        ("" | "help", _) => public().map(|(c, _)| format!("speshell {} {}", c.name, c.usage).trim_end().to_string()).collect::<Vec<_>>().join("\n"),
-        (_, Some((_, alone))) => msg(format!("{name} {}", if rest.is_empty() { alone } else { rest }).trim_end()),
-        _ => format!("speshell: unknown command: {name}"),
-    }
+    let answer = core::cli::answer(line);
+    platform::wake();
+    answer
 }
 
 /// The names in a folder.
@@ -170,8 +126,8 @@ pub fn mistake() -> String {
 
 /// A notification from one of the page's apps.
 #[wasm_bindgen]
-pub fn notify(id: &str, app: &str, summary: &str, body: &str, actions: Vec<String>) {
-    notifications::server::send(id, app, summary, body, &actions);
+pub fn notify(app: &str, name: &str, summary: &str, body: &str) {
+    desktop::notify(app, name, summary, body);
     platform::wake();
 }
 

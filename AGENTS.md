@@ -13,7 +13,7 @@ The workspace builds a Wayland shell (`speshell`) and an independent Arch CLI an
 - `core/compositor.rs` is the only code that talks to the compositor (Hyprland's IPC). Features use its API in their own terms and hide what isn't available. Keep compositor names, JSON and dispatchers inside it.
 - `src/themes/` contains the themes' effects, the engine that draws them (`fx/`) and the painting shaders (lowercase `.frag`). `shell/themes/` contains palettes and the pictures rendered from those: wallpapers, by `light/` and `dark/` version, and the `skies/` of the panels. `shell/` installs to `/usr/share/speshell`, overridable with `SPESHELL_DIR`.
 - `system/src/` parses modules (`config.rs`), inspects the machine (`machine.rs`), plans and applies changes (`plan.rs`, `apply.rs`). `main.rs` is the CLI.
-- `site/` is the website. It runs the shell's own source in the browser: `site/shell/` replaces the modules that reach the system, and `RULES` in `site/build.py` the odd line elsewhere. When a replaced module's API changes, change it there too (`just site --dev`).
+- `site/` is the website. It runs the shell's own source in the browser, on a made-up computer: `site/shell/src/desktop/` has that computer's services (D-Bus, PulseAudio, Hyprland), programs and files, the rest of `site/shell/` stands in for Wayland and std, and `RULES` in `site/build.py` change the odd line. Never copy a feature there: give the computer what the feature asks for. `just lint` compiles it, and the browser's console names calls nothing answers. `just site --dev --serve` shows it.
 - `justfile` lists local tasks. `packaging/PKGBUILD` stages both packages. `.github/workflows/binary.yml` runs the build and publication scripts in `packaging/`.
 
 ## Working on the shell

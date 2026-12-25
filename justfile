@@ -12,6 +12,8 @@ default:
 lint:
     cargo fmt --all --check
     cargo clippy --workspace --release --all-targets --all-features --quiet -- -D warnings
+    # The website's shell too, where Rust compiles for browsers.
+    [ ! -d "$(rustc --print target-libdir --target wasm32-unknown-unknown)" ] || python3 site/build.py --check
     shellcheck -x -P SCRIPTDIR $(git ls-files '*.sh') shell/greeter/speshell-greeter shell/greeter/speshell-greeter-theme \
         packaging/speshell-greeter-theme.generator
     ruff check --quiet --select E,F,W,B,UP,SIM --ignore E501 $(git ls-files '*.py')

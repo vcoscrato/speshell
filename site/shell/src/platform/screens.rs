@@ -45,6 +45,9 @@ extern "C" {
     /// A file was written.
     #[wasm_bindgen(method)]
     pub fn changed(this: &Host, path: &str);
+    /// How bright the screens are, in percent.
+    #[wasm_bindgen(method)]
+    pub fn brightness(this: &Host, percent: i32);
     /// Whether the shell takes the keyboard on a screen.
     #[wasm_bindgen(method)]
     pub fn keyboard(this: &Host, output: &str, taken: bool);
@@ -181,13 +184,6 @@ pub fn add_screen(name: &str, element: HtmlElement, width: i32, height: i32, sca
         paint_wallpaper(&screen, &paint);
     }
     warm(&screen);
-    CHANGED.set(true);
-    mark_sync();
-}
-
-#[allow(dead_code)]
-pub fn remove_screen(name: &str) {
-    SCREENS.with_borrow_mut(|s| s.retain(|s| s.name != name));
     CHANGED.set(true);
     mark_sync();
 }
