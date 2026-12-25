@@ -15,8 +15,9 @@
 <link rel="icon" href="themes/cosmos.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 <script>
-// The desktop needs a mouse's room; without it, or without WebGL (main.js), the page has pictures.
-if (matchMedia('(min-width: 1080px) and (min-height: 600px)').matches) document.documentElement.className = 'live';
+// The desktop needs room, about half a screen's; until it has that, or without WebGL (main.js), the page has pictures.
+const room = matchMedia('(min-width: 740px) and (min-height: 600px)');
+if (room.matches) document.documentElement.className = 'live';
 </script>
 <script type="module" src="main.js"></script>
 </head>

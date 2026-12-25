@@ -154,18 +154,41 @@ function live() {
 
 /** A tap on a part shows its picture. */
 function still() {
-  root.classList.remove('live');
   const picture = document.querySelector('#parts .still');
   const buttons = [...document.querySelectorAll('[data-part]')];
   const pick = (button) => {
+    if (root.classList.contains('live')) return;
     picture.src = `pictures/${button.dataset.part}.jpg`;
     picture.alt = button.textContent;
     buttons.forEach((b) => b.setAttribute('aria-pressed', b === button));
   };
   buttons.forEach((b) => b.addEventListener('click', () => pick(b)));
   pick(buttons[0]);
-  document.querySelector('.config').inert = document.querySelector('.themes').inert = true;
+  frozen(true);
 }
 
-if (root.classList.contains('live') && (await desk.start(steps.map((step) => step.querySelector('.card'))).catch((e) => console.error(e)))) live();
-else still();
+const frozen = (on) => (document.querySelector('.config').inert = document.querySelector('.themes').inert = on);
+
+async function begin() {
+  if (await desk.start(steps.map((step) => step.querySelector('.card'))).catch((e) => console.error(e))) {
+    frozen(false);
+    document.querySelectorAll('[data-part]').forEach((b) => b.removeAttribute('aria-pressed'));
+    return live();
+  }
+  console.warn('The desktop needs WebGL 2 on a graphics card: here are pictures instead.');
+  root.classList.remove('live');
+  still();
+}
+
+if (room.matches) begin();
+else {
+  still();
+  // A tiled window that is given more room.
+  const grown = () => {
+    const seen = steps.findLastIndex((step) => step.getBoundingClientRect().top < innerHeight / 2);
+    root.classList.add('live');
+    scrollTo({ top: seen * innerHeight, behavior: 'instant' });
+    begin();
+  };
+  room.addEventListener('change', grown, { once: true });
+}

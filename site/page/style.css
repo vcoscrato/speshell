@@ -79,6 +79,11 @@ h2 { font-size: 25px; line-height: 1.2; letter-spacing: -.01em; }
 .fetch dd { margin: 0; }
 .fetch p { display: flex; margin: 12px 0 0; }
 .fetch i { width: 26px; height: 14px; }
+@media (max-width: 860px) {
+  .fetch { gap: 0 20px; margin-left: 0; }
+  .fetch img { width: 104px; height: 104px; }
+  .fetch i { width: 20px; }
+}
 
 .docs-window { display: flex; flex-direction: column; }
 .docs-window p { flex: none; margin: 8px 10px; padding: 3px 12px; border-radius: 8px; background: var(--crust); color: var(--subtext1); font-size: 13px; }
