@@ -1,10 +1,11 @@
 // Fire's knob: an ember, dark coal webbed with glowing cracks that roll with it. On a slider it
 // burns its way along: the track behind it runs from smouldering to white hot, under low flames.
+// A switch that is on is a bed of fire from end to end, which flares up under the pointer.
 
 float tongues(float x, float up, float pitch, float seed, out float height) {
     float i = floor(x / pitch), f = fract(x / pitch);
     float h = hash(vec2(i, seed));
-    height = mix(0.45, 1.0, h) * (0.8 + 0.2 * sin(time * (7.0 + 5.0 * h) + 6.3 * h));
+    height = mix(0.45, 1.0, h) * (0.8 + 0.2 * u.glow * sin(time * (7.0 + 5.0 * h) + 6.3 * h));
     float w = mix(0.75, 1.0, hash(vec2(i, seed + 3.0)));
     return 1.0 - pow(min(abs(2.0 * f - 1.0) / w, 1.0), 0.75);
 }
@@ -40,12 +41,37 @@ vec4 rail(vec4 o, vec2 p) {
     return o;
 }
 
+vec4 bed(vec4 o) {
+    float s = u.size, on = 1.0 - u.dim, h;
+    vec2 q = pos - u.body.xy, size = u.body.zw;
+    // Flames stand on the switch's upper edge, lower where it curves away.
+    float r = size.y * 0.5, bend = max(max(r - q.x, q.x - size.x + r), 0.0) / r;
+    float rim = r - r * sqrt(max(1.0 - bend * bend, 0.0)), up = rim - q.y;
+    float reach = s * 0.8 * u.glow * on * smoothstep(0.8, 0.3, bend);
+    if (reach > 0.5 && up > -1.5) {
+        for (int k = 0; k < 2; k++) {
+            float fk = float(k), sway = s * 0.05 * sin(up * 0.5 - time * 9.0);
+            float t = tongues(q.x + fk * s * 0.21 + sway, up, s * mix(0.6, 0.42, fk), fk + 1.0, h);
+            o = over(o, k == 0 ? outer : mid, cover(t * h * reach * mix(1.0, 0.6, fk) - up) * smoothstep(2.0, 8.0, reach));
+        }
+    }
+    // Inside it, tongues rise from the lower edge, hotter towards their root.
+    float inside = cover(-sdRoundRect(q - size * 0.5, size * 0.5, r)) * on;
+    o = over(o, outer, inside);
+    up = size.y - q.y;
+    for (int k = 0; k < 2; k++) {
+        float fk = float(k), sway = s * 0.05 * u.glow * sin(up * 0.5 - time * 7.0);
+        float t = tongues(q.x + fk * s * 0.17 + sway, up, s * mix(0.46, 0.36, fk), fk + 5.0, h);
+        o = over(o, k == 0 ? mid : core, cover(t * h * size.y * mix(0.85, 0.42, fk) * mix(0.8, 1.1, u.glow) - up) * inside);
+    }
+    return o;
+}
+
 vec4 draw() {
     vec2 p = pos - u.center;
     float R = u.size * 0.5 - 1.0;
     vec4 o = vec4(0.0);
-    if (u.size > 15.0 && u.dim < 0.5)
-        o = rail(o, p);
+    o = u.body.z == 0.0 ? rail(o, p) : bed(o);
     float f = u.glow * (1.0 - u.dim);
     if (f > 0.01) {
         float H = R * (1.6 + 0.35 * sin(time * 13.0) + 0.2 * sin(time * 29.0)) * f;

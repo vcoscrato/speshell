@@ -1,4 +1,20 @@
+// A switch that is on: a sky of stars from end to end, which twinkle under the pointer.
+vec4 stars(vec4 o) {
+    vec2 q = pos - u.body.xy, size = u.body.zw;
+    float inside = cover(-sdRoundRect(q - size * 0.5, size * 0.5, size.y * 0.5)) * (1.0 - u.dim);
+    float cloud = vnoise(q / size.y * vec2(1.7, 2.6) + vec2(3.0, 1.0));
+    o = over(o, mix(theme.accent, theme.red, 0.55), band(cloud, 0.55) * inside * 0.55);
+    for (int i = 0; i < 14; i++) {
+        float fi = float(i), h = hash(vec2(fi, 4.0));
+        vec2 at = size * vec2((fi + 0.2 + 0.6 * hash(vec2(fi, 2.0))) / 14.0, 0.12 + 0.76 * hash(vec2(fi, 9.0)));
+        float twinkle = 1.0 - u.glow * (0.5 + 0.5 * sin(time * 5.0 + h * 20.0)) * 0.8;
+        o = over(o, theme.text, cover(mix(0.5, 1.15, h) - length(q - at)) * twinkle * inside);
+    }
+    return o;
+}
+
 vec4 draw() {
+    bool slider = u.body.z == 0.0;
     vec3 stripe = mix(theme.peach, theme.crust, 0.3);
     float turn = u.travel / max(u.size * 0.5, 1.0);
     vec2 p = local;
@@ -7,7 +23,9 @@ vec4 draw() {
     p = pos - u.center;
     // ── A soft tail along the track, from nothing at its start to the planet ──
     float len = u.travel + u.size * 0.5, xs = p.x + len;
-    if (u.size > 15.0 && xs > 0.5 && p.x < 0.0) {
+    if (!slider)
+        o = stars(o);
+    if (slider && xs > 0.5 && p.x < 0.0) {
         float rail = sdRoundRect(vec2(xs - len * 0.5 - 5.0, p.y), vec2(len * 0.5 + 5.0, 4.3), 4.3);
         o = over(o, mix(theme.base, theme.surface2, 0.5), cover(-rail));
         float f = clamp(xs / len, 0.0, 1.0);
@@ -26,7 +44,7 @@ vec4 draw() {
     }
     vec2 rq = vec2(p.x * 0.94 + p.y * 0.34, -p.x * 0.34 + p.y * 0.94);
     float ringD = abs(length(rq * vec2(1.0, 3.2)) - R * 1.55) / 1.6;
-    float ring = cover(1.0 - ringD) * max(u.glow, u.size > 15.0 ? 0.85 : 0.0) * (1.0 - u.dim);
+    float ring = cover(1.0 - ringD) * max(u.glow, 0.85) * (1.0 - u.dim);
     float front = step(0.0, rq.y);
     float m = turn * 0.6 + 0.8;
     vec2 moon = vec2(cos(m), sin(m) * 0.38) * R * 1.75;

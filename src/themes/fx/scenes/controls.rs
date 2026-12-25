@@ -172,13 +172,13 @@ pub(super) fn controls_scene(look: &Look, out: &Path, speed: f32) -> Result<Stri
     let mut volume = look.theme.knob(&hand(size0, x0, true, false, (volume_pointer(0.0, x0) - x0, 10.0 - (10.0 - size0 / 2.0))));
     let mut brightness = look.theme.knob(&hand(18.0, brightness_at(0.0) * 282.0, false, false, (230.0 - brightness_at(0.0) * 282.0, 9.0)));
     let switch_hand = |on: bool, x: f32, hovered: bool| Hand {
-        size: 14.0,
+        size: 20.0,
         travel: x,
         checked: on,
         hovered,
         pressed: false,
-        pointer: (18.0 - x, 7.0),
-        switch_area: Some(Rect::new(-x, -3.0, 36.0, 20.0)),
+        pointer: (22.0 - x, 10.0),
+        switch_area: Some(Rect::new(-x, -3.0, 44.0, 26.0)),
     };
     let mut switch = look.theme.knob(&switch_hand(false, 3.0, false));
     for k in [&mut volume, &mut brightness, &mut switch] {
@@ -236,10 +236,10 @@ pub(super) fn controls_scene(look: &Look, out: &Path, speed: f32) -> Result<Stri
             pick_middle(&mut fx, Rect::new(230.0, 162.0, 74.0, 26.0));
         }
         if once(4, 3.3) {
-            fx.toggle(Rect::new(80.0, 220.0, 36.0, 20.0), true);
+            fx.toggle(Rect::new(80.0, 220.0, 44.0, 26.0), true);
         }
         if once(5, 3.9) {
-            fx.toggle(Rect::new(80.0, 220.0, 36.0, 20.0), false);
+            fx.toggle(Rect::new(80.0, 220.0, 44.0, 26.0), false);
         }
         if once(6, 4.3) {
             pick_middle(&mut fx, Rect::new(11.0, 330.0, 38.0, 38.0));
@@ -250,7 +250,7 @@ pub(super) fn controls_scene(look: &Look, out: &Path, speed: f32) -> Result<Stri
             switch_at = t;
         }
         let k = ((t - switch_at) / 0.18).min(1.0);
-        let thumb_x = if switch_on { 3.0 + 16.0 * k } else { 19.0 - 16.0 * k.max(0.0) };
+        let thumb_x = if switch_on { 3.0 + 18.0 * k } else { 21.0 - 18.0 * k.max(0.0) };
         // The knobs follow their controls, and every effect steps a virtual 1/60 s.
         volume.set(&hand(vs, vx, t < 2.1, dragging(t), (volume_pointer(t, vx) - vx, vs / 2.0)));
         brightness.set(&hand(18.0, bx, t > 1.7 && t < 2.3, false, (230.0 - bx, 9.0)));
@@ -282,7 +282,7 @@ pub(super) fn controls_scene(look: &Look, out: &Path, speed: f32) -> Result<Stri
                 mock(Rect::new(88.0, 114.0, 14.0, 14.0), 7.0, 2.0, if t >= 2.3 { solid(p.accent) } else { CLEAR }, solid(p.accent)),
                 mock(Rect::new(80.0, 160.0, 300.0, 30.0), 5.0, 1.0, tint(p.overlay0, 0.08), tint(p.overlay0, 0.24)),
                 mock(Rect::new(82.0 + if t >= 2.8 { 148.0 } else { 0.0 }, 162.0, 74.0, 26.0), 3.0, 1.0, tint(p.accent, 0.2), solid(p.accent)),
-                mock(Rect::new(80.0, 220.0, 36.0, 20.0), 10.0, 0.0, if switch_on { solid(p.accent) } else { tint(p.surface2, 0.4) }, CLEAR),
+                mock(Rect::new(80.0, 220.0, 44.0, 26.0), 13.0, 0.0, if switch_on { solid(p.accent) } else { tint(p.surface2, 0.4) }, CLEAR),
             ],
             vec![
                 mock(Rect::new(80.0, 286.0, 300.0, 8.0), 4.0, 0.0, tint(p.surface2, 0.5), CLEAR),

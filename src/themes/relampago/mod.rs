@@ -119,7 +119,7 @@ impl KnobEffect for RaceKnob {
     fn bounds(&self) -> Rect {
         let h = self.stage.hand;
         // The rail runs back along the track.
-        let r = if h.switch_area.is_none() { (h.travel + h.size / 2.0).max(h.size * 1.2) } else { h.size };
+        let r = if h.slides() { (h.travel + h.size / 2.0).max(h.size * 1.2) } else { h.size };
         Rect::new(h.size / 2.0 - r - 4.0, h.size / 2.0 - h.size * 1.2, r + 4.0 + h.size * 1.3, h.size * 2.2)
     }
 
@@ -133,7 +133,7 @@ impl KnobEffect for RaceKnob {
             glow: self.stage.glow.value,
             dim: self.dim.value,
             face: self.face.value,
-            slider: h.switch_area.is_none(),
+            slider: h.slides(),
         };
         frame.draw(knob.at(Rect::new(at.0 + b.x, at.1 + b.y, b.w, b.h)));
     }

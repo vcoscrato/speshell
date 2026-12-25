@@ -16,7 +16,14 @@ pub struct Hand {
     pub hovered: bool,
     pub pressed: bool,
     pub pointer: (f32, f32),
+    /// The switch around it, from the thumb's top left; none on a slider.
     pub switch_area: Option<Rect>,
+}
+
+impl Hand {
+    pub fn slides(&self) -> bool {
+        self.switch_area.is_none()
+    }
 }
 
 /// A theme's slider or switch thumb.
@@ -223,6 +230,9 @@ params! {
         glow: f32,
         /// 1 on a switch that is off.
         dim: f32,
+        /// The switch it is on, on the frame; empty on a slider. A slider's track shows how far it has
+        /// come. A switch is only on or off, so what it shows fills all of it alike.
+        body: Rect,
     }
 }
 
@@ -304,6 +314,7 @@ impl KnobEffect for SimpleKnob {
             lag: self.trail.as_ref().map_or(0.0, |t| h.travel - t.value()),
             glow: self.stage.glow.value,
             dim: self.dim.value,
+            body: h.switch_area.map_or(Rect::default(), |a| Rect::new(at.0 + a.x, at.1 + a.y, a.w, a.h)),
         };
         let mut packed = Packed::default();
         packed.draw(Rect::new(at.0 + b.x, at.1 + b.y, b.w, b.h), 0.0, 1.0, &thumb, &());

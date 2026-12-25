@@ -83,11 +83,14 @@ params! {
 
 pub fn knob(hand: &Hand) -> impl KnobEffect + use<> {
     let bounds = |h: &Hand| {
+        if let Some(switch) = h.switch_area {
+            return switch.grown(h.size * 0.9);
+        }
         // The track burns behind it.
-        let r = if h.checked { h.travel + h.size / 2.0 + 2.0 } else { h.size };
-        Rect::new(h.size / 2.0 - r.max(h.size), h.size / 2.0 - h.size * 2.4, r.max(h.size) + h.size, h.size * 3.4)
+        let r = (h.travel + h.size / 2.0 + 2.0).max(h.size);
+        Rect::new(h.size / 2.0 - r, h.size / 2.0 - h.size * 2.4, r + h.size, h.size * 3.4)
     };
-    SimpleKnob::new::<Knob>(hand, bounds).animated().trailed(Trail::Linear(Animated::new(hand.travel, 0.14)))
+    SimpleKnob::new::<Knob>(hand, bounds).animated().dims_over(0.2).trailed(Trail::Linear(Animated::new(hand.travel, 0.14)))
 }
 
 // ── Interactions ──

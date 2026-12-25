@@ -60,10 +60,13 @@ shaders! {
 
 pub fn knob(hand: &Hand) -> impl KnobEffect + use<> {
     let bounds = |h: &Hand| {
-        let (b, r) = (centered(h.size, 2.4), if h.size > 15.0 { h.travel + 8.0 } else { 0.0 });
+        if let Some(switch) = h.switch_area {
+            return switch.grown(h.size * 0.5);
+        }
+        let (b, r) = (centered(h.size, 2.4), h.travel + 8.0);
         Rect::new(b.x.min(-r), b.y, b.x + b.w - b.x.min(-r), b.h)
     };
-    SimpleKnob::new::<Knob>(hand, bounds).animated()
+    SimpleKnob::new::<Knob>(hand, bounds).animated().dims_over(0.2)
 }
 
 // ── Control interactions ──

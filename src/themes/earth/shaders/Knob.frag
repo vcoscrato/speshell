@@ -35,7 +35,7 @@ vec4 stones(vec4 o, vec2 p) {
 
 vec4 draw() {
     vec2 p = pos - u.center;
-    float R = u.size * (u.size > 15.0 ? 0.60 : 0.5) - 1.0;
+    float R = u.size * 0.60 - 1.0;
     float turn = u.travel / max(u.size * 0.5, 1.0);
     float c = cos(turn), s = sin(turn);
     vec2 q = mat2(c, -s, s, c) * p;
@@ -60,7 +60,7 @@ vec4 draw() {
     col = mix(col, mix(stone, theme.crust, 0.62), cover(-crack));
     col = mix(col, mix(stone, theme.subtext1, 0.62), cover(R * 0.13 - length((q - vec2(0.36, -0.30) * R) * vec2(0.8, 1.2))));
     vec4 o = vec4(0.0);
-    if (u.size > 15.0 && u.dim < 0.5)
+    if (u.body.z == 0.0)
         o = stones(o, p);
     o = over(o, theme.crust, cover(-d));
     o = over(o, col, cover(-d - 1.3));

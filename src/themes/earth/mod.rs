@@ -83,7 +83,7 @@ params! {
 pub fn knob(hand: &Hand) -> impl KnobEffect + use<> {
     let bounds = |h: &Hand| {
         // Its stones stand along the track behind it.
-        let r = if h.checked { h.travel + h.size / 2.0 + 3.0 } else { h.size };
+        let r = if h.slides() { h.travel + h.size / 2.0 + 3.0 } else { h.size };
         Rect::new(h.size / 2.0 - r.max(h.size), -h.size * 0.5, r.max(h.size) + h.size, h.size * 2.0)
     };
     SimpleKnob::new::<Knob>(hand, bounds).dims_over(0.15)
