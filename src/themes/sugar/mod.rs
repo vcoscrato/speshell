@@ -80,7 +80,6 @@ const CRUMB: f64 = 3.0;
 
 struct SugarKnob {
     hand: Hand,
-    pointer_x: f32,
     near: Smoothed,
     moving: bool,
     settle: f64,
@@ -102,6 +101,11 @@ fn lift_of(hand: &Hand) -> f32 {
     }
 }
 
+/// The piping bag, or the spatula going back.
+fn tool(back: bool) -> Animated {
+    Animated::new(f32::from(back), 0.14)
+}
+
 impl SugarKnob {
     fn near_target(&self) -> f32 {
         let h = self.hand;
@@ -111,12 +115,12 @@ impl SugarKnob {
             0.0
         } else {
             let s = h.size.max(1.0);
-            1.0 - (((self.pointer_x - h.travel).abs() - s) / (s * 5.0)).clamp(0.0, 1.0)
+            1.0 - (((h.pointer.0 - h.size / 2.0).abs() - s) / (s * 5.0)).clamp(0.0, 1.0)
         }
     }
 
     fn follow_near(&mut self) {
-        if self.near.value == 0.0 {
+        if self.near.value == 0.0 && !self.hand.hovered {
             self.back = false;
         }
         self.scrape.set(f32::from(self.back));
@@ -128,20 +132,22 @@ impl KnobEffect for SugarKnob {
         let was = self.hand;
         self.hand = *hand;
         if hand.travel != was.travel {
-            let (t, s) = (hand.travel, hand.size);
+            // Dragging wavers; a key or the wheel means its first step back.
+            let (t, waver) = (hand.travel, if hand.pressed { (hand.size * 0.7).max(12.0) } else { 1.0 });
             if (self.back && t < self.turn) || (!self.back && t > self.turn) {
                 self.turn = t;
-            } else if (t - self.turn).abs() > (s * 0.7).max(12.0) {
+            } else if (t - self.turn).abs() > waver {
                 (self.back, self.turn) = (!self.back, t);
             }
             if hand.hovered {
                 (self.moving, self.settle) = (true, 0.7);
             }
         }
-        if hand.pointer != was.pointer {
-            self.pointer_x = hand.pointer.0 - hand.size / 2.0 + hand.travel;
-        }
         self.near.set(self.near_target());
+        if self.near.value < 0.3 {
+            // Not to be seen changing tools as it comes.
+            self.scrape = tool(self.back);
+        }
         self.scrape.set(f32::from(self.back));
         self.squeeze.set(f32::from(hand.pressed));
         self.trail.set(hand.travel);
@@ -208,12 +214,11 @@ impl KnobEffect for SugarKnob {
 pub fn knob(hand: &Hand) -> impl KnobEffect + use<> {
     let mut knob = SugarKnob {
         hand: *hand,
-        pointer_x: hand.pointer.0 - hand.size / 2.0 + hand.travel,
         near: Smoothed::new(0.0, 5.0),
         moving: false,
         settle: 0.0,
         back: false,
-        scrape: Animated::new(0.0, 0.14),
+        scrape: tool(false),
         squeeze: Animated::new(f32::from(hand.pressed), 0.2),
         trail: Spring::new(hand.travel, 5.0, 0.7),
         turn: hand.travel,

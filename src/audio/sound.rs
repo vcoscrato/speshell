@@ -277,8 +277,9 @@ const RETRIES: u32 = 3;
 struct End {
     devices: Vec<Device>,
     default: String,
-    /// The default device the OSD last heard of.
+    /// The default device the OSD last heard of, and its volume then.
     seen: String,
+    percent: i32,
     /// Those on offer, for the panel.
     list: Rc<VecModel<AudioDevice>>,
 }
@@ -348,10 +349,13 @@ impl Sound {
     }
 
     /// Notes what `kind` reads now via `osd::changed`; silences device switches and initial reads.
-    fn observe(&mut self, kind: Kind) -> bool {
+    /// The volume before, if the OSD is to show the change.
+    fn observe(&mut self, kind: Kind) -> Option<f32> {
         let end = self.end(kind);
+        let percent = end.current().map_or(0, Device::percent);
+        let before = std::mem::replace(&mut end.percent, percent);
         let (device, encoded) = match end.current() {
-            Some(d) => (d.name.clone(), Some(if kind == Kind::Output { d.percent() as f64 } else { 0.0 } + if d.muted { 1000.0 } else { 0.0 })),
+            Some(d) => (d.name.clone(), Some(if kind == Kind::Output { percent as f64 } else { 0.0 } + if d.muted { 1000.0 } else { 0.0 })),
             None => (String::new(), None),
         };
         let key = kind.key();
@@ -360,7 +364,7 @@ impl Sound {
             osd::quiet(key);
             osd::changed(key, None);
         }
-        osd::changed(key, encoded)
+        osd::changed(key, encoded).then_some(before as f32)
     }
 }
 
@@ -398,12 +402,14 @@ fn publish() {
             end.endpoint(names)
         });
         let state = AudioState { available: matches!(s.phase, Phase::Ready(_)), step: audio.scroll_step as i32, output, input };
-        let outside: Vec<Kind> = Kind::ALL.into_iter().filter(|&k| s.observe(k)).collect();
+        let outside = Kind::ALL.map(|kind| (kind, s.observe(kind)));
         (state, outside)
     });
     windows::publish("audio", move |w| w.global::<crate::Audio>().set_state(state.clone()));
-    for kind in outside {
-        osd::show_level(kind.key());
+    for (kind, before) in outside {
+        if before.is_some() {
+            osd::show_level(kind.key(), before);
+        }
     }
 }
 

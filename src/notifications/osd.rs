@@ -11,7 +11,8 @@ use std::{
 use slint::ComponentHandle;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer};
 
-use crate::core::{compositor, ipc, windows};
+use crate::bar;
+use crate::core::{compositor, ipc, settings, windows};
 use crate::platform::{self, LayerSpec, with_spec};
 use crate::{Osd, OsdState, OsdWindow};
 
@@ -39,6 +40,7 @@ struct State {
     quiet_until: HashMap<String, Instant>,
     window: Option<OsdWindow>,
     shown: String,
+    screen: String,
     hovered: bool,
     hide: slint::Timer,
     gone: slint::Timer,
@@ -81,11 +83,22 @@ fn fill(level: &Level, value: f32) {
     });
 }
 
-pub fn show_level(key: &str) {
-    let Some(level) = source(key).and_then(|s| (s.read)()) else { return };
+/// Shows the level `key`, on its way from what it was `before` if that is known.
+pub fn show_level(key: &str, before: Option<f32>) {
+    let (Some(w), Some(level)) = (window(), source(key).and_then(|s| (s.read)())) else { return };
     with(|s| key.clone_into(&mut s.shown));
-    fill(&level, level.value);
+    // A hidden window starts from there, and moves once it shows.
+    let from = before.filter(|_| !w.window().is_visible());
+    fill(&level, from.unwrap_or(level.value));
     present();
+}
+
+/// Moves the level on show to where it is now.
+fn settle() {
+    let key = with(|s| s.shown.clone());
+    if let Some(level) = source(&key).and_then(|s| (s.read)()) {
+        fill(&level, level.value);
+    }
 }
 
 pub fn show(icon: &str, title: &str, detail: &str) {
@@ -123,6 +136,7 @@ pub fn changed(key: &str, value: Option<f64>) -> bool {
 fn present() {
     let Some(w) = window() else { return };
     let screen = compositor::focused_output();
+    with(|s| s.screen.clone_from(&screen));
     platform::update_spec(w.window(), |s| s.output = (!screen.is_empty()).then_some(screen));
     with(|s| s.gone.stop());
     if w.window().is_visible() {
@@ -133,10 +147,23 @@ fn present() {
         slint::Timer::single_shot(Duration::from_millis(30), || {
             if let Some(w) = window().filter(|w| w.window().is_visible()) {
                 w.set_shown(true);
+                settle();
             }
         });
     }
     with(|s| s.hide.start(slint::TimerMode::SingleShot, STAY, dismiss));
+}
+
+/// The screen it shows on, and its window's top left there.
+pub fn placed() -> Option<(String, (f32, f32))> {
+    let w = window().filter(|w| w.window().is_visible())?;
+    let screen = with(|s| s.screen.clone());
+    let (width, height) = platform::screen_size(Some(&screen));
+    let size = w.window().size().to_logical(w.window().scale_factor());
+    // A bar along the bottom moves it up.
+    let bottom = height - MARGIN - if bar::at_top() { 0 } else { bar::reach() + settings::get().bar.gap as i32 };
+    let room = w.global::<crate::Shadow>().get_room();
+    Some((screen, ((width as f32 - size.width) / 2.0, bottom as f32 + room - size.height)))
 }
 
 fn dismiss() {
@@ -186,7 +213,7 @@ fn set(value: f32) {
 
 fn command(args: &str) -> Option<String> {
     match args.split_once(' ') {
-        Some(("level", key)) if source(key.trim()).is_some() => show_level(key.trim()),
+        Some(("level", key)) if source(key.trim()).is_some() => show_level(key.trim(), None),
         Some(("level", key)) => return Some(format!("error: no level {}", key.trim())),
         Some((icon, text)) => {
             let (title, detail) = text.split_once(" | ").unwrap_or((text, ""));

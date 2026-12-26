@@ -25,6 +25,8 @@ use crate::themes::fx::{
 use crate::{FxWindow, KnobPicture, KnobState};
 
 const STILLS: usize = 48;
+/// How long the interactions wait for the next one: small slides add up to an effect.
+const LINGER: Duration = Duration::from_millis(1000);
 
 /// Key identifying a Slint window without raw-pointer ABA issues.
 #[derive(Clone)]
@@ -98,6 +100,7 @@ struct Stage {
     window: FxWindow,
     picture: Overlay,
     screen: RefCell<String>,
+    linger: Rc<slint::Timer>,
     _handle: HostHandle,
 }
 
@@ -424,6 +427,8 @@ fn stage() -> Rc<Stage> {
     };
     let window = platform::with_spec(spec, || FxWindow::new().expect("fx window"));
     let (fits, ends) = (window.as_weak(), window.as_weak());
+    let linger = Rc::new(slint::Timer::default());
+    let lingers = linger.clone();
     let picture: Overlay = Rc::new(RefCell::new(fx::Picture::overlay(None)));
     let handle = fx::host::attach(
         window.window(),
@@ -440,7 +445,7 @@ fn stage() -> Rc<Stage> {
             }
         },
         move |p| {
-            if p.effect.as_ref().is_some_and(|e| !e.animating()) {
+            if !lingers.running() && p.effect.as_ref().is_some_and(|e| !e.animating()) {
                 p.effect = None;
                 p.release();
                 if let Some(w) = ends.upgrade() {
@@ -449,7 +454,7 @@ fn stage() -> Rc<Stage> {
             }
         },
     );
-    let stage = Rc::new(Stage { window, picture, screen: RefCell::default(), _handle: handle });
+    let stage = Rc::new(Stage { window, picture, screen: RefCell::default(), linger, _handle: handle });
     STAGE.with(|s| s.replace(Some(stage.clone())));
     stage
 }
@@ -479,6 +484,10 @@ fn interact(key: &WinKey, event: impl FnOnce(&mut dyn InteractionEffect, (f32, f
             Some(placed) => placed,
             None => return,
         },
+        Win::Osd(_) => match crate::notifications::osd::placed() {
+            Some(placed) => placed,
+            None => return,
+        },
         _ => return,
     };
     gl::make_current();
@@ -497,6 +506,13 @@ fn interact(key: &WinKey, event: impl FnOnce(&mut dyn InteractionEffect, (f32, f
         let _ = stage.window.show();
     }
     stage.window.window().request_redraw();
+    // Its next frame ends it, if nothing moves by then.
+    let window = stage.window.as_weak();
+    stage.linger.start(slint::TimerMode::SingleShot, LINGER, move || {
+        if let Some(w) = window.upgrade() {
+            w.window().request_redraw();
+        }
+    });
 }
 
 fn publish() {

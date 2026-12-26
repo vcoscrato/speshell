@@ -26,11 +26,13 @@ export component OsdWindow inherits Window {
     widest := Label { visible: false; role: LabelRole.display; font-size: Theme.lettered(18px); text: "100"; }
     background: transparent; default-font-family: Theme.font-family; preferred-width: Theme.panel-width + Shadow.room * 2;
     preferred-height: 72px + Shadow.room * 2;
-    Surface {
-        x: Shadow.room; y: Shadow.room; width: parent.width - Shadow.room * 2; height: parent.height - Shadow.room * 2; radius: 26px;
+    Rectangle {
+        x: Shadow.room; y: Shadow.room; width: parent.width - Shadow.room * 2; height: parent.height - Shadow.room * 2;
         opacity: root.shown ? 1 : 0; transform-scale: root.shown ? 1 : 0.96;
         animate opacity { duration: root.shown ? Theme.anim : Theme.anim-exit; easing: root.shown ? ease-out : ease-in; }
         animate transform-scale { duration: root.shown ? Theme.anim : Theme.anim-exit; easing: root.shown ? ease-out-back : ease-in; }
+        // The rest stands on it, not in it: a knob may reach over its edge.
+        Surface { radius: 26px; }
         TouchArea {
             changed has-hover => { Osd.hovered(self.has-hover); }
             HorizontalLayout {
@@ -38,6 +40,7 @@ export component OsdWindow inherits Window {
                 if root.s.level: Icon { cross-axis-self-alignment: center; name: root.s.icon; size: Theme.icon-large; }
                 if root.s.level: Slider {
                     cross-axis-self-alignment: center; value <=> Osd.state.value; maximum: root.s.maximum; label: root.s.header;
+                    guided: root.shown;
                     changed(v) => { Osd.set(v); }
                 }
                 if root.s.level && root.s.value-text != "Muted": Label {

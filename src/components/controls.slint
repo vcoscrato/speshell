@@ -405,14 +405,27 @@ export component Slider {
     in property <bool> enabled: true;
     in property <color> fill: Theme.accent;
     in property <string> label;
+    // Shown while something else, such as a key, sets the value: the knob glides there and acts as in hand.
+    in property <bool> guided;
     out property <bool> dragging: touch.pressed;
     callback changed(float);
     callback released(float);
     property <length> knob: Theme.icon-medium;
     property <length> travel: root.width - root.knob;
     property <float> ratio: root.maximum > root.minimum ? clamp((root.value - root.minimum) / (root.maximum - root.minimum), 0, 1) : 0;
+    property <length> along: root.ratio * root.travel;
+    property <length> was-along;
     property <length> wheel;
+    property <bool> held: touch.has-hover || touch.pressed;
     property <bool> themed: Fx.knobs && Theme.motion;
+    animate along { duration: root.guided && !touch.pressed ? Theme.anim-fast : 0ms; easing: ease-out; }
+    changed along => {
+        if root.guided { root.slid(root.along - root.was-along); }
+        root.was-along = root.along;
+    }
+    function slid(by: length) {
+        Fx.slide(knob.absolute-position.x + knob.width / 2, knob.absolute-position.y + knob.height / 2, by);
+    }
     function set(next: float) {
         if !root.enabled { return; }
         let stepped = root.step > 0 ? round((next - root.minimum) / root.step) * root.step + root.minimum : next;
@@ -421,7 +434,7 @@ export component Slider {
             let before = root.ratio * root.travel;
             root.value = clamped;
             root.changed(clamped);
-            Fx.slide(knob.absolute-position.x + knob.width / 2, knob.absolute-position.y + knob.height / 2, root.ratio * root.travel - before);
+            if !root.guided { root.slid(root.ratio * root.travel - before); }
         }
     }
     function nudge(direction: int) {
@@ -446,13 +459,13 @@ export component Slider {
         y: (parent.height - self.height) / 2; height: Theme.spacing-small; border-radius: self.height / 2;
         background: Theme.track-fill; clip: true;
         Rectangle {
-            x: 0; width: root.knob / 2 + root.ratio * root.travel; border-radius: parent.border-radius; background: root.fill;
+            x: 0; width: root.knob / 2 + root.along; border-radius: parent.border-radius; background: root.fill;
             animate background { duration: Theme.anim; }
         }
     }
     knob := Rectangle {
-        property <length> size: touch.has-hover || touch.pressed ? root.knob + Theme.spacing-micro : root.knob;
-        x: root.ratio * root.travel + (root.knob - self.size) / 2; y: (parent.height - self.size) / 2; width: self.size;
+        property <length> size: root.held || root.guided ? root.knob + Theme.spacing-micro : root.knob;
+        x: root.along + (root.knob - self.size) / 2; y: (parent.height - self.size) / 2; width: self.size;
         height: self.size; border-radius: self.size / 2; background: root.themed ? transparent : Theme.bg;
         border-width: root.themed ? 0 : Theme.outline-width; border-color: root.fill;
         animate size { duration: Theme.anim; easing: ease-out; }
@@ -461,8 +474,9 @@ export component Slider {
             border-color: Theme.bg; border-width: 2px;
         }
         if root.themed: ThemeKnob {
-            width: parent.width; height: parent.height; travel: knob.x; hovered: touch.has-hover; pressed: touch.pressed;
-            pointer-x: touch.mouse-x - knob.x; pointer-y: touch.mouse-y - knob.y;
+            width: parent.width; height: parent.height; travel: knob.x; hovered: touch.has-hover || root.guided;
+            pressed: touch.pressed; pointer-x: root.held ? touch.mouse-x - knob.x : knob.width / 2;
+            pointer-y: root.held ? touch.mouse-y - knob.y : knob.height / 2;
         }
         FocusRing {
             x: -Theme.outline-width; y: -Theme.outline-width; width: parent.width + Theme.outline-width * 2;

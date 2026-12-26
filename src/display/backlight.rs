@@ -238,18 +238,18 @@ async fn read_now(kind: &Kind) {
     let Some(device) = device.flatten() else { return };
     let Ok(raw) = blocking::unblock(move || device.read()).await else { return };
     let read = level(kind, |l| {
-        let value = l.value_of(kind, raw);
+        let (value, before) = (l.value_of(kind, raw), l.value);
         let first = !std::mem::replace(&mut l.known, true);
         if !l.writing && l.wanted.is_none() {
             l.value = value;
             l.touched = Some(Instant::now());
         }
-        (value, first)
+        (value, before, first)
     });
-    let Some((value, first)) = read else { return };
+    let Some((value, before, first)) = read else { return };
     // Nothing tells of a monitor's own buttons, so its news is old by the time it is read.
     if !monitor && osd::changed(kind.key(), Some(value as f64)) {
-        osd::show_level(kind.key());
+        osd::show_level(kind.key(), Some(before as f32));
     }
     publish();
     if first && *kind == Kind::Screen {
@@ -299,10 +299,13 @@ fn look() {
     STATE.with(|s| s.borrow().looking.run(looking));
 }
 
+fn value(kind: &Kind) -> i32 {
+    level(kind, |l| l.value).unwrap_or_default()
+}
+
 fn step(direction: i32) {
     let Some(kind) = current() else { return };
-    let value = level(&kind, |l| l.value).unwrap_or_default();
-    set(&kind, value + direction.signum() * 5);
+    set(&kind, value(&kind) + direction.signum() * 5);
 }
 
 /// Idling dims the laptop. A monitor may keep each change in memory that wears, and it is
@@ -398,19 +401,21 @@ pub fn command(args: &str) -> Option<String> {
     Some(match (words.next().unwrap_or("get"), words.next(), current) {
         ("up" | "down", None, None) => String::new(),
         ("get" | "set", _, None) => "error: no display here lets its brightness be set".into(),
-        ("get", None, Some(kind)) => level(&kind, |l| l.value).unwrap_or_default().to_string(),
+        ("get", None, Some(kind)) => value(&kind).to_string(),
         (dir @ ("up" | "down"), None, Some(kind)) => {
             let direction = if dir == "up" { 1 } else { -1 };
             let _ = slint::spawn_local(async move {
                 read_now(&kind).await;
+                let before = value(&kind);
                 step(direction);
-                osd::show_level("brightness");
+                osd::show_level("brightness", Some(before as f32));
             });
             String::new()
         }
         ("set", Some(n), Some(kind)) => {
+            let before = value(&kind);
             set(&kind, n.trim_end_matches('%').parse().ok()?);
-            osd::show_level("brightness");
+            osd::show_level("brightness", Some(before as f32));
             String::new()
         }
         ("keyboard", None, _) if has(&Kind::Keyboard) => {
@@ -418,7 +423,7 @@ pub fn command(args: &str) -> Option<String> {
                 read_now(&Kind::Keyboard).await;
                 let (now, max) = level(&Kind::Keyboard, |l| (l.value, l.device.as_ref().map_or(0, |d| d.max as i32))).unwrap_or_default();
                 set(&Kind::Keyboard, if now >= max { 0 } else { now + 1 });
-                osd::show_level("keyboard");
+                osd::show_level("keyboard", Some(now as f32));
             });
             String::new()
         }
