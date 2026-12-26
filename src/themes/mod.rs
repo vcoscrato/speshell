@@ -30,6 +30,7 @@ mod christmas;
 mod cosmos;
 mod earth;
 mod fire;
+mod overnight;
 mod relampago;
 mod sugar;
 mod water;
@@ -40,6 +41,7 @@ fx::theme::themes! {
     Cosmos => cosmos, "black-hole" (300, 40, 1300);
     Earth => earth, light "jade-valley" (420, 110, 1000), dark "moonlit-fields" (640, 60, 940);
     Fire => fire, light "volcano-noon" (1180, 0, 740), dark "ember-dusk" (1000, 60, 900);
+    Overnight => overnight, light "thirteen" (1085, 105, 810), dark "thirty" (1110, 5, 715);
     Relampago => relampago, "thunder-road" (1060, 0, 840);
     Sugar => sugar, light "macaron-rain" (560, 20, 1100), dark "macaron-night" (560, 20, 1100);
     Water => water, light "ice-harbor" (700, 250, 960), dark "polar-night" (420, 70, 1060);
