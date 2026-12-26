@@ -3,9 +3,9 @@ import { Label, LabelRole } from "../components/base.slint";
 import { IconButton, Slider } from "../components/controls.slint";
 import { DeviceRow, PanelTitle, EmptyState } from "../components/layout.slint";
 
-export struct AudioDevice { name: string, label: string, detail: string, icon: string, current: bool }
+export struct AudioDevice { name: string, label: string, icon: string, current: bool }
 
-export struct AudioEndpoint { present: bool, volume: float, muted: bool, label: string, detail: string }
+export struct AudioEndpoint { present: bool, volume: float, muted: bool, label: string }
 
 export struct AudioState { available: bool, step: int, output: AudioEndpoint, input: AudioEndpoint }
 
@@ -20,6 +20,7 @@ export global Audio {
     callback step-volume(bool, int);
     callback pick(bool, string);
     callback cycle(bool);
+    public pure function level(end: AudioEndpoint) -> string { (end.muted ? "Muted · " : "") + round(end.volume) + "%" }
 }
 
 export component AudioPanel inherits VerticalLayout {
@@ -37,7 +38,7 @@ export component AudioPanel inherits VerticalLayout {
         spacing: Theme.spacing-small;
         HorizontalLayout {
             spacing: Theme.spacing-medium;
-            PanelTitle { cross-axis-self-alignment: center; title: root.ep.label; detail: root.ep.muted ? "Muted" : root.ep.detail; horizontal-stretch: 1; }
+            PanelTitle { cross-axis-self-alignment: center; title: root.ep.label; detail: root.ep.muted ? "Muted" : ""; horizontal-stretch: 1; }
             Label {
                 role: LabelRole.display; text: round(root.level); color: root.ep.muted ? Theme.subtext : Theme.text; horizontal-stretch: 0;
                 accessible-role: none;
@@ -67,7 +68,7 @@ export component AudioPanel inherits VerticalLayout {
     }
     if root.s.available && (root.count > 1 || !root.ep.present): VerticalLayout {
         for device in root.output ? Audio.outputs : Audio.inputs: DeviceRow {
-            title: device.label; detail: device.detail; icon: device.icon; current: device.current;
+            title: device.label; icon: device.icon; current: device.current;
             clicked => { if !device.current { Audio.pick(root.output, device.name); } }
         }
     }

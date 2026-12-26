@@ -54,8 +54,6 @@ struct Device {
     volume: pa::ChannelVolume,
     muted: bool,
     shape: Shape,
-    /// How it is connected; empty when it doesn't say.
-    link: &'static str,
 }
 
 const NORM: u64 = 0x10000;
@@ -85,14 +83,7 @@ impl Device {
         } else {
             Shape::Plain
         };
-        let link = match bus.as_str() {
-            _ if screen => "HDMI",
-            _ if bluetooth => "Bluetooth",
-            "usb" => "USB",
-            "pci" => "Built in",
-            _ => "",
-        };
-        Device { index, name, description, volume, muted, shape, link }
+        Device { index, name, description, volume, muted, shape }
     }
 
     fn icon(&self, kind: Kind) -> &'static str {
@@ -337,7 +328,7 @@ impl End {
 
     fn endpoint(&self, names: &[(String, String)]) -> AudioEndpoint {
         match self.current() {
-            Some(d) => AudioEndpoint { present: true, volume: d.percent() as f32, muted: d.muted, label: d.label(names).into(), detail: d.link.into() },
+            Some(d) => AudioEndpoint { present: true, volume: d.percent() as f32, muted: d.muted, label: d.label(names).into() },
             None => AudioEndpoint::default(),
         }
     }
@@ -390,13 +381,7 @@ fn publish() {
             let rows: Vec<AudioDevice> = end
                 .offered(quick)
                 .into_iter()
-                .map(|d| AudioDevice {
-                    name: d.name.as_str().into(),
-                    label: d.label(names).into(),
-                    detail: d.link.into(),
-                    icon: d.icon(kind).into(),
-                    current: d.name == end.default,
-                })
+                .map(|d| AudioDevice { name: d.name.as_str().into(), label: d.label(names).into(), icon: d.icon(kind).into(), current: d.name == end.default })
                 .collect();
             crate::components::sync_rows(&end.list, rows);
             end.endpoint(names)
@@ -545,7 +530,8 @@ fn change_device(kind: Kind, quiet: bool, volume: Option<i32>) -> Option<(i32, b
         match volume {
             Some(percent) => {
                 let p = percent.clamp(0, 100);
-                let unmute = p > 0 && d.muted;
+                // A muted microphone stays so until it's asked for: someone may be listening.
+                let unmute = kind == Kind::Output && p > 0 && d.muted;
                 d.volume = d.at_percent(p);
                 d.muted &= !unmute;
                 Some((d.index, unmute.then_some(false), Some(d.volume)))
