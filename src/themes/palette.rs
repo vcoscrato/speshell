@@ -203,6 +203,8 @@ pub fn app_palette(p: &Palette) -> (String, bool) {
         }
     }
     for (role, c) in [
+        // Chromium darkens a tab strip that a white tab wouldn't show on, and turns cream orange.
+        ("frame", if contrast(p.base, WHITE) < 1.3 { p.surface0 } else { p.base }),
         ("source_color", p.accent),
         ("surface_tint", p.accent),
         ("background", p.base),
