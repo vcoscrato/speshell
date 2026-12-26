@@ -28,6 +28,7 @@ macro_rules! events {
 events! {
     OUTPUT_LISTENERS() => on_outputs_changed, emit_outputs_changed;
     DIM_LISTENERS() => on_dim_clicked, emit_dim_clicked;
+    BACK_LISTENERS() => on_back, emit_back;
     CLOSED_LISTENERS(window: &Window) => on_closed, emit_closed;
     LOCK_LISTENERS(event: &LockEvent) => on_lock, emit_lock;
     CAPS_LISTENERS(on: bool) => on_caps_lock, emit_caps_lock;

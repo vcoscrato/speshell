@@ -12,7 +12,7 @@ use slint::ComponentHandle;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer};
 
 use crate::bar;
-use crate::core::{compositor, ipc, settings, windows};
+use crate::core::{compositor, ipc, windows};
 use crate::platform::{self, LayerSpec, with_spec};
 use crate::{Osd, OsdState, OsdWindow};
 
@@ -161,7 +161,7 @@ pub fn placed() -> Option<(String, (f32, f32))> {
     let (width, height) = platform::screen_size(Some(&screen));
     let size = w.window().size().to_logical(w.window().scale_factor());
     // A bar along the bottom moves it up.
-    let bottom = height - MARGIN - if bar::at_top() { 0 } else { bar::reach() + settings::get().bar.gap as i32 };
+    let bottom = height - MARGIN - if bar::at_top() { 0 } else { bar::keeps() };
     let room = w.global::<crate::Shadow>().get_room();
     Some((screen, ((width as f32 - size.width) / 2.0, bottom as f32 + room - size.height)))
 }

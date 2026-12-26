@@ -77,6 +77,7 @@ pub const COMMANDS: &[Command] = &[
     crate::notes::COMMAND,
     crate::lock::COMMAND,
     crate::bar::panels::COMMAND,
+    crate::bar::panels::DASHBOARD,
     crate::clock::timers::COMMAND,
     crate::tools::COMMAND,
     crate::display::BRIGHTNESS,

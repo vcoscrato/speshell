@@ -3,7 +3,14 @@
 //!
 //! None of them tells of a change, so each is asked when the answer can matter: as the panel opens, and just
 //! before the bar would show that something begins.
-use std::{cell::RefCell, collections::HashSet, path::PathBuf, process::Stdio, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    path::PathBuf,
+    process::Stdio,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use chrono::{Datelike, NaiveDate};
 use futures_lite::AsyncWriteExt;
@@ -37,8 +44,16 @@ struct Calendar {
     /// Still to be asked for: later, while nobody is there or the network is away.
     due: bool,
     asking: bool,
+    asked: Option<Instant>,
     trouble: Option<Trouble>,
     fetch: Option<Task>,
+}
+
+impl Calendar {
+    /// Whether it wasn't asked for within `rest`.
+    fn rested(&self, rest: Duration) -> bool {
+        self.asked.is_none_or(|at| at.elapsed() >= rest)
+    }
 }
 
 #[derive(Default)]
@@ -129,15 +144,15 @@ fn answered(index: usize, got: Result<String, Trouble>) {
     super::publish();
 }
 
-/// Asks for the calendars that are due, unless nobody is there to see them.
-fn look() {
+/// Asks for the calendars that are due and weren't asked for within `rest`, unless nobody is there to see them.
+fn look(rest: Duration) {
     if crate::lock::engaged() || crate::power::idle::screen_off() {
         return;
     }
     let due: Vec<(usize, String)> = with(|s| {
-        let due = s.calendars.iter_mut().enumerate().filter(|(_, c)| c.due && !c.asking);
+        let due = s.calendars.iter_mut().enumerate().filter(|(_, c)| c.due && !c.asking && c.rested(rest));
         due.map(|(i, c)| {
-            (c.due, c.asking) = (false, true);
+            (c.due, c.asking, c.asked) = (false, true, Some(Instant::now()));
             (i, c.source.clone())
         })
         .collect()
@@ -150,14 +165,21 @@ fn look() {
 
 pub fn ask() {
     with(|s| s.calendars.iter_mut().for_each(|c| c.due = true));
-    look();
+    look(Duration::ZERO);
+}
+
+/// As the panel opens: what was asked for in the last minute is still new, or still out of reach.
+pub fn ask_as_opened() {
+    let rest = Duration::from_secs(60);
+    with(|s| s.calendars.iter_mut().filter(|c| c.rested(rest)).for_each(|c| c.due = true));
+    look(rest);
 }
 
 /// At each minute's turn. Something new most likely begins on a quarter of an hour.
 pub fn tick() {
     let now = ZonedDateTime::now();
     let begins = |minutes: i64| (i64::from(now.minute()) + minutes) % 15 == 0 || with(|s| s.events.iter().any(|e| !e.all_day && until(e, &now) == minutes));
-    if LOOKS.into_iter().any(begins) { ask() } else { look() }
+    if LOOKS.into_iter().any(begins) { ask() } else { look(Duration::ZERO) }
 }
 
 // ── Showing ──
@@ -280,7 +302,12 @@ pub fn publish(first: NaiveDate, day: NaiveDate) {
             };
             format!("Nothing today. Next is {}, {on} at {}.", e.title, hour(&e.start))
         });
+        let was_soon = s.soon.is_some();
         s.soon = s.reminder(&now).cloned();
+        if was_soon && s.soon.is_none() {
+            // It may name the event's chip, which goes.
+            crate::bar::tooltip::hide();
+        }
         let mut state = AgendaState {
             available: !s.calendars.is_empty(),
             day: name(day).into(),
@@ -331,6 +358,7 @@ fn adopt(s: &settings::Settings) {
             text: std::fs::read_to_string(cached(source)).unwrap_or_default(),
             due: true,
             asking: false,
+            asked: None,
             trouble: None,
             fetch: None,
         };
@@ -347,7 +375,7 @@ fn adopt(s: &settings::Settings) {
         }
     }
     super::publish();
-    look();
+    look(Duration::ZERO);
 }
 
 pub fn start() {
@@ -372,7 +400,7 @@ mod tests {
             .iter()
             .map(|(uid, time)| format!("BEGIN:VEVENT\nUID:{uid}\nSUMMARY:Meeting\nDTSTART:20260302T{time}00\nDURATION:PT30M\nEND:VEVENT\n"))
             .collect();
-        state.calendars.push(Calendar { text, name: String::new(), source: String::new(), asking: false, due: false, trouble: None, fetch: None });
+        state.calendars.push(Calendar { text, name: String::new(), source: String::new(), asking: false, asked: None, due: false, trouble: None, fetch: None });
         let day = Date::constant(2026, 3, 2);
         state.cover(day.first_of_month(), day);
         state

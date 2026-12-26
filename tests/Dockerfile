@@ -5,7 +5,7 @@ RUN pacman -Syu --noconfirm --needed sway mesa noto-fonts grim slurp foot wtype 
 ENV HOME=/root XDG_RUNTIME_DIR=/run/desktop SPESHELL_DIR=/speshell \
     WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
 RUN mkdir -m 700 "$XDG_RUNTIME_DIR"
-COPY smoke.sh fixtures.py gate.sh gate.py /
+COPY smoke.sh dashboard.sh click.py fixtures.py gate.sh gate.py /
 ENTRYPOINT ["dbus-run-session", "--", "/smoke.sh"]
 
 FROM desktop AS benchmark

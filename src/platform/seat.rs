@@ -42,6 +42,7 @@ impl Shell {
         let Some(focus) = self.keyboard_focus.clone() else { return };
         let Some(window) = self.window_for(&focus) else { return };
         let Some(text) = key_text(event) else { return };
+        window.find_focus();
         window.window.dispatch_event(make(text));
     }
 }
@@ -56,6 +57,8 @@ fn with_char(mut event: KeyEvent) -> KeyEvent {
 fn key_text(event: &KeyEvent) -> Option<SharedString> {
     let special = match event.keysym {
         Keysym::F2 => Some(Key::F2),
+        Keysym::F10 => Some(Key::F10),
+        Keysym::Menu => Some(Key::Menu),
         Keysym::Escape => Some(Key::Escape),
         Keysym::Return | Keysym::KP_Enter => Some(Key::Return),
         Keysym::BackSpace => Some(Key::Backspace),
@@ -184,6 +187,11 @@ impl PointerHandler for Shell {
                 PointerEventKind::Leave { .. } => _ = self.pointer_focus.take_if(|(on, _)| *on == event.surface),
                 PointerEventKind::Press { serial, .. } | PointerEventKind::Release { serial, .. } => self.serial = serial,
                 _ => {}
+            }
+            // The mouse's Back button, by either of its codes.
+            if let PointerEventKind::Press { button: 0x113 | 0x116, .. } = event.kind {
+                listeners::emit_back();
+                continue;
             }
             if let Some(dim) = &self.dim
                 && dim.layer.wl_surface() == &event.surface

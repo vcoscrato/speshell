@@ -1,5 +1,5 @@
 import { Theme } from "../components/theme.slint";
-import { Tooltip, Icon, Label, LabelRole, ScrollView } from "../components/base.slint";
+import { BarTouch, Icon, Label, LabelRole, ScrollView } from "../components/base.slint";
 import { Pressable, IconButton } from "../components/controls.slint";
 import { EmptyState } from "../components/layout.slint";
 
@@ -40,17 +40,12 @@ export component TrayIcon inherits Rectangle {
         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; name: "tray-fallback"; size: Theme.icon-medium;
         tint: Theme.subtext;
     }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down {
-                if event.button == PointerEventButton.right {
-                    Tray.open-menu(root.item.key, root.monitor, root.absolute-position.x + root.width / 2);
-                } else if event.button == PointerEventButton.middle { Tray.secondary-activate(root.item.key); }
-            }
-        }
+    touch := BarTouch {
+        width: 100%; height: 100%; radius: root.border-radius; label: root.item.label;
+        right-clicked => { Tray.open-menu(root.item.key, root.monitor, root.absolute-position.x + root.width / 2); }
+        middle-clicked => { Tray.secondary-activate(root.item.key); }
         clicked => { Tray.activate(root.item.key, root.monitor, root.absolute-position.x + root.width / 2); }
-        scroll-event(event) => {
+        scrolled(event) => {
             if event.delta-y != 0 {
                 Tray.scroll(root.item.key, event.delta-y > 0 ? 120 : -120, "vertical");
                 return accept;
@@ -62,7 +57,6 @@ export component TrayIcon inherits Rectangle {
             reject
         }
     }
-    Tooltip { width: 100%; height: 100%; text: root.item.label; shown: touch.has-hover && !root.menu-open; delay: 0ms; }
 }
 
 component TrayMenuRow inherits Pressable {
@@ -91,6 +85,8 @@ component TrayMenuRow inherits Pressable {
 }
 
 export component TrayMenuPanel inherits VerticalLayout {
+    // The most height the entries take before they scroll.
+    in property <length> list-room: 520px;
     property <TrayMenuState> m: Tray.menu;
     width: Theme.panel-width * 0.72; padding: Theme.spacing-small;
     if root.m.can-back || root.m.title != "": HorizontalLayout {
@@ -101,7 +97,7 @@ export component TrayMenuPanel inherits VerticalLayout {
     if root.m.loading && Tray.menu-entries.length == 0: EmptyState { icon: "tray-fallback"; busy: true; title: "Loading menu"; }
     if !root.m.loading && Tray.menu-entries.length == 0: EmptyState { icon: "tray-fallback"; title: "Empty menu"; }
     if Tray.menu-entries.length > 0: ScrollView {
-        max-height: 520px; spacing: 0px;
+        max-height: root.list-room; spacing: 0px;
         for entry in Tray.menu-entries: VerticalLayout {
             if entry.separator: Rectangle {
                 height: Theme.spacing-small;

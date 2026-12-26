@@ -26,7 +26,7 @@ fn tool(t: ToolRow) -> Extra {
 
 pub(super) fn tools() -> Vec<Extra> {
     let mut extras: Vec<_> = crate::tools::rows().into_iter().map(tool).collect();
-    let (mut timer, entry) = row("Timer", "Set a countdown and follow it in the bar.", "timer", "TOOLS", Action::NewTimer);
+    let (mut timer, entry) = row("Timer", "Set a countdown and follow it as it runs.", "timer", "TOOLS", Action::NewTimer);
     timer.primary = "New timer".into();
     extras.push(Extra::new(Scope::Tools, (timer, entry), "tool:timer".into(), "Timer", "", "countdown alarm", 0.0));
     extras
@@ -52,10 +52,12 @@ pub(super) fn notes() -> impl Iterator<Item = Extra> {
 }
 
 pub(super) fn panels() -> impl Iterator<Item = Extra> {
-    crate::bar::panels::available().map(|&[id, title, icon, description, terms]| {
+    let pair = row("Dashboard", "The clock, controls and notifications in one place", "apps", "PANELS", Action::Dashboard);
+    let dashboard = Extra::new(Scope::All, pair, "dashboard".into(), "Dashboard", "", "overview control center", 0.0);
+    std::iter::once(dashboard).chain(crate::bar::panels::available().map(|&[id, title, icon, description, terms]| {
         let pair = row(title, description, icon, "PANELS", Action::Panel(id));
         Extra::new(Scope::All, pair, format!("panel:{id}"), title, id, terms, 0.0)
-    })
+    }))
 }
 
 /// What a theme's description opens with, to name it by.

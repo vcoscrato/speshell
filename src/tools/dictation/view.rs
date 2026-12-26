@@ -39,14 +39,14 @@ fn save_spot(spot: Option<(i32, i32)>) {
 /// `spot` kept on screen: within what the bar leaves of it, less the card, `height` tall.
 fn on_screen((right, top): (i32, i32), screen: &str, height: i32) -> (i32, i32) {
     let (sw, sh) = platform::screen_size((!screen.is_empty()).then_some(screen));
-    let left_by_bar = sh - bar::reach() - settings::get().bar.gap as i32;
+    let left_by_bar = sh - bar::keeps();
     (right.clamp(0, (sw - CARD_WIDTH).max(0)), top.clamp(0, (left_by_bar - height).max(0)))
 }
 
 /// Where the card docks: by the bar, under its right end.
 fn dock(screen: &str, height: i32) -> (i32, i32) {
     let (sw, _) = platform::screen_size((!screen.is_empty()).then_some(screen));
-    let right = ((sw as f32) * (100 - settings::get().bar.width) as f32 / 200.0).round() as i32;
+    let right = ((sw as f32) * (100 - bar::width()) as f32 / 200.0).round() as i32;
     let (right, lowest) = on_screen((right.max(SPACING_SMALL), i32::MAX), screen, height);
     (right, if bar::at_top() { SPACING_SMALL } else { (lowest - SPACING_SMALL).max(0) })
 }
@@ -195,6 +195,8 @@ fn drag_end() {
 
 pub(super) fn start() {
     with(|s| s.view.spot = load_spot());
+    // The bar it docks to can move, or go.
+    settings::on_change(|_| move_window());
     windows::publish("dictation.actions", |w| {
         crate::slint_set!(w.global::<crate::Dictation>(),
             on_stop => stop, on_cancel => cancel, on_copy => copy_text, on_type_out => type_out,

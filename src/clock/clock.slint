@@ -1,6 +1,7 @@
 import { Theme, Skies, Sky } from "../components/theme.slint";
-import { ClockDial, FocusRing, Label, LabelRole } from "../components/base.slint";
+import { ClockDial, FocusRing, Label, LabelRole, SkyShade } from "../components/base.slint";
 import { Button, IconButton } from "../components/controls.slint";
+import { Fx } from "../components/fx.slint";
 import { Agenda, DayAgenda } from "agenda.slint";
 
 export struct Day { number: int, today: bool, weekend: bool, chosen: bool, busy: bool }
@@ -42,18 +43,30 @@ export component ClockPanel inherits VerticalLayout {
     in property <length> room;
     property <ClockState> s: Clock.state;
     property <Sky> sky: Skies.of(Skies.worn, "clock");
-    property <length> cell-height: max(40px, Theme.font-body * (root.room < 640px ? 2.5 : 3));
+    property <length> cell-height: clamp(root.month-room / max(1, root.s.weeks), Theme.font-body * 2,
+        max(root.room < 420px ? 32px : 40px, Theme.font-body * (root.room < 640px ? 2.5 : 3)));
+    // What the rest leaves the month: its heading, and an entire appointment.
+    property <length> month-room: root.room - heading.preferred-height - weekdays.preferred-height - 24px - (Agenda.state.available ? root.agenda : 0px);
+    property <length> agenda: Theme.spacing-medium + Theme.spacing-tiny * 2 + Theme.line-title
+        + (Agenda.rows.length == 0 ? Theme.line-caption : max(48px, Theme.line-title + Theme.line-caption + Theme.spacing-medium))
+        + (Agenda.state.trouble == "" ? 0px : Theme.line-caption + Theme.spacing-tiny);
     // Reserve a dial if possible, but keep an entire appointment reachable first.
     property <length> sky-room: root.room - under.preferred-height;
     width: 440px;
     Rectangle {
         height: root.sky-room < 88px ? 0px : min(root.sky-room, 286px); background: Theme.card; clip: true;
         if root.sky.shown: Image { width: 100%; height: 100%; source: root.sky.picture; image-fit: cover; }
+        if root.sky.shown: SkyShade { ink: root.sky.ink; }
         ClockDial {
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 3;
             width: max(0px, parent.height - min(64px, parent.height * 0.3)); height: self.width; hour-turn: root.s.hour-turn;
             minute-turn: root.s.minute-turn; has-face: root.s.has-face; fade: root.fade; drop-shadow-color: #00000047;
             drop-shadow-blur: 26px; drop-shadow-offset-y: 8px;
+        }
+        // Where the weather has its own.
+        if root.sky-room >= 88px: Label {
+            x: 21px; y: 14px; width: self.preferred-width; height: self.preferred-height; role: LabelRole.display; text: root.s.time;
+            font-size: Theme.lettered(26px); color: root.sky.shown ? root.sky.ink : Theme.text;
         }
     }
     under := VerticalLayout {
@@ -61,9 +74,18 @@ export component ClockPanel inherits VerticalLayout {
         heading := HorizontalLayout {
             padding-left: Theme.spacing-tiny; padding-bottom: 10px; spacing: Theme.spacing-tiny;
             Label { role: LabelRole.heading; text: root.s.month; horizontal-stretch: 0; }
-            Label { role: LabelRole.title; text: " " + root.s.year; color: Theme.subtext; horizontal-stretch: 1; }
+            Label { role: LabelRole.title; text: " " + root.s.year; color: Theme.subtext; horizontal-stretch: 0; }
+            Rectangle {
+                horizontal-stretch: 1;
+                // Without the dial, the time is here.
+                if root.sky-room < 88px: Label {
+                    x: parent.width - self.width - Theme.spacing-small; width: min(self.preferred-width, parent.width); role: LabelRole.heading;
+                    text: root.s.time;
+                }
+            }
             if root.s.away: Button { text: "Today"; icon: "back"; clicked => { Clock.today(); } }
-            if root.s.has-calendar: IconButton { icon: "calendar"; label: "Open calendar"; clicked => { Clock.open-calendar(); } }
+            // With events, it is beside them.
+            if root.s.has-calendar && !Agenda.state.available: IconButton { icon: "calendar"; label: "Open calendar"; clicked => { Clock.open-calendar(); } }
             IconButton { icon: "chevron-left"; label: "Previous month"; clicked => { Clock.shift(-1); } }
             IconButton { icon: "chevron-right"; label: "Next month"; clicked => { Clock.shift(1); } }
         }
@@ -97,6 +119,8 @@ export component ClockPanel inherits VerticalLayout {
             if root.s.today-week >= 0: Rectangle {
                 y: root.s.today-week * root.cell-height; height: root.cell-height; border-radius: 15px; background: Theme.card;
             }
+            // Without room for the dial nothing draws it, so this says that it is gone.
+            if root.sky-room < 88px: Rectangle { width: 1px; height: 1px; opacity: Fx.dial(0px, 0px, 0px, 0); }
             for d[i] in Clock.days: Rectangle {
                 x: mod(i, 7) * month.column; y: floor(i / 7) * root.cell-height; width: month.column; height: root.cell-height;
                 visible: d.number > 0;
@@ -106,7 +130,7 @@ export component ClockPanel inherits VerticalLayout {
                     border-width: d.chosen && !d.today ? Theme.outline-width : 0px; border-color: Theme.highlight;
                 }
                 if d.busy: Rectangle {
-                    y: parent.height - 11px; width: 4px; height: 4px; border-radius: 2px;
+                    y: parent.height - min(11px, (parent.height - round(13 * Theme.text-scale) * 1px) / 2); width: 4px; height: 4px; border-radius: 2px;
                     background: d.today ? Theme.text-on-accent : Theme.highlight;
                 }
                 pick := TouchArea { enabled: Agenda.state.available; mouse-cursor: self.enabled ? pointer : default; clicked => { Clock.choose(d.number); } }
@@ -120,7 +144,10 @@ export component ClockPanel inherits VerticalLayout {
         }
         if Agenda.state.available: HorizontalLayout {
             padding: Theme.spacing-tiny; padding-top: Theme.spacing-medium; padding-bottom: 0px;
-            DayAgenda { room: root.room - 160px - heading.preferred-height - weekdays.preferred-height - month.height - 36px; }
+            DayAgenda {
+                has-calendar: root.s.has-calendar; opened => { Clock.open-calendar(); }
+                room: root.room - 160px - heading.preferred-height - weekdays.preferred-height - month.height - 36px;
+            }
         }
     }
 }

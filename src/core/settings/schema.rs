@@ -134,6 +134,8 @@ settings_schema! {
         shuffle_at_launch: Shuffle => "shuffleAtLaunch", Shuffle::Off, Shuffle::read;
     },
     bar: Bar ("Bar") {
+        enabled: bool => "enabled", true, boolean;
+        activity_pill: bool => "activityPill", true, boolean;
         position: BarPosition => "position", BarPosition::Top, BarPosition::read;
         height: i64 => "height", 40, integer(24, 64);
         width: i64 => "width", 100, integer(20, 100);

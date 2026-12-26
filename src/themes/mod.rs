@@ -125,6 +125,13 @@ pub fn on_worn(f: impl Fn() + 'static) {
     WORN.with(|l| l.push(f));
 }
 
+/// The color over the desktop behind the launcher and the dashboard, premultiplied.
+pub fn backdrop() -> [f32; 4] {
+    let c = palette::alpha(active().palette.crust, 0.30);
+    let a = c.alpha() as f32 / 255.0;
+    [c.red() as f32 / 255.0 * a, c.green() as f32 / 255.0 * a, c.blue() as f32 / 255.0 * a, a]
+}
+
 pub fn effects_can_draw() -> bool {
     gl::enabled() && gl::desktop()
 }

@@ -16,6 +16,7 @@ const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css', wasm:
 const TAKES = {
   welcome: { part: 'launcher', x: 180 },
   launcher: { x: 180 },
+  dashboard: { x: 0, width: 944, side: 944 },
   clipboard: { x: 180 },
   notes: { x: 360 },
   calendar: { x: 180 },
@@ -64,8 +65,8 @@ async function run(expression) {
   return result.value;
 }
 
-async function capture(name, { part = name, x, after = 1800 }) {
-  await call('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: SIDE, deviceScaleFactor: 1.5, mobile: false });
+async function capture(name, { part = name, x, width = WIDTH, side = SIDE, after = 1800 }) {
+  await call('Emulation.setDeviceMetricsOverride', { width, height: side, deviceScaleFactor: 1080 / side, mobile: false });
   await call('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
   const deadline = Date.now() + 30000;
   while (!(await run('document.documentElement.classList.contains("ready")'))) {
@@ -80,9 +81,14 @@ async function capture(name, { part = name, x, after = 1800 }) {
   if (part === 'yours') {
     await run(`document.querySelector('[data-theme-id=water]').click();
       for (const key of ['width', 'margin', 'outline']) document.querySelector(\`[data-key=\${key}]\`).click()`);
-  } else await run(`document.querySelector('[data-part=${part}]').click()`);
+  } else {
+    // It is what there is instead of the bar.
+    if (part === 'dashboard') await run('document.querySelector("[data-key=enabled]").click()');
+    await sleep(600);
+    await run(`document.querySelector('[data-part=${part}]').click()`);
+  }
   await sleep(after);
-  const { data } = await call('Page.captureScreenshot', { format: 'jpeg', quality: 82, clip: { x, y: 0, width: SIDE, height: SIDE, scale: 1 } });
+  const { data } = await call('Page.captureScreenshot', { format: 'jpeg', quality: 82, clip: { x, y: 0, width: side, height: side, scale: 1 } });
   fs.writeFileSync(path.join(pictures, name + '.jpg'), Buffer.from(data, 'base64'));
   console.log(name);
 }

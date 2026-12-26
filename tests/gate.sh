@@ -323,6 +323,11 @@ wait_for 'the lock' state_is locked
 [[ $(hint) == 'b true' ]]
 status_has 'confirmed=true, supported=true'
 status_has 'retries=0, sleep=none'
+# Nothing opens over it, or under it.
+for asked in 'dashboard open' dashboard 'panel open clock'; do
+    # shellcheck disable=SC2086
+    [[ $(shell $asked 2>&1 || true) == *'the session is locked' ]] || fail "$asked opened"
+done
 # The wallpaper decodes after the lock is confirmed; the screenshot waits for it.
 sleep 1.5
 grim -o "$(gate_output)" "$out/unlock.png"

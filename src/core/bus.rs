@@ -140,6 +140,11 @@ pub async fn owner(conn: &Connection, name: &str) -> zbus::Result<String> {
     call(conn, DRIVER, DRIVER_PATH, DRIVER, "GetNameOwner", &(name,)).await
 }
 
+/// The process behind a name.
+pub async fn pid(conn: &Connection, name: &str) -> zbus::Result<u32> {
+    call(conn, DRIVER, DRIVER_PATH, DRIVER, "GetConnectionUnixProcessID", &(name,)).await
+}
+
 pub fn reason(e: &zbus::Error) -> Option<&str> {
     match e {
         zbus::Error::MethodError(_, Some(text), _) => Some(text),

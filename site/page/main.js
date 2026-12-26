@@ -58,6 +58,7 @@ const later = (ms, f) => {
 const show = (line) => () => (desk.shell.calm(), later(120, () => desk.msg(line)));
 const parts = {
   launcher: show('launcher open'),
+  dashboard: show('dashboard open'),
   clipboard: show('clipboard open'),
   notes: show('notes open'),
   calendar: show('panel open clock'),

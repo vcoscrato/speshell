@@ -2,7 +2,9 @@
 //! opens. [Bar] places it: along the top or the bottom of the screen, `margin` off that edge
 //! (0 docks it there), its share of the screen's width and centred, growing to fit what it
 //! holds, and keeping `gap` more from the windows. `left`, `center` and `right` have its
-//! widgets (widgets.slint), a clock in the center staying in the middle of the screen.
+//! widgets (widgets.slint), a clock in the center staying in the middle of the screen. With
+//! `enabled` off there is none, and the panels open on their own.
+pub mod activity;
 pub mod panels;
 pub mod tooltip;
 pub mod tray;
@@ -20,7 +22,8 @@ use crate::core::{
 use crate::platform::{self, LayerSpec, with_spec};
 use crate::{BarState, BarWidgets, BarWindow};
 
-/// Where the bar sits, as [Bar] has it.
+/// Where the bar sits, as [Bar] has it. Without the bar it takes no room, and what would sit by
+/// it has the whole screen.
 #[derive(Clone, Copy, PartialEq)]
 struct Place {
     top: bool,
@@ -35,25 +38,32 @@ struct Place {
 
 fn place() -> Place {
     let bar = &settings::get().bar;
+    let room = |px: i64| if bar.enabled { px as i32 } else { 0 };
     Place {
         top: bar.position == BarPosition::Top,
-        height: bar.height as i32,
-        width: bar.width as i32,
-        margin: bar.margin as i32,
-        gap: bar.gap as i32,
+        height: room(bar.height),
+        width: if bar.enabled { bar.width as i32 } else { 100 },
+        margin: room(bar.margin),
+        gap: room(bar.gap),
         spacing: bar.spacing as i32,
         full_outline: bar.outline == BarOutline::Full,
     }
 }
 
+fn has(groups: &[Vec<BarWidget>], widget: BarWidget) -> bool {
+    groups.iter().flatten().any(|w| *w == widget)
+}
+
+type Names = ModelRc<SharedString>;
+
+fn names(groups: &[Vec<BarWidget>]) -> ModelRc<Names> {
+    let groups: Vec<Names> = groups.iter().map(|group| ModelRc::from(&*group.iter().map(|w| w.name().into()).collect::<Vec<_>>())).collect();
+    ModelRc::from(&*groups)
+}
+
 /// The widgets as [Bar] places them, those of the center split around a clock there.
 fn widgets() -> BarWidgets {
     let placed = &settings::get().bar.widgets;
-    let has = |groups: &[Vec<BarWidget>], widget| groups.iter().flatten().any(|w| *w == widget);
-    let names = |groups: &[Vec<BarWidget>]| {
-        let groups: Vec<_> = groups.iter().map(|group| ModelRc::from(&*group.iter().map(|w| SharedString::from(w.name())).collect::<Vec<_>>())).collect();
-        ModelRc::from(&*groups)
-    };
     let mut before = Vec::new();
     let mut after = placed.center.clone();
     let clock = after.iter().enumerate().find_map(|(g, group)| Some((g, group.iter().position(|w| *w == BarWidget::Clock)?)));
@@ -77,9 +87,48 @@ fn widgets() -> BarWidgets {
     }
 }
 
+/// The same widgets for the dashboard's strip in `rows`: those of the center after the left ones, in the first, and
+/// the right ones beside them, under them, or in two rows of their own. The launcher has no place in it, and the
+/// clock and what plays are on the cards.
+fn strip_widgets(rows: usize) -> BarWidgets {
+    let placed = &settings::get().bar.widgets;
+    let kept = |groups: &[Vec<BarWidget>]| -> Vec<Vec<BarWidget>> {
+        let elsewhere = [BarWidget::Launcher, BarWidget::Clock, BarWidget::Media];
+        let groups = groups.iter().map(|group| group.iter().copied().filter(|w| !elsewhere.contains(w)).collect::<Vec<_>>());
+        groups.filter(|group| !group.is_empty()).collect()
+    };
+    let left = [kept(&placed.left), kept(&placed.center)].concat();
+    let mut right = kept(&placed.right);
+    let below = if rows > 2 { right.split_off(right.len().div_ceil(2)) } else { Vec::new() };
+    let anywhere = |widget| has(&left, widget) || has(&placed.right, widget);
+    BarWidgets {
+        weather: anywhere(BarWidget::Weather),
+        activity: anywhere(BarWidget::Activity),
+        left: names(&left),
+        after: names(&below),
+        right: names(&right),
+        ..Default::default()
+    }
+}
+
+/// Whether there is a bar.
+pub fn enabled() -> bool {
+    settings::get().bar.enabled
+}
+
 /// Whether the bar runs along the top of the screen, else along the bottom.
 pub fn at_top() -> bool {
     place().top
+}
+
+/// Its share of the screen's width, in percent.
+pub fn width() -> i32 {
+    place().width
+}
+
+/// How much of the screen it keeps from the windows.
+pub fn keeps() -> i32 {
+    reach() + place().gap
 }
 
 /// How far the bar reaches from its edge of the screen.
@@ -186,10 +235,10 @@ fn make_bar(monitor: &str) -> BarWindow {
     bar
 }
 
-/// One bar per output: new outputs get one, gone ones lose theirs, and the others take their
-/// screen's new width.
+/// One bar per output, or none without the bar: new outputs get one, gone ones lose theirs, and
+/// the others take their screen's new width.
 fn follow_outputs() {
-    let names: Vec<String> = platform::outputs();
+    let names = if enabled() { platform::outputs() } else { Vec::new() };
     let p = place();
     BARS.with(|bars| {
         bars.borrow_mut().retain(|(monitor, bar)| {
@@ -215,19 +264,20 @@ fn follow_outputs() {
             }
         }
     });
+    panels::follow();
+    activity::follow();
 }
 
-/// [Bar] changed: each bar takes its new place and widgets, and what hangs from it follows.
+/// [Bar] changed: the bars come or go, each takes its new place and widgets, and what hangs from
+/// it follows.
 fn rearrange() {
-    let p = place();
     tooltip::hide();
     BARS.with(|bars| {
         for (_, bar) in bars.borrow().iter() {
             bar.set_widgets(widgets());
-            arrange(bar, &p);
         }
     });
-    panels::follow_bar();
+    follow_outputs();
 }
 
 pub fn start() {

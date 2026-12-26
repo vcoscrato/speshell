@@ -42,6 +42,8 @@ struct Note {
     on_action: Option<OnAction>,
     default_action: bool,
     resident: bool,
+    /// Came while the list wasn't in sight, and nobody has looked at it or acted on it since.
+    unseen: bool,
 }
 
 impl Note {
@@ -62,6 +64,7 @@ impl Note {
             on_action,
             default_action: false,
             resident: false,
+            unseen: false,
         }
     }
 }
@@ -248,7 +251,7 @@ fn row_of(i: usize, len: usize) -> usize {
 }
 
 fn publish_state() {
-    let state = with(|s| NotificationsState { dnd: s.dnd, count: s.history.len() as i32 });
+    let state = with(|s| NotificationsState { dnd: s.dnd, count: s.history.len() as i32, unseen: s.history.iter().any(|n| n.unseen) });
     windows::publish("notifications.state", move |w| w.global::<crate::Notifications>().set_state(state.clone()));
 }
 
@@ -330,7 +333,21 @@ fn rebuild_toasts() {
     TOAST_MODEL.with(|m| m.set_vec(rows));
 }
 
-fn prepend_history(note: Note) {
+/// Whether the list is there to read, so that what comes is no news.
+fn in_sight() -> bool {
+    crate::bar::panels::in_sight("notifications")
+}
+
+/// Takes the bell's dot away once the list is in sight.
+pub fn follow() {
+    if in_sight() {
+        with(|s| s.history.iter_mut().for_each(|n| n.unseen = false));
+        publish_state();
+    }
+}
+
+fn prepend_history(mut note: Note) {
+    note.unseen = !in_sight();
     with(|s| {
         s.history.retain(|n| n.key != note.key);
         s.history.insert(0, note);
@@ -405,7 +422,14 @@ fn leave(serial: u64, reason: Option<Reason>) {
     let Some((id, index, empty)) = with(|s| {
         let len = s.toasts.len();
         let i = s.toasts.iter().position(|t| t.serial == serial)?;
-        let id = s.toasts.remove(i).note.id;
+        let gone = s.toasts.remove(i).note;
+        let id = gone.id;
+        // Its button or its cross was clicked.
+        if matches!(reason, None | Some(Reason::Dismissed))
+            && let Some(n) = s.history.iter_mut().find(|n| n.key == gone.key)
+        {
+            n.unseen = false;
+        }
         let empty = s.toasts.is_empty();
         if empty {
             s.held = None;
@@ -423,6 +447,7 @@ fn leave(serial: u64, reason: Option<Reason>) {
     if empty {
         toasts::hide();
     }
+    publish_state();
     schedule();
 }
 
@@ -495,6 +520,7 @@ fn receive(n: Incoming) {
         on_action: None,
         default_action: !default_action.is_empty(),
         resident: n.resident,
+        unseen: !in_sight(),
     };
     let duration = timeout_for(n.timeout, n.urgency);
     let replaced = with(|s| {
@@ -751,9 +777,8 @@ fn command(args: &str) -> Option<String> {
     let mut words = args.split_whitespace();
     match (words.next().unwrap_or(""), words.next()) {
         ("", _) => crate::bar::panels::toggle_on_focused("notifications"),
-        ("open", _) if crate::bar::panels::showing() != "notifications" => crate::bar::panels::toggle_on_focused("notifications"),
-        ("open", _) => {}
-        ("close", _) if crate::bar::panels::showing() == "notifications" => crate::bar::panels::close(),
+        ("open", _) => crate::bar::panels::open_on_focused("notifications"),
+        ("close", _) if crate::bar::panels::showing() == "notifications" => crate::bar::panels::back(),
         ("close", _) => {}
         ("clear", _) => clear_history(),
         ("list", _) => {

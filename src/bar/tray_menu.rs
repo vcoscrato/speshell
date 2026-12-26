@@ -210,10 +210,13 @@ pub fn click(id: i32) {
     });
 }
 
-pub fn back() {
-    if with(|m| m.levels.len() > 1 && m.levels.pop().is_some()) {
+/// Shows the menu this one was opened from; false when it is the first.
+pub fn back() -> bool {
+    let left = with(|m| m.levels.len() > 1 && m.levels.pop().is_some());
+    if left {
         show_level();
     }
+    left
 }
 
 pub fn model() -> Rc<VecModel<TrayMenuEntry>> {

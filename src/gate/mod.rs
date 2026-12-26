@@ -422,6 +422,6 @@ fn show_wallpaper(output: &str, window: &GateWindow) {
 
 fn attach_face(window: &GateWindow) -> (Rc<RefCell<fx::host::ClockFace>>, fx::host::HostHandle) {
     let (face, handle) = fx::host::attach_dial(window, |w| w.get_gate());
-    window.global::<crate::Fx>().on_dial(face.borrow().effect.reporter());
+    window.global::<crate::Fx>().on_dial(face.borrow().effect.reporter(window));
     (face, handle)
 }

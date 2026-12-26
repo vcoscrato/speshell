@@ -24,7 +24,7 @@ pub use event_loop::{
 pub use idle::{
     IdleWatchId, idle_inhibit_supported, idle_inhibited, idle_inhibitor_active, idle_notify_supported, set_idle_inhibited, unwatch_idle, watch_idle,
 };
-pub use listeners::{LockEvent, on_caps_lock, on_closed, on_dim_clicked, on_gamma_failed, on_lock, on_outputs_changed, on_wallpaper_shown};
+pub use listeners::{LockEvent, on_back, on_caps_lock, on_closed, on_dim_clicked, on_gamma_failed, on_lock, on_outputs_changed, on_wallpaper_shown};
 pub use spec::{LayerSpec, with_lock, with_spec};
 use spec::{WindowKind, next_kind};
 use wallpaper::{Painted, Still};
@@ -40,6 +40,7 @@ use std::{
 };
 
 use crate::themes::wallpaper::Source;
+use i_slint_core::window::WindowInner;
 use i_slint_renderer_femtovg::{FemtoVGOpenGLRenderer, FemtoVGOpenGLRendererExt, FemtoVGRendererExt, opengl::OpenGLInterface};
 use slint::{
     PhysicalSize, PlatformError, Window,
@@ -123,6 +124,27 @@ pub fn update_spec(window: &Window, change: impl FnOnce(&mut LayerSpec)) {
     }
 }
 
+/// Makes the parts a window's state asks for now, and lets go of the others, which Slint leaves for its next frame.
+pub fn instantiate(window: &Window) {
+    WindowInner::from_pub(window).ensure_tree_instantiated();
+}
+
+/// Gives a window that shows a new surface, as when it changes too much at once for the one it has.
+pub fn remake(window: &Window) {
+    if let Some(a) = adapter_of(window) {
+        a.remake.set(true);
+        mark_sync();
+    }
+}
+
+/// Has `home` give the focus to a part of a window that lasts when what had it is gone, as a
+/// dismissed row is: the window's keys would reach nothing.
+pub fn keep_focus(window: &Window, home: impl Fn() + 'static) {
+    if let Some(a) = adapter_of(window) {
+        a.home.replace(Some(Box::new(home)));
+    }
+}
+
 pub fn release(window: &Window) {
     mark_sync();
     ADAPTERS.with(|a| {
@@ -152,6 +174,10 @@ pub struct LayerWindow {
     visible: Cell<bool>,
     kind: WindowKind,
     spec_dirty: Cell<bool>,
+    /// To be mapped again, on a new surface.
+    remake: Cell<bool>,
+    /// Focuses what lasts in the window.
+    home: RefCell<Option<Box<dyn Fn()>>>,
     preferred: Cell<(f32, f32)>,
     frame_hooks: RefCell<Vec<Box<dyn FnMut() -> bool>>>,
     hook_animating: Cell<bool>,
@@ -179,6 +205,8 @@ impl LayerWindow {
             visible: Cell::new(false),
             kind,
             spec_dirty: Cell::new(false),
+            remake: Cell::new(false),
+            home: RefCell::default(),
             preferred: Cell::new((0.0, 0.0)),
             frame_hooks: RefCell::new(Vec::new()),
             hook_animating: Cell::new(false),
@@ -215,6 +243,14 @@ impl LayerWindow {
             change(&mut spec.borrow_mut());
             self.spec_dirty.set(true);
             mark_sync();
+        }
+    }
+
+    /// Sees that a key about to come has somewhere to go.
+    fn find_focus(&self) {
+        let lost = WindowInner::from_pub(&self.window).focus_item.borrow().upgrade().is_none();
+        if lost && let Some(home) = &*self.home.borrow() {
+            home();
         }
     }
 
@@ -393,6 +429,7 @@ impl Surf {
     }
 
     fn unmap(&mut self) {
+        crate::themes::fx::host::let_go(&self.adapter);
         // What GL draws to goes before the surface.
         if let Draw::Gl(_, slot, _) = &self.adapter.draw {
             drop(slot.borrow_mut().take());
@@ -692,8 +729,9 @@ impl Shell {
             };
             // Each borrow of the spec ends before `unmap_surf`, whose events can reach
             // handlers that update it.
+            let remake = adapter.remake.take();
             let moved = self.surfaces[i].mapped.as_ref().is_some_and(|m| m.output != spec.borrow().output);
-            if want && moved {
+            if want && (moved || remake) {
                 self.unmap_surf(i);
                 unmapped = true;
             }
@@ -805,10 +843,10 @@ impl Shell {
         }
     }
 
-    /// Once something shows, sets up one of the windows made for later, so that it then opens
-    /// at once; false when all are.
+    /// Once no window that shows still waits for its size, sets up one of those made for later, so
+    /// that it then opens at once; false when all are.
     pub fn warm_up(&self) -> bool {
-        self.surfaces.iter().any(|s| s.mapped.as_ref().is_some_and(|m| m.size.is_some())) && self.surfaces.iter().any(|s| s.adapter.set_up())
+        !self.surfaces.iter().any(|s| s.mapped.as_ref().is_some_and(|m| m.size.is_none())) && self.surfaces.iter().any(|s| s.adapter.set_up())
     }
 
     pub fn animating(&self) -> bool {
@@ -984,6 +1022,7 @@ impl LayerShellHandler for Shell {
             listeners::emit_closed(&adapter.window);
         }
         self.stills.retain(|s| &s.layer != layer);
+        self.close_stand_in(layer);
         if self.dim.as_ref().is_some_and(|d| &d.layer == layer) {
             self.dim = None;
             listeners::emit_dim_clicked();
@@ -997,7 +1036,7 @@ impl LayerShellHandler for Shell {
             self.paint_dim();
             return;
         }
-        if self.configure_wallpaper(layer, c.new_size) {
+        if self.configure_stand_in(layer) || self.configure_wallpaper(layer, c.new_size) {
             return;
         }
         let Some(s) = self.surfaces.iter_mut().find(|s| s.layer() == Some(layer)) else { return };

@@ -1,10 +1,5 @@
 import { Theme } from "../components/theme.slint";
-import { Agenda } from "../clock/agenda.slint";
-import { Clock } from "../clock/clock.slint";
-import { Timers } from "../clock/timer.slint";
-import { Activity } from "../tools/tools.slint";
-import { Weather } from "../weather/weather.slint";
-import { Bar, BarState, BarWidgets, ClockButton, Groups } from "widgets.slint";
+import { Bar, BarState, BarWidgets, ClockButton, Groups, ShortForms } from "widgets.slint";
 
 export component BarWindow inherits Window {
     in-out property <string> monitor <=> Bar.monitor;
@@ -22,14 +17,9 @@ export component BarWindow inherits Window {
     property <length> lead: root.edge + left.width + Theme.spacing-medium + before.width;
     property <length> trail: root.edge + right.width + Theme.spacing-medium + (root.widgets.clock-centered ? after.width : 0px);
     property <length> holds: root.lead + root.middle + root.trail;
-    // What the short forms leave out. A chip's is a little over, so none flickers as its time ticks.
-    property <length> chips-cut: !root.widgets.activity ? 0px : chip-details.preferred-width + Bar.chip-count * Theme.spacing-xl
-        + (Bar.fold-timers ? Timers.chips.length * Bar.size : 0px);
-    property <length> others-cut: (root.widgets.clock ? date.preferred-width + Theme.spacing-small : 0px)
-        + (root.widgets.weather && Bar.show-weather && Weather.state.current-temp != ""
-            ? max(0px, Bar.weather-size + temperature.preferred-width + Theme.spacing-small * 3 - Bar.size) : 0px);
-    property <length> left-out: Bar.compact-chips ? root.chips-cut : 0px;
-    property <bool> crowded: root.holds + root.left-out + (Bar.compact ? root.others-cut + 1px : 0px) > root.state.screen-width;
+    // What the short forms leave out.
+    property <length> left-out: Bar.compact-chips ? short.chips + short.folded : 0px;
+    property <bool> crowded: root.holds + root.left-out + (Bar.compact ? short.others + 1px : 0px) > root.state.screen-width;
     // Hide long chip labels before letting the clock slide away from center.
     property <bool> chips-crowded: root.crowded
         || (root.widgets.activity-first ? root.lead : root.trail) + root.left-out + root.middle / 2 > root.share / 2;
@@ -40,16 +30,7 @@ export component BarWindow inherits Window {
     property <length> hidden: root.state.full-outline ? 0px : Theme.border-width;
     property <length> corner: 14px;
     background: transparent; default-font-family: Theme.font-family;
-    date := Text { visible: false; text: Clock.state.date; font-size: Theme.font-body; font-weight: 600; }
-    temperature := Text { visible: false; text: Weather.state.current-temp; font-size: Theme.font-body; font-weight: 600; }
-    chip-details := HorizontalLayout {
-        visible: false;
-        if Agenda.state.soon != "": Text { text: Agenda.state.soon + "  "; font-size: Theme.font-body; font-weight: 600; }
-        for timer in Timers.chips: Text {
-            text: Timers.prefix(timer) + (Bar.fold-timers ? timer.text : ""); font-size: Theme.font-body; font-weight: 600;
-        }
-        for chip in Activity.chips: Text { text: chip.label + "  "; font-size: Theme.font-body; font-weight: 600; }
-    }
+    short := ShortForms { clock: root.widgets.clock; weather: root.widgets.weather; activity: root.widgets.activity; }
     // The shadow, going on past the screen's sides.
     Rectangle {
         property <length> past: root.spans ? 20px : 0px;

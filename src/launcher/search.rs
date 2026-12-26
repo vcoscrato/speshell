@@ -41,6 +41,7 @@ pub(super) enum Action {
     Terminal(String),
     Note(String),
     Panel(&'static str),
+    Dashboard,
     App(usize),
     Hidden(usize),
     Window(usize),

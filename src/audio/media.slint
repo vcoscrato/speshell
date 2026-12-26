@@ -9,6 +9,7 @@ export struct MediaState {
     title: string,
     detail: string,
     length: float,
+    can-toggle: bool,
     can-previous: bool,
     can-next: bool,
     can-seek: bool,
@@ -58,6 +59,17 @@ export component NowPlayingButton inherits BarButton {
     }
 }
 
+// Where the track is, to move it by.
+component TrackPosition inherits Slider {
+    property <float> playhead: Media.position;
+    changed playhead => {
+        if !self.dragging { self.value = self.playhead; }
+    }
+    init => { self.value = self.playhead; }
+    maximum: max(1, Media.state.length); step: 5; enabled: Media.state.can-seek; label: "Track position";
+    released(seconds) => { Media.seek(seconds); }
+}
+
 component Transport inherits HorizontalLayout {
     property <MediaState> s: Media.state;
     alignment: center; cross-axis-alignment: center; spacing: Theme.spacing-medium;
@@ -68,7 +80,7 @@ component Transport inherits HorizontalLayout {
     }
     IconButton {
         icon: root.s.playing ? "media-pause" : "media-play"; label: root.s.playing ? "Pause" : "Play";
-        primary: true; size: 46px; icon-size: 22px;
+        primary: true; size: 46px; icon-size: 22px; enabled: root.s.can-toggle;
         clicked => { Media.toggle(); }
     }
     IconButton {
@@ -106,20 +118,49 @@ export component MediaPanel inherits HorizontalLayout {
         }
         if root.s.available && root.s.length > 0: playback := VerticalLayout {
             property <float> shown: Media.position;
-            Slider {
-                property <float> playhead: Media.position;
-                changed playhead => {
-                    if !self.dragging { self.value = self.playhead; }
-                }
-                value <=> playback.shown;
-                maximum: max(1, root.s.length); step: 5; enabled: root.s.can-seek; label: "Track position";
-                released(seconds) => { Media.seek(seconds); }
-            }
+            TrackPosition { value <=> playback.shown; }
             HorizontalLayout {
                 Label { role: LabelRole.caption; text: Media.clock(playback.shown); horizontal-stretch: 1; }
                 Label { role: LabelRole.caption; text: Media.clock(root.s.length); horizontal-stretch: 0; }
             }
         }
         if root.s.available: Transport { }
+    }
+}
+
+// The player in a row, for the dashboard, with the buttons it supports.
+export component NowPlayingRow inherits Rectangle {
+    property <MediaState> s: Media.state;
+    min-height: 76px; max-height: self.min-height; border-radius: Theme.card-radius; background: Theme.card; clip: true;
+    HorizontalLayout {
+        padding-right: Theme.spacing-medium; spacing: Theme.spacing-medium;
+        Rectangle {
+            width: 76px; clip: true; background: Media.cover.width > 0 ? transparent : Theme.card-hover;
+            if Media.cover.width > 0: Image { width: 100%; height: 100%; source: Media.cover; image-fit: cover; }
+            if Media.cover.width == 0: Icon { name: "media"; size: 32px; tint: Theme.highlight; }
+        }
+        VerticalLayout {
+            alignment: center; horizontal-stretch: 1;
+            Label { role: LabelRole.title; text: root.s.title != "" ? root.s.title : "Unknown track"; min-width: 0px; }
+            if root.s.detail != "": Label { role: LabelRole.caption; text: root.s.detail; color: Theme.card-subtext; min-width: 0px; }
+            if root.s.length > 0: VerticalLayout {
+                // Larger text needs the room.
+                padding-top: Theme.text-scale > 1 ? 0px : Theme.spacing-tiny;
+                TrackPosition { height: 22px; }
+            }
+        }
+        HorizontalLayout {
+            cross-axis-alignment: center; spacing: Theme.spacing-micro; horizontal-stretch: 0;
+            if root.s.can-previous: IconButton {
+                tint: Theme.text; icon: "media-previous"; label: "Previous track"; hover-fill: Theme.card-hover; clicked => { Media.previous(); }
+            }
+            if root.s.can-toggle: IconButton {
+                icon: root.s.playing ? "media-pause" : "media-play"; label: root.s.playing ? "Pause" : "Play"; primary: true; size: 38px;
+                clicked => { Media.toggle(); }
+            }
+            if root.s.can-next: IconButton {
+                tint: Theme.text; icon: "media-next"; label: "Next track"; hover-fill: Theme.card-hover; clicked => { Media.next(); }
+            }
+        }
     }
 }

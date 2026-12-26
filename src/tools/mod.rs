@@ -16,7 +16,7 @@ use std::{
 };
 
 use async_process::Child;
-use slint::{Color, ModelRc, VecModel};
+use slint::{Color, Model, ModelRc, VecModel};
 
 use crate::ActivityChipData;
 use crate::bar::panels;
@@ -126,6 +126,7 @@ struct State {
 thread_local! {
     static STATE: RefCell<State> = RefCell::default();
     static CHIPS: Rc<VecModel<ActivityChipData>> = Rc::new(VecModel::default());
+    static LASTING: Rc<VecModel<ActivityChipData>> = Rc::new(VecModel::default());
 }
 
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
@@ -184,7 +185,7 @@ fn publish_chips() {
     };
     let mut chips = Vec::new();
     if let Some(started) = recording {
-        chips.push((started, chip("record", "Recording", "screen-recording", "error", false, &["Click to stop and save"])));
+        chips.push((started, chip("record", "Recording", "record", "error", false, &["Click to stop and save"])));
     }
     if let Some(names) = sharing {
         chips.push((now, chip("share", "Sharing", "screen-share", "warning", false, &[&names])));
@@ -219,8 +220,13 @@ fn tick_chips() {
             s.ticker.start(slint::TimerMode::Repeated, Duration::from_secs(1), tick_chips);
         }
         let elapsed = |started: &SystemTime| format_clock(now.duration_since(*started).map_or(0, |d| d.as_secs())).into();
-        s.chips.iter().map(|(started, chip)| ActivityChipData { elapsed: elapsed(started), ..chip.clone() }).collect()
+        s.chips.iter().map(|(started, chip)| ActivityChipData { elapsed: elapsed(started), ..chip.clone() }).collect::<Vec<_>>()
     });
+    if CHIPS.with(|m| m.row_count()) > rows.len() {
+        // It may name the one that goes.
+        crate::bar::tooltip::hide();
+    }
+    LASTING.with(|m| crate::components::sync_rows(m, rows.iter().filter(|c| c.id != "dictate").cloned().collect()));
     CHIPS.with(|m| crate::components::sync_rows(m, rows));
 }
 
@@ -461,7 +467,7 @@ pub fn run(id: &str, mode: &str, close_panels: bool) -> Result<(), String> {
         }
     };
     let stopping_record = spec.id == "record" && (mode == "stop" || with(|s| s.recording.is_some()));
-    if (close_panels || spec.id == "dictate") && !panels::showing().is_empty() {
+    if (close_panels || spec.id == "dictate") && panels::is_open() {
         panels::close();
         if stopping_record {
             exec();
@@ -485,9 +491,12 @@ fn handle_ipc(args: &str) -> Option<String> {
 pub const COMMAND: ipc::Command = ipc::Command::new("tool", "[list | NAME [MODE]]", handle_ipc).public("");
 
 pub fn start() {
-    let chips = CHIPS.with(Rc::clone);
+    let (chips, lasting) = (CHIPS.with(Rc::clone), LASTING.with(Rc::clone));
     windows::publish("activity", move |w| {
-        crate::slint_set!(w.global::<crate::Activity>(), set_chips => ModelRc::from(chips.clone()), on_act => |id, right| chip_clicked(&id, right));
+        crate::slint_set!(
+            w.global::<crate::Activity>(),
+            set_chips => ModelRc::from(chips.clone()), set_lasting => ModelRc::from(lasting.clone()), on_act => |id, right| chip_clicked(&id, right),
+        );
     });
     dictation::on_change(sync_all);
     dictation::start();

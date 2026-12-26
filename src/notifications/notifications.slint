@@ -14,7 +14,7 @@ export struct Toast {
     epoch: int,
 }
 
-export struct NotificationsState { dnd: bool, count: int }
+export struct NotificationsState { dnd: bool, count: int, unseen: bool }
 
 export global Notifications {
     in property <NotificationsState> state;
@@ -87,7 +87,8 @@ component NotificationRow inherits Pressable {
                 Rectangle {
                     horizontal-stretch: 0; width: max(age.preferred-width, buttons.preferred-width); height: 20px;
                     age := Label {
-                        width: 100%; role: LabelRole.caption; text: root.item.age; horizontal-alignment: right; visible: !root.tended;
+                        width: 100%; role: LabelRole.caption; text: root.item.age; color: Theme.card-subtext; horizontal-alignment: right;
+                        visible: !root.tended;
                     }
                     buttons := HorizontalLayout {
                         y: -3px; height: Theme.control-height-small; alignment: end; opacity: root.tended ? 1 : 0;
@@ -120,7 +121,7 @@ component NotificationRow inherits Pressable {
                 max-lines: root.expanded ? 12 : 2; visible: self.text != ""; accessible-role: none;
             }
             if root.expanded && root.item.body != "" && root.item.app != "": Label {
-                role: LabelRole.caption; text: root.item.app; accessible-role: none;
+                role: LabelRole.caption; text: root.item.app; color: Theme.card-subtext; accessible-role: none;
             }
         }
     }
@@ -128,6 +129,8 @@ component NotificationRow inherits Pressable {
 }
 
 export component NotificationsPanel inherits VerticalLayout {
+    // The most height the list takes before it scrolls.
+    in property <length> list-room: 480px * max(1, Theme.text-scale);
     property <NotificationsState> s: Notifications.state;
     property <string> expanded;
     property <int> history-count: root.s.count;
@@ -157,7 +160,7 @@ export component NotificationsPanel inherits VerticalLayout {
         detail: root.s.dnd ? "Only critical ones pop up; the rest wait here." : "New notifications will show up here.";
     }
     if root.s.count > 0: ScrollView {
-        spacing: 10px; max-height: 480px * max(1, Theme.text-scale);
+        spacing: 10px; max-height: root.list-room;
         for n in Notifications.history: NotificationRow {
             item: n; expanded: root.expanded == n.key;
             toggled => { root.expanded = root.expanded == n.key ? "" : n.key; }

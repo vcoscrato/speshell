@@ -111,6 +111,7 @@ struct RawClient {
     mapped: Option<bool>,
     workspace: WorkspaceRef,
     class: Option<String>,
+    pid: Option<i64>,
     #[serde(rename = "initialClass")]
     initial_class: String,
     title: String,
@@ -351,14 +352,20 @@ pub fn focus_window(window: &Window) {
 
 /// Focuses the most recent window of any of these app ids; false when none is open.
 pub async fn focus_app(app_ids: &[String]) -> bool {
+    focus_latest(|c| c.class.as_deref().is_some_and(|class| app_ids.iter().any(|w| w.eq_ignore_ascii_case(class)))).await
+}
+
+/// Focuses the most recent window of a process; false when it has none.
+pub async fn focus_process(pid: u32) -> bool {
+    focus_latest(|c| c.pid == Some(pid.into())).await
+}
+
+async fn focus_latest(wanted: impl Fn(&RawClient) -> bool) -> bool {
     if !available() {
         return false;
     }
     let clients = json::<Vec<RawClient>>("clients").await.unwrap_or_default();
-    let window = clients
-        .iter()
-        .filter(|c| c.class.as_deref().is_some_and(|class| app_ids.iter().any(|w| w.eq_ignore_ascii_case(class))))
-        .min_by_key(|c| c.focus_history_id.unwrap_or(i64::MAX));
+    let window = clients.iter().filter(|c| wanted(c)).min_by_key(|c| c.focus_history_id.unwrap_or(i64::MAX));
     let Some(address) = window.and_then(|c| c.address.as_deref()) else { return false };
     let addr = format!("address:{address}");
     dispatch_one(&format!("hl.dsp.focus({{ window = {} }})", lua_quote(&addr))).await

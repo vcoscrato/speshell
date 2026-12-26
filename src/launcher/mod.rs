@@ -223,10 +223,7 @@ impl Launcher {
         }
         let _ = window.show();
         if !stage {
-            let c = themes::palette::alpha(themes::active().palette.crust, 0.30);
-            let a = c.alpha() as f32 / 255.0;
-            let dim = [c.red() as f32 / 255.0 * a, c.green() as f32 / 255.0 * a, c.blue() as f32 / 255.0 * a, a];
-            platform::set_dim(Some((dim, screen, None)));
+            platform::set_dim(Some((themes::backdrop(), screen, None)));
         }
         self.publish();
     }
@@ -437,6 +434,7 @@ fn activate(i: i32, secondary: bool) {
         }
         Action::Note(name) => crate::notes::open(&screen(), &name),
         Action::NewTimer => crate::clock::timers::create_and_open(&screen()),
+        Action::Dashboard => crate::bar::panels::open_dashboard("", &screen()),
         Action::Panel(id) => crate::bar::panels::open_at(id, &screen(), None),
         Action::Wallpaper(path) => {
             if let Err(error) = themes::set_wallpaper(&path, false) {

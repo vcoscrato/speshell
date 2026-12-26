@@ -45,6 +45,7 @@ macro_rules! windows {
 
 windows! {
     Bar(BarWindow),
+    Activity(ActivityWindow),
     Launcher(LauncherWindow),
     Panel(PanelWindow),
     Notes(NotesWindow),

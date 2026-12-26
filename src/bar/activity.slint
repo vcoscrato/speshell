@@ -1,0 +1,21 @@
+// What is under way, in a pill at the bar's edge of the screen while there is no bar.
+import { Theme } from "../components/theme.slint";
+import { Surface, Shadow } from "../components/base.slint";
+import { Agenda } from "../clock/agenda.slint";
+import { Activity } from "../tools/tools.slint";
+import { ActivityChips } from "widgets.slint";
+
+export component ActivityWindow inherits Window {
+    out property <bool> wanted: Activity.lasting.length > 0 || Agenda.state.soon != "";
+    callback turned();
+    changed wanted => { root.turned(); }
+    background: transparent; default-font-family: Theme.font-family;
+    preferred-width: chips.preferred-width + pill.edge * 2 + Shadow.room * 2;
+    preferred-height: chips.preferred-height + pill.edge * 2 + Shadow.room * 2;
+    pill := Surface {
+        property <length> edge: Theme.spacing-tiny;
+        x: Shadow.room; y: Shadow.room; width: parent.width - Shadow.room * 2; height: parent.height - Shadow.room * 2;
+        radius: chips.border-radius + self.edge;
+        chips := ActivityChips { x: pill.edge; y: pill.edge; width: self.preferred-width; height: self.preferred-height; alone: true; }
+    }
+}

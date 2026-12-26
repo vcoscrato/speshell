@@ -141,8 +141,8 @@ fn arm(part: &Rc<ClockPart>) {
 }
 
 fn attach_face(window: &PanelWindow) -> (Rc<RefCell<fx::host::ClockFace>>, fx::host::HostHandle) {
-    let (face, handle) = fx::host::attach_dial(window, |w| w.get_panel() == "clock");
-    window.global::<crate::Fx>().on_dial(face.borrow().effect.reporter());
+    let (face, handle) = fx::host::attach_dial(window, |w| w.get_panel() == "clock" || (w.get_dashboard() && w.get_dashboard_layout().wide));
+    window.global::<crate::Fx>().on_dial(face.borrow().effect.reporter(window));
     (face, handle)
 }
 
@@ -198,7 +198,7 @@ pub fn start() {
         let Some(part) = clock() else { return };
         if shown {
             part.back_to_today();
-            agenda::ask();
+            agenda::ask_as_opened();
         } else if let Some((face, _)) = &part.face {
             face.borrow_mut().pause();
         }

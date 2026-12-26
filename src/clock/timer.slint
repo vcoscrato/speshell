@@ -28,8 +28,9 @@ export global Timers {
     callback stop(int);
     callback rename(int, string);
     callback begin-preset(int, string, int);
-    callback valid-length(string) -> bool;
-    callback begin-typed(int, string, string);
+    // Whether a text says how long, as in "10 pasta".
+    callback has-length(string) -> bool;
+    callback begin-typed(int, string);
     callback dismiss();
     public pure function prefix(chip: TimerChipData) -> string {
         chip.is-set && chip.name != "" ? chip.name + "  " : ""
@@ -55,10 +56,9 @@ export component TimerChip inherits BarButton {
 export component TimerPanel inherits VerticalLayout {
     property <TimersState> s: Timers.state;
     property <int> sync-epoch: root.s.open-epoch;
-    property <string> draft-name;
-    property <string> draft-length;
+    property <string> draft;
     property <bool> length-ok;
-    function clear() { root.draft-name = ""; root.draft-length = ""; root.length-ok = false; }
+    function clear() { root.draft = ""; root.length-ok = false; }
     width: 320px * max(1, Theme.text-scale); padding: Theme.spacing-large; spacing: Theme.spacing-medium;
     init => { root.clear(); }
     changed sync-epoch => { root.clear(); }
@@ -71,14 +71,15 @@ export component TimerPanel inherits VerticalLayout {
     if !root.s.open-set: VerticalLayout {
         property <int> focus-epoch: root.s.open-epoch;
         spacing: Theme.spacing-medium;
-        init => { name-field.text = ""; len-field.text = ""; name-field.focus(); }
-        changed focus-epoch => { name-field.text = ""; len-field.text = ""; name-field.focus(); }
+        init => { field.text = ""; field.focus(); }
+        changed focus-epoch => { field.text = ""; field.focus(); }
         HorizontalLayout {
             spacing: Theme.spacing-small;
             for minutes in [5, 10, 25]: preset := Pressable {
                 horizontal-stretch: 1; preferred-width: 0px; min-height: 74px; picks: true; accessible-role: button;
                 accessible-label: minutes + " minutes";
-                clicked => { Timers.begin-preset(root.s.open-key, root.draft-name, minutes * 60); }
+                // What is typed is its name then, as in "2 eggs".
+                clicked => { Timers.begin-preset(root.s.open-key, root.draft, minutes * 60); }
                 Rectangle {
                     border-radius: Theme.card-radius; background: preset.hovered ? Theme.primary-fill(preset.pressed, false) : Theme.card;
                     animate background { duration: Theme.anim-fast; }
@@ -99,25 +100,16 @@ export component TimerPanel inherits VerticalLayout {
         }
         HorizontalLayout {
             spacing: Theme.spacing-small;
-            len-field := Field {
-                horizontal-stretch: 1; icon: "timer"; placeholder: "Or a length, like 1h30";
-                edited(t) => { root.draft-length = t; root.length-ok = Timers.valid-length(t); }
-                accepted(t) => { root.draft-length = t; Timers.begin-typed(root.s.open-key, root.draft-name, t); }
+            field := Field {
+                horizontal-stretch: 1; icon: "timer"; placeholder: "10 pasta, or tea at 17:30";
+                edited(t) => { root.draft = t; root.length-ok = Timers.has-length(t); }
+                accepted(t) => { Timers.begin-typed(root.s.open-key, t); }
                 cancelled => { Timers.dismiss(); }
             }
             Button {
                 text: "Start"; kind: ButtonKind.primary; enabled: root.length-ok;
-                clicked => { Timers.begin-typed(root.s.open-key, root.draft-name, root.draft-length); }
+                clicked => { Timers.begin-typed(root.s.open-key, root.draft); }
             }
-        }
-        name-field := Field {
-            icon: "text"; placeholder: "Name it, like Pasta";
-            edited(t) => { root.draft-name = t; }
-            accepted(_) => {
-                if root.length-ok { Timers.begin-typed(root.s.open-key, root.draft-name, root.draft-length); }
-                else { len-field.focus(); }
-            }
-            cancelled => { Timers.dismiss(); }
         }
     }
     if root.s.open-set: VerticalLayout {

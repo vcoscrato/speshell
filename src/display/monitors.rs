@@ -597,7 +597,7 @@ fn light_up() -> bool {
 
 /// Brings the panel back where its screen went with the change, as it asks whether to keep that.
 fn follow_panel() {
-    if !panels::showing().is_empty() {
+    if panels::is_open() {
         return;
     }
     let screen = with(|s| {

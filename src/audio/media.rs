@@ -111,6 +111,8 @@ async fn current(conn: &Connection, last: &str) -> zbus::Result<(Track, i64)> {
     let text = |key| bus::text(&metadata, key).unwrap_or_default();
     let number = |props: &bus::Props, key| props.get(key).and_then(|v| bus::int(v)).unwrap_or(0).max(0);
     let can = |key| bus::get(&all, key).unwrap_or(false);
+    // Some players leave these out, and can.
+    let can_unless_said = |key| bus::get(&all, key).unwrap_or(true);
     let detail = [artists(metadata.get("xesam:artist")), text("xesam:album")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
     let (title, length) = (text("xesam:title"), number(&metadata, "mpris:length"));
     let view = MediaState {
@@ -119,6 +121,7 @@ async fn current(conn: &Connection, last: &str) -> zbus::Result<(Track, i64)> {
         title: if title.is_empty() { "Unknown track".into() } else { title.into() },
         detail: detail.into(),
         length: length as f32 / 1e6,
+        can_toggle: can_unless_said("CanControl") && can_unless_said(if playing { "CanPause" } else { "CanPlay" }),
         can_previous: can("CanGoPrevious"),
         can_next: can("CanGoNext"),
         can_seek: can("CanSeek") && length > 0,
@@ -248,7 +251,7 @@ async fn follow() -> zbus::Result<()> {
     let owners = bus::signals(&conn, |r| bus::owners(r)?.arg0ns(PREFIX.trim_end_matches('.'))).await?;
     with(|s| {
         s.conn = Some(conn);
-        s.panel = crate::bar::panels::showing() == "media";
+        s.panel = crate::bar::panels::visible("media");
     });
     changed();
     let mut signals = changes.or(seeks).or(owners);

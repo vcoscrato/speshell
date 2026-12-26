@@ -65,9 +65,12 @@ shell --no-duplicate --daemonize
 
 # A tiled app must leave room for the bar. Floating popups placed against the
 # screen edge (such as Steam notifications) must be able to cover it.
-foot --app-id=popup sleep 30 >/out/foot.log 2>&1 &
+foot --app-id=popup sh -c 'cat > /out/typed.txt' >/out/foot.log 2>&1 &
 tiled_height() { swaymsg -t get_tree | jq -r '.. | objects | select(.app_id == "popup") | .rect.height'; }
 wait_for_reply 1040 tiled_height
+
+# shellcheck source=dashboard.sh
+source /dashboard.sh
 
 # Check the composited clock before and after moving the blank window over it.
 # Offscreen snapshots alone would miss invisible or incorrectly stacked bars.
@@ -109,6 +112,9 @@ shell timer pause Tea
 grep -q '^paused .* Tea$' <<< "$(shell timer get)"
 shell timer stop Tea
 expect idle timer get
+shell timer start 1s Silent
+wait_for_reply idle shell timer get
+grep -q 'Silent' <<< "$(shell msg notifications list)"
 
 for theme in cosmos fire; do
     shell theme set "$theme"
@@ -161,6 +167,7 @@ wtype -k Shift_L -s 400 -k Return -s 250
 [[ $(timeout 3 wl-paste --no-newline) == 5 ]]
 
 # Capture the isolated output and verify the native clipboard receives the saved PNG.
+expect off msg notifications dnd off
 expect ok msg tool screenshot screen
 wait_for_reply /speshell/sounds/screenshot.ogg tail -1 /tmp/cues
 expect on msg notifications dnd on

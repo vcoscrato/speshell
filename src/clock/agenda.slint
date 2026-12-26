@@ -1,6 +1,6 @@
 import { Theme } from "../components/theme.slint";
 import { Label, LabelRole, ScrollView, Tooltip } from "../components/base.slint";
-import { Button, ButtonKind } from "../components/controls.slint";
+import { Button, ButtonKind, IconButton } from "../components/controls.slint";
 
 export struct AgendaRow {
     from: string,
@@ -72,11 +72,24 @@ component EventRow inherits Rectangle {
 export component DayAgenda inherits VerticalLayout {
     // The most height it may take.
     in property <length> room;
+    // Whether there is an app to open the calendar in.
+    in property <bool> has-calendar;
+    callback opened();
     property <length> row-height: max(48px, Theme.line-title + Theme.line-caption + Theme.spacing-medium);
     property <string> day: Agenda.state.day;
     property <length> events-room: root.room - name.preferred-height - root.spacing - (Agenda.state.trouble == "" ? 0px : Theme.line-caption + root.spacing);
     spacing: Theme.spacing-tiny;
-    name := Label { role: LabelRole.title; text: Agenda.state.day; }
+    name := HorizontalLayout {
+        Label { role: LabelRole.title; text: Agenda.state.day; }
+        // Larger than the line, which it leaves as it is, and under the month's last button.
+        Rectangle {
+            width: 0px;
+            if root.has-calendar: IconButton {
+                x: Theme.spacing-tiny - self.width; y: (parent.height - self.height) / 2; icon: "calendar"; label: "Open calendar";
+                clicked => { root.opened(); }
+            }
+        }
+    }
     if Agenda.rows.length == 0 && Agenda.state.trouble == "": Label { role: LabelRole.caption; text: Agenda.state.empty; wrap: word-wrap; }
     if Agenda.rows.length > 0: list := ScrollView {
         // Opens at what isn't over yet.

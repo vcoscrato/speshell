@@ -91,7 +91,12 @@ pub fn hide() {
 
 /// The tooltip goes if it names something in `window`, as that window goes.
 pub fn hide_for(window: &slint::Window) {
-    if OWNER.get().is_some_and(|(owner, ..)| owner == address(window)) {
+    hide_below(window, f32::NEG_INFINITY);
+}
+
+/// Keep tooltips for the strip that stays in place when the dashboard changes pages.
+pub(super) fn hide_below(window: &slint::Window, top: f32) {
+    if OWNER.get().is_some_and(|(owner, _, y)| owner == address(window) && y >= top) {
         hide();
     }
 }
@@ -110,6 +115,7 @@ fn origin(win: &Win) -> Option<Origin> {
                 Some((monitor, origin, Some(super::at_top())))
             }))
         }
+        Win::Activity(_) => Some(Box::new(|| super::activity::placed().map(|(screen, at)| (screen, at, Some(super::at_top()))))),
         Win::Panel(_) => Some(Box::new(|| super::panels::placed().map(|(screen, at)| (screen, at, None)))),
         Win::Notes(_) => Some(Box::new(|| crate::notes::placed().map(|(screen, at)| (screen, at, None)))),
         Win::Launcher(_) => Some(Box::new(|| crate::launcher::placed().map(|(screen, at)| (screen, at, None)))),

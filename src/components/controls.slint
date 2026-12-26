@@ -1,6 +1,6 @@
 // Interactive controls: buttons, text fields, switches, segmented controls, menus, sliders.
 import { Theme } from "theme.slint";
-import { Icon, Label, FocusRing, PopupFrame, Tooltip } from "base.slint";
+import { Icon, Label, FocusRing, PopupFrame, Tooltip, Keys } from "base.slint";
 import { Fx, ThemeKnob } from "fx.slint";
 
 export component Pressable {
@@ -8,7 +8,8 @@ export component Pressable {
     in property <bool> focusable: true;
     out property <bool> hovered: touch.has-hover && root.enabled;
     out property <bool> pressed: touch.pressed && root.enabled;
-    out property <bool> focused: focus.has-focus;
+    out property <bool> focused: focus.has-focus && root.shows-focus;
+    property <bool> shows-focus;
     in property <bool> picks;
     in property <length> pick-x: root.absolute-position.x;
     in property <length> pick-y: root.absolute-position.y;
@@ -27,7 +28,9 @@ export component Pressable {
     }
     focus := FocusScope {
         enabled: root.enabled && root.focusable; focus-on-click: false;
+        focus-gained(reason) => { root.shows-focus = reason != FocusReason.programmatic || Keys.used; }
         key-pressed(event) => {
+            Keys.used = true; root.shows-focus = true;
             if root.key-pressed(event) == EventResult.accept { return accept; }
             if event.text == Key.Space || event.text == Key.Return {
                 if !event.repeat {
@@ -41,6 +44,7 @@ export component Pressable {
         touch := TouchArea {
             enabled: root.enabled; mouse-cursor: pointer;
             clicked => {
+                Keys.used = false;
                 root.picked(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 root.clicked();
             }
@@ -97,6 +101,7 @@ export component IconButton inherits Pressable {
     in property <bool> busy;
     in property <color> tint: root.primary || root.checked ? Theme.text-on-accent : root.busy ? Theme.highlight : root.hovered ? Theme.text : Theme.subtext;
     in property <color> hover-fill: Theme.card;
+    in property <color> checked-fill: Theme.primary-fill(root.pressed, root.hovered);
     in property <bool> tooltip-below;
     in property <angle> icon-rotation: 0deg;
     min-width: root.size; max-width: root.size; min-height: root.size; max-height: root.size;
@@ -104,7 +109,8 @@ export component IconButton inherits Pressable {
     accessible-checked: root.checked;
     face := Rectangle {
         border-radius: root.primary ? root.size / 2 : min(Theme.border-radius, root.size / 3);
-        background: root.primary || root.checked ? Theme.primary-fill(root.pressed, root.hovered)
+        background: root.primary ? Theme.primary-fill(root.pressed, root.hovered)
+            : root.checked ? root.checked-fill
             : root.pressed ? root.hover-fill.mix(Theme.surface2, 0.6)
             : root.hovered ? root.hover-fill
             : root.hover-fill.with-alpha(0);

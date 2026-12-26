@@ -48,7 +48,8 @@ h2 { font-size: 25px; line-height: 1.2; letter-spacing: -.01em; }
 .live body > main, .stage .aside, main .only-live { display: none; }
 
 .stage > * { position: absolute; }
-.speshell-wallpaper, .speshell-night { inset: 0; pointer-events: none; }
+.speshell-wallpaper, .speshell-night, .speshell-dim { inset: 0; }
+.speshell-wallpaper, .speshell-night { pointer-events: none; }
 .speshell-wallpaper img, .speshell-wallpaper canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .speshell-night { z-index: 9000; mix-blend-mode: multiply; transition: background-color .4s; }
 .stage::after { content: ""; position: absolute; inset: 0; z-index: 9001; background: #000; opacity: var(--dark, 0); pointer-events: none; }

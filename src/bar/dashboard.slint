@@ -1,0 +1,254 @@
+// The dashboard: the bar's widgets in a strip, the clock, and a card with the sound, the connections, what plays
+// and the notifications, where any other panel opens as a page.
+import { Theme, Versions } from "../components/theme.slint";
+import { Surface, SurfaceShadow, Label, LabelRole, Icon, FocusRing, Keys, ScrollHandle, Separator } from "../components/base.slint";
+import { IconButton, LevelRow, Pressable } from "../components/controls.slint";
+import { Audio, AudioPanel } from "../audio/audio.slint";
+import { Media, NowPlayingRow } from "../audio/media.slint";
+import { Clock, ClockPanel } from "../clock/clock.slint";
+import { Timers, TimerPanel } from "../clock/timer.slint";
+import { Display, DisplayPanel } from "../display/display.slint";
+import { KeyboardPanel } from "../input/input.slint";
+import { Bluetooth, BluetoothPanel } from "../network/bluetooth.slint";
+import { Network, NetworkPanel } from "../network/network.slint";
+import { NotificationsPanel } from "../notifications/notifications.slint";
+import { Power, PowerPanel, BatteryPanel } from "../power/power.slint";
+import { Weather, WeatherPanel } from "../weather/weather.slint";
+import { Panels } from "open.slint";
+import { Tray, TrayMenuPanel } from "tray.slint";
+import { Bar, EmblemButton, Groups, ShortForms } from "widgets.slint";
+
+// Its cards on this screen, worked out in panels.rs: they never move with what they hold.
+export struct DashboardLayout {
+    // Whether the clock has a card of its own.
+    wide: bool,
+    // The strip's.
+    rows: int,
+    width: length,
+    height: length,
+    clock-width: length,
+    control-width: length,
+    strip-height: length,
+    gap: length,
+    // The room for the shadow beside them, and above and below, as far as the screen goes.
+    beside: length,
+    around: length,
+}
+
+// The Overview's button and the bar's widgets, less those the cards under it have.
+component Strip inherits Surface {
+    in property <int> rows;
+    property <bool> stacked: root.rows > 1;
+    // What its widgets take, in the forms they are in.
+    out property <length> holds: max(root.across(overview.width + left.width, right.width), root.edge * 2 + below.width);
+    property <length> edge: 9px;
+    property <length> room: root.width - root.edge * 2;
+    // From one row to the next.
+    property <length> pitch: Bar.size + Theme.spacing-tiny;
+    pure function across(before: length, after: length) -> length {
+        root.edge * 2 + (root.stacked ? max(before, after) : before + after + (before > 0px && after > 0px ? Theme.spacing-medium : 0px))
+    }
+    // Both sides as they would be without the chips' short forms, then with those alone.
+    property <length> before: overview.width + left.width + (Bar.compact-chips ? short.chips : 0px) + (Bar.compact ? short.folded : 0px);
+    property <length> after: right.width + (Bar.compact ? short.others + 1px : 0px);
+    property <bool> chips-crowded: root.stacked ? root.before > root.room : root.across(root.before, root.after) > root.width;
+    property <bool> crowded: root.across(root.before - (root.chips-crowded ? short.chips : 0px), root.after) > root.width;
+    changed chips-crowded => { Bar.compact-chips = root.chips-crowded; }
+    changed crowded => { Bar.compact = root.crowded; }
+    short := ShortForms { weather: Bar.widgets.weather; activity: Bar.widgets.activity; }
+    overview := Rectangle {
+        x: root.edge; y: root.edge; width: Bar.size + Bar.division; height: Bar.size;
+        EmblemButton { x: 0; width: Bar.size; label: "Overview"; open: Bar.open-panel == ""; clicked => { Panels.back(); } }
+        Separator { x: parent.width - (Bar.division + self.width) / 2; height: Theme.icon-medium; }
+    }
+    // Outgrown, the left side ends where the right one begins.
+    Rectangle {
+        x: overview.x + overview.width; y: root.edge; height: Bar.size; clip: true;
+        width: min(left.width, root.room - overview.width - (root.stacked ? 0px : right.width + Theme.spacing-medium));
+        left := Groups { x: 0; y: 0; groups: Bar.widgets.left; }
+    }
+    Rectangle {
+        x: root.width - root.edge - self.width; y: root.edge + (root.stacked ? root.pitch : 0px);
+        width: min(right.width, root.room); height: Bar.size; clip: true;
+        right := Groups { x: parent.width - self.width; y: 0; groups: Bar.widgets.right; }
+    }
+    Rectangle {
+        x: root.width - root.edge - self.width; y: root.edge + root.pitch * 2; visible: root.rows > 2;
+        width: min(below.width, root.room); height: Bar.size; clip: true;
+        below := Groups { x: parent.width - self.width; y: 0; groups: Bar.widgets.after; }
+    }
+}
+
+// Opens the page of a connection, and says how it is.
+component ConnectionButton inherits Pressable {
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> on;
+    // Whether its text can be cut short.
+    in property <bool> yields;
+    min-height: 36px; max-height: self.min-height; min-width: root.yields ? 0px : content.preferred-width;
+    preferred-width: content.preferred-width; horizontal-stretch: 1;
+    accessible-role: button; accessible-label: root.text;
+    Rectangle {
+        border-radius: Theme.border-radius; background: root.pressed ? Theme.pressed-fill : root.hovered ? Theme.card-hover : Theme.card;
+        animate background { duration: Theme.anim-fast; }
+    }
+    content := HorizontalLayout {
+        padding-left: Theme.spacing-small; padding-right: 6px; spacing: 6px;
+        Icon { cross-axis-self-alignment: center; name: root.icon; tint: root.on ? Theme.highlight : Theme.subtext; }
+        Label { text: root.text; font-weight: 600; min-width: 0px; horizontal-stretch: 1; }
+        Icon { cross-axis-self-alignment: center; name: "chevron-right"; size: Theme.icon-small; tint: Theme.subtext; }
+    }
+    FocusRing { shown: root.focused; }
+}
+
+// On, it looks as the connections do, and leaves the accent to playback.
+component Switch inherits IconButton {
+    size: 36px; tint: self.checked ? Theme.highlight : Theme.text;
+    checked-fill: self.pressed ? Theme.pressed-fill : self.hovered ? Theme.card-hover : Theme.card;
+}
+
+component Overview inherits VerticalLayout {
+    // Without a clock beside it.
+    in property <bool> alone;
+    // Whether Keep awake is offered, as on the bar.
+    property <bool> awake: Power.battery.on-battery || Power.state.keep-awake;
+    property <float> volume: Audio.state.output.volume;
+    property <float> level: root.volume;
+    changed volume => { root.level = self.volume; }
+    VerticalLayout {
+        padding: Theme.spacing-large; padding-bottom: 0px; spacing: Theme.spacing-medium;
+        if root.alone: HorizontalLayout {
+            padding-left: Theme.spacing-tiny; spacing: Theme.spacing-medium;
+            Label { role: LabelRole.display; text: Clock.state.time; horizontal-stretch: 0; }
+            Label { text: Clock.state.long-date; color: Theme.subtext; min-width: 0px; horizontal-stretch: 1; }
+            IconButton {
+                cross-axis-self-alignment: center; icon: "calendar"; label: "Calendar"; tooltip-below: true;
+                clicked => { Panels.toggle("clock", Bar.monitor, 0px); }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.spacing-tiny;
+            LevelRow {
+                icon: Audio.output-icon; icon-label: Audio.state.output.muted ? "Unmute speaker" : "Mute speaker";
+                label: "Speaker volume"; value <=> root.level; step: Audio.state.step;
+                enabled: Audio.state.available && Audio.state.output.present;
+                value-text: Audio.state.output.muted ? "Muted" : round(root.level) + "%";
+                fill: Audio.state.output.muted ? Theme.overlay : Theme.accent;
+                changed(percent) => { Audio.set-volume(true, percent); }
+                icon-clicked => { Audio.toggle-mute(true); }
+            }
+            IconButton { icon: "chevron-right"; label: "Speakers"; clicked => { Panels.toggle("audio", Bar.monitor, 0px); } }
+        }
+        HorizontalLayout {
+            spacing: Theme.spacing-small;
+            ConnectionButton {
+                icon: Network.state.icon; text: Network.status; yields: true;
+                on: !Network.state.airplane && (Network.state.wired != "" || Network.state.connected != "");
+                clicked => { Panels.toggle("network", Bar.monitor, 0px); }
+            }
+            if Bluetooth.state.available: ConnectionButton {
+                icon: Bluetooth.state.enabled ? "bluetooth" : "bluetooth-off"; text: "Bluetooth"; on: Bluetooth.state.enabled;
+                clicked => { Panels.toggle("bluetooth", Bar.monitor, 0px); }
+            }
+            if Display.night-available || Versions.available || root.awake: HorizontalLayout {
+                spacing: Theme.spacing-tiny;
+                if Display.night-available: Switch {
+                    icon: "night-light"; label: "Night light"; checked: Display.night-on; clicked => { Display.toggle-night(); }
+                }
+                if Versions.available: Switch {
+                    icon: "light-dark"; label: "Dark theme"; checked: !Versions.light; clicked => { Versions.switch(); }
+                }
+                if root.awake: Switch {
+                    icon: "awake"; label: "Keep awake"; checked: Power.state.keep-awake; clicked => { Power.toggle-keep-awake(); }
+                }
+            }
+        }
+        if Media.state.available: NowPlayingRow { }
+    }
+    Rectangle {
+        vertical-stretch: 1;
+        NotificationsPanel { y: 0; width: parent.width; height: min(self.preferred-height, parent.height); list-room: parent.height; }
+    }
+}
+
+export component Dashboard inherits Rectangle {
+    in property <DashboardLayout> layout;
+    // The panel that shows as a page, "" for the Overview.
+    in property <string> page;
+    // Opacity of its parents, for the clock's face.
+    in property <float> fade: 1;
+    // The Overview is back, and the keyboard with it.
+    callback returned();
+    property <length> cards-y: root.layout.strip-height + root.layout.gap;
+    property <length> cards-height: root.layout.height - root.cards-y;
+    // A page has a field open, or a menu on its way, whose focus goes with it.
+    property <bool> asking: root.page == "weather" ? Weather.editing-location
+        : root.page == "network" ? Network.state.password-for != "" || Network.vpn-prompt.kind != ""
+        : root.page == "tray-menu" && Tray.menu.loading;
+    // How far the page goes on past the card while it asks, at its end, whether to keep a display's change.
+    property <length> question: root.page == "display" && Display.seconds-left >= 0 ? max(0px, panel.preferred-height - view.height) : 0px;
+    function tend-page() {
+        // A new timer has its name field take the keyboard. Else the next Tab goes into the page.
+        if root.page != "timer" || Timers.state.open-set { entry.focus(); }
+    }
+    changed asking => {
+        if !root.asking && root.page != "" { root.tend-page(); }
+    }
+    changed question => {
+        if root.question > 0px { view.content-y = -root.question; }
+    }
+    changed page => {
+        view.content-y = 0px;
+        if root.page == "" { root.returned(); } else { root.tend-page(); }
+    }
+    // Opened, it shows no focus until a key is used.
+    init => { Keys.used = false; }
+    min-width: 0px; preferred-width: strip.holds; horizontal-stretch: 1;
+    // Under every card, so that none falls on the one beside it.
+    SurfaceShadow { x: 0; y: 0; width: root.layout.width; height: root.layout.strip-height; }
+    if root.layout.wide: SurfaceShadow { x: 0; y: root.cards-y; width: root.layout.clock-width; height: root.cards-height; }
+    SurfaceShadow { x: root.layout.width - self.width; y: root.cards-y; width: root.layout.control-width; height: root.cards-height; }
+    strip := Strip {
+        x: 0; y: 0; width: root.layout.width; height: root.layout.strip-height; casts: false; rows: root.layout.rows;
+    }
+    if root.layout.wide: Surface {
+        x: 0; y: root.cards-y; width: root.layout.clock-width; height: root.cards-height; casts: false;
+        VerticalLayout { alignment: start; ClockPanel { fade: root.fade; room: root.cards-height; } }
+    }
+    Surface {
+        x: root.layout.width - self.width; y: root.cards-y; width: root.layout.control-width; height: root.cards-height; casts: false;
+        // Hidden behind a page rather than gone, it is found as it was left.
+        Overview { visible: root.page == ""; alone: !root.layout.wide; }
+        Rectangle {
+            visible: root.page != "";
+            entry := FocusScope { width: 0px; height: 0px; enabled: root.page != ""; focus-on-tab-navigation: false; }
+            view := Flickable {
+                width: 100%; height: 100%; mouse-drag-pan-enabled: false; content-height: max(self.height, panel.preferred-height);
+                // A page scrolls as a whole, so its lists don't.
+                panel := VerticalLayout {
+                    property <length> page-width: root.layout.control-width;
+                    property <length> all: 100000px;
+                    alignment: start;
+                    if root.page == "clock": ClockPanel { width: panel.page-width; room: view.height; fade: root.fade; }
+                    if root.page == "timer": TimerPanel { width: panel.page-width; }
+                    if root.page == "power": PowerPanel { width: panel.page-width; }
+                    if root.page == "battery": BatteryPanel { width: panel.page-width; }
+                    if root.page == "audio": AudioPanel { width: panel.page-width; output: true; }
+                    if root.page == "microphone": AudioPanel { width: panel.page-width; output: false; }
+                    if root.page == "notifications": NotificationsPanel { width: panel.page-width; list-room: panel.all; }
+                    if root.page == "network": NetworkPanel { width: panel.page-width; list-room: panel.all; }
+                    if root.page == "bluetooth": BluetoothPanel { width: panel.page-width; list-room: panel.all; }
+                    if root.page == "weather": WeatherPanel { width: panel.page-width; }
+                    if root.page == "keyboard": KeyboardPanel { width: panel.page-width; }
+                    if root.page == "tray-menu": TrayMenuPanel { width: panel.page-width; list-room: panel.all; }
+                    if root.page == "display": DisplayPanel { width: panel.page-width; }
+                }
+            }
+            ScrollHandle {
+                x: parent.width - self.width - Theme.spacing-micro; height: view.height;
+                content-y <=> view.content-y; viewport-height: view.height; content-height: view.content-height;
+            }
+        }
+    }
+}

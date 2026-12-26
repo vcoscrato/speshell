@@ -317,8 +317,12 @@ fn remove(which: impl Fn(&Countdown) -> bool) -> Vec<Countdown> {
         (gone, was_open)
     });
     publish();
+    if !gone.is_empty() {
+        // It may name one of them.
+        crate::bar::tooltip::hide();
+    }
     if was_open && panels::showing() == "timer" {
-        panels::close();
+        panels::back();
     }
     schedule_tick();
     gone
@@ -330,6 +334,9 @@ pub fn any() -> bool {
 
 /// Creates (or reuses) an unset timer and opens its panel at the corresponding chip.
 pub fn create_and_open(screen: &str) {
+    if crate::lock::engaged() {
+        return;
+    }
     let key = with(|st| {
         let existing = st.timers.iter().find(|t| !t.is_set()).map(|t| t.key);
         existing.unwrap_or_else(|| st.push("", 0, Phase::Unset))
@@ -417,8 +424,8 @@ fn find(name: &str, running_filter: Option<bool>) -> Option<i32> {
 }
 
 fn open_panel(key: i32, screen: &str, x: Option<f32>) {
-    if panels::showing() == "timer" && with(|st| st.open_key == key) {
-        return panels::close();
+    if panels::showing_on("timer", screen) && with(|st| st.open_key == key) {
+        return panels::back();
     }
     let exists = with(|st| {
         st.timers.retain(|t| t.key == key || t.is_set());
@@ -453,6 +460,7 @@ fn handle_ipc(args: &str) -> Option<String> {
                 if lines.is_empty() { "idle".into() } else { lines.join("\n") }
             })
         }
+        "new" if crate::lock::engaged() => panels::LOCKED.into(),
         "new" => {
             create_and_open("");
             "ok".into()
@@ -511,13 +519,13 @@ pub fn start() {
             on_toggle => |k| { set_paused(k, None); },
             on_stop => |k| { stop(k); },
             on_rename => |k, n| { mutate(|st| st.timer_mut(k).is_some_and(|t| { t.name = n.trim().into(); true })); },
-            on_begin_preset => |k, n, s| { if begin(Some(k), &n, s.max(0) as u64) { panels::close(); } },
-            on_valid_length => |t| parse_timer(&t, Local::now()).0 > 0,
-            on_begin_typed => |k, nf, lf| {
-                let (secs, parsed) = parse_timer(&lf, Local::now());
-                if begin(Some(k), if nf.trim().is_empty() { &parsed } else { nf.trim() }, secs) { panels::close(); }
+            on_begin_preset => |k, n, s| { if begin(Some(k), &n, s.max(0) as u64) { panels::back(); } },
+            on_has_length => |t| parse_timer(&t, Local::now()).0 > 0,
+            on_begin_typed => |k, t| {
+                let (seconds, name) = parse_timer(&t, Local::now());
+                if begin(Some(k), &name, seconds) { panels::back(); }
             },
-            on_dismiss => panels::close,
+            on_dismiss => panels::back,
         );
     });
     publish();

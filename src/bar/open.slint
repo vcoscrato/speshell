@@ -1,0 +1,10 @@
+// The panel that shows, and on which screen, for the buttons that open them.
+export global Panels {
+    in property <string> open;
+    in property <string> screen;
+    callback toggle(string, string, length);
+    callback align(string, string, length);
+    // From a page of the dashboard to its Overview.
+    callback back();
+    callback close();
+}

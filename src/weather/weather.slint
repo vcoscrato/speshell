@@ -1,5 +1,5 @@
 import { Theme, Skies, Sky } from "../components/theme.slint";
-import { Icon, Label, LabelRole } from "../components/base.slint";
+import { Icon, Label, LabelRole, SkyShade } from "../components/base.slint";
 import { Button, ButtonKind, Field, Pressable } from "../components/controls.slint";
 import { EmptyState } from "../components/layout.slint";
 
@@ -111,10 +111,7 @@ export component WeatherPanel inherits VerticalLayout {
         m-temp := Label { visible: false; text: "-28°"; font-weight: 700; }
         if root.sky.shown: Image { width: 100%; height: 100%; source: root.sky.picture; image-fit: cover; }
         if root.s.ready: Falling { icon: root.s.current-icon; }
-        if root.sky.shown: Rectangle {
-            property <bool> on-dark: (root.ink.red + root.ink.green + root.ink.blue) > 382;
-            background: self.on-dark ? @linear-gradient(90deg, #08081475 0%, #08081400 58%) : @linear-gradient(90deg, #ffffff6b 0%, #ffffff00 58%);
-        }
+        if root.sky.shown: SkyShade { ink: root.ink; }
         place := Pressable {
             x: 12px; y: 9px; width: min(self.preferred-width, parent.width / 2); height: Theme.control-height;
             preferred-width: named.preferred-width; accessible-role: button; accessible-label: "Change the location";

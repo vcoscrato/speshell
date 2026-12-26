@@ -148,6 +148,8 @@ struct Item {
     icons: [Icon; 2],
     menu_path: String,
     item_is_menu: bool,
+    /// The app has no `Activate`.
+    no_activate: bool,
     _watch: Option<Task>,
 }
 
@@ -329,8 +331,10 @@ fn unregister_item(key: &str) {
         return;
     }
     sync_model();
+    // It may name the item.
+    super::tooltip::hide();
     if tray_menu::current_item_key() == key {
-        panels::close();
+        panels::back();
     }
     announce(key.to_string(), false);
 }
@@ -363,12 +367,18 @@ fn register_item(bus_name: String, known_owner: String, path: String) {
             return;
         }
         let at = Address { owner, path, iface };
-        let watch = watch_item(conn, key.clone(), bus_name, at.clone());
-        let mut item = Item { key: key.clone(), at, status: "Active".into(), _watch: Some(watch), ..Default::default() };
+        let watch = watch_item(conn.clone(), key.clone(), bus_name, at.clone());
+        let mut item = Item { key: key.clone(), at: at.clone(), status: "Active".into(), _watch: Some(watch), ..Default::default() };
         apply_props(&mut item, &props);
         with(|h| h.items.push(item));
         sync_model();
-        announce(key, true);
+        announce(key.clone(), true);
+        // Apps made with libayatana, such as Steam, have only a menu, and don't say so in ItemIsMenu.
+        const INTROSPECTABLE: &str = "org.freedesktop.DBus.Introspectable";
+        let about = within(TIMEOUT, bus::call::<String>(&conn, &at.owner, &at.path, INTROSPECTABLE, "Introspect", &())).await;
+        if about.is_some_and(|xml| xml.is_ok_and(|xml| xml.contains(at.iface) && !xml.contains("\"Activate\"") && !xml.contains("'Activate'"))) {
+            of_item(&key, |i| i.no_activate = true);
+        }
     });
 }
 
@@ -416,8 +426,11 @@ fn tell_item<B: serde::Serialize + zbus::zvariant::DynamicType + 'static>(key: &
 }
 
 fn open_item_menu(key: &str, screen: &str, x: f32) {
-    if panels::showing() == "tray-menu" && tray_menu::current_item_key() == key {
-        return panels::close();
+    if crate::lock::engaged() {
+        return;
+    }
+    if panels::showing_on("tray-menu", screen) && tray_menu::current_item_key() == key {
+        return panels::back();
     }
     let menu = |i: &mut Item| {
         let menu = Menu { item: key.into(), owner: i.at.owner.clone(), path: i.menu_path.clone(), theme_path: i.icon_theme_path.clone() };
@@ -428,24 +441,39 @@ fn open_item_menu(key: &str, screen: &str, x: f32) {
             tray_menu::open(menu, title);
             panels::open_at("tray-menu", screen, Some(x));
         }
-        Some(None) => tell_item(key, "ContextMenu", (0i32, 0i32)),
+        // The app draws it, where the panels would cover it.
+        Some(None) => {
+            panels::close();
+            tell_item(key, "ContextMenu", (0i32, 0i32));
+        }
         None => {}
     }
 }
 
 fn activate_item(key: &str, screen: &str, x: f32) {
-    let Some((Address { owner, path, iface }, only_menu, has_menu)) = of_item(key, |i| (i.at.clone(), i.item_is_menu, i.has_menu())) else { return };
+    let of = |i: &mut Item| (i.at.clone(), i.item_is_menu || i.no_activate, i.has_menu(), [strip_status_icon_suffix(&i.id).to_string(), i.title.clone()]);
+    let Some((Address { owner, path, iface }, only_menu, has_menu, names)) = of_item(key, of) else { return };
     if only_menu && has_menu {
         return open_item_menu(key, screen, x);
     }
+    let from_dashboard = panels::dashboard_on(screen);
     panels::close();
     let (key, screen) = (key.to_string(), screen.to_string());
     let _ = slint::spawn_local(async move {
-        if let Ok(conn) = bus::session().await
-            && !matches!(within(TIMEOUT, bus::call::<()>(&conn, &owner, &path, iface, "Activate", &(0i32, 0i32))).await, Some(Ok(())))
-            && has_menu
-            && panels::showing().is_empty()
-        {
+        let Ok(conn) = bus::session().await else { return };
+        if let Some(Ok(())) = within(TIMEOUT, bus::call::<()>(&conn, &owner, &path, iface, "Activate", &(0i32, 0i32))).await {
+            // The compositor may not let the app come forward by itself. A sandboxed one is known by name only.
+            let shown = match bus::pid(&conn, &owner).await {
+                Ok(pid) => compositor::focus_process(pid).await,
+                Err(_) => false,
+            };
+            if !shown {
+                compositor::focus_app(&names).await;
+            }
+        } else if has_menu && !panels::is_open() && crate::launcher::placed().is_none() && crate::notes::placed().is_none() && !crate::lock::engaged() {
+            if from_dashboard {
+                panels::open_dashboard("", &screen);
+            }
             open_item_menu(&key, &screen, x);
         }
     });
@@ -571,6 +599,7 @@ fn handle_ipc(args: &str) -> Option<String> {
             activate_item(k, &s, x);
             "ok".into()
         }
+        ("menu", Some(_)) if crate::lock::engaged() => panels::LOCKED.into(),
         ("menu", Some(k)) => {
             let (s, x) = centered();
             open_item_menu(k, &s, x);
@@ -600,7 +629,7 @@ pub fn start() {
             on_secondary_activate => |k| tell_item(&k, "SecondaryActivate", (0i32, 0i32)),
             on_open_menu => |k, s, x| open_item_menu(&k, &s, x),
             on_scroll => |k, d, o| tell_item(&k, "Scroll", (d, o.to_string())),
-            on_menu_click => tray_menu::click, on_menu_back => tray_menu::back,
+            on_menu_click => tray_menu::click, on_menu_back => || { tray_menu::back(); },
         );
     });
     panels::register("tray-menu", |shown| {

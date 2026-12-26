@@ -5,19 +5,23 @@ use std::cell::{Cell, RefCell};
 use smithay_client_toolkit::{
     dispatch2::Dispatch2,
     reexports::protocols::wp::idle_inhibit::zv1::client::{zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1},
-    shell::WaylandSurface,
+    shell::{
+        WaylandSurface,
+        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerSurface},
+    },
+    shm::slot::{Buffer, SlotPool},
 };
 use wayland_client::{
     Connection, QueueHandle,
     globals::GlobalList,
-    protocol::{wl_seat::WlSeat, wl_surface::WlSurface},
+    protocol::{wl_seat::WlSeat, wl_shm, wl_surface::WlSurface},
 };
 use wayland_protocols::ext::idle_notify::v1::client::{
     ext_idle_notification_v1::{self, ExtIdleNotificationV1},
     ext_idle_notifier_v1::ExtIdleNotifierV1,
 };
 
-use super::{Noop, Shell, Surf, WindowKind, event_loop};
+use super::{Noop, Region, Shell, Surf, WindowKind, event_loop, region};
 
 /// A watch from `watch_idle`, for `unwatch_idle`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -189,17 +193,25 @@ pub fn set_idle_inhibited(inhibit: bool) {
     });
 }
 
-/// The idle inhibitor, held on one of the shell's mapped surfaces while idling is held off.
+/// The idle inhibitor, held on one of the shell's surfaces that last while idling is held off.
 pub(super) struct Idle {
     manager: Option<ZwpIdleInhibitManagerV1>,
     inhibitor: Option<(WlSurface, ZwpIdleInhibitorV1)>,
+    stand_in: Option<StandIn>,
+}
+
+/// A see-through pixel under the windows, for the inhibitor when the shell has neither a bar nor
+/// a wallpaper.
+struct StandIn {
+    layer: LayerSurface,
+    picture: Option<(SlotPool, Buffer)>,
 }
 
 impl Idle {
     pub(super) fn new(globals: &GlobalList, qh: &QueueHandle<Shell>) -> Self {
         let manager = globals.bind::<ZwpIdleInhibitManagerV1, _, _>(qh, 1..=1, Noop).ok();
         INHIBIT_SUPPORTED.set(manager.is_some());
-        Self { manager, inhibitor: None }
+        Self { manager, inhibitor: None, stand_in: None }
     }
 
     fn hold(&mut self, inhibitor: Option<(WlSurface, ZwpIdleInhibitorV1)>) {
@@ -211,31 +223,75 @@ impl Idle {
 }
 
 impl Shell {
-    /// Keeps the inhibitor on a mapped surface while idling is held off: the bar's first,
-    /// else any window's, else a wallpaper's.
+    /// Keeps the inhibitor on a surface that lasts while idling is held off: a bar's, else a
+    /// wallpaper's, else one made for it. A window that comes and goes would let go of it.
     pub(super) fn sync_idle_inhibitor(&mut self) {
-        if !INHIBITED.get() {
-            return self.idle.hold(None);
-        }
-        let mapped =
-            |surface: &WlSurface| self.surfaces.iter().any(|s| s.surface() == Some(surface)) || self.stills.iter().any(|s| s.layer.wl_surface() == surface);
-        if self.idle.inhibitor.as_ref().is_some_and(|(s, _)| mapped(s)) {
+        let Some(manager) = self.idle.manager.clone().filter(|_| INHIBITED.get()) else {
+            self.idle.hold(None);
+            self.idle.stand_in = None;
+            return;
+        };
+        let bar = |s: &&Surf| matches!(&s.adapter.kind, WindowKind::Layer(spec) if spec.borrow().exclusive_zone > 0);
+        let bars = self.surfaces.iter().filter(bar).filter_map(Surf::surface);
+        let mut lasting = bars.chain(self.stills.iter().map(|s| s.layer.wl_surface()));
+        let held = self.idle.inhibitor.as_ref().map(|(surface, _)| surface);
+        if held.is_some_and(|held| lasting.clone().any(|s| s == held)) {
             return;
         }
-        let bar = |s: &&Surf| matches!(&s.adapter.kind, WindowKind::Layer(spec) if spec.borrow().exclusive_zone > 0);
-        let candidate = self
-            .surfaces
-            .iter()
-            .filter(bar)
-            .chain(&self.surfaces)
-            .find_map(Surf::surface)
-            .or_else(|| self.stills.first().map(|s| s.layer.wl_surface()))
-            .cloned();
-        let inhibitor = self.idle.manager.as_ref().zip(candidate).map(|(manager, surface)| {
-            let inhibitor = manager.create_inhibitor(&surface, &self.qh, Noop);
-            (surface, inhibitor)
-        });
-        self.idle.hold(inhibitor);
+        let found = lasting.next().cloned();
+        let stands_in = found.is_none();
+        let surface = found.or_else(|| self.stand_in());
+        if self.idle.inhibitor.as_ref().map(|(held, _)| held) != surface.as_ref() {
+            let inhibitor = surface.map(|surface| {
+                let inhibitor = manager.create_inhibitor(&surface, &self.qh, Noop);
+                (surface, inhibitor)
+            });
+            self.idle.hold(inhibitor);
+        }
+        if !stands_in {
+            self.idle.stand_in = None;
+        }
+    }
+
+    /// The stand-in's surface, made when there is a screen for it.
+    fn stand_in(&mut self) -> Option<WlSurface> {
+        if self.idle.stand_in.is_none() {
+            self.output_state.outputs().next()?;
+            let surface = self.compositor.create_surface(&self.qh);
+            surface.set_input_region(region(&self.compositor, &[]).as_ref().map(Region::wl_region));
+            let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Bottom, Some("speshell-awake"), None);
+            layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+            layer.set_size(1, 1);
+            layer.set_exclusive_zone(-1);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            layer.commit();
+            self.idle.stand_in = Some(StandIn { layer, picture: None });
+        }
+        self.idle.stand_in.as_ref().map(|s| s.layer.wl_surface().clone())
+    }
+
+    /// Gives the stand-in its pixel once it is configured; false for any other surface.
+    pub(super) fn configure_stand_in(&mut self, layer: &LayerSurface) -> bool {
+        let Some(stand_in) = self.idle.stand_in.as_mut().filter(|s| &s.layer == layer) else { return false };
+        if stand_in.picture.is_none()
+            && let Ok(mut pool) = SlotPool::new(4, &self.shm)
+            && let Ok((buffer, pixel)) = pool.create_buffer(1, 1, 4, wl_shm::Format::Argb8888)
+        {
+            pixel.fill(0);
+            if buffer.attach_to(layer.wl_surface()).is_ok() {
+                layer.wl_surface().damage_buffer(0, 0, 1, 1);
+                stand_in.picture = Some((pool, buffer));
+            }
+        }
+        layer.commit();
+        true
+    }
+
+    /// Its screen went, and the stand-in with it; the next sync makes another.
+    pub(super) fn close_stand_in(&mut self, layer: &LayerSurface) {
+        if self.idle.stand_in.take_if(|s| &s.layer == layer).is_some() {
+            self.idle.hold(None);
+        }
     }
 }
 

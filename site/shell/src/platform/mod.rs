@@ -11,7 +11,7 @@ mod screens;
 mod spec;
 
 pub use events::*;
-pub use listeners::{LockEvent, on_caps_lock, on_closed, on_dim_clicked, on_gamma_failed, on_lock, on_outputs_changed, on_wallpaper_shown};
+pub use listeners::{LockEvent, on_back, on_caps_lock, on_closed, on_dim_clicked, on_gamma_failed, on_lock, on_outputs_changed, on_wallpaper_shown};
 pub use screens::{Host, OUTPUT, host, outputs, paste, scale_of, screen, screen_size, set_host, type_text};
 pub use spec::{LayerSpec, with_lock, with_spec};
 
@@ -22,6 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use i_slint_core::window::WindowInner;
 use i_slint_renderer_femtovg::{FemtoVGOpenGLRenderer, FemtoVGOpenGLRendererExt, FemtoVGRendererExt};
 use slint::{
     EventLoopError, PhysicalSize, PlatformError, Window,
@@ -61,6 +62,19 @@ pub fn update_spec(window: &Window, change: impl FnOnce(&mut LayerSpec)) {
     }
 }
 
+/// A window here takes any size at once, so it keeps its surface.
+pub fn instantiate(window: &Window) {
+    WindowInner::from_pub(window).ensure_tree_instantiated();
+}
+
+pub fn remake(_: &Window) {}
+
+pub fn keep_focus(window: &Window, home: impl Fn() + 'static) {
+    if let Some(a) = adapter_of(window) {
+        a.home.replace(Some(Box::new(home)));
+    }
+}
+
 pub fn release(window: &Window) {
     if let Some(a) = adapter_of(window) {
         a.visible.set(false);
@@ -93,6 +107,7 @@ pub struct LayerWindow {
     preferred: Cell<(f32, f32)>,
     frame_hooks: RefCell<Vec<Box<dyn FnMut() -> bool>>>,
     cursor: Cell<&'static str>,
+    home: RefCell<Option<Box<dyn Fn()>>>,
     mapped: RefCell<Option<Mapped>>,
 }
 
@@ -112,6 +127,7 @@ impl LayerWindow {
             preferred: Cell::new((0.0, 0.0)),
             frame_hooks: RefCell::new(Vec::new()),
             cursor: Cell::new("default"),
+            home: RefCell::default(),
             mapped: RefCell::new(None),
         })
     }
@@ -125,6 +141,13 @@ impl LayerWindow {
             wake();
         }
         self.visible.get()
+    }
+
+    fn find_focus(&self) {
+        let lost = WindowInner::from_pub(&self.window).focus_item.borrow().upgrade().is_none();
+        if lost && let Some(home) = &*self.home.borrow() {
+            home();
+        }
     }
 
     pub fn update_spec(&self, change: impl FnOnce(&mut LayerSpec)) {

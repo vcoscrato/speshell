@@ -1,7 +1,7 @@
 // The bar's widgets, by the names [Bar] has for them, and the groups it sets them in.
 import { Theme } from "../components/theme.slint";
 import { Fx } from "../components/fx.slint";
-import { Separator, SpeshellMark, BarButton, Tooltip } from "../components/base.slint";
+import { Separator, SpeshellMark, BarButton, BarTouch } from "../components/base.slint";
 import { Workspaces } from "../core/compositor.slint";
 import { Agenda } from "../clock/agenda.slint";
 import { Clock } from "../clock/clock.slint";
@@ -12,7 +12,7 @@ import { Launcher } from "../launcher/launcher.slint";
 import { Power } from "../power/power.slint";
 import { Bluetooth } from "../network/bluetooth.slint";
 import { Network } from "../network/network.slint";
-import { Panels } from "panels.slint";
+import { Panels } from "open.slint";
 import { Notifications } from "../notifications/notifications.slint";
 import { Weather, WeatherGlyph } from "../weather/weather.slint";
 import { Input } from "../input/input.slint";
@@ -77,6 +77,15 @@ component PanelButton inherits BarButton {
     positioned(x) => { Panels.align(root.panel, Bar.monitor, x); }
 }
 
+// The theme's emblem, the first on the bar and in the dashboard. Its frame lights up, not a box behind it.
+export component EmblemButton inherits BarButton {
+    size: Bar.size; bare: true;
+    SpeshellMark {
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        size: min(28px, Bar.size - Theme.spacing-micro); emblem: Theme.emblem; lit: root.hovered;
+    }
+}
+
 // The dot on a button whose panel has something new.
 component Mark {
     in property <bool> open;
@@ -98,16 +107,16 @@ component WorkspaceButtons inherits HorizontalLayout {
             color: ws.active ? Theme.text-on-accent : ws.occupied ? Theme.text : Theme.subtext; horizontal-alignment: center;
             vertical-alignment: center;
         }
-        ws-touch := TouchArea {
-            mouse-cursor: pointer;
-            clicked => {
+        ws-touch := BarTouch {
+            width: 100%; height: 100%; radius: parent.border-radius; label: "Workspace " + ws.name; tooltip: ws.title;
+            clicked(x, y) => {
                 if !ws.active {
-                    Fx.pick(parent.absolute-position.x, parent.absolute-position.y, parent.width, parent.height, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    Fx.pick(parent.absolute-position.x, parent.absolute-position.y, parent.width, parent.height, self.absolute-position.x + x, self.absolute-position.y + y);
                 }
                 Workspaces.focus(ws.id);
+                Panels.close();
             }
         }
-        Tooltip { width: 100%; height: 100%; text: ws.title; shown: ws-touch.has-hover; delay: 0ms; }
     }
 }
 
@@ -142,7 +151,9 @@ component WeatherButton inherits PanelButton {
 }
 
 // The next event, timers, and the tools at work.
-component ActivityChips inherits Rectangle {
+export component ActivityChips inherits Rectangle {
+    // Only what has to show without the bar.
+    in property <bool> alone;
     property <length> chip-size: Bar.size - Theme.spacing-micro * 2;
     border-radius: min(10px, Bar.size / 3); background: Theme.card;
     HorizontalLayout {
@@ -156,13 +167,13 @@ component ActivityChips inherits Rectangle {
                 if Agenda.state.soon-call { Agenda.join-soon(); } else { Panels.toggle("clock", Bar.monitor, self.center-x); }
             }
         }
-        for timer in (Bar.fold-timers ? [Timers.state.next-chip] : Timers.chips): TimerChip {
+        for timer in (root.alone ? [] : Bar.fold-timers ? [Timers.state.next-chip] : Timers.chips): TimerChip {
             chip: timer; monitor: Bar.monitor; size: root.chip-size; compact: Bar.compact-chips;
             more: Bar.fold-timers ? Timers.chips.length - 1 : 0;
             open: Bar.open-panel == "timer" && (Bar.fold-timers || Timers.state.open-key == timer.key);
             positioned(x) => { Panels.align("timer", Bar.monitor, x); }
         }
-        for chip in Activity.chips: BarButton {
+        for chip in (root.alone ? Activity.lasting : Activity.chips): BarButton {
             size: root.chip-size; compact: Bar.compact-chips; panel-button: false;
             icon: chip.icon; busy: chip.busy; tone: Activity.tint(chip.tone); detail: chip.label + "  "; text: chip.elapsed; label: chip.tooltip;
             clicked => { Activity.act(chip.id, false); }
@@ -179,13 +190,8 @@ component Widget inherits Rectangle {
     width: content.preferred-width > 0px ? ceil(content.preferred-width / 1px) * 1px + Bar.spacing : 0px;
     content := HorizontalLayout {
         x: root.trailing ? 0px : Bar.spacing; width: self.preferred-width; alignment: start;
-        if root.name == "launcher": BarButton {
-            size: Bar.size; label: "Launcher"; open: Launcher.open && Launcher.screen == Bar.monitor;
-            clicked => { Launcher.toggle(Bar.monitor); }
-            SpeshellMark {
-                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-                size: min(28px, Bar.size - Theme.spacing-micro); emblem: Theme.emblem;
-            }
+        if root.name == "launcher": EmblemButton {
+            label: "Launcher"; open: Launcher.open && Launcher.screen == Bar.monitor; clicked => { Launcher.toggle(Bar.monitor); }
         }
         if root.name == "workspaces": WorkspaceButtons { }
         if root.name == "media" && Media.state.available: NowPlayingButton {
@@ -206,16 +212,17 @@ component Widget inherits Rectangle {
         if root.name == "keyboard" && Input.layouts.length > 1: PanelButton {
             panel: "keyboard"; panel-button: false; text: Input.active-code; label: "Keyboard: " + Input.active-name;
             scrolled(dir) => { Input.step-layout(-dir); }
+            right-clicked => { Input.step-layout(1); }
         }
         if root.name == "audio": PanelButton {
             panel: "audio"; icon: Audio.output-icon;
-            label: (Audio.state.output.label != "" ? Audio.state.output.label : "Volume") + ": " + round(Audio.state.output.volume) + "%";
+            label: (Audio.state.output.label != "" ? Audio.state.output.label : "Volume") + ": " + Audio.level(Audio.state.output);
             scrolled(direction) => { Audio.step-volume(true, direction); }
             right-clicked => { Audio.cycle(true); }
         }
         if root.name == "microphone": PanelButton {
             panel: "microphone"; icon: Audio.input-icon;
-            label: (Audio.state.input.label != "" ? Audio.state.input.label : "Mic") + ": " + round(Audio.state.input.volume) + "%";
+            label: (Audio.state.input.label != "" ? Audio.state.input.label : "Mic") + ": " + Audio.level(Audio.state.input);
             scrolled(direction) => { Audio.step-volume(false, direction); }
             right-clicked => { Audio.cycle(false); }
         }
@@ -224,10 +231,7 @@ component Widget inherits Rectangle {
         }
         if root.name == "network": PanelButton {
             panel: "network"; icon: Network.state.icon;
-            label: Network.state.airplane ? "Airplane mode"
-                : Network.state.wired != "" ? "Ethernet"
-                : Network.state.connected != "" ? "Wi-Fi: " + Network.state.connected
-                : Network.state.wifi-enabled ? "Disconnected" : "Wi-Fi off";
+            label: (Network.state.connected != "" && Network.status == Network.state.connected ? "Wi-Fi: " : "") + Network.status;
         }
         if root.name == "bluetooth" && Bluetooth.state.available: PanelButton {
             panel: "bluetooth"; icon: Bluetooth.state.enabled ? "bluetooth" : "bluetooth-off";
@@ -238,7 +242,7 @@ component Widget inherits Rectangle {
             label: Notifications.state.dnd ? "Do not disturb"
                 : Notifications.state.count == 0 ? "Notifications"
                 : Notifications.state.count + (Notifications.state.count == 1 ? " notification" : " notifications");
-            if Notifications.state.count > 0: Mark { open: parent.open; }
+            if Notifications.state.unseen: Mark { open: parent.open; }
         }
         if root.name == "awake" && (Power.battery.on-battery || Power.state.keep-awake): BarButton {
             size: Bar.size; icon: "awake"; label: Power.state.keep-awake ? "Keep awake: on" : "Keep awake: off";
@@ -292,5 +296,31 @@ export component Groups inherits Rectangle {
             names: names; trailing: root.before-clock; divided: !root.alone || self.x > 0px;
             clocks: root.after-clock ? i == 0 : root.before-clock && i == root.groups.length - 1;
         }
+    }
+}
+
+// The room the short forms save, measured apart from what shows so that it is known while they are in use.
+export component ShortForms {
+    in property <bool> clock;
+    in property <bool> weather;
+    in property <bool> activity;
+    // The chips' labels. A chip's is a little over, so none flickers as its time ticks.
+    out property <length> chips: root.activity ? labels.preferred-width + Bar.chip-count * Theme.spacing-xl : 0px;
+    // The timers folded into one.
+    out property <length> folded: root.activity && Bar.fold-timers ? times.preferred-width + Timers.chips.length * Bar.size : 0px;
+    // The date and the temperature.
+    out property <length> others: (root.clock ? date.preferred-width + Theme.spacing-small : 0px)
+        + (root.weather && Bar.show-weather && Weather.state.current-temp != ""
+            ? max(0px, Bar.weather-size + temperature.preferred-width + Theme.spacing-small * 3 - Bar.size) : 0px);
+    visible: false; width: 0px; height: 0px;
+    date := Text { text: Clock.state.date; font-size: Theme.font-body; font-weight: 600; }
+    temperature := Text { text: Weather.state.current-temp; font-size: Theme.font-body; font-weight: 600; }
+    labels := HorizontalLayout {
+        if Agenda.state.soon != "": Text { text: Agenda.state.soon + "  "; font-size: Theme.font-body; font-weight: 600; }
+        for timer in Timers.chips: Text { text: Timers.prefix(timer); font-size: Theme.font-body; font-weight: 600; }
+        for chip in Activity.chips: Text { text: chip.label + "  "; font-size: Theme.font-body; font-weight: 600; }
+    }
+    times := HorizontalLayout {
+        for timer in Timers.chips: Text { text: timer.text; font-size: Theme.font-body; font-weight: 600; }
     }
 }

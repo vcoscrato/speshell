@@ -46,6 +46,8 @@ component BtSection inherits VerticalLayout {
 }
 
 export component BluetoothPanel inherits VerticalLayout {
+    // The most height the list takes before it scrolls.
+    in property <length> list-room: 330px;
     property <int> count: Bluetooth.connected.length + Bluetooth.paired.length + Bluetooth.nearby.length;
     width: Theme.panel-width; padding: Theme.spacing-large; padding-bottom: Theme.spacing-medium;
     PanelTitle {
@@ -73,7 +75,7 @@ export component BluetoothPanel inherits VerticalLayout {
     }
     if Bluetooth.state.enabled && Bluetooth.connected.length > 0: BtSection { devices: Bluetooth.connected; }
     if Bluetooth.state.enabled && (Bluetooth.paired.length > 0 || Bluetooth.nearby.length > 0): ScrollView {
-        max-height: 330px; spacing: 0px;
+        max-height: root.list-room; spacing: 0px;
         if Bluetooth.paired.length > 0: BtSection { title: "Paired"; devices: Bluetooth.paired; }
         if Bluetooth.nearby.length > 0: BtSection { title: "Nearby"; devices: Bluetooth.nearby; }
     }

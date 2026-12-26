@@ -8,6 +8,8 @@ export struct ActivityChipData { id: string, label: string, elapsed: string, ico
 
 export global Activity {
     in property <[ActivityChipData]> chips;
+    // Those to show without the bar too: not a dictation, which has its card.
+    in property <[ActivityChipData]> lasting;
     // A click, or a right click, on a chip.
     callback act(string, bool);
     public pure function tint(tone: string) -> color {

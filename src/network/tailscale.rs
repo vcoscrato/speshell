@@ -158,7 +158,7 @@ fn heard(state: Option<u64>, url: Option<String>) {
         Some(url)
     });
     if let Some(url) = open {
-        launch::run("xdg-open", &["xdg-open".into(), url], None);
+        open_page(url);
     }
     settle();
 }
@@ -230,10 +230,16 @@ pub fn cancel() {
     publish();
 }
 
+/// Opens the login's page in the browser, out from under the panels.
+fn open_page(url: String) {
+    launch::run("xdg-open", &["xdg-open".into(), url], None);
+    crate::bar::panels::close();
+}
+
 pub fn open_login() {
     let url = with(|s| s.auth_url.clone());
     if !url.is_empty() {
-        launch::run("xdg-open", &["xdg-open".into(), url], None);
+        open_page(url);
     }
 }
 

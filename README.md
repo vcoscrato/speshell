@@ -1,9 +1,13 @@
 # Speshell
 
-Speshell (pronounced *special*) is my desktop shell for Arch Linux and Hyprland: a bar, launcher,
-notifications, notes, dictation, and lock and login screens in one program.
+Speshell (pronounced *special*) is my desktop shell for Arch Linux and Hyprland: a bar, dashboard,
+launcher, notifications, notes, dictation, and lock and login screens in one program.
 
 ![Fire with the clock panel open](.github/screenshots/fire.jpg)
+
+Keep the bar, or turn it off and have everything a key away:
+
+![The dashboard in Water by day, without the bar](.github/screenshots/dashboard.jpg)
 
 [Try it in your browser](https://speshell.vcoscrato.com) · [Gallery](.github/screenshots/README.md) · [Benchmarks](benchmarks/README.md)
 
@@ -23,6 +27,7 @@ end)
 
 hl.config({ misc = { allow_session_lock_restore = true } })
 hl.bind("SUPER + SPACE", hl.dsp.exec_cmd("speshell launcher toggle"))
+hl.bind("SUPER + A", hl.dsp.exec_cmd("speshell dashboard"))
 hl.bind("SUPER + N", hl.dsp.exec_cmd("speshell notes toggle"))
 hl.bind("SUPER + L", hl.dsp.exec_cmd("speshell lock"))
 hl.bind("SUPER + D", hl.dsp.exec_cmd("speshell tool dictate"))
@@ -34,11 +39,15 @@ from the Power panel or with `speshell relaunch`. Other compositors with layer-s
 ## Use
 
 - **Super+Space** opens the launcher. Type to find anything. `=` calculates, `?` searches the web and `!` lists shortcuts.
+- **Super+A** opens the dashboard: the clock, calendar, sound, connections, media, notifications, workspaces and
+  tray together. Its top row has your bar's widgets, which open and scroll as they do there. Escape or the
+  mouse's Back button goes back.
 - **Super+N** opens your notes, kept as text files in `~/.local/share/speshell/notes`.
 - **Super+D** dictates. Press again to review, and again to type it. The launcher finds your last five
   under "dictation" until you log out, even those you discarded.
 - **Super+L** locks.
 - Click anything in the bar to open it. Scroll on the speaker or the microphone to change its level.
+  Right-click either to cycle devices, or right-click the keyboard layout to switch to the next one.
 - The clipboard keeps your last 100 copies until you restart. Copies marked secret by password managers are left out.
 
 `speshell help` lists the commands. Some tools need a package:
@@ -57,13 +66,21 @@ from the Power panel or with `speshell relaunch`. Other compositors with layer-s
 Everything is in `~/.config/speshell/config.ini` and applies when you save.
 [The example](shell/config.example.ini) explains every setting.
 
-Choose the bar's widgets and their groups by name:
+Choose the bar's widgets and their groups by name. The dashboard has them too:
 
 ```ini
 [Bar]
 left = launcher | workspaces
 center = media clock weather activity
 right = tray | audio network | notifications battery power
+```
+
+To have nothing on the screen, turn the bar off. The dashboard has what it shows. During a recording or a shared
+screen, and when an event is about to begin, a small pill still says so, unless `activityPill = false`.
+
+```ini
+[Bar]
+enabled = false
 ```
 
 To see your calendars, add their iCal links. In Google Calendar, that is the "Secret address in iCal

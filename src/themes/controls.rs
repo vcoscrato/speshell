@@ -476,6 +476,10 @@ fn interact(key: &WinKey, event: impl FnOnce(&mut dyn InteractionEffect, (f32, f
             let r = crate::bar::rect(&m);
             (m, (r.0, r.1))
         }
+        Win::Activity(_) => match crate::bar::activity::placed() {
+            Some(placed) => placed,
+            None => return,
+        },
         Win::Notes(_) => match crate::notes::placed() {
             Some(placed) => placed,
             None => return,

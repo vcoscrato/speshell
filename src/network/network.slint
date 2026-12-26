@@ -25,6 +25,11 @@ export struct TailscaleState { visible: bool, connected: bool, busy: bool, detai
 
 export global Network {
     in property <NetworkState> state;
+    // In a word or two; the network's name on Wi-Fi.
+    out property <string> status: root.state.airplane ? "Airplane mode"
+        : root.state.wired != "" ? "Ethernet"
+        : root.state.connected != "" ? root.state.connected
+        : root.state.wifi-enabled ? "Disconnected" : "Wi-Fi off";
     in property <[WifiNetwork]> networks;
     in property <[VpnItem]> vpns;
     in property <VpnPrompt> vpn-prompt;
@@ -88,6 +93,8 @@ component VpnLoginForm inherits VerticalLayout {
 }
 
 export component NetworkPanel inherits VerticalLayout {
+    // The most height the list takes before it scrolls.
+    in property <length> list-room: 330px;
     property <NetworkState> net: Network.state;
     property <bool> wifi-ready: root.net.wifi-device && root.net.wifi-enabled;
     width: Theme.panel-width; padding: Theme.spacing-large; padding-bottom: Theme.spacing-medium; spacing: Theme.spacing-tiny;
@@ -202,7 +209,7 @@ export component NetworkPanel inherits VerticalLayout {
     }
     if root.wifi-ready: VerticalLayout {
         if Network.networks.length > 0: ScrollView {
-            max-height: 330px; spacing: 0px;
+            max-height: root.list-room; spacing: 0px;
             for net in Network.networks: DeviceRow {
                 secured: net.secured; title: net.name; detail: net.busy ? net.detail : ""; icon: net.icon; whole: "wifi"; busy: net.busy;
                 actions: net.saved && !net.busy ? [{ id: "forget", text: "Forget", kind: ButtonKind.danger }] : [];

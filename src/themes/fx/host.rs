@@ -35,11 +35,17 @@ impl DialFace {
     }
 
     /// Answers the window's `Fx.dial`. Slint reports the dial as it draws it, so the face drawn
-    /// over the window right after is where the dial is, as faded.
-    pub fn reporter(&self) -> impl Fn(f32, f32, f32, f32) -> f32 + 'static {
-        let dial = self.dial.clone();
+    /// over the window right after is where the dial is, as faded. One that comes back needs a frame to go on.
+    pub fn reporter<W: slint::ComponentHandle + 'static>(&self, window: &W) -> impl Fn(f32, f32, f32, f32) -> f32 + 'static {
+        let (dial, window) = (self.dial.clone(), window.as_weak());
         move |x, y, size, opacity| {
-            dial.set(Dial { x, y, size, opacity });
+            let was = dial.replace(Dial { x, y, size, opacity });
+            if was.size <= 0.0
+                && size > 0.0
+                && let Some(window) = window.upgrade()
+            {
+                window.window().request_redraw();
+            }
             0.0
         }
     }
@@ -62,7 +68,7 @@ impl Effect for DialFace {
     }
 
     fn animating(&self) -> bool {
-        self.shown && self.face.animating()
+        self.shown && self.dial.get().size > 0.0 && self.face.animating()
     }
 
     fn set_frame_rate(&mut self, fps: u32) {
@@ -267,6 +273,15 @@ impl Hosted {
         };
         gpu.copy(window, kept.surface());
         *beneath = Some(kept);
+    }
+}
+
+/// Frees what was kept of Slint's drawing in `window`, whose surface goes.
+pub fn let_go(window: &Rc<crate::platform::LayerWindow>) {
+    let hosted = HOSTS.with_borrow(|hosts| hosts.iter().find(|(w, _)| std::ptr::eq(w.as_ptr(), Rc::as_ptr(window))).map(|(_, h)| h.clone()));
+    if hosted.is_some_and(|h| h.beneath.take().is_some()) {
+        crate::platform::gl::make_current();
+        gpu().collect();
     }
 }
 

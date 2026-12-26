@@ -54,13 +54,21 @@ export component Separator inherits Rectangle {
 export component Surface inherits Rectangle {
     in property <length> radius: Theme.surface-radius;
     in property <color> fill: Theme.bg;
-    border-radius: root.radius; background: root.fill; drop-shadow-color: Theme.shadow; drop-shadow-blur: Shadow.blur;
-    drop-shadow-offset-y: Shadow.drop;
+    // False where a SurfaceShadow under its neighbors too is there for it.
+    in property <bool> casts: true;
+    border-radius: root.radius; background: root.fill; drop-shadow-color: root.casts ? Theme.shadow : transparent;
+    drop-shadow-blur: Shadow.blur; drop-shadow-offset-y: Shadow.drop;
     Rectangle {
         border-radius: root.radius; clip: true;
         @children
     }
     Rectangle { border-radius: root.radius; border-width: Theme.border-width; border-color: Theme.hairline; }
+}
+
+export component SurfaceShadow inherits Rectangle {
+    // Only a filled shape casts one.
+    border-radius: Theme.surface-radius; background: Theme.bg; drop-shadow-color: Theme.shadow; drop-shadow-blur: Shadow.blur;
+    drop-shadow-offset-y: Shadow.drop;
 }
 
 export global Shadow {
@@ -70,14 +78,25 @@ export global Shadow {
     out property <length> room: 48px;
 }
 
+// Between a sky and what is written on its left side in its ink.
+export component SkyShade inherits Rectangle {
+    in property <color> ink;
+    property <bool> on-dark: (root.ink.red + root.ink.green + root.ink.blue) > 382;
+    background: root.on-dark ? @linear-gradient(90deg, #08081475 0%, #08081400 58%) : @linear-gradient(90deg, #ffffff6b 0%, #ffffff00 58%);
+}
+
 export component SpeshellMark inherits Rectangle {
     in property <length> size: 29px;
     in property <image> emblem;
+    // Its frame is all of the accent, as under the pointer.
+    in property <bool> lit;
     property <length> unit: root.size / 29;
+    property <color> left: root.lit ? Theme.accent : Theme.text;
+    animate left { duration: Theme.anim-fast; }
     width: root.size; height: root.size;
-    Rectangle { x: 0; y: 2 * unit; width: 2 * unit; height: 25 * unit; background: Theme.text; }
-    Rectangle { x: 0; y: 2 * unit; width: 9 * unit; height: 2 * unit; background: Theme.text; }
-    Rectangle { x: 0; y: 25 * unit; width: 9 * unit; height: 2 * unit; background: Theme.text; }
+    Rectangle { x: 0; y: 2 * unit; width: 2 * unit; height: 25 * unit; background: root.left; }
+    Rectangle { x: 0; y: 2 * unit; width: 9 * unit; height: 2 * unit; background: root.left; }
+    Rectangle { x: 0; y: 25 * unit; width: 9 * unit; height: 2 * unit; background: root.left; }
     Rectangle { x: 27 * unit; y: 2 * unit; width: 2 * unit; height: 25 * unit; background: Theme.accent; }
     Rectangle { x: 20 * unit; y: 2 * unit; width: 9 * unit; height: 2 * unit; background: Theme.accent; }
     Rectangle { x: 20 * unit; y: 25 * unit; width: 9 * unit; height: 2 * unit; background: Theme.accent; }
@@ -243,6 +262,60 @@ export component TooltipWindow inherits Window {
     face := TooltipFace { width: 100%; height: 100%; text: root.text; }
 }
 
+// Whether the keyboard, rather than the pointer, was last used in the window. What gets the focus after a click
+// doesn't show it.
+export global Keys {
+    in-out property <bool> used: true;
+}
+
+// What a button on the bar takes: clicks and the wheel. On the dashboard's strip, which has the
+// keyboard, Enter and Space too, and Menu or Shift+F10 for a right click.
+export component BarTouch {
+    in property <length> radius;
+    in property <string> label;
+    in property <string> tooltip: root.label;
+    out property <bool> has-hover: touch.has-hover;
+    property <bool> shows-focus;
+    property <bool> focused: focus.has-focus && root.shows-focus;
+    // Where it was clicked, its middle for a key.
+    callback clicked(length, length);
+    callback right-clicked();
+    callback middle-clicked();
+    callback scrolled(PointerScrollEvent) -> EventResult;
+    accessible-role: button; accessible-label: root.label;
+    accessible-action-default => { root.clicked(root.width / 2, root.height / 2); }
+    focus := FocusScope {
+        focus-on-click: false;
+        focus-gained(reason) => { root.shows-focus = reason != FocusReason.programmatic || Keys.used; }
+        key-pressed(event) => {
+            Keys.used = true; root.shows-focus = true;
+            if event.text == Key.Return || event.text == Key.Space {
+                if !event.repeat { root.clicked(root.width / 2, root.height / 2); }
+                return accept;
+            }
+            if event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift) {
+                if !event.repeat { root.right-clicked(); }
+                return accept;
+            }
+            reject
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    if event.button == PointerEventButton.right { root.right-clicked(); }
+                    else if event.button == PointerEventButton.middle { root.middle-clicked(); }
+                }
+            }
+            clicked => { Keys.used = false; root.clicked(self.mouse-x, self.mouse-y); }
+            scroll-event(event) => { root.scrolled(event) }
+        }
+    }
+    FocusRing { shown: root.focused; border-radius: root.radius; }
+    // Show it again on release, above any dropdown the click just opened.
+    Tooltip { width: 100%; height: 100%; text: root.tooltip; shown: (touch.has-hover && !touch.pressed) || root.focused; delay: 0ms; }
+}
+
 export component BarButton inherits Rectangle {
     // Only the highlighted button tracks layout changes for the dropdown.
     out property <length> center-x: self.absolute-position.x + self.width / 2;
@@ -261,6 +334,8 @@ export component BarButton inherits Rectangle {
     in property <length> font-size: Theme.font-body;
     in property <length> horizontal-padding: Theme.spacing-small;
     in property <bool> panel-button: true;
+    // Shows by itself that it is pointed at, with nothing behind it.
+    in property <bool> bare;
     in property <string> label;
     out property <bool> hovered: touch.has-hover;
     callback clicked();
@@ -271,7 +346,7 @@ export component BarButton inherits Rectangle {
     min-width: root.size; horizontal-stretch: 0;
     preferred-width: root.shown-text == "" ? root.size : max(root.size, content.preferred-width + root.horizontal-padding * 2);
     height: root.size; border-radius: min(10px, root.size / 3);
-    background: root.open || touch.has-hover ? Theme.card : Theme.card.with-alpha(0);
+    background: !root.bare && (root.open || touch.has-hover) ? Theme.card : Theme.card.with-alpha(0);
     animate background { duration: Theme.anim-fast; }
     content := HorizontalLayout {
         alignment: center; spacing: Theme.spacing-small;
@@ -284,26 +359,21 @@ export component BarButton inherits Rectangle {
         }
     }
     @children
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        pointer-event(event) => {
-            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                root.right-clicked();
-            }
-        }
-        clicked => {
+    touch := BarTouch {
+        width: 100%; height: 100%; radius: root.border-radius; label: root.label != "" ? root.label : root.shown-text;
+        right-clicked => { root.right-clicked(); }
+        clicked(x, y) => {
             if !root.open {
-                Fx.pick(root.absolute-position.x, root.absolute-position.y, root.width, root.height, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                Fx.pick(root.absolute-position.x, root.absolute-position.y, root.width, root.height, root.absolute-position.x + x, root.absolute-position.y + y);
             }
             root.clicked();
         }
-        scroll-event(event) => {
+        scrolled(event) => {
             if (event.delta-y > 0) { root.scrolled(1); return accept; }
             if (event.delta-y < 0) { root.scrolled(-1); return accept; }
             reject
         }
     }
-    Tooltip { width: 100%; height: 100%; text: root.label; shown: touch.has-hover && !root.open; delay: 0ms; }
 }
 
 // The thumb of a Flickable whose content overflows: it shows where the view is and drags it.

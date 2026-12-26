@@ -302,12 +302,12 @@ impl LayerWindow {
         self.request_redraw();
     }
 
-    pub(super) fn unmap(&self) {
+    pub(super) fn unmap(self: &Rc<Self>) {
         let Some(m) = self.mapped.take() else { return };
-        let taken = m.screen.focus.borrow().as_ref().is_some_and(|f| std::ptr::eq(&**f, self));
+        crate::themes::fx::host::let_go(self);
+        let taken = m.screen.focus.borrow().as_ref().is_some_and(|f| Rc::ptr_eq(f, self));
         if taken {
-            m.screen.focus.take();
-            self.window.dispatch_event(WindowEvent::WindowActiveChanged(false));
+            give_keyboard(&m.screen, None);
         }
         self.window.dispatch_event(WindowEvent::PointerExited);
         m.canvas.remove();
@@ -497,6 +497,8 @@ pub(super) fn reserve() -> bool {
 fn key_text(key: &str) -> Option<SharedString> {
     Some(match key {
         "F2" => Key::F2.into(),
+        "F10" => Key::F10.into(),
+        "ContextMenu" => Key::Menu.into(),
         "Escape" => Key::Escape.into(),
         "Enter" => Key::Return.into(),
         "Backspace" => Key::Backspace.into(),
@@ -533,6 +535,7 @@ fn key(event: &KeyboardEvent, pressed: bool) {
     let Some(text) = (if shifted_tab { Some(Key::Backtab.into()) } else { key_text(&key) }) else { return };
     event.prevent_default();
     event.stop_propagation();
+    window.find_focus();
     press(&window.window, text, pressed, event.repeat());
 }
 
