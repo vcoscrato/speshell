@@ -373,8 +373,12 @@ fn timeout_for(asked: i32, urgency: u8) -> Option<Duration> {
     }
 }
 
+pub fn do_not_disturb() -> bool {
+    with(|s| s.dnd)
+}
+
 pub fn shows_toast(critical: bool) -> bool {
-    !with(|s| s.dnd) || critical
+    !do_not_disturb() || critical
 }
 
 fn push_toast(note: Note, duration: Option<Duration>) {
@@ -756,7 +760,7 @@ fn command(args: &str) -> Option<String> {
             return Some(with(|s| s.history.iter().map(|n| format!("{}\t{}\t{}", n.key, n.text.app, n.text.summary)).collect::<Vec<_>>().join("\n")));
         }
         ("dnd", state) => {
-            return ipc::switch(state.unwrap_or("get"), with(|s| s.dnd), |on| {
+            return ipc::switch(state.unwrap_or("get"), do_not_disturb(), |on| {
                 set_dnd(on);
                 Ok(())
             });

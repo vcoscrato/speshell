@@ -44,6 +44,14 @@ wait_for_reply() {
 
 config=/root/.config/speshell/config.ini
 mkdir -p "${config%/*}"
+# Observe the actual player arguments without a sound server.
+cat >/usr/local/bin/pw-play <<'PLAYER'
+#!/bin/bash
+file=${!#}
+test -s "$file" && echo "$file" >>/tmp/cues
+PLAYER
+chmod +x /usr/local/bin/pw-play
+: >/tmp/cues
 printf '[Bar]\nheight = invalid\n' > "$config"
 speshell --no-duplicate > /out/shell.log 2>&1 &
 shell_pid=$!
@@ -90,6 +98,9 @@ expect ok msg notes set 'Olá, world!'
 expect ok msg notes delete Scratch
 expect ok msg notes undo
 expect 'Olá, world!' msg notes get Scratch
+wait_for_reply /speshell/themes/cosmos/hello.ogg head -1 /tmp/cues
+shell timer start 1s Chime
+wait_for_reply /speshell/sounds/timer.ogg tail -1 /tmp/cues
 expect on msg notifications dnd on
 notify-send -a Test 'Smoke test'
 grep -q 'Smoke test' <<< "$(shell msg notifications list)"
@@ -151,6 +162,9 @@ wtype -k Shift_L -s 400 -k Return -s 250
 
 # Capture the isolated output and verify the native clipboard receives the saved PNG.
 expect ok msg tool screenshot screen
+wait_for_reply /speshell/sounds/screenshot.ogg tail -1 /tmp/cues
+expect on msg notifications dnd on
+[[ $(wc -l </tmp/cues) == 3 ]]
 for _ in {1..60}; do
     if grep -qx image/png <<<"$(wl-paste --list-types 2>/dev/null)"; then break; fi
     sleep 0.1

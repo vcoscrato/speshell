@@ -296,7 +296,11 @@ fn schedule_tick() {
 
 fn tick() {
     let now = SystemTime::now();
-    for t in remove(|t| t.running() && t.left(now) == 0) {
+    let expired = remove(|t| t.running() && t.left(now) == 0);
+    if !expired.is_empty() {
+        crate::audio::cues::timer();
+    }
+    for t in expired {
         let title = if t.name.is_empty() { "Time's up" } else { t.name.as_str() };
         crate::notifications::notice(&format!("timer-{}", t.key), title, &format!("Your {} timer has ended.", format_duration(t.total)), true, false);
     }

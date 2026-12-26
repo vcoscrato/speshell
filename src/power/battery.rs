@@ -214,7 +214,10 @@ fn warn() {
     match now {
         Warned::None => crate::notifications::dismiss_notice("battery"),
         Warned::Low => crate::notifications::notice("battery", "Battery low", &body, false, false),
-        Warned::Critical => crate::notifications::notice("battery", "Battery critically low", &body, true, true),
+        Warned::Critical => {
+            crate::notifications::notice("battery", "Battery critically low", &body, true, true);
+            crate::audio::cues::critical_battery();
+        }
     }
 }
 

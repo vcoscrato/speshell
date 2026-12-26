@@ -87,6 +87,7 @@ async fn screenshot(mut grim: Command) -> io::Result<()> {
     }
     let path = file.display().to_string();
     let png = blocking::unblock(move || files::write_new(&file, &output.stdout).map(|()| output.stdout)).await?;
+    crate::audio::cues::screenshot();
     let title = if clipboard::copy_image(&png) { "Screenshot copied" } else { "Screenshot saved without copying" };
     let saved = format!("Saved as {}", basename(&path));
     if launch::has_command("swappy") {

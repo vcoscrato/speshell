@@ -150,6 +150,13 @@ settings_schema! {
         device_names: Vec<(String, String)> => map("Audio.DeviceNames");
         input_device_names: Vec<(String, String)> => map("Audio.InputDeviceNames");
     },
+    sounds: Sounds ("Sounds") {
+        volume: i64 => "volume", 65, integer(0, 100);
+        hello: bool => "hello", true, boolean;
+        timer: bool => "timer", true, boolean;
+        screenshot: bool => "screenshot", true, boolean;
+        critical_battery: bool => "criticalBattery", true, boolean;
+    },
     notes: Notes ("Notes") {
         width: i64 => "width", 20, integer(1, 100);
     },

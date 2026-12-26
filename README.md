@@ -77,6 +77,10 @@ Work = https://calendar.google.com/calendar/ical/…/basic.ics
 The weather comes from [Open-Meteo](https://open-meteo.com/). Unless you set a `location`,
 [ipinfo.io](https://ipinfo.io/) estimates it from your IP address.
 
+Each theme has a short greeting at login. Speshell also plays a sound when a timer ends, a screenshot is saved
+or the battery is critically low. Do Not Disturb silences all four. Under `[Sounds]`, set `volume = 0` to keep
+them silent, or turn off just one, for example `hello = false`.
+
 ## Dictation
 
 Speech is transcribed on your computer, with `onnxruntime-cpu` and a 670 MB download the first time. With a
@@ -105,6 +109,8 @@ accent = #f0702f
 
 `effects` is a built-in theme's, or `none`. [Cosmos](shell/themes/cosmos/theme.ini) has every color, and `[Light]`
 holds a light version's. Apps can follow the colors through `~/.local/share/speshell/palette.json` or matugen templates.
+
+Add a short `hello.ogg` (Vorbis) beside `theme.ini` for a custom greeting. Without it, Sunset uses Fire’s greeting.
 
 ## Login screen
 
