@@ -9,18 +9,18 @@ use std::{
 };
 
 pub fn matching(dir: &Path, pred: impl Fn(&OsStr) -> bool + 'static, changed: impl Fn() + 'static) {
-    std::mem::forget(watch(dir, pred, changed));
+    std::mem::forget(matching_task(dir, pred, changed));
 }
 
 pub fn file_task(dir: &Path, name: OsString, changed: impl Fn() + 'static) -> Option<super::Task> {
-    Some(watch(dir, move |n| n == name, changed))
+    matching_task(dir, move |n| n == name, changed)
 }
 
 pub fn file(dir: &Path, name: OsString, changed: impl Fn() + 'static) {
     matching(dir, move |n| n == name, changed);
 }
 
-fn watch(dir: &Path, pred: impl Fn(&OsStr) -> bool + 'static, changed: impl Fn() + 'static) -> super::Task {
+pub fn matching_task(dir: &Path, pred: impl Fn(&OsStr) -> bool + 'static, changed: impl Fn() + 'static) -> Option<super::Task> {
     let dir = dir.to_path_buf();
     let (hit, waker) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(None::<Waker>)));
     std::fs::on_change({
@@ -32,7 +32,7 @@ fn watch(dir: &Path, pred: impl Fn(&OsStr) -> bool + 'static, changed: impl Fn()
             }
         }
     });
-    super::spawn(async move {
+    Some(super::spawn(async move {
         loop {
             poll_fn(|cx| {
                 waker.set(Some(cx.waker().clone()));
@@ -41,5 +41,5 @@ fn watch(dir: &Path, pred: impl Fn(&OsStr) -> bool + 'static, changed: impl Fn()
             .await;
             changed();
         }
-    })
+    }))
 }

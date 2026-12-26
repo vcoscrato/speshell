@@ -48,23 +48,30 @@ const socket = new WebSocket(tab.webSocketDebuggerUrl);
 await new Promise((done) => (socket.onopen = done));
 const asked = new Map();
 socket.onmessage = ({ data }) => {
-  const { id, result } = JSON.parse(data);
-  asked.get(id)?.(result);
+  const { id, result, error } = JSON.parse(data);
+  const reply = asked.get(id);
+  asked.delete(id);
+  if (reply) error ? reply.reject(new Error(error.message)) : reply.resolve(result);
 };
 let last = 0;
-const call = (method, params = {}) => new Promise((done) => {
-  asked.set(++last, done);
+const call = (method, params = {}) => new Promise((resolve, reject) => {
+  asked.set(++last, { resolve, reject });
   socket.send(JSON.stringify({ id: last, method, params }));
 });
-const run = async (expression) => (await call('Runtime.evaluate', { expression, awaitPromise: true })).result.value;
+async function run(expression) {
+  const { result, exceptionDetails } = await call('Runtime.evaluate', { expression, awaitPromise: true });
+  if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text);
+  return result.value;
+}
 
-fs.mkdirSync(pictures, { recursive: true });
-await sleep(3500);
-for (const [name, { part = name, x, after = 1800 }] of Object.entries(TAKES)) {
-  if (only.length && !only.includes(name)) continue;
+async function capture(name, { part = name, x, after = 1800 }) {
   await call('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: SIDE, deviceScaleFactor: 1.5, mobile: false });
   await call('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
-  while (!(await run('document.documentElement.classList.contains("ready")'))) await sleep(100);
+  const deadline = Date.now() + 30000;
+  while (!(await run('document.documentElement.classList.contains("ready")'))) {
+    if (Date.now() > deadline) throw new Error(`${name}: the live desktop did not start within 30 seconds. Check WebGL and the site build.`);
+    await sleep(100);
+  }
   await sleep(800);
   // The windows, without the page's own.
   await run('document.querySelectorAll(".card").forEach((card) => (card.style.visibility = "hidden"))');
@@ -79,8 +86,17 @@ for (const [name, { part = name, x, after = 1800 }] of Object.entries(TAKES)) {
   fs.writeFileSync(path.join(pictures, name + '.jpg'), Buffer.from(data, 'base64'));
   console.log(name);
 }
-chromium.kill();
-await sleep(300);
-fs.rmSync(profile, { recursive: true, force: true });
-server.close();
-process.exit();
+
+try {
+  fs.mkdirSync(pictures, { recursive: true });
+  await sleep(3500);
+  for (const [name, take] of Object.entries(TAKES)) {
+    if (!only.length || only.includes(name)) await capture(name, take);
+  }
+} finally {
+  socket.close();
+  chromium.kill();
+  await sleep(300);
+  fs.rmSync(profile, { recursive: true, force: true });
+  server.close();
+}

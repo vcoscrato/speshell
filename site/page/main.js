@@ -1,32 +1,50 @@
 // Three workspaces, each with one of the page's own cards as its first window. Without the desktop, they are pictures below each other.
-import * as desk from './desk.js';
+let desk;
 
 const root = document.documentElement;
 const steps = [...document.querySelectorAll('.step')];
 
-for (const button of document.querySelectorAll('[data-copy]')) {
-  button.addEventListener('click', async () => {
+const stage = document.getElementById('stage');
+const room = matchMedia('(min-width: 740px) and (min-height: 600px)');
+
+document.addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-copy]');
+  if (!button) return;
+  try {
     await navigator.clipboard.writeText(button.dataset.copy);
     button.textContent = 'Copied';
-    setTimeout(() => (button.textContent = 'Copy'), 1600);
-  });
-}
+  } catch {
+    getSelection().selectAllChildren(button.previousElementSibling);
+    button.textContent = 'Selected';
+  }
+  clearTimeout(button.reset);
+  button.reset = setTimeout(() => (button.textContent = 'Copy'), 1600);
+});
 
 // ── The settings on the page: a click gives a line its other value ──
-
-const values = [...document.querySelectorAll('[data-values]')];
 
 function setting(button) {
   const text = desk.shell.read(desk.CONFIG);
   const { section, key } = button.dataset;
-  const at = text.indexOf(`\n${key} = `, text.indexOf(`[${section}]`)) + key.length + 4;
-  const end = text.indexOf('\n', at);
-  return { value: text.slice(at, end), set: (value) => desk.shell.write(desk.CONFIG, text.slice(0, at) + value + text.slice(end)) };
+  const lines = text.split('\n');
+  const start = lines.indexOf(`[${section}]`);
+  const prefix = key + ' = ';
+  for (let i = start + 1; start >= 0 && i < lines.length && !lines[i].startsWith('['); i++) {
+    if (lines[i].startsWith(prefix)) {
+      return {
+        value: lines[i].slice(prefix.length),
+        set(value) {
+          lines[i] = prefix + value;
+          desk.shell.write(desk.CONFIG, lines.join('\n'));
+        },
+      };
+    }
+  }
 }
 
 function turn(button) {
-  const { value, set } = setting(button);
-  set(button.dataset.values.split(' ').find((v) => v !== value));
+  const entry = setting(button);
+  if (entry) entry.set(button.dataset.values.split(' ').find((v) => v !== entry.value));
 }
 
 // ── The parts ───────────────────────────────────────────────
@@ -55,29 +73,36 @@ const parts = {
 };
 
 function live() {
-  root.classList.add('ready');
+  stage.querySelectorAll('[inert].config, [inert].themes').forEach((el) => (el.inert = false));
   desk.open('terminal').api.run('fastfetch');
   desk.open('text', 2);
   desk.open('docs', 2);
   desk.open('terminal', 3).api.run('speshell theme list');
-  for (const button of document.querySelectorAll('[data-part]')) {
+  for (const button of stage.querySelectorAll('[data-part]')) {
+    button.removeAttribute('aria-pressed');
     button.addEventListener('click', () => {
       desk.use(true);
       parts[button.dataset.part]();
     });
   }
-  const read = () => values.forEach((b) => (b.textContent = setting(b).value));
+  const values = [...stage.querySelectorAll('[data-values]')];
+  const read = () => values.forEach((b) => {
+    const entry = setting(b);
+    b.disabled = !entry;
+    if (entry) b.textContent = entry.value;
+  });
+  read();
   values.forEach((b) => b.addEventListener('click', () => turn(b)));
   desk.on('file', (path) => path === desk.CONFIG && read());
 
-  const worn = [...document.querySelectorAll('[data-theme-id]')];
+  const worn = [...stage.querySelectorAll('[data-theme-id]')];
   const mark = () => worn.forEach((b) => b.setAttribute('aria-pressed', b.dataset.themeId === root.dataset.theme));
   worn.forEach((b) => b.addEventListener('click', () => desk.open('terminal').api.type('speshell theme set ' + b.dataset.themeId)));
   desk.on('theme', mark);
   mark();
 
   desk.on('use', () => turnOf++);
-  document.querySelector('[data-next]').addEventListener('click', () => desk.go(2));
+  stage.querySelector('[data-next]').addEventListener('click', () => desk.go(2));
 }
 
 /** A tap on a part shows its picture. */
@@ -85,37 +110,39 @@ function still() {
   const picture = document.querySelector('#parts .still');
   const buttons = [...document.querySelectorAll('[data-part]')];
   const pick = (button) => {
-    if (root.classList.contains('live')) return;
     picture.src = `pictures/${button.dataset.part}.jpg`;
     picture.alt = button.textContent;
     buttons.forEach((b) => b.setAttribute('aria-pressed', b === button));
   };
   buttons.forEach((b) => b.addEventListener('click', () => pick(b)));
   pick(buttons[0]);
-  frozen(true);
 }
 
-const frozen = (on) => (document.querySelector('.config').inert = document.querySelector('.themes').inert = on);
-
+// Keep the page usable while the desktop loads, on a small screen, or if any part fails.
 async function begin() {
-  if (await desk.start(steps.map((step) => step.querySelector('.card'))).catch((e) => console.error(e))) {
-    frozen(false);
-    document.querySelectorAll('[data-part]').forEach((b) => b.removeAttribute('aria-pressed'));
-    return live();
+  try {
+    desk = await import('./desk.js');
+    const cards = steps.map((step) => step.querySelector('.card').cloneNode(true));
+    if (!(await desk.start(cards))) return;
+    live();
+    const fit = () => {
+      if (room.matches) {
+        const seen = steps.findLastIndex((step) => step.getBoundingClientRect().top < innerHeight / 2);
+        desk.go(seen + 1);
+      } else {
+        turnOf++;
+      }
+      stage.inert = !room.matches;
+      root.classList.toggle('live', room.matches);
+    };
+    room.addEventListener('change', fit);
+    fit();
+    root.classList.add('ready');
+  } catch (error) {
+    console.error('The desktop could not start.', error);
   }
-  console.warn('The desktop needs WebGL 2 on a graphics card: here are pictures instead.');
-  root.classList.remove('live');
-  still();
 }
 
+still();
 if (room.matches) begin();
-else {
-  still();
-  // A tiled window that is given more room.
-  const grown = () => {
-    const seen = steps.findLastIndex((step) => step.getBoundingClientRect().top < innerHeight / 2);
-    root.classList.add('live');
-    begin().then(() => desk.go(seen + 1));
-  };
-  room.addEventListener('change', grown, { once: true });
-}
+else room.addEventListener('change', begin, { once: true });

@@ -14,7 +14,7 @@ use std::{
 
 use super::search::ResultRow;
 use crate::LauncherScope as Scope;
-use crate::core::{desktop, files, launch, paths};
+use crate::core::{Task, desktop, files, launch, paths, watch};
 
 pub const ICON_PX: u32 = 72;
 
@@ -213,14 +213,17 @@ fn desktop() -> String {
     std::env::var("XDG_CURRENT_DESKTOP").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| crate::core::compositor::desktop_name().into())
 }
 
-fn scan(dir: &Path, prefix: &str, desktop: &str, depth: u8, visited: &mut HashSet<(u64, u64)>, seen: &mut HashSet<String>, out: &mut Vec<App>) {
+type Directories = HashMap<(u64, u64), PathBuf>;
+
+fn scan(dir: &Path, prefix: &str, desktop: &str, depth: u8, visited: &mut Directories, seen: &mut HashSet<String>, out: &mut Vec<App>) {
     if depth >= 8 {
         return;
     }
     let Ok(meta) = std::fs::metadata(dir) else { return };
-    if !meta.is_dir() || !visited.insert((meta.dev(), meta.ino())) {
+    if !meta.is_dir() || visited.contains_key(&(meta.dev(), meta.ino())) {
         return;
     }
+    visited.insert((meta.dev(), meta.ino()), dir.to_owned());
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -295,28 +298,37 @@ fn stamp() -> Stamp {
         .collect()
 }
 
-fn load() -> Vec<App> {
-    let (mut seen, mut visited, desktop, mut apps) = (HashSet::new(), HashSet::new(), desktop(), Vec::new());
+fn load() -> (Vec<App>, Directories) {
+    let (mut seen, mut visited, desktop, mut apps) = (HashSet::new(), Directories::new(), desktop(), Vec::new());
     for dir in paths::data_dirs() {
         scan(&dir.join("applications"), "", &desktop, 0, &mut visited, &mut seen, &mut apps);
     }
-    apps
+    (apps, visited)
+}
+
+#[derive(Default)]
+struct Index {
+    stamp: Option<Stamp>,
+    apps: Rc<Vec<App>>,
+    _watches: Vec<Task>,
 }
 
 thread_local! {
-    static INDEX: RefCell<(Option<Stamp>, Rc<Vec<App>>)> = RefCell::default();
+    static INDEX: RefCell<Index> = RefCell::default();
 }
 
-fn keep(stamp: Stamp, apps: Vec<App>) -> Rc<Vec<App>> {
+fn keep(stamp: Stamp, (apps, dirs): (Vec<App>, Directories)) -> Rc<Vec<App>> {
+    // Editing a file in place or adding one in a subdirectory leaves the root mtime alone.
+    let watches = dirs.values().filter_map(|dir| watch::matching_task(dir, |_| true, || INDEX.with_borrow_mut(|i| i.stamp = None))).collect();
     let apps = Rc::new(apps);
-    INDEX.set((Some(stamp), apps.clone()));
+    INDEX.set(Index { stamp: Some(stamp), apps: apps.clone(), _watches: watches });
     apps
 }
 
 /// The installed applications, read again once an applications directory changed.
 pub fn index() -> Rc<Vec<App>> {
     let now = stamp();
-    match INDEX.with_borrow(|(known, apps)| (known.as_ref() == Some(&now)).then(|| apps.clone())) {
+    match INDEX.with_borrow(|i| (i.stamp.as_ref() == Some(&now)).then(|| i.apps.clone())) {
         Some(apps) => apps,
         None => keep(now, load()),
     }
@@ -324,7 +336,7 @@ pub fn index() -> Rc<Vec<App>> {
 
 /// `index`, looking at the disk off the loop.
 pub async fn current() -> Rc<Vec<App>> {
-    let (known, apps) = INDEX.with_borrow(|(known, apps)| (known.clone(), apps.clone()));
+    let (known, apps) = INDEX.with_borrow(|i| (i.stamp.clone(), i.apps.clone()));
     let fresh = blocking::unblock(move || {
         let now = stamp();
         (known.as_ref() != Some(&now)).then(|| (now, load()))
@@ -433,10 +445,24 @@ mod tests {
 
         let user = tempfile::tempdir().unwrap();
         fs::write(user.path().join("editor.desktop"), "[Desktop Entry]\nHidden=true\n").unwrap();
-        let (mut seen, mut visited, mut apps) = (HashSet::new(), HashSet::new(), Vec::new());
+        let (mut seen, mut visited, mut apps) = (HashSet::new(), Directories::new(), Vec::new());
         scan(user.path(), "", "sway", 0, &mut visited, &mut seen, &mut apps);
         scan(dir.path(), "", "sway", 0, &mut visited, &mut seen, &mut apps);
         assert!(apps.is_empty());
+    }
+
+    #[test]
+    fn tracks_nested_application_directories_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("vendor");
+        fs::create_dir(&nested).unwrap();
+        std::os::unix::fs::symlink(dir.path(), nested.join("loop")).unwrap();
+        fs::write(nested.join("edit.desktop"), "[Desktop Entry]\nType=Application\nName=Editor\nExec=edit\n").unwrap();
+        let (mut dirs, mut apps) = (Directories::new(), Vec::new());
+        scan(dir.path(), "", "sway", 0, &mut dirs, &mut HashSet::new(), &mut apps);
+        assert_eq!(dirs.len(), 2);
+        assert!(dirs.values().any(|path| path == &nested));
+        assert_eq!(apps[0].id, "vendor-edit");
     }
 
     #[test]

@@ -123,6 +123,13 @@ def change(text, there, instead, file):
     return pattern.sub(instead if there is pattern else lambda _: instead, text)
 
 
+def check_sources(wanted, folder, rules):
+    """A renamed file would otherwise silently skip every rule for it."""
+    for file, _, _ in rules:
+        if f"{folder}/{file}" not in wanted:
+            raise SystemExit(f"Missing source for website rule: {folder}/{file}")
+
+
 def fit(name, text):
     for file, there, instead in RULES:
         if file == name:
@@ -143,6 +150,7 @@ def borrow(wanted):
             for there, instead in (rule[1:] for rule in rules if rule[0] == file):
                 text = change(text, there, instead, f"{name}/{file}")
             wanted[f"{name}/{file}"] = (("#![allow(warnings)]\n" if file == "src/lib.rs" else "") + text).encode()
+        check_sources(wanted, name, rules)
 
 
 def assemble():
@@ -154,6 +162,7 @@ def assemble():
             wanted[f"src/{name}"] = (
                 fit(name, path.read_text()) if path.suffix in {".rs", ".slint"} else path.read_bytes()
             )
+    check_sources(wanted, "src", RULES)
     for path in (HERE / "shell").rglob("*"):
         if path.is_file():
             wanted[str(path.relative_to(HERE / "shell"))] = path.read_bytes()

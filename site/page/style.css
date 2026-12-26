@@ -31,7 +31,7 @@ h2 { font-size: 25px; line-height: 1.2; letter-spacing: -.01em; }
 .card h1 + p { margin-top: 10px; font-size: 17px; line-height: 1.5; }
 .install { display: flex; align-items: center; justify-content: space-between; padding: 5px 5px 5px 14px; border-radius: 11px; background: var(--crust); }
 .row { display: flex; align-items: center; gap: 18px; font-size: 15px; }
-.aside { font-size: 13px; color: var(--subtext0); }
+.aside, .aside-note { font-size: 13px; color: var(--subtext0); }
 .chips { display: flex; flex-wrap: wrap; gap: 7px; }
 .config { padding: 14px 16px; border-radius: 11px; background: var(--crust); line-height: 27px; }
 .config i { font-style: normal; color: var(--subtext0); }
@@ -42,11 +42,10 @@ h2 { font-size: 25px; line-height: 1.2; letter-spacing: -.01em; }
 
 /* ── The desktop ──────────────────────────────────────────── */
 
-.stage { display: none; }
+.stage[inert] { visibility: hidden; }
 .live body { overflow: hidden; }
-.live .stage { display: block; position: fixed; inset: 0; overflow: clip; background: var(--crust) center / cover; user-select: none; isolation: isolate; outline: none; }
-.live:not(.ready) .stage { background-image: url(speshell/themes/cosmos/black-hole.jpg); }
-.live main, .live .aside, :root:not(.live) .only-live { display: none; }
+.stage { min-width: 740px; min-height: 600px; position: fixed; inset: 0; overflow: clip; background: var(--crust) center / cover; user-select: none; isolation: isolate; outline: none; }
+.live body > main, .stage .aside, main .only-live { display: none; }
 
 .stage > * { position: absolute; }
 .speshell-wallpaper, .speshell-night { inset: 0; pointer-events: none; }
@@ -96,7 +95,7 @@ h2 { font-size: 25px; line-height: 1.2; letter-spacing: -.01em; }
 /* ── Without the desktop: pictures ────────────────────────── */
 
 :root:not(.live) body > main { max-width: 560px; margin: 0 auto; padding: 48px 20px; display: grid; gap: 64px; }
-:root:not(.live) [inert] button { padding: 0; background: none; }
+main [inert] button { padding: 0; background: none; }
 .still { display: block; width: 100%; height: auto; aspect-ratio: 1; margin-top: 20px; border-radius: 14px; background: var(--crust); }
 
 @media (prefers-reduced-motion: reduce) {

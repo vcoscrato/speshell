@@ -142,7 +142,9 @@ pub(super) fn take_changed() -> bool {
 /// Makes an element of the page the screen, or takes its new size.
 pub fn screen(element: HtmlElement, width: i32, height: i32, scale: f64) {
     if let Some(screen) = the() {
-        if screen.size.replace((width, height)) != (width, height) || screen.scale.replace(scale) != scale {
+        let old_size = screen.size.replace((width, height));
+        let old_scale = screen.scale.replace(scale);
+        if old_size != (width, height) || old_scale != scale {
             for a in adapters() {
                 a.spec_dirty.set(true);
             }

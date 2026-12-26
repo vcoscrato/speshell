@@ -14,15 +14,10 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="themes/cosmos.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
-<script>
-// The desktop needs room, about half a screen's; until it has that, or without WebGL (main.js), the page has pictures.
-const room = matchMedia('(min-width: 740px) and (min-height: 600px)');
-if (room.matches) document.documentElement.className = 'live';
-</script>
 <script type="module" src="main.js"></script>
 </head>
 <body>
-<div class="stage" id="stage" tabindex="-1"></div>
+<div class="stage" id="stage" tabindex="-1" inert></div>
 <main>
 <section class="step" id="welcome">
   <div class="card">
@@ -30,7 +25,7 @@ if (room.matches) document.documentElement.className = 'live';
     <p>A desktop shell for Hyprland.<span class="only-live"> This is it, running in your browser.</span></p>
     <div class="install"><code>paru -S speshell-bin</code><button type="button" data-copy="paru -S speshell-bin">Copy</button></div>
     <p class="row"><button type="button" class="main only-live" data-next>Try it</button><a href="docs.html">Docs</a><a href="https://github.com/vcoscrato/speshell">GitHub</a></p>
-    <p class="aside">@MEMORY@ MiB of memory, 0% CPU at rest</p>
+    <p class="aside">@MEMORY@ MiB at idle in the <a href="https://github.com/vcoscrato/speshell/tree/main/benchmarks">desktop benchmark</a></p>
   </div>
   <img class="still" src="pictures/welcome.jpg" alt="The launcher open over a desktop" width="1080" height="1080">
 </section>
@@ -38,13 +33,14 @@ if (room.matches) document.documentElement.className = 'live';
   <div class="card">
     <h2>What’s in it</h2>
     <p class="chips"><button type="button" data-part="launcher">Launcher</button><button type="button" data-part="clipboard">Clipboard</button><button type="button" data-part="notes">Notes</button><button type="button" data-part="calendar">Calendar</button><button type="button" data-part="weather">Weather</button><button type="button" data-part="dictation">Dictation</button><button type="button" data-part="sound">Sound</button><button type="button" data-part="wifi">Wi‑Fi</button><button type="button" data-part="lock">Lock screen</button></p>
+    <p class="only-live aside-note">This desktop uses sample data. Any password unlocks it.</p>
   </div>
-  <img class="still" alt="" width="1080" height="1080">
+  <img class="still" src="pictures/launcher.jpg" alt="Launcher" width="1080" height="1080">
 </section>
 <section class="step" id="yours">
   <div class="card">
     <h2>One text file</h2>
-<pre class="config"><i>[Appearance]</i>
+<pre class="config" inert><i>[Appearance]</i>
 textScale = <button type="button" data-section="Appearance" data-key="textScale" data-values="1.0 1.2">1.0</button>
 
 <i>[Bar]</i>
@@ -53,7 +49,7 @@ height = <button type="button" data-section="Bar" data-key="height" data-values=
 width = <button type="button" data-section="Bar" data-key="width" data-values="100 84">100</button>
 margin = <button type="button" data-section="Bar" data-key="margin" data-values="0 8">0</button>
 outline = <button type="button" data-section="Bar" data-key="outline" data-values="edges full">edges</button></pre>
-    <p class="themes">@THEMES@</p>
+    <p class="themes" inert>@THEMES@</p>
   </div>
   <img class="still" src="pictures/yours.jpg" alt="A floating bar in the Water theme" width="1080" height="1080" loading="lazy">
 </section>

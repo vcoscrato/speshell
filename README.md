@@ -88,7 +88,7 @@ Chromium and Electron apps need `--enable-wayland-ime --wayland-text-input-versi
 ## Themes
 
 Choose one with `speshell theme open`. Most have a light and a dark version that follow the sun. Set `mode` under
-`[Appearance]` to keep one.
+`[Appearance]` to keep one. To use the theme’s wallpaper too, set `drawWallpaper = true` in the same section.
 
 For your own, put pictures and a `theme.ini` in `~/.config/speshell/themes/NAME/`:
 

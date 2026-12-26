@@ -19,14 +19,14 @@ const MASK: u32 = libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_MOVED_FROM
 
 /// Runs `changed` once a burst of changes to any entry in `dir` matching `pred` has settled.
 pub fn matching(dir: &Path, pred: impl Fn(&OsStr) -> bool + 'static, changed: impl Fn() + 'static) {
-    if let Some(task) = watch_task(dir, pred, changed) {
+    if let Some(task) = matching_task(dir, pred, changed) {
         std::mem::forget(task);
     }
 }
 
-/// Like `matching`, returning a `Task` handle that cancels the watch on drop.
+/// Like `file`, returning a `Task` handle that cancels the watch on drop.
 pub fn file_task(dir: &Path, name: OsString, changed: impl Fn() + 'static) -> Option<super::Task> {
-    watch_task(dir, move |n| n == name, changed)
+    matching_task(dir, move |n| n == name, changed)
 }
 
 /// Runs `changed` once a burst of changes to `dir`/`name` has settled.
@@ -34,7 +34,8 @@ pub fn file(dir: &Path, name: OsString, changed: impl Fn() + 'static) {
     matching(dir, move |n| n == name, changed);
 }
 
-fn watch_task(dir: &Path, pred: impl Fn(&OsStr) -> bool + 'static, changed: impl Fn() + 'static) -> Option<super::Task> {
+/// Like `matching`, returning a `Task` handle that cancels the watch on drop.
+pub fn matching_task(dir: &Path, pred: impl Fn(&OsStr) -> bool + 'static, changed: impl Fn() + 'static) -> Option<super::Task> {
     let dir: PathBuf = dir.to_path_buf();
     let mut watch = open_watch(&dir)?;
     let changed = Rc::new(changed);

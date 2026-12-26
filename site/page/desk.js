@@ -60,11 +60,12 @@ function layout() {
   spaces.forEach((_, i) => {
     const [first, ...rest] = here(i + 1).sort((a, b) => a.made - b.made);
     if (!first) return;
-    place(first, { width: card, ...(first.at ? {} : { left: edge, top: y + (h - first.el.offsetHeight) / 2 }) });
+    place(first, { width: card });
+    if (!first.at) place(first, { left: edge, top: y + Math.max(0, (h - first.el.offsetHeight) / 2) });
     const others = rest.filter((o) => !o.at);
     if (others.length === 1) {
       const [width, height] = others[0].alone.map((size, n) => Math.min(size, [w - x - edge, h][n]));
-      return place(others[0], { left: w - edge - width, top: y + h + GAP - edge - height, width, height });
+      return place(others[0], { left: w - edge - width, top: Math.max(y, y + h + GAP - edge - height), width, height });
     }
     const whole = others.reduce((sum, o) => sum + o.share, 0);
     let at = y;
@@ -94,6 +95,7 @@ export function focus(window) {
 
 function add(el, window) {
   Object.assign(window, { id: 'w' + ++made, made, el });
+  el.style.zIndex = ++lifted;
   el.classList.add('window', window.app + '-window');
   el.setAttribute('aria-label', window.title);
   el.addEventListener('pointerdown', (e) => drag(window, e));
@@ -110,6 +112,7 @@ function drag(window, down) {
   const { el } = window;
   el.style.zIndex = ++lifted;
   if (down.button || down.target.closest('a, button, input, textarea, code, pre, p, h4, .fetch')) return;
+  if (el.offsetWidth > el.clientWidth && down.offsetX >= el.clientWidth) return;
   const grip = [down.clientX - el.offsetLeft, down.clientY - el.offsetTop];
   const move = (e) => {
     if (!window.at) {
@@ -133,7 +136,10 @@ function drag(window, down) {
 /** Finds an app on a workspace, or opens it there. */
 export function open(app, space = active) {
   const there = find(app, space);
-  return there ? (focus(there), there) : launch(app, space);
+  if (!there) return launch(app, space);
+  there.el.style.zIndex = ++lifted;
+  focus(there);
+  return there;
 }
 
 /** Opens another window of an app. */
@@ -187,6 +193,7 @@ const CALL = /^https:\/\/(meet\.google\.com|zoom\.us)\//;
 const host = {
   run([program, ...args]) {
     if (program === 'terminal') launch('terminal').api.run(args.slice(1).join(' '));
+    else if (!args.length) return;
     // The config file is on the last screen.
     else if (args[0].startsWith('/')) go(spaces.length);
     else if (args[0] === SITE) open('docs');
@@ -197,6 +204,7 @@ const host = {
     const window = windows.find((w) => w.id === id);
     if (!window) return;
     go(window.space);
+    window.el.style.zIndex = ++lifted;
     focus(window);
   },
   workspace: go,
@@ -243,7 +251,7 @@ let [travel, moved, turned] = [0, 0, 0];
 
 /** The wheel over the desktop, or over a window with nothing left to scroll, goes to the next workspace. */
 function wheel(e) {
-  if (e.defaultPrevented || e.ctrlKey || taken) return;
+  if (e.defaultPrevented || e.ctrlKey || taken || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
   for (let el = e.target; el !== stage; el = el.parentElement) {
     if (getComputedStyle(el).overflowY === 'auto' && (e.deltaY > 0 ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : el.scrollTop > 0)) return;
   }
@@ -255,6 +263,7 @@ function wheel(e) {
   if (turned && (Math.abs(step) < 100 || e.timeStamp - turned < 300)) return;
   travel += step;
   if (Math.abs(travel) < 100) return;
+  use(true);
   go(active + Math.sign(travel));
   [travel, turned] = [0, e.timeStamp];
 }
@@ -265,9 +274,9 @@ const typing = () => document.activeElement?.matches('textarea, input');
 export async function start(cards) {
   const get = (name) => fetch(name).then((r) => (r.ok ? r : Promise.reject(new Error(name))));
   const fonts = ['NotoSans-Regular', 'NotoSans-Medium', 'NotoSans-Bold', 'NotoSans-Italic'];
-  const [files, ...faces] = await Promise.all([
+  const [files, faces] = await Promise.all([
     get('shell/files.json').then((r) => r.text()),
-    ...fonts.map((f) => get(`fonts/${f}.ttf`).then(async (r) => new Uint8Array(await r.arrayBuffer()))),
+    Promise.all(fonts.map((f) => get(`fonts/${f}.ttf`).then(async (r) => new Uint8Array(await r.arrayBuffer())))),
     init(),
   ]);
   const changes = [];
@@ -285,24 +294,27 @@ export async function start(cards) {
 
   stage.addEventListener('pointerdown', () => use(true), true);
   document.addEventListener('copy', () => {
+    if (stage.inert) return;
     const field = document.activeElement;
     const text = typing() ? field.value.slice(field.selectionStart, field.selectionEnd) : String(getSelection());
     if (text) shell.copied(text);
   });
   document.addEventListener('paste', (e) => {
+    if (stage.inert) return;
     const text = e.clipboardData?.getData('text/plain');
     if (text && taken && !typing() && shell.paste(text)) e.preventDefault();
   });
   stage.addEventListener('wheel', wheel, { passive: false });
   document.addEventListener('keydown', (e) => {
-    if (e.shiftKey || e.altKey) return;
+    if (stage.inert || e.altKey || e.defaultPrevented || e.isComposing) return;
     if (e.ctrlKey || e.metaKey) {
-      if (e.key.toLowerCase() !== 'k') return;
+      if (e.shiftKey || e.key.toLowerCase() !== 'k') return;
       e.preventDefault();
       use(true);
       shell.msg('launcher toggle');
-    } else if (!taken && !typing() && turns[e.key]) {
+    } else if (!e.shiftKey && !taken && !typing() && turns[e.key]) {
       e.preventDefault();
+      use(true);
       go(active + turns[e.key]);
     } else if (taken && document.activeElement === document.body && ((e.key.length === 1 && e.key !== ' ') || ['Escape', 'Enter', 'Backspace'].includes(e.key))) {
       // The shell is waiting for words, though nobody clicked it.

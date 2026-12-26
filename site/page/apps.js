@@ -15,7 +15,7 @@ function fetched() {
   el.className = 'fetch';
   const { theme } = root.dataset;
   const name = shell.msg('theme list').split('\n').map((l) => l.split('\t')).find(([id]) => id === theme)?.[1];
-  const facts = { OS: 'Arch Linux', WM: 'Hyprland', Shell: 'Speshell', Theme: name, Memory: '@MEMORY@ MiB', CPU: '0% at rest' };
+  const facts = { OS: 'Arch Linux', WM: 'Hyprland', Shell: 'Speshell', Theme: name, Memory: '@MEMORY@ MiB (idle benchmark)' };
   const colors = ['red', 'peach', 'yellow', 'green', 'teal', 'sky', 'blue', 'pink'];
   el.innerHTML = `<img src="themes/${theme}.svg" alt=""><dl>${Object.entries(facts).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl><p>${colors.map((c) => `<i style="background:var(--${c})"></i>`).join('')}</p>`;
   return el;
