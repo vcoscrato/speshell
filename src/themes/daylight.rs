@@ -12,11 +12,28 @@ pub struct Sun {
 
 impl Sun {
     pub fn now() -> Sun {
-        let now = Local::now().timestamp();
-        match crate::weather::place().or_else(zone_city) {
+        Sun::over(crate::weather::place().or_else(zone_city), Local::now().timestamp())
+    }
+
+    fn over(place: Option<(f64, f64)>, now: i64) -> Sun {
+        match place {
             Some((latitude, longitude)) => Sun::at(now, latitude, longitude),
             None => Sun::by_the_clock(now),
         }
+    }
+
+    /// When the sun next rises, or sets; None where it won't in the next day or so.
+    pub fn next(rises: bool) -> Option<i64> {
+        let place = crate::weather::place().or_else(zone_city);
+        let mut sun = Sun::over(place, Local::now().timestamp());
+        for _ in 0..3 {
+            let then = Sun::over(place, sun.until);
+            if sun.up != rises && then.up == rises {
+                return Some(sun.until);
+            }
+            sun = then;
+        }
+        None
     }
 
     /// By the sunrise equation, right to about a minute.

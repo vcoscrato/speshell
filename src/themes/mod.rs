@@ -178,9 +178,11 @@ pub fn switch_to(version: Version) -> Result<(), String> {
     Ok(())
 }
 
-fn follow_the_sun() -> Result<(), String> {
+/// Changes with the sun from now on, or keeps the version it wears.
+fn follow_the_sun(follow: bool) -> Result<(), String> {
+    let mode = if follow { settings::ThemeMode::Auto.name() } else { active().version.name() };
+    settings::set_property("Appearance", "mode", mode)?;
     SAVED.with(|s| s.borrow_mut().held = None);
-    settings::set_property("Appearance", "mode", settings::ThemeMode::Auto.name())?;
     follow_day();
     Ok(())
 }
@@ -201,15 +203,22 @@ pub fn follow_day() {
     });
 }
 
-/// What the Displays panel's button says of the versions.
+/// What the Displays panel says of the versions.
 fn publish_versions() {
     let a = active();
     let auto = settings::get().appearance.mode == settings::ThemeMode::Auto;
-    let turn = chrono::DateTime::from_timestamp(Sun::now().until, 0).filter(|_| auto).map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string());
     let (available, light) = (a.has_light, a.version == Version::Light);
+    // A version held by hand may be the one the sun's next turn brings, so this is when the other comes.
+    let turn = Sun::next(!light).filter(|_| auto).and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|t| t.with_timezone(&chrono::Local));
+    let next = match (turn, light) {
+        (Some(at), true) => format!("Dark at {}", at.format("%H:%M")),
+        (Some(at), false) => format!("Light at {}", at.format("%H:%M")),
+        (None, true) => "Stays light".into(),
+        (None, false) => "Stays dark".into(),
+    };
     windows::publish("theme.versions", move |w| {
         crate::slint_set!(w.global::<crate::Versions>(),
-            set_available => available, set_light => light, set_until => turn.clone().unwrap_or_default().into(),
+            set_available => available, set_light => light, set_auto => auto, set_next => next.as_str().into(),
         );
     });
 }
@@ -410,7 +419,7 @@ fn theme_verb(args: &str) -> Option<String> {
         "shuffle" => reply(shuffle(rest)),
         "light" => reply(switch_to(Version::Light)),
         "dark" => reply(switch_to(Version::Dark)),
-        "auto" => reply(follow_the_sun()),
+        "auto" => reply(follow_the_sun(true)),
         "rescan" => {
             rescan();
             String::new()
@@ -461,6 +470,11 @@ pub fn start() {
     windows::publish("theme.versions.actions", |w| {
         w.global::<crate::Versions>().on_switch(|| {
             if let Err(e) = switch_to(active().version.other()) {
+                eprintln!("speshell: light and dark: {e}");
+            }
+        });
+        w.global::<crate::Versions>().on_follow_sun(|follow| {
+            if let Err(e) = follow_the_sun(follow) {
                 eprintln!("speshell: light and dark: {e}");
             }
         });

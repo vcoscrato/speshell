@@ -98,9 +98,11 @@ export global Skies {
 export global Versions {
     in property <bool> available;
     in property <bool> light;
-    // When it next changes by itself, if it does.
-    in property <string> until;
+    // Whether it changes by itself as the sun rises and sets, and what comes next.
+    in property <bool> auto;
+    in property <string> next;
     callback switch();
+    callback follow-sun(bool);
 }
 
 // Icon names are resolved in components/icons.rs.

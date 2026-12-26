@@ -29,8 +29,8 @@ hl.bind("SUPER + D", hl.dsp.exec_cmd("speshell tool dictate"))
 hl.device({ name = "hl-virtual-keyboard-wtype", keybinds = false, share_states = 0 })
 ```
 
-Turn off any other notification daemon, polkit agent, locker or idle manager. After an update, run
-`speshell relaunch`. Other compositors with layer-shell work too, without workspaces and window switching.
+Turn off any other notification daemon, polkit agent, locker or idle manager. After an update, relaunch
+from the Power panel or with `speshell relaunch`. Other compositors with layer-shell work too, without workspaces and window switching.
 
 ## Use
 
@@ -38,7 +38,7 @@ Turn off any other notification daemon, polkit agent, locker or idle manager. Af
 - **Super+N** opens your notes, kept as text files in `~/.local/share/speshell/notes`.
 - **Super+D** dictates. Press again to review, and again to type it.
 - **Super+L** locks.
-- Click anything in the bar to open it. Scroll on the speaker or the screen button to change its level.
+- Click anything in the bar to open it. Scroll on the speaker or the microphone to change its level.
 - The clipboard keeps your last 100 copies until you restart. Copies marked secret by password managers are left out.
 
 `speshell help` lists the commands. Some tools need a package:

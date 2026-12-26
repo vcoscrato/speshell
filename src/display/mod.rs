@@ -37,10 +37,8 @@ pub(crate) fn available() -> bool {
 }
 
 pub fn publish_bar() {
-    let (available, icon) = (available(), if backlight::available() { "brightness" } else { "display" });
-    windows::publish("display.bar", move |w| {
-        crate::slint_set!(w.global::<crate::Display>(), set_available => available, set_bar_icon => icon.into());
-    });
+    let available = available();
+    windows::publish("display.bar", move |w| w.global::<crate::Display>().set_available(available));
 }
 
 // Decode a single thumbnail for all tiles, only while the monitor map is visible.
@@ -71,7 +69,6 @@ pub fn start() {
         crate::slint_set!(w.global::<crate::Display>(),
             on_load_wallpaper => load_wallpaper,
             on_set_brightness => backlight::set_shown,
-            on_step_brightness => backlight::step,
             on_set_keyboard => |level| backlight::set(&Kind::Keyboard, level),
             on_toggle_night => night::toggle,
             on_warm => |k| night::warm(k.round() as u32), on_keep_warmth => |k| night::keep_warmth(k.round() as u32),

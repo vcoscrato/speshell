@@ -373,7 +373,7 @@ fn timeout_for(asked: i32, urgency: u8) -> Option<Duration> {
     }
 }
 
-fn shows_toast(critical: bool) -> bool {
+pub fn shows_toast(critical: bool) -> bool {
     !with(|s| s.dnd) || critical
 }
 

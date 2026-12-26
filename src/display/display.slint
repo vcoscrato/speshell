@@ -6,9 +6,6 @@ import { PanelTitle, SettingRow, Notice, EmptyState } from "../components/layout
 export struct DisplayTile { index: int, name: string, x: float, y: float, w: float, h: float, selected: bool }
 
 export struct BacklightState {
-    // What the keys and the bar set.
-    available: bool,
-    brightness: float,
     // The display the panel is on.
     shown-available: bool,
     shown-brightness: float,
@@ -28,7 +25,6 @@ export struct MonitorsState {
     restoring: bool,
     can-retry: bool,
     title: string,
-    detail: string,
     selected-on: bool,
     can-turn-off: bool,
     resolution-index: int,
@@ -39,7 +35,6 @@ export struct MonitorsState {
 
 export global Display {
     in property <bool> available;
-    in property <string> bar-icon: "display";
     in-out property <BacklightState> backlight;
     in property <[string]> keyboard-steps;
     in property <bool> night-available;
@@ -57,7 +52,6 @@ export global Display {
     in property <[string]> rates;
     in property <[string]> scales;
     in property <[string]> rotations;
-    callback step-brightness(int);
     callback set-brightness(float);
     callback set-keyboard(int);
     callback toggle-night();
@@ -227,9 +221,6 @@ export component DisplayPanel inherits VerticalLayout {
     property <float> brightness: root.b.shown-brightness;
     property <float> level: root.brightness;
     changed brightness => { root.level = self.brightness; }
-    property <int> version: Versions.light ? 0 : 1;
-    property <bool> light: Versions.light;
-    changed light => { root.version = self.light ? 0 : 1; }
     // Higher is warmer.
     property <float> kelvin: Display.night-kelvin;
     property <float> warmth: 8000 - root.kelvin;
@@ -259,7 +250,7 @@ export component DisplayPanel inherits VerticalLayout {
         spacing: Theme.spacing-small;
         HorizontalLayout {
             spacing: Theme.spacing-medium;
-            PanelTitle { cross-axis-self-alignment: center; title: root.m.title != "" ? root.m.title : "Display"; detail: root.m.detail; horizontal-stretch: 1; }
+            PanelTitle { cross-axis-self-alignment: center; title: root.m.title != "" ? root.m.title : "Display"; horizontal-stretch: 1; }
             if root.b.shown-available: Label { role: LabelRole.display; text: round(root.level); horizontal-stretch: 0; accessible-role: none; }
             if root.m.title != "" && !root.m.selected-on: Button {
                 cross-axis-self-alignment: center; kind: ButtonKind.primary; text: "Turn on"; clicked => { Display.set-enabled(true); }
@@ -283,11 +274,12 @@ export component DisplayPanel inherits VerticalLayout {
         }
     }
     if Versions.available: SettingRow {
-        label: "Appearance"; caption: Versions.until != "" ? "Until " + Versions.until : "";
-        SegmentedControl {
-            min-width: 168px; options: ["Light", "Dark"]; icons: ["weather-clear", "weather-night"]; current <=> root.version;
-            selected(index) => { Versions.switch(); }
-        }
+        label: "Dark theme";
+        ToggleSwitch { controlled: true; checked: !Versions.light; label: "Dark theme"; toggled => { Versions.switch(); } }
+    }
+    if Versions.available: SettingRow {
+        label: "Follow the sun"; caption: Versions.next;
+        ToggleSwitch { controlled: true; checked: Versions.auto; label: "Follow the sun"; toggled(on) => { Versions.follow-sun(on); } }
     }
     if Display.night-available: VerticalLayout {
         spacing: Theme.spacing-tiny;

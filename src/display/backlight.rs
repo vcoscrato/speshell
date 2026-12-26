@@ -299,7 +299,7 @@ fn look() {
     STATE.with(|s| s.borrow().looking.run(looking));
 }
 
-pub fn step(direction: i32) {
+fn step(direction: i32) {
     let Some(kind) = current() else { return };
     let value = level(&kind, |l| l.value).unwrap_or_default();
     set(&kind, value + direction.signum() * 5);
@@ -378,14 +378,11 @@ fn steps(max: u32) -> Vec<SharedString> {
 }
 
 pub fn publish() {
-    let (current, shown) = (current(), shown());
-    let value = |kind: &Option<Kind>| kind.as_ref().and_then(|k| level(k, |l| l.value));
+    let shown = shown();
     let (kb_max, kb_level) = level(&Kind::Keyboard, |l| (l.device.as_ref().map_or(0, |d| d.max), l.value)).unwrap_or_default();
     let state = BacklightState {
-        available: current.is_some(),
-        brightness: value(&current).unwrap_or_default() as f32,
         shown_available: shown.is_some(),
-        shown_brightness: value(&shown).unwrap_or_default() as f32,
+        shown_brightness: shown.as_ref().and_then(|k| level(k, |l| l.value)).unwrap_or_default() as f32,
         shown_minimum: shown.as_ref().map_or(0, Kind::min) as f32,
         keyboard_max: kb_max as i32,
         keyboard_level: kb_level,

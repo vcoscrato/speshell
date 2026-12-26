@@ -7,7 +7,7 @@ pub mod idle;
 pub mod lid;
 pub mod session;
 
-use std::cell::RefCell;
+use std::{cell::RefCell, os::unix::fs::MetadataExt, path::PathBuf};
 
 use crate::PowerState;
 use crate::bar::panels;
@@ -15,8 +15,9 @@ use crate::core::{
     bus::{self, Follow, Mirror, News, Part},
     command, compositor, ipc, launch,
     settings::{self, PowerMode as Mode},
-    windows,
+    watch, windows,
 };
+use crate::notifications;
 
 const PROFILES: &str = "org.freedesktop.UPower.PowerProfiles";
 const PROFILES_PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
@@ -48,6 +49,9 @@ struct Power {
     /// Whether there is a performance profile; None without power profiles.
     performance: Option<bool>,
     follow: Option<Follow>,
+    /// Where Speshell was started from. Once an update replaces that file, the system no longer says.
+    exe: PathBuf,
+    updated: bool,
 }
 
 thread_local! {
@@ -125,6 +129,7 @@ fn publish() {
         error: if let Phase::Failed(error) = &p.phase { error.into() } else { "".into() },
         version: env!("SPESHELL_VERSION").into(),
         relaunching: p.phase == Phase::Relaunching,
+        updated: p.updated,
     });
     windows::publish("power", move |w| w.global::<crate::Power>().set_state(state.clone()));
 }
@@ -210,6 +215,29 @@ fn profiles_heard(news: News) {
     }
 }
 
+/// Says once that an update was installed. The bar's power button keeps a mark until Relaunch.
+fn follow_updates() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    with(|p| p.exe = exe.clone());
+    let (Some(dir), Some(name)) = (exe.parent(), exe.file_name()) else { return };
+    watch::file(dir, name.to_os_string(), || {
+        let file = |path: PathBuf| path.metadata().map(|m| (m.dev(), m.ino()));
+        let updated = matches!((file("/proc/self/exe".into()), file(with(|p| p.exe.clone()))), (Ok(own), Ok(there)) if own != there);
+        if with(|p| std::mem::replace(&mut p.updated, updated)) == updated {
+            return;
+        }
+        publish();
+        if updated && notifications::shows_toast(false) {
+            notifications::toast(
+                "Speshell was updated",
+                "Relaunch it to use the new version.",
+                &[("relaunch", "Relaunch")],
+                Some(std::rc::Rc::new(|_| relaunch())),
+            );
+        }
+    });
+}
+
 fn relaunch() {
     if with(|p| p.phase == Phase::Relaunching) {
         return;
@@ -220,7 +248,7 @@ fn relaunch() {
         if in_unit && command("systemctl").args(["--user", "--no-block", "restart", "speshell.service"]).status().await.is_ok_and(|s| s.success()) {
             return;
         }
-        let Ok(exe) = std::env::current_exe() else { return set_phase(Phase::Failed("Could not relaunch.".into())) };
+        let exe = with(|p| p.exe.clone());
         let mut waiter = std::process::Command::new("sh");
         waiter
             .args(["-c", "while kill -0 \"$0\" 2>/dev/null; do sleep 0.05; done; exec \"$@\""])
@@ -319,6 +347,7 @@ pub fn start() {
     session::start();
     idle::start();
     lid::start();
+    follow_updates();
     let follow = MIRROR.with(|m| m.follow(vec![Part::Object(PROFILES_PATH.into(), PROFILES)], profiles_heard));
     with(|p| p.follow = Some(follow));
 }

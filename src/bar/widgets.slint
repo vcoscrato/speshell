@@ -77,6 +77,15 @@ component PanelButton inherits BarButton {
     positioned(x) => { Panels.align(root.panel, Bar.monitor, x); }
 }
 
+// The dot on a button whose panel has something new.
+component Mark {
+    in property <bool> open;
+    Rectangle {
+        x: parent.width / 2 + 2px; y: parent.height / 2 - 12px; width: 12px; height: self.width; border-radius: self.width / 2;
+        background: Theme.mark; border-width: 2px; border-color: root.open ? Theme.card : Theme.bg;
+    }
+}
+
 component WorkspaceButtons inherits HorizontalLayout {
     spacing: Bar.spacing;
     for ws in Workspaces.list(Bar.monitor): Rectangle {
@@ -211,9 +220,7 @@ component Widget inherits Rectangle {
             right-clicked => { Audio.cycle(false); }
         }
         if root.name == "display" && Display.available: PanelButton {
-            panel: "display"; icon: Display.bar-icon;
-            label: Display.backlight.available ? "Brightness: " + round(Display.backlight.brightness) + "%" : "Displays";
-            scrolled(direction) => { Display.step-brightness(direction); }
+            panel: "display"; icon: "display"; label: "Displays";
         }
         if root.name == "network": PanelButton {
             panel: "network"; icon: Network.state.icon;
@@ -231,10 +238,7 @@ component Widget inherits Rectangle {
             label: Notifications.state.dnd ? "Do not disturb"
                 : Notifications.state.count == 0 ? "Notifications"
                 : Notifications.state.count + (Notifications.state.count == 1 ? " notification" : " notifications");
-            if Notifications.state.count > 0: Rectangle {
-                x: parent.width / 2 + 2px; y: parent.height / 2 - 12px; width: 12px; height: self.width; border-radius: self.width / 2;
-                background: Theme.mark; border-width: 2px; border-color: parent.open ? Theme.card : Theme.bg;
-            }
+            if Notifications.state.count > 0: Mark { open: parent.open; }
         }
         if root.name == "awake" && (Power.battery.on-battery || Power.state.keep-awake): BarButton {
             size: Bar.size; icon: "awake"; label: Power.state.keep-awake ? "Keep awake: on" : "Keep awake: off";
@@ -246,7 +250,10 @@ component Widget inherits Rectangle {
             label: Power.battery.detail != "" ? "Battery: " + Power.battery.percent + "% · " + Power.battery.detail : "Battery: " + Power.battery.percent + "%";
             tone: Power.battery.alert-tone == "error" ? Theme.error : Power.battery.alert-tone == "warning" ? Theme.warning : transparent;
         }
-        if root.name == "power": PanelButton { panel: "power"; icon: "power"; label: "Power"; }
+        if root.name == "power": PanelButton {
+            panel: "power"; icon: "power"; label: Power.state.updated ? "Power\nSpeshell was updated" : "Power";
+            if Power.state.updated: Mark { open: parent.open; }
+        }
     }
 }
 

@@ -180,12 +180,6 @@ fn title(m: &Monitor, all: &[Monitor]) -> String {
     }
 }
 
-fn detail(m: &Monitor) -> String {
-    let size = (m.inches > 0.0).then(|| format!("{}″", m.inches));
-    let mode = if m.on { parse_mode(&m.mode).map(|(w, h, r)| format!("{w} × {h} · {} Hz", r.round())) } else { Some("Off".into()) };
-    size.into_iter().chain(mode).collect::<Vec<_>>().join(" · ")
-}
-
 /// Where a display dropped at (x, y) lands: against the nearest side of another, lined up with it when close to that.
 fn land(m: &Monitor, others: &[&Monitor], (x, y): (i64, i64)) -> (i64, i64) {
     let (w, h) = m.size();
@@ -530,7 +524,6 @@ fn view(s: &State, shown: bool) -> MonitorsState {
         restoring: matches!(s.phase, Phase::Reverting { .. }),
         can_retry: matches!(s.phase, Phase::RetryRevert { .. }),
         title: sel.map(|m| title(m, &s.draft)).unwrap_or_default().into(),
-        detail: sel.map(detail).unwrap_or_default().into(),
         selected_on: on,
         can_turn_off: on && active > 2 && layout == "extend",
         resolution_index: idx(mode.and_then(|(w, h, _)| sizes.iter().position(|size| *size == (w, h)))),
@@ -1034,7 +1027,7 @@ mod tests {
         let m = Monitor { modes, inches: 24.5, model: "25G64".into(), ..monitor("DP-2", "1920x1080@300.00", 1.0, 0, 0) };
         assert_eq!(resolutions(&m), [(1920, 1080), (1280, 720)]);
         assert_eq!(rates(&m, (1920, 1080)), [300.0, 60.0]);
-        assert_eq!((title(&m, std::slice::from_ref(&m)), detail(&m)), ("25G64".into(), "24.5″ · 1920 × 1080 · 300 Hz".into()));
+        assert_eq!(title(&m, std::slice::from_ref(&m)), "25G64");
         let twin = Monitor { name: "DP-3".into(), ..m.clone() };
         assert_eq!(title(&m, &[m.clone(), twin]), "25G64 (DP-2)");
     }
