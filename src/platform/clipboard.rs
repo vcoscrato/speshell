@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use async_channel::{Receiver, Sender};
 use async_io::Async;
 use futures_lite::{AsyncReadExt, AsyncWriteExt};
 use slint::platform::Clipboard as Kind;
@@ -207,10 +208,39 @@ pub fn watch(f: impl Fn(Selection) + 'static) {
 
 /// Offers `formats` as the clipboard; false when there is no clipboard to set.
 pub fn set(formats: Formats) -> bool {
-    offer(0, Arc::new(formats))
+    offer(0, Arc::new(formats), None)
 }
 
-fn offer(slot: usize, formats: Arc<Formats>) -> bool {
+/// Offers `text` as both the clipboard and the primary selection, and tells each time an app reads it.
+pub fn lend(text: &str) -> Option<Receiver<()>> {
+    let (read, reads) = async_channel::unbounded();
+    let formats: Arc<Formats> = Arc::new(vec![(TEXT[0].into(), text.as_bytes().into())]);
+    (offer(1, formats.clone(), Some(read.clone())) && offer(0, formats, Some(read))).then_some(reads)
+}
+
+/// Ends a loan: empties the primary selection, and the clipboard unless it has a copy again.
+pub fn take_back(copied: bool) {
+    with(|c| {
+        let device = c.device.as_ref()?;
+        for slot in usize::from(copied)..2 {
+            if !matches!(c.held[slot], Selection::Ours(_)) {
+                continue;
+            }
+            if slot == 0 {
+                device.set_selection(None);
+            } else {
+                device.set_primary_selection(None);
+            }
+            c.held[slot] = Selection::Empty;
+            if let Some(source) = c.sources[slot].take() {
+                source.destroy();
+            }
+        }
+        c.conn.flush().ok()
+    });
+}
+
+fn offer(slot: usize, formats: Arc<Formats>, read: Option<Sender<()>>) -> bool {
     with(|c| {
         let device = c.device.as_ref()?;
         let mut served = (*formats).clone();
@@ -220,7 +250,7 @@ fn offer(slot: usize, formats: Arc<Formats>) -> bool {
             }
         }
         let names: Vec<String> = served.iter().map(|(mime, _)| mime.clone()).collect();
-        let source = c.manager.create_data_source(&c.qh, Served(served));
+        let source = c.manager.create_data_source(&c.qh, Served { formats: served, read });
         for mime in names.into_iter().chain([OWN.into()]) {
             source.offer(mime);
         }
@@ -247,7 +277,7 @@ pub fn copy(text: &str, kind: Kind) {
             set(formats);
         }
         Some(slot) => {
-            offer(slot, Arc::new(formats));
+            offer(slot, Arc::new(formats), None);
         }
         None => {}
     }
@@ -345,15 +375,21 @@ impl Dispatch2<ExtDataControlDeviceV1, Shell> for Device {
     }
 }
 
-/// What one of Speshell's offers serves.
-struct Served(Formats);
+/// What one of Speshell's offers serves, and who hears that it was read.
+struct Served {
+    formats: Formats,
+    read: Option<Sender<()>>,
+}
 
 impl Dispatch2<ExtDataControlSourceV1, Shell> for Served {
     fn event(&self, _: &mut Shell, source: &ExtDataControlSourceV1, event: ext_data_control_source_v1::Event, _: &Connection, _: &QueueHandle<Shell>) {
         match event {
             ext_data_control_source_v1::Event::Send { mime_type, fd } => {
-                if let Some((_, data)) = self.0.iter().find(|(mime, _)| *mime == mime_type) {
+                if let Some((_, data)) = self.formats.iter().find(|(mime, _)| *mime == mime_type) {
                     send(fd, data.clone());
+                    if let Some(read) = &self.read {
+                        let _ = read.try_send(());
+                    }
                 }
             }
             ext_data_control_source_v1::Event::Cancelled => {

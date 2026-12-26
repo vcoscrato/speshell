@@ -37,6 +37,7 @@ pub(super) enum Action {
     ShowTheme(String),
     Wallpaper(PathBuf),
     Clipboard(u64),
+    Dictation(String),
     Terminal(String),
     Note(String),
     Panel(&'static str),
@@ -366,6 +367,7 @@ impl Search {
         self.indexed = None;
         self.extras.retain(|e| e.scope == Scope::Windows);
         self.extras.extend(actions::tools());
+        self.extras.extend(actions::dictations());
         self.extras.extend(actions::panels());
         self.extras.extend(actions::notes());
         self.extras.extend(actions::theme_finds(&self.library));

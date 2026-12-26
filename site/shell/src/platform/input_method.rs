@@ -7,8 +7,9 @@ pub fn on_field(ready: impl FnOnce(bool) + 'static) {
     ready(true);
 }
 
-pub fn insert(text: &str) {
+pub fn insert(text: &str) -> bool {
     super::host().paste(text);
+    true
 }
 
 pub fn release() {}

@@ -12,7 +12,7 @@ use crate::themes::{
     library::{Library, Theme},
     wallpaper,
 };
-use crate::tools::ToolRow;
+use crate::tools::{ToolRow, dictation::recent};
 
 fn tool(t: ToolRow) -> Extra {
     let action = Action::Tool { id: t.id.into(), mode: t.mode.into(), secondary: t.secondary_mode.into(), busy: t.busy };
@@ -30,6 +30,16 @@ pub(super) fn tools() -> Vec<Extra> {
     timer.primary = "New timer".into();
     extras.push(Extra::new(Scope::Tools, (timer, entry), "tool:timer".into(), "Timer", "", "countdown alarm", 0.0));
     extras
+}
+
+/// The last dictations, which only a search for dictation finds, after the tool.
+pub(super) fn dictations() -> impl Iterator<Item = Extra> {
+    recent::all().into_iter().enumerate().map(|(n, d)| {
+        let about = format!("Dictated {}", crate::notifications::ago(d.at));
+        let (mut result, entry) = row(&crate::tools::preview(&d.text), &about, "text", "DICTATION", Action::Dictation(d.text));
+        (result.secondary, result.secondary_symbol) = ("Copy".into(), "copy".into());
+        Extra::new(Scope::All, (result, entry), format!("dictation:{n}"), "", "dictation", "dictate voice speech", -(n as f64))
+    })
 }
 
 pub(super) fn notes() -> impl Iterator<Item = Extra> {

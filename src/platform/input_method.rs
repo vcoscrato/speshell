@@ -166,16 +166,17 @@ pub fn on_field(ready: impl FnOnce(bool) + 'static) {
     }
 }
 
-/// Inserts `text` into the focused field.
-pub fn insert(text: &str) {
+/// Inserts `text` into the focused field; false when none has the focus any more.
+pub fn insert(text: &str) -> bool {
     with(|i| {
-        let Some(method) = &i.method else { return };
+        let Some(method) = i.method.as_ref().filter(|_| i.active) else { return false };
         for piece in pieces(text) {
             method.commit_string(piece.into());
             method.commit(i.serial);
         }
-        let _ = i.conn.flush();
-    });
+        i.conn.flush().is_ok()
+    })
+    .unwrap_or(false)
 }
 
 /// Ends the wait for a field, and tries again for the seat if another input method held it.

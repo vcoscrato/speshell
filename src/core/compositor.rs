@@ -332,6 +332,11 @@ pub async fn open_windows() -> Vec<Window> {
     parse_windows(&monitors.unwrap_or_default(), &clients.unwrap_or_default())
 }
 
+/// Presses a key in the focused app, with these modifiers and no other, whatever the hands hold.
+pub async fn press(mods: &str, key: &str) -> bool {
+    dispatch_one(&format!("hl.dsp.send_shortcut({{ mods = {}, key = {} }})", lua_quote(mods), lua_quote(key))).await
+}
+
 /// Brings a window forward, showing its scratchpad or leaving an open one.
 pub fn focus_window(window: &Window) {
     let addr = format!("address:{}", window.id);

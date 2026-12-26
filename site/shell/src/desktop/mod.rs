@@ -17,14 +17,13 @@ use serde_json::json;
 use crate::{notifications, platform};
 
 /// The programs there are. What the shell only looks for does nothing.
-const PROGRAMS: [(&str, fn(Run)); 16] = [
+const PROGRAMS: [(&str, fn(Run)); 15] = [
     ("/proc/self/exe", dictation::worker),
     ("curl", curl),
     ("nmcli", network::nmcli),
     ("pw-record", dictation::record),
     ("sh", |_| still_here()),
     ("systemd-run", launch),
-    ("wtype", paste),
     ("grim", drop),
     ("hyprpicker", drop),
     ("slurp", drop),
@@ -66,13 +65,11 @@ fn launch(run: Run) {
     platform::host().run(argv);
 }
 
-/// Presses keys in the app with the keyboard, which only knows its paste shortcuts.
-fn paste(run: Run) {
-    if !run.args.iter().any(|key| key == "v" || key == "Insert") {
-        return;
+/// Presses a key in the app with the keyboard, which only knows its paste shortcuts.
+fn press(key: &str) {
+    if matches!(key, "v" | "Insert") {
+        platform::host().paste(&platform::clipboard::text().unwrap_or_default());
     }
-    let text = platform::clipboard::text().unwrap_or_default();
-    platform::host().paste(&text);
 }
 
 fn curl(mut run: Run) {

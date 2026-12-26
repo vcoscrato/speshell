@@ -15,10 +15,10 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use slint::{SharedString, platform::Clipboard};
+use slint::SharedString;
 
 use crate::LauncherScope;
-use crate::core::{self, files, ipc, launch, paths};
+use crate::core::{self, compositor, files, ipc, launch, paths};
 use crate::platform::clipboard::{self as wayland, Formats, Offer, Selection, TEXT};
 
 /// The most copies kept.
@@ -30,8 +30,10 @@ const MAX_TOTAL_BYTES: usize = 128 << 20;
 /// How much of a text the launcher shows, and how much it searches.
 const SHOWN_CHARS: usize = 4000;
 const SEARCHED_CHARS: usize = 16 << 10;
-/// How long an app has to read what Speshell pastes into it.
+/// How long a key press may take, and how long an app that reads a paste has for all of it.
 const PASTE_TIME: Duration = Duration::from_secs(1);
+/// How long a busy app has to start reading what Speshell pastes into it.
+const PASTE_WAIT: Duration = Duration::from_secs(4);
 /// Password managers mark their copies with this, and those stay out of the history.
 const SECRET: &str = "x-kde-passwordManagerHint";
 /// Picture encodings by preference. A copy keeps one of those its app offers.
@@ -324,7 +326,9 @@ fn on_selection(selection: Selection) {
             let _ = slint::spawn_local(capture(offer, generation));
         }
         Selection::Theirs(_) | Selection::Ours(_) => {}
-        Selection::Empty => restore(),
+        Selection::Empty => {
+            restore();
+        }
     }
 }
 
@@ -344,11 +348,9 @@ fn offer_entry(id: u64) -> bool {
     formats.is_some_and(offer)
 }
 
-/// Puts the newest entry back on the clipboard.
-fn restore() {
-    if let Some(newest) = with(|h| h.entries.first().map(|e| e.id)) {
-        offer_entry(newest);
-    }
+/// Puts the newest copy back on the clipboard; false when there is none.
+fn restore() -> bool {
+    with(|h| h.entries.first().map(|e| e.id)).is_some_and(offer_entry)
 }
 
 /// Puts an entry back on the clipboard and at the top of the history.
@@ -415,19 +417,24 @@ pub fn clear() {
 
 /// Whether Speshell can press an app's paste shortcut for it.
 pub fn can_paste() -> bool {
-    launch::has_command("wtype")
+    compositor::available() || launch::has_command("wtype")
 }
 
 /// Presses the focused app's paste shortcut: Ctrl+Shift+V in a terminal, Ctrl+V elsewhere.
 pub fn paste_into_focused(terminal: bool) {
-    let keys: &[&str] =
-        if terminal { &["-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl"] } else { &["-M", "ctrl", "-k", "v", "-m", "ctrl"] };
-    let _ = slint::spawn_local(press(keys));
+    let mods: &[&str] = if terminal { &["ctrl", "shift"] } else { &["ctrl"] };
+    let _ = slint::spawn_local(press(mods, "v"));
 }
 
-/// Presses `keys`, which the focused app has been sent once this ends.
-async fn press(keys: &'static [&'static str]) {
-    if let Ok(mut wtype) = core::command("wtype").args(keys).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+/// Presses a key in the focused app, which has been sent it once this ends. wtype does it where the
+/// compositor can't, but there a key still held, such as Super, counts as part of the shortcut.
+async fn press(mods: &[&str], key: &str) {
+    if compositor::press(&mods.join(" "), key).await {
+        return;
+    }
+    let held = mods.iter().flat_map(|m| ["-M", m]);
+    let let_go = mods.iter().flat_map(|m| ["-m", m]);
+    if let Ok(mut wtype) = core::command("wtype").args(held).args(["-k", key]).args(let_go).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
         core::within(PASTE_TIME, wtype.status()).await;
     }
 }
@@ -435,23 +442,31 @@ async fn press(keys: &'static [&'static str]) {
 /// Has the focused app take new text. Terminals built on xterm.js, such as Orca's, drop it while they
 /// think a key is down, as after one released in another of them. The release of any key ends that.
 pub async fn tap_shift() {
-    press(&["-k", "Shift_L"]).await;
+    press(&[], "Shift_L").await;
 }
 
-/// Pastes `text` into the focused field, then puts the newest copy back on the clipboard.
-pub async fn paste_text(text: &str) {
+/// Pastes `text` into the focused field, then puts the newest copy back on the clipboard. False when
+/// no app read the text.
+pub async fn paste_text(text: &str) -> bool {
     // Shift+Insert pastes in every app: the clipboard in most, the primary selection in some terminals.
-    wayland::copy(text, Clipboard::SelectionClipboard);
-    if !offer(vec![(TEXT[0].into(), text.as_bytes().into())]) {
-        return;
-    }
-    let generation = with(|h| h.generation);
-    press(&["-M", "shift", "-k", "Insert", "-m", "shift"]).await;
-    slint::Timer::single_shot(PASTE_TIME, move || {
-        if with(|h| h.generation) == generation {
-            restore();
-        }
+    let Some(reads) = wayland::lend(text) else { return false };
+    let generation = with(|h| {
+        h.generation += 1;
+        h.generation
     });
+    let (tell, told) = async_channel::bounded(1);
+    // On its own, so the clipboard comes back even if the caller stops waiting.
+    let _ = slint::spawn_local(async move {
+        press(&["shift"], "Insert").await;
+        let read = core::within(PASTE_WAIT, reads.recv()).await.is_some_and(|read| read.is_ok());
+        let _ = tell.try_send(read);
+        if read {
+            async_io::Timer::after(PASTE_TIME).await;
+        }
+        let copied_since = with(|h| h.generation) != generation;
+        wayland::take_back(copied_since || restore());
+    });
+    told.recv().await.unwrap_or(false)
 }
 
 fn command(args: &str) -> Option<String> {

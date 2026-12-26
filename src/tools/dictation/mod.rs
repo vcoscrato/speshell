@@ -4,6 +4,7 @@ mod audio;
 mod gemini;
 mod model;
 mod parakeet;
+pub mod recent;
 mod transcript;
 mod view;
 pub(crate) mod worker;
@@ -138,8 +139,17 @@ fn preparing(model: SpeechModel, progress: f32) {
 
 /// Shows the words so far: those that will stay, and those still being heard.
 fn show_words(settled: &str, pending: &str) {
-    with(|s| (s.shown.settled, s.shown.pending) = (settled.into(), pending.into()));
+    let words = with(|s| {
+        (s.shown.settled, s.shown.pending) = (settled.into(), pending.into());
+        words(s)
+    });
     publish();
+    recent::draft(&words);
+}
+
+/// The final text, or what there is of it so far.
+fn words(s: &State) -> String {
+    if s.text.is_empty() { [&s.shown.settled, &s.shown.pending].map(|part| part.trim()).join(" ").trim().into() } else { s.text.to_string() }
 }
 
 /// Ends the recording. The session goes on to the last words.
@@ -161,6 +171,7 @@ fn finish(text: String) {
     if text.is_empty() {
         return end();
     }
+    recent::draft(&text);
     let type_now = with(|s| {
         reset(s);
         (s.shown.phase, s.text) = (Phase::Ready, text.into());
@@ -173,8 +184,8 @@ fn finish(text: String) {
     }
 }
 
-/// Writes `text` into the focused field.
-async fn write(text: &str) {
+/// Writes `text` into the focused field; false when it surely didn't get there.
+async fn write(text: &str) -> bool {
     let keys = clipboard::can_paste();
     // Terminals built on xterm.js, such as Orca's, drop an input method's line breaks but keep a paste's.
     if keys && text.contains('\n') {
@@ -183,7 +194,7 @@ async fn write(text: &str) {
     if keys {
         clipboard::tap_shift().await;
     }
-    platform::input_method::insert(text);
+    platform::input_method::insert(text)
 }
 
 /// Puts the text into the focused field, once the card lets go of the keyboard.
@@ -203,27 +214,29 @@ fn type_out() {
             return;
         }
         if field {
-            let typing = core::spawn(async move {
-                write(&text).await;
-                end();
-            });
+            let typing = core::spawn(async move { if write(&text).await { end() } else { not_typed("The app didn't take it. Try again, or copy it.") } });
             return with(|s| s.session = Some(typing));
         }
-        with(|s| s.shown.phase = Phase::Ready);
         let why = if platform::input_method::supported() {
             "No text field has focus. Click one, then try again."
         } else {
             "This compositor doesn't let Speshell type into apps."
         };
-        crate::notifications::notice("dictation", "Couldn't type the text", why, false, false);
-        publish();
+        not_typed(why);
     });
+}
+
+/// Back to the card, which still has the text.
+fn not_typed(why: &str) {
+    with(|s| s.shown.phase = Phase::Ready);
+    crate::notifications::notice("dictation", "Couldn't type the text", why, false, false);
+    publish();
 }
 
 fn copy_text() {
     let Some(text) = with(|s| (s.shown.phase == Phase::Ready).then(|| s.text.clone())) else { return };
-    clipboard::copy_text(&text);
     end();
+    clipboard::copy_text(&text);
 }
 
 pub fn cancel() {
@@ -232,12 +245,29 @@ pub fn cancel() {
     }
 }
 
+/// Opens the card on an earlier dictation, to type or copy it again.
+pub fn reopen(text: String) {
+    if with(|s| s.shown.phase != Phase::Idle) {
+        return;
+    }
+    with(|s| {
+        (s.shown.phase, s.text) = (Phase::Ready, text.into());
+        s.output = compositor::focused_output();
+    });
+    publish();
+}
+
+/// Tells what went wrong. What was heard until then stays in the card.
 fn fail(error: &str) {
     crate::notifications::notice("dictation", "Dictation failed", error, false, false);
-    end();
+    finish(with(|s| {
+        s.type_request = false;
+        words(s)
+    }));
 }
 
 fn end() {
+    recent::keep(with(|s| words(s)));
     with(|s| {
         reset(s);
         s.type_request = false;
@@ -253,5 +283,6 @@ fn reset(s: &mut State) {
 }
 
 pub fn start() {
+    recent::recover();
     view::start();
 }

@@ -423,6 +423,10 @@ fn activate(i: i32, secondary: bool) {
                 slint::Timer::single_shot(std::time::Duration::from_millis(180), move || crate::clipboard::paste_into_focused(terminal));
             }
         }
+        Action::Dictation(text) if secondary => {
+            crate::clipboard::copy_text(&text);
+        }
+        Action::Dictation(text) => crate::tools::dictation::reopen(text),
         Action::Window(index) => compositor::focus_window(&l.search.borrow().windows[index]),
         Action::CalcCopy(text) => {
             crate::clipboard::copy_text(&text);

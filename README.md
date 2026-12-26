@@ -26,7 +26,6 @@ hl.bind("SUPER + SPACE", hl.dsp.exec_cmd("speshell launcher toggle"))
 hl.bind("SUPER + N", hl.dsp.exec_cmd("speshell notes toggle"))
 hl.bind("SUPER + L", hl.dsp.exec_cmd("speshell lock"))
 hl.bind("SUPER + D", hl.dsp.exec_cmd("speshell tool dictate"))
-hl.device({ name = "hl-virtual-keyboard-wtype", keybinds = false, share_states = 0 })
 ```
 
 Turn off any other notification daemon, polkit agent, locker or idle manager. After an update, relaunch
@@ -36,7 +35,8 @@ from the Power panel or with `speshell relaunch`. Other compositors with layer-s
 
 - **Super+Space** opens the launcher. Type to find anything. `=` calculates, `?` searches the web and `!` lists shortcuts.
 - **Super+N** opens your notes, kept as text files in `~/.local/share/speshell/notes`.
-- **Super+D** dictates. Press again to review, and again to type it.
+- **Super+D** dictates. Press again to review, and again to type it. The launcher finds your last five
+  under "dictation" until you log out, even those you discarded.
 - **Super+L** locks.
 - Click anything in the bar to open it. Scroll on the speaker or the microphone to change its level.
 - The clipboard keeps your last 100 copies until you restart. Copies marked secret by password managers are left out.
@@ -45,7 +45,7 @@ from the Power panel or with `speshell relaunch`. Other compositors with layer-s
 
 | Tool | Packages |
 | --- | --- |
-| Paste from the clipboard history, and type dictations reliably in terminals | `wtype` |
+| Paste copies and dictations into apps, outside Hyprland | `wtype` |
 | Screenshot | `grim slurp`, and `swappy` to draw on it |
 | Record the screen | `wf-recorder slurp` |
 | Copy text from the screen | `grim slurp tesseract tesseract-data-eng` |

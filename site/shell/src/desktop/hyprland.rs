@@ -84,6 +84,8 @@ fn answer(asked: &str) -> String {
                 host().workspace(space);
             } else if let Some(window) = within("window = \"address:", "\"") {
                 host().focus(&window);
+            } else if let Some(key) = within("key = \"", "\"") {
+                super::press(&key);
             } else if asked.starts_with("/eval hl.monitor(") {
                 if !as_it_is(asked) {
                     return "error: This screen is a page in your browser.".into();

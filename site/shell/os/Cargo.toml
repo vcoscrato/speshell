@@ -8,4 +8,4 @@ publish = false
 [dependencies]
 futures-lite = "2"
 i-slint-core = "=1.19.1"
-web-time = "1"
+web-time = { version = "1", features = ["serde"] }
