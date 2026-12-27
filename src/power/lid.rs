@@ -63,8 +63,11 @@ async fn sync_lid() {
     let others_on = monitors.iter().any(|m| m.on && !m.internal());
     match (parked, monitors.iter().find(|m| m.on && m.internal())) {
         (parked, Some(internal)) if closed && others_on && (parked.is_none() || RESET.get()) => {
-            if apply_one(internal.off()).await {
-                RESET.set(false);
+            // Before, so that a reload during it counts for the next pass.
+            RESET.set(false);
+            if !apply_one(internal.off()).await {
+                RESET.set(true);
+            } else if parked.is_none() {
                 park(Some(internal.clone()));
             }
         }

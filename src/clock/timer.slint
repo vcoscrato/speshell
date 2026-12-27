@@ -117,7 +117,7 @@ export component TimerPanel inherits VerticalLayout {
         spacing: Theme.spacing-medium;
         init => { rename-field.text = root.s.open-name; }
         changed run-epoch => { rename-field.text = root.s.open-name; }
-        focus-sink := FocusScope { width: 0px; height: 0px; focus-on-click: false; }
+        focus-sink := FocusScope { height: 0px; focus-on-click: false; }
         Rectangle {
             height: digits.preferred-height;
             TouchArea {

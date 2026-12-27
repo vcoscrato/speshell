@@ -64,15 +64,15 @@ pub fn set(formats: Formats) -> bool {
 }
 
 /// Holds `formats` for a paste, which the page's apps read at once.
-pub fn lend(formats: Formats) -> Option<async_channel::Receiver<()>> {
-    HELD.set(formats);
+pub fn lend(formats: Formats, _primary: bool) -> Option<(Arc<Formats>, async_channel::Receiver<()>)> {
+    HELD.set(formats.clone());
     let (read, reads) = async_channel::bounded(1);
     read.try_send(()).ok()?;
-    Some(reads)
+    Some((Arc::new(formats), reads))
 }
 
-pub fn take_back(copied: bool) {
-    if !copied {
+pub fn take_back(loan: &Arc<Formats>) {
+    if HELD.with_borrow(|held| held == &**loan) {
         HELD.set(Vec::new());
     }
 }

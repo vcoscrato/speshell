@@ -211,19 +211,21 @@ pub fn set(formats: Formats) -> bool {
     offer(0, Arc::new(formats), None)
 }
 
-/// Offers `formats` as both the clipboard and the primary selection, and tells each time an app reads one.
-pub fn lend(formats: Formats) -> Option<Receiver<()>> {
+/// Offers `formats` as the clipboard, and as the primary selection too with `primary`. Gives the loan
+/// to take back, and tells each time an app reads it.
+pub fn lend(formats: Formats, primary: bool) -> Option<(Arc<Formats>, Receiver<()>)> {
     let (read, reads) = async_channel::unbounded();
-    let formats = Arc::new(formats);
-    (offer(1, formats.clone(), Some(read.clone())) && offer(0, formats, Some(read))).then_some(reads)
+    let loan = Arc::new(formats);
+    let lent = (!primary || offer(1, loan.clone(), Some(read.clone()))) && offer(0, loan.clone(), Some(read));
+    lent.then_some((loan, reads))
 }
 
-/// Ends a loan: empties the primary selection, and the clipboard unless it has a copy again.
-pub fn take_back(copied: bool) {
+/// Ends a loan: empties what still offers it.
+pub fn take_back(loan: &Arc<Formats>) {
     with(|c| {
         let device = c.device.as_ref()?;
-        for slot in usize::from(copied)..2 {
-            if !matches!(c.held[slot], Selection::Ours(_)) {
+        for slot in 0..2 {
+            if !matches!(&c.held[slot], Selection::Ours(held) if Arc::ptr_eq(held, loan)) {
                 continue;
             }
             if slot == 0 {

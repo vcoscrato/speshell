@@ -459,7 +459,10 @@ async fn in_terminal() -> bool {
 
 /// Lends `formats` to the focused app for a paste, then puts the newest copy back on the clipboard.
 async fn paste(formats: Formats) -> bool {
-    let Some(reads) = wayland::lend(formats) else { return false };
+    // Shift+Insert pastes in every app but some terminals, where it is for the primary selection,
+    // which Hyprland offers only to the window under the pointer.
+    let terminal = in_terminal().await;
+    let Some((loan, reads)) = wayland::lend(formats, !terminal) else { return false };
     let generation = with(|h| {
         h.generation += 1;
         h.generation
@@ -467,9 +470,7 @@ async fn paste(formats: Formats) -> bool {
     let (tell, told) = async_channel::bounded(1);
     // On its own, so the clipboard comes back even if the caller stops waiting.
     let _ = slint::spawn_local(async move {
-        // Shift+Insert pastes in every other app. In some terminals it is for the primary selection,
-        // which Hyprland offers only to the window under the pointer.
-        if in_terminal().await {
+        if terminal {
             press(&["ctrl", "shift"], "v").await
         } else {
             press(&["shift"], "Insert").await
@@ -479,8 +480,10 @@ async fn paste(formats: Formats) -> bool {
         if read {
             async_io::Timer::after(PASTE_TIME).await;
         }
-        let copied_since = with(|h| h.generation) != generation;
-        wayland::take_back(copied_since || restore());
+        if with(|h| h.generation) == generation {
+            restore();
+        }
+        wayland::take_back(&loan);
     });
     told.recv().await.unwrap_or(false)
 }
