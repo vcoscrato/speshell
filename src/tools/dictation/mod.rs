@@ -167,6 +167,12 @@ pub fn stop() {
     }
 }
 
+/// The recorder ended by itself. The session goes on with what it heard.
+fn cut_off() {
+    crate::notifications::notice("dictation", "The recording stopped", "The microphone went away. What it heard until then is kept.", false, false);
+    stop();
+}
+
 fn finish(text: String) {
     if text.is_empty() {
         return end();
@@ -229,8 +235,11 @@ fn not_typed(why: &str) {
 
 fn copy_text() {
     let Some(text) = with(|s| (s.shown.phase == Phase::Ready).then(|| s.text.clone())) else { return };
-    end();
-    clipboard::copy_text(&text);
+    if clipboard::copy_text(&text) {
+        end();
+    } else {
+        crate::notifications::notice("dictation", "Couldn't copy the text", "It is still in the card.", false, false);
+    }
 }
 
 pub fn cancel() {

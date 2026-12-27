@@ -489,6 +489,7 @@ fn undo_delete() -> bool {
 fn handle_ipc(args: &str) -> Option<String> {
     let (cmd, rest) = args.trim().split_once(char::is_whitespace).map_or((args.trim(), ""), |(c, r)| (c, r.trim()));
     Some(match cmd {
+        "" | "toggle" | "open" | "new" if rest.is_empty() && crate::lock::engaged() => crate::lock::REFUSAL.into(),
         "" | "toggle" | "open" | "close" | "new" if rest.is_empty() => {
             if cmd == "close" || (matches!(cmd, "" | "toggle") && drawer::shown()) {
                 close();

@@ -505,13 +505,8 @@ pub async fn is_hidden_app(app: &App) -> bool {
     if !compositor::available() {
         return false;
     }
-    let in_tray = tray_candidates().iter().any(|(id, title)| {
-        let eq = |s: &str| {
-            !s.is_empty()
-                && (s.eq_ignore_ascii_case(&app.id) || (!app.wm_class.is_empty() && s.eq_ignore_ascii_case(&app.wm_class)) || s.eq_ignore_ascii_case(&app.name))
-        };
-        eq(id) || eq(title)
-    });
+    let names_it = |name: &str| apps::match_entry(std::slice::from_ref(app), name).is_some();
+    let in_tray = tray_candidates().iter().any(|(id, title)| names_it(id) || names_it(title));
     in_tray && !app_open_in(app, &compositor::open_windows().await)
 }
 
@@ -604,7 +599,7 @@ fn handle_ipc(args: &str) -> Option<String> {
             activate_item(k, &s, x);
             "ok".into()
         }
-        ("menu", Some(_)) if crate::lock::engaged() => panels::LOCKED.into(),
+        ("menu", Some(_)) if crate::lock::engaged() => crate::lock::REFUSAL.into(),
         ("menu", Some(k)) => {
             let (s, x) = centered();
             open_item_menu(k, &s, x);

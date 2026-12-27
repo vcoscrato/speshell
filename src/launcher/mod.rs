@@ -105,6 +105,9 @@ fn browse(scope: LauncherScope) {
 /// Opens a section on the focused screen, or closes the launcher showing it (or, for Themes
 /// and Wallpapers, either).
 pub(crate) fn picker(scope: LauncherScope, verb: &str) -> String {
+    if verb != "close" && crate::lock::engaged() {
+        return crate::lock::REFUSAL.into();
+    }
     let Some(l) = launcher() else { return String::new() };
     let current = l.shown.get().then(|| l.window.get_scope());
     let family = |s| if s == LauncherScope::Wallpapers { LauncherScope::Themes } else { s };
@@ -463,6 +466,7 @@ fn activate(i: i32, secondary: bool) {
 
 pub const COMMAND: crate::core::ipc::Command = crate::core::ipc::Command::new("launcher", "[open | close | toggle]", |args| {
     match args {
+        "" | "toggle" | "open" if crate::lock::engaged() => return Some(crate::lock::REFUSAL.into()),
         "" | "toggle" => toggle(""),
         "open" => open(""),
         "close" => close(),

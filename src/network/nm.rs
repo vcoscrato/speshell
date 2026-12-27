@@ -751,12 +751,14 @@ fn add(ap: Point, password: &str) {
         let call = (settings, path(&device), path("/"));
         match nm().call::<(OwnedObjectPath, OwnedObjectPath)>(ROOT, NM, "AddAndActivateConnection", &call).await {
             Ok((profile, _)) => {
+                let actives = actives();
                 let kept = with(|s| match &mut s.op {
                     Some(Op::Joining { name: n, added, .. }) if *n == name => {
                         *added = profile.to_string();
                         true
                     }
-                    _ => false,
+                    // It may have connected before this answer came.
+                    _ => s.connected(&actives) == name,
                 });
                 if !kept {
                     delete_profile(&profile);

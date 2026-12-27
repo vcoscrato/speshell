@@ -403,8 +403,8 @@ fn show_wallpaper(output: &str, window: &GateWindow) {
                 if GENERATION.get() != generation {
                     return;
                 }
-                let Some(pixels) = pixels else { return pictures(|p| p.retain(|p| p.key != key)) };
-                let image = Image::from_rgba8(pixels);
+                // One that can't be read leaves the plain background, not the picture from before.
+                let image = pixels.map_or_else(Image::default, Image::from_rgba8);
                 pictures(|p| {
                     if let Some(p) = p.iter_mut().find(|p| p.key == key) {
                         p.image = Some(image.clone());

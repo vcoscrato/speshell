@@ -80,6 +80,9 @@ fn set_phase(phase: Phase) {
     with(|s| s.phase = phase);
 }
 
+/// What a command that would open something answers on a locked screen.
+pub const REFUSAL: &str = "error: the session is locked";
+
 /// Whether a lock is asked for or held: other UI, such as polkit's prompt, stays away.
 pub fn engaged() -> bool {
     !matches!(phase(), Phase::Unlocked)

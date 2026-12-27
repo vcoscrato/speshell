@@ -16,7 +16,10 @@ pub fn decode_cover(path: &Path, w: u32, h: u32) -> Option<Vec<u8>> {
     if w == 0 || h == 0 {
         return None;
     }
-    let image = read(path)?;
+    let Some(image) = read(path) else {
+        eprintln!("speshell: can't read the picture {}", path.display());
+        return None;
+    };
     let (iw, ih) = (image.width(), image.height());
     if iw == 0 || ih == 0 {
         return None;

@@ -513,7 +513,7 @@ fn handle_ipc(args: &str) -> Option<String> {
                 if lines.is_empty() { "idle".into() } else { lines.join("\n") }
             })
         }
-        "new" if crate::lock::engaged() => panels::LOCKED.into(),
+        "new" if crate::lock::engaged() => crate::lock::REFUSAL.into(),
         "new" => {
             create_and_open("");
             "ok".into()

@@ -672,6 +672,7 @@ pub fn start() {
     let _ = slint::spawn_local(async {
         if let Err(e) = follow().await {
             eprintln!("speshell: polkit agent: {e}");
+            with(|a| a.registration = Registration::Refused(e.to_string()));
         }
     });
 }

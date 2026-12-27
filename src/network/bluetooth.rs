@@ -27,7 +27,8 @@ enum Busy {
 #[derive(Default)]
 struct State {
     busy: HashMap<String, Busy>,
-    pair_failed: Option<String>,
+    /// The last thing that went wrong, and with which device.
+    failed: Option<(String, Busy)>,
     panel: bool,
     follow: Option<Follow>,
 }
@@ -98,7 +99,7 @@ fn heard() {
     let devices = devices(adapter.as_ref());
     let paired: Vec<String> = with(|s| {
         s.busy.retain(|path, _| devices.iter().any(|d| d.path == *path));
-        s.pair_failed.take_if(|path| !devices.iter().any(|d| d.path == *path));
+        s.failed.take_if(|(path, what)| !devices.iter().any(|d| d.path == *path && d.connected == (*what == Busy::Disconnecting)));
         devices.iter().filter(|d| d.paired && s.busy.get(&d.path) == Some(&Busy::Pairing)).map(|d| d.path.clone()).collect()
     });
     for path in paired {
@@ -123,13 +124,16 @@ fn device_icon(icon: &str) -> &'static str {
 }
 
 fn row(s: &State, d: &Device) -> BtDevice {
-    let (busy, failed) = (s.busy.get(&d.path), s.pair_failed.as_ref() == Some(&d.path));
-    let detail = match busy {
-        Some(Busy::Pairing) => "Pairing…",
-        _ if failed => "Could not pair",
-        Some(Busy::Connecting) => "Connecting…",
-        Some(Busy::Disconnecting) => "Disconnecting…",
-        None => "",
+    let busy = s.busy.get(&d.path);
+    let failed = s.failed.as_ref().filter(|(path, _)| busy.is_none() && *path == d.path).map(|(_, what)| what);
+    let detail = match (busy, failed) {
+        (Some(Busy::Pairing), _) => "Pairing…",
+        (Some(Busy::Connecting), _) => "Connecting…",
+        (Some(Busy::Disconnecting), _) => "Disconnecting…",
+        (None, Some(Busy::Pairing)) => "Could not pair",
+        (None, Some(Busy::Connecting)) => "Could not connect",
+        (None, Some(Busy::Disconnecting)) => "Could not disconnect",
+        (None, None) => "",
     };
     BtDevice {
         path: d.path.as_str().into(),
@@ -141,7 +145,7 @@ fn row(s: &State, d: &Device) -> BtDevice {
         paired: d.paired,
         pairing: busy == Some(&Busy::Pairing),
         busy: busy.is_some(),
-        failed,
+        failed: failed.is_some(),
     }
 }
 
@@ -196,7 +200,7 @@ fn toggle_scan() {
 fn connect(path: &str, on: bool) {
     let Some(device) = devices(adapter().as_ref()).into_iter().find(|d| d.path == path) else { return };
     let pairing = with(|s| {
-        s.pair_failed = None;
+        s.failed = None;
         s.busy.values().any(|b| *b == Busy::Pairing)
     });
     match (on, device.paired) {
@@ -217,7 +221,7 @@ fn run(path: String, method: &'static str, busy: Busy) {
         with(|s| {
             if s.busy.get(&path) == Some(&busy) {
                 s.busy.remove(&path);
-                s.pair_failed = (busy == Busy::Pairing && done.is_err()).then_some(path);
+                s.failed = done.is_err().then_some((path, busy));
             }
         });
         publish();

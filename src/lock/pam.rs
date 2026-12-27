@@ -210,7 +210,11 @@ pub fn check(service: &str, user: &str, first: Option<Secret>, tell: impl Fn(Eve
             PAM_SUCCESS => Outcome::Success,
             PAM_AUTH_ERR => Outcome::Failed,
             PAM_MAXTRIES => Outcome::MaxTries,
-            _ => Outcome::Error,
+            PAM_CONV_ERR => Outcome::Error,
+            code => {
+                eprintln!("speshell: PAM couldn't check the password: error {code}");
+                Outcome::Error
+            }
         };
         conversation.first = None;
         (conversation.tell)(Event::Done(outcome));

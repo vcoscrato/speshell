@@ -134,5 +134,11 @@ pub(super) async fn listen(mut microphone: ChildStdout, audio: &RefCell<Audio>, 
             super::view::publish_level(audio.borrow().level());
         }
     }
-    if super::listening() && audio.borrow().seconds() == 0.0 { Err("Couldn't record the microphone.".into()) } else { Ok(()) }
+    if super::listening() {
+        if audio.borrow().seconds() == 0.0 {
+            return Err("Couldn't record the microphone.".into());
+        }
+        super::cut_off();
+    }
+    Ok(())
 }

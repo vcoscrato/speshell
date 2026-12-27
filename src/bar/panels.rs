@@ -35,8 +35,6 @@ const COLUMN: f32 = 720.0;
 /// The panels in the dashboard's Overview. The notifications have a page too. The clock is there where it is wide, else a page.
 const OVERVIEW: [PanelName; 3] = [PanelName::Clock, PanelName::Notifications, PanelName::Media];
 
-pub const LOCKED: &str = "error: the session is locked";
-
 /// A panel, as the part it belongs to declares it.
 pub struct Panel {
     pub name: PanelName,
@@ -208,6 +206,9 @@ pub fn open_at(name: PanelName, screen: &str, x: Option<f32>) {
 /// Opens the dashboard on a screen, at a page or its Overview (None). On another screen it goes from there.
 pub fn open_dashboard(page: PanelName, screen: &str) {
     let Some(window) = window() else { return };
+    if crate::lock::engaged() {
+        return;
+    }
     crate::launcher::close();
     crate::notes::close();
     if dashboard_on(screen) {
@@ -448,7 +449,7 @@ pub(crate) fn available() -> impl Iterator<Item = &'static Panel> {
 /// The panel called `id`, for a command, or why it can't show.
 fn asked(id: &str) -> Result<PanelName, String> {
     if crate::lock::engaged() {
-        return Err(LOCKED.into());
+        return Err(crate::lock::REFUSAL.into());
     }
     available().find(|p| p.id == id).map(|p| p.name).ok_or_else(|| format!("error: no {id} panel here (see speshell panel list)"))
 }
@@ -496,7 +497,7 @@ fn dashboard_command(args: &str) -> Option<String> {
     match (verb, page) {
         ("close", "") if dashboard_open() => close(),
         ("close", "") => {}
-        ("open", "") | ("" | "toggle", "") if crate::lock::engaged() => return Some(LOCKED.into()),
+        ("open", "") | ("" | "toggle", "") if crate::lock::engaged() => return Some(crate::lock::REFUSAL.into()),
         ("open", "") => open_dashboard(PanelName::None, &compositor::focused_output()),
         ("open", page) => match asked(page) {
             Ok(page) => open_dashboard(page, &compositor::focused_output()),
