@@ -2,7 +2,7 @@
 //! panel, hung under the button that opened it, or over it on a bottom bar; opening another swaps
 //! it in place. The dashboard (dashboard.slint) is a set of cards in the middle of the screen: the
 //! panels of its Overview, the bar's widgets, and any other panel as a page. A part registers its
-//! panel by name (and lists it in PanelWindow and Dashboard). A panel asked for on the screen where
+//! panel by name (and lists it in PanelBody). A panel asked for on the screen where
 //! the dashboard is open shows in it. A click outside or Escape closes either.
 
 use std::{
@@ -35,7 +35,7 @@ const STRIP_ROW: f32 = 34.0;
 const ROWS: usize = 3;
 const COLUMN: f32 = 720.0;
 
-/// The panels in the dashboard's Overview. The notifications have a page too, and so has the clock where it is narrow.
+/// The panels in the dashboard's Overview. The notifications have a page too. The clock is there where it is wide, else a page.
 const OVERVIEW: [&str; 3] = ["clock", "notifications", "media"];
 
 pub const LOCKED: &str = "error: the session is locked";
@@ -49,11 +49,13 @@ struct Open {
     /// The dropdown's panel or the dashboard's page, "" on its Overview.
     panel: String,
     dashboard: bool,
+    /// Whether the dashboard has the clock in a card of its own.
+    wide: bool,
 }
 
 impl Open {
     fn shows(&self, name: &str) -> bool {
-        self.panel == name || (self.dashboard && OVERVIEW.contains(&name))
+        self.panel == name || (self.dashboard && OVERVIEW.contains(&name) && (name != "clock" || self.wide))
     }
 }
 
@@ -181,7 +183,7 @@ pub fn open_at(name: &str, screen: &str, x: Option<f32>) {
     super::tooltip::hide_for(window.window());
     let was = state();
     CENTER.set(x);
-    turn(&window, Some(Open { screen: screen.clone(), panel: name.into(), dashboard: false }));
+    turn(&window, Some(Open { screen: screen.clone(), panel: name.into(), dashboard: false, wide: false }));
     window.invoke_focus_panel();
     // Swapped on the same screen, the new panel shows at once; else the dropdown comes in.
     present(&window, was.is_none_or(|w| w.dashboard || w.screen != screen).then_some(screen));
@@ -206,8 +208,9 @@ pub fn open_dashboard(page: &str, screen: &str) {
     FITTED.set(None);
     fit(&window, screen);
     let panel = page_for(&window, page);
+    let wide = window.get_dashboard_layout().wide;
     window.invoke_focus_panel();
-    turn(&window, Some(Open { screen: screen.into(), panel, dashboard: true }));
+    turn(&window, Some(Open { screen: screen.into(), panel, dashboard: true, wide }));
     present(&window, Some(screen.into()));
 }
 
@@ -219,10 +222,10 @@ fn page_for(window: &PanelWindow, name: &str) -> String {
 
 fn show_page(window: &PanelWindow, name: &str) {
     let panel = page_for(window, name);
-    if let Some(open) = state().filter(|o| o.panel != panel) {
-        let cards = window.get_dashboard_layout();
+    let cards = window.get_dashboard_layout();
+    if let Some(open) = state().filter(|o| o.panel != panel || o.wide != cards.wide) {
         super::tooltip::hide_below(window.window(), cards.around + cards.strip_height);
-        turn(window, Some(Open { panel, ..open }));
+        turn(window, Some(Open { panel, wide: cards.wide, ..open }));
     }
 }
 

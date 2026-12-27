@@ -1,7 +1,10 @@
 //! Clamshell manager: turns the laptop's internal display off while the lid is closed and
 //! an external display is on, restoring it when the lid opens or the last external leaves.
 
-use std::{cell::RefCell, path::PathBuf};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+};
 
 use serde_json::Value;
 
@@ -23,6 +26,8 @@ fn park(monitor: Option<Monitor>) {
 
 thread_local! {
     static PARKED: RefCell<Option<Option<Monitor>>> = const { RefCell::new(None) };
+    /// The displays are as the compositor's config has them, so the internal one is on though it was parked.
+    static RESET: Cell<bool> = const { Cell::new(true) };
     static COALESCE: Coalesce = Coalesce::default();
 }
 
@@ -57,8 +62,9 @@ async fn sync_lid() {
     let closed = super::session::lid_closed() == Some(true);
     let others_on = monitors.iter().any(|m| m.on && !m.internal());
     match (parked, monitors.iter().find(|m| m.on && m.internal())) {
-        (None, Some(internal)) if closed && others_on => {
+        (parked, Some(internal)) if closed && others_on && (parked.is_none() || RESET.get()) => {
             if apply_one(internal.off()).await {
+                RESET.set(false);
                 park(Some(internal.clone()));
             }
         }
@@ -84,4 +90,8 @@ async fn apply_one(monitor: Monitor) -> bool {
 
 pub fn start() {
     compositor::on_outputs_changed(follow);
+    compositor::on_reloaded(|| {
+        RESET.set(true);
+        follow();
+    });
 }

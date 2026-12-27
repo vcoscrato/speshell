@@ -122,15 +122,21 @@ fn step_layout(delta: i32) {
 }
 
 fn set_touchpad(on: bool) {
-    let (touchpads, instance) = with(|s| {
+    let instance = with(|s| {
         s.touchpad_disabled = !on;
-        (s.devices.touchpads.clone(), s.instance.clone())
+        s.instance.clone()
     });
     if !instance.is_empty() {
         let path = paths::own_runtime_dir().join("touchpad-off");
         let _ = path.parent().map(std::fs::create_dir_all);
         let _ = std::fs::write(path, if on { "" } else { instance.as_str() });
     }
+    switch_touchpads(on);
+    osd::show(if on { "touchpad" } else { "touchpad-off" }, if on { "Touchpad on" } else { "Touchpad off" }, "");
+}
+
+fn switch_touchpads(on: bool) {
+    let touchpads = with(|s| s.devices.touchpads.clone());
     let _ = slint::spawn_local(async move {
         for name in touchpads {
             if let Err(e) = compositor::set_touchpad(&name, on).await {
@@ -138,7 +144,6 @@ fn set_touchpad(on: bool) {
             }
         }
     });
-    osd::show(if on { "touchpad" } else { "touchpad-off" }, if on { "Touchpad on" } else { "Touchpad off" }, "");
 }
 
 fn handle_touchpad_ipc(args: &str) -> Option<String> {
@@ -205,6 +210,11 @@ pub fn start() {
     let off_path = paths::own_runtime_dir().join("touchpad-off");
     let disabled = !instance.is_empty() && std::fs::read_to_string(off_path).is_ok_and(|t| t.trim() == instance);
     with(|s| (s.instance, s.touchpad_disabled) = (instance, disabled));
+    compositor::on_reloaded(|| {
+        if with(|s| s.touchpad_disabled) {
+            switch_touchpads(false);
+        }
+    });
     compositor::on_devices_changed(|| with(|s| s.refresh_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(50), refresh_devices)));
     std::thread::spawn(|| {
         let xkb = std::fs::read_to_string("/usr/share/X11/xkb/rules/evdev.lst").map(|t| parse_xkb_names(&t)).unwrap_or_default();

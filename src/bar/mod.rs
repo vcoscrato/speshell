@@ -192,7 +192,7 @@ fn fit(bar: &BarWindow, p: &Place) {
 }
 
 /// A bar's window's top-left on its screen, which the shadow's rim is in.
-fn origin(monitor: &str) -> (f32, f32) {
+pub fn origin(monitor: &str) -> (f32, f32) {
     let p = place();
     let (left, top, width, _) = rect(monitor);
     let width = if width >= platform::screen_size(Some(monitor)).0 as f32 { 0 } else { width as u32 };

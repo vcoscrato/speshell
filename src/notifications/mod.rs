@@ -570,8 +570,9 @@ fn close_from_app(id: u32) {
 pub fn notice(id: &str, summary: &str, body: &str, always_show: bool, critical: bool) {
     let key = format!("internal:{}", if id.is_empty() { "notice" } else { id });
     let note = Note::internal(key, summary, "Speshell notice", body, critical, Vec::new(), None);
-    prepend_history(note.clone());
+    // First, as it marks what it leaves in the history as seen.
     dismiss_notice(id);
+    prepend_history(note.clone());
     if always_show || shows_toast(critical) {
         push_toast(note, (!critical).then_some(NOTICE));
     }

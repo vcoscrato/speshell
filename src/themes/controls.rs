@@ -472,9 +472,9 @@ fn interact(key: &WinKey, event: impl FnOnce(&mut dyn InteractionEffect, (f32, f
     let (Some(look), Some(win)) = (moving().filter(|_| speed > 0.0), key.find()) else { return };
     let (screen, origin) = match &*win {
         Win::Bar(bar) => {
-            let m = bar.get_monitor().to_string();
-            let r = crate::bar::rect(&m);
-            (m, (r.0, r.1))
+            let monitor = bar.get_monitor().to_string();
+            let origin = crate::bar::origin(&monitor);
+            (monitor, origin)
         }
         Win::Activity(_) => match crate::bar::activity::placed() {
             Some(placed) => placed,

@@ -4,16 +4,18 @@
 
 use std::{
     cell::RefCell,
+    path::PathBuf,
     rc::Rc,
     time::{Duration, SystemTime},
 };
 
 use chrono::{DateTime, Local, TimeZone};
+use serde::{Deserialize, Serialize};
 use slint::{ModelRc, VecModel};
 
 use crate::bar::panels;
 use crate::components::sync_rows;
-use crate::core::{ipc, windows};
+use crate::core::{files, ipc, paths, windows};
 use crate::{TimerChipData, TimersState};
 
 const LONGEST_SECS: u64 = 24 * 3600;
@@ -147,7 +149,7 @@ fn parse_timer(text: &str, now: DateTime<Local>) -> (u64, String) {
     (seconds, name.join(" "))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 enum Phase {
     Unset,
     /// Until it ends.
@@ -156,6 +158,7 @@ enum Phase {
     Paused(u64),
 }
 
+#[derive(Serialize, Deserialize)]
 struct Countdown {
     key: i32,
     name: String,
@@ -240,6 +243,27 @@ fn with<T>(f: impl FnOnce(&mut Store) -> T) -> T {
     STORE.with(|s| f(&mut s.borrow_mut()))
 }
 
+/// The set timers, on file for a relaunch.
+fn path() -> PathBuf {
+    paths::own_runtime_dir().join("timers.json")
+}
+
+fn save() {
+    let bytes = with(|st| serde_json::to_vec(&st.timers.iter().filter(|t| t.is_set()).collect::<Vec<_>>()));
+    if let Ok(bytes) = bytes {
+        let _ = files::write_atomic(&path(), bytes);
+    }
+}
+
+fn restore() {
+    let timers: Vec<Countdown> = std::fs::read(path()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    with(|st| {
+        st.last_key = timers.iter().map(|t| t.key).max().unwrap_or_default();
+        st.timers = timers;
+    });
+    schedule_tick();
+}
+
 fn view(st: &Store, now: SystemTime) -> (TimersState, Vec<TimerChipData>) {
     let chips: Vec<_> = st.timers.iter().map(|t| t.to_chip(now)).collect();
     let next = st.timers.iter().enumerate().min_by_key(|(_, t)| (!t.running(), t.left(now)));
@@ -318,6 +342,7 @@ fn remove(which: impl Fn(&Countdown) -> bool) -> Vec<Countdown> {
     });
     publish();
     if !gone.is_empty() {
+        save();
         // It may name one of them.
         crate::bar::tooltip::hide();
     }
@@ -347,6 +372,7 @@ pub fn create_and_open(screen: &str) {
 fn mutate(f: impl FnOnce(&mut Store) -> bool) -> bool {
     let ok = with(f);
     if ok {
+        save();
         publish();
         schedule_tick();
     }
@@ -528,6 +554,7 @@ pub fn start() {
             on_dismiss => panels::back,
         );
     });
+    restore();
     publish();
     crate::power::session::on_resume(tick);
 
