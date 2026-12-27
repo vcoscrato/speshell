@@ -12,7 +12,7 @@ import { Launcher } from "../launcher/launcher.slint";
 import { Power } from "../power/power.slint";
 import { Bluetooth } from "../network/bluetooth.slint";
 import { Network } from "../network/network.slint";
-import { Panels } from "open.slint";
+import { PanelName, Panels } from "open.slint";
 import { Notifications } from "../notifications/notifications.slint";
 import { Weather, WeatherGlyph } from "../weather/weather.slint";
 import { Input } from "../input/input.slint";
@@ -65,13 +65,13 @@ export global Bar {
     out property <length> division: 9px + (root.spacing + Theme.spacing-tiny) * 2;
     out property <length> time-size: min(Theme.lettered(15px), root.state.height * 0.62);
     out property <length> weather-size: min(22px, root.size - Theme.spacing-tiny);
-    out property <string> open-panel: Panels.screen == root.monitor ? Panels.open : "";
-    out property <bool> show-weather: Weather.state.enabled && (Weather.state.ready || Weather.state.phase == "unknown" || root.open-panel == "weather");
+    out property <PanelName> open-panel: Panels.screen == root.monitor ? Panels.open : PanelName.none;
+    out property <bool> show-weather: Weather.state.enabled && (Weather.state.ready || Weather.state.phase == "unknown" || root.open-panel == PanelName.weather);
     out property <int> chip-count: Timers.chips.length + Activity.chips.length + (Agenda.state.soon == "" ? 0 : 1);
 }
 
 component PanelButton inherits BarButton {
-    in property <string> panel;
+    in property <PanelName> panel;
     size: Bar.size; open: Bar.open-panel == root.panel;
     clicked => { Panels.toggle(root.panel, Bar.monitor, self.center-x); }
     positioned(x) => { Panels.align(root.panel, Bar.monitor, x); }
@@ -121,7 +121,7 @@ component WorkspaceButtons inherits HorizontalLayout {
 }
 
 export component ClockButton inherits PanelButton {
-    panel: "clock"; preferred-width: content.preferred-width; label: Bar.compact ? Clock.state.long-date : "";
+    panel: PanelName.clock; preferred-width: content.preferred-width; label: Bar.compact ? Clock.state.long-date : "";
     content := HorizontalLayout {
         padding-left: Theme.spacing-medium; padding-right: Theme.spacing-medium; spacing: Theme.spacing-small; alignment: start;
         if !Bar.compact: Text { text: Clock.state.date; font-size: Theme.font-body; font-weight: 600; color: Theme.subtext; vertical-alignment: center; }
@@ -138,7 +138,7 @@ component WeatherButton inherits PanelButton {
     pure function joined(a: string, b: string) -> string {
         a == "" ? b : b == "" ? a : a + " · " + b
     }
-    panel: "weather"; preferred-width: max(self.size, content.preferred-width);
+    panel: PanelName.weather; preferred-width: max(self.size, content.preferred-width);
     label: Weather.state.phase == "unknown" ? "Weather: location not found" : root.summary != "" ? root.summary : "Weather";
     content := HorizontalLayout {
         alignment: center; spacing: Theme.spacing-small;
@@ -161,17 +161,17 @@ export component ActivityChips inherits Rectangle {
         if Agenda.state.soon != "": BarButton {
             size: root.chip-size; compact: Bar.compact-chips; panel-button: false; tone: Theme.highlight;
             icon: Agenda.state.soon-call ? "video" : "calendar"; detail: Agenda.state.soon + "  "; text: Agenda.state.soon-when; label: Agenda.state.soon-tip;
-            open: !Agenda.state.soon-call && Bar.open-panel == "clock";
+            open: !Agenda.state.soon-call && Bar.open-panel == PanelName.clock;
             clicked => {
                 // The panel moves to the clock's button, where there is one.
-                if Agenda.state.soon-call { Agenda.join-soon(); } else { Panels.toggle("clock", Bar.monitor, self.center-x); }
+                if Agenda.state.soon-call { Agenda.join-soon(); } else { Panels.toggle(PanelName.clock, Bar.monitor, self.center-x); }
             }
         }
         for timer in (root.alone ? [] : Bar.fold-timers ? [Timers.state.next-chip] : Timers.chips): TimerChip {
             chip: timer; monitor: Bar.monitor; size: root.chip-size; compact: Bar.compact-chips;
             more: Bar.fold-timers ? Timers.chips.length - 1 : 0;
-            open: Bar.open-panel == "timer" && (Bar.fold-timers || Timers.state.open-key == timer.key);
-            positioned(x) => { Panels.align("timer", Bar.monitor, x); }
+            open: Bar.open-panel == PanelName.timer && (Bar.fold-timers || Timers.state.open-key == timer.key);
+            positioned(x) => { Panels.align(PanelName.timer, Bar.monitor, x); }
         }
         for chip in (root.alone ? Activity.lasting : Activity.chips): BarButton {
             size: root.chip-size; compact: Bar.compact-chips; panel-button: false;
@@ -195,9 +195,9 @@ component Widget inherits Rectangle {
         }
         if root.name == "workspaces": WorkspaceButtons { }
         if root.name == "media" && Media.state.available: NowPlayingButton {
-            size: Bar.size; open: Bar.open-panel == "media";
-            clicked => { Panels.toggle("media", Bar.monitor, self.center-x); }
-            positioned(x) => { Panels.align("media", Bar.monitor, x); }
+            size: Bar.size; open: Bar.open-panel == PanelName.media;
+            clicked => { Panels.toggle(PanelName.media, Bar.monitor, self.center-x); }
+            positioned(x) => { Panels.align(PanelName.media, Bar.monitor, x); }
         }
         if root.name == "clock": ClockButton { }
         if root.name == "weather" && Bar.show-weather: WeatherButton { }
@@ -206,39 +206,39 @@ component Widget inherits Rectangle {
             spacing: Bar.spacing;
             for item in Tray.items: TrayIcon {
                 item: item; monitor: Bar.monitor; size: Bar.size;
-                menu-open: Bar.open-panel == "tray-menu" && Tray.menu.item-key == item.key;
+                menu-open: Bar.open-panel == PanelName.tray-menu && Tray.menu.item-key == item.key;
             }
         }
         if root.name == "keyboard" && Input.layouts.length > 1: PanelButton {
-            panel: "keyboard"; panel-button: false; text: Input.active-code; label: "Keyboard: " + Input.active-name;
+            panel: PanelName.keyboard; panel-button: false; text: Input.active-code; label: "Keyboard: " + Input.active-name;
             scrolled(dir) => { Input.step-layout(-dir); }
             right-clicked => { Input.step-layout(1); }
         }
         if root.name == "audio": PanelButton {
-            panel: "audio"; icon: Audio.output-icon;
+            panel: PanelName.audio; icon: Audio.output-icon;
             label: (Audio.state.output.label != "" ? Audio.state.output.label : "Volume") + ": " + Audio.level(Audio.state.output);
             scrolled(direction) => { Audio.step-volume(true, direction); }
             right-clicked => { Audio.cycle(true); }
         }
         if root.name == "microphone": PanelButton {
-            panel: "microphone"; icon: Audio.input-icon;
+            panel: PanelName.microphone; icon: Audio.input-icon;
             label: (Audio.state.input.label != "" ? Audio.state.input.label : "Mic") + ": " + Audio.level(Audio.state.input);
             scrolled(direction) => { Audio.step-volume(false, direction); }
             right-clicked => { Audio.cycle(false); }
         }
         if root.name == "display" && Display.available: PanelButton {
-            panel: "display"; icon: "display"; label: "Displays";
+            panel: PanelName.display; icon: "display"; label: "Displays";
         }
         if root.name == "network": PanelButton {
-            panel: "network"; icon: Network.state.icon;
+            panel: PanelName.network; icon: Network.state.icon;
             label: (Network.state.connected != "" && Network.status == Network.state.connected ? "Wi-Fi: " : "") + Network.status;
         }
         if root.name == "bluetooth" && Bluetooth.state.available: PanelButton {
-            panel: "bluetooth"; icon: Bluetooth.state.enabled ? "bluetooth" : "bluetooth-off";
+            panel: PanelName.bluetooth; icon: Bluetooth.state.enabled ? "bluetooth" : "bluetooth-off";
             label: Bluetooth.state.enabled ? "Bluetooth on" : "Bluetooth off";
         }
         if root.name == "notifications": PanelButton {
-            panel: "notifications"; icon: Notifications.state.dnd ? "bell-off" : "bell";
+            panel: PanelName.notifications; icon: Notifications.state.dnd ? "bell-off" : "bell";
             label: Notifications.state.dnd ? "Do not disturb"
                 : Notifications.state.count == 0 ? "Notifications"
                 : Notifications.state.count + (Notifications.state.count == 1 ? " notification" : " notifications");
@@ -250,12 +250,12 @@ component Widget inherits Rectangle {
             clicked => { Power.toggle-keep-awake(); }
         }
         if root.name == "battery" && Power.battery.available: PanelButton {
-            panel: "battery"; icon: Power.battery.icon; text: Power.battery.bar-text;
+            panel: PanelName.battery; icon: Power.battery.icon; text: Power.battery.bar-text;
             label: Power.battery.detail != "" ? "Battery: " + Power.battery.percent + "% · " + Power.battery.detail : "Battery: " + Power.battery.percent + "%";
             tone: Power.battery.alert-tone == "error" ? Theme.error : Power.battery.alert-tone == "warning" ? Theme.warning : transparent;
         }
         if root.name == "power": PanelButton {
-            panel: "power"; icon: "power"; label: Power.state.updated ? "Power\nSpeshell was updated" : "Power";
+            panel: PanelName.power; icon: "power"; label: Power.state.updated ? "Power\nSpeshell was updated" : "Power";
             if Power.state.updated: Mark { open: parent.open; }
         }
     }

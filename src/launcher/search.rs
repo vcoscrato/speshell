@@ -21,7 +21,7 @@ use crate::themes::{
     fx::Look,
     library::{Library, Version},
 };
-use crate::{LauncherResult, LauncherScope as Scope, LauncherSection, LauncherWindow};
+use crate::{LauncherResult, LauncherScope as Scope, LauncherSection, LauncherWindow, PanelName};
 
 const ICON_CACHE_MAX: usize = 512;
 
@@ -40,7 +40,7 @@ pub(super) enum Action {
     Dictation(String),
     Terminal(String),
     Note(String),
-    Panel(&'static str),
+    Panel(PanelName),
     Dashboard,
     App(usize),
     Hidden(usize),
@@ -656,7 +656,7 @@ mod tests {
     #[test]
     fn sections_use_the_global_index_without_leaking_other_results() {
         let tool = row("Screenshot", "", "screenshot", "TOOLS", Action::NewTimer);
-        let panel = row("Display settings", "", "display", "PANELS", Action::Panel("display"));
+        let panel = row("Display settings", "", "display", "PANELS", Action::Panel(PanelName::Display));
         let theme = row("Fire", "", "palette", "THEMES", Action::Theme("fire".into()));
         let mut search = Search {
             extras: vec![

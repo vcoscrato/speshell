@@ -16,7 +16,7 @@ use slint::{ModelRc, VecModel};
 use crate::bar::panels;
 use crate::components::sync_rows;
 use crate::core::{files, ipc, paths, windows};
-use crate::{TimerChipData, TimersState};
+use crate::{PanelName, TimerChipData, TimersState};
 
 const LONGEST_SECS: u64 = 24 * 3600;
 
@@ -346,15 +346,42 @@ fn remove(which: impl Fn(&Countdown) -> bool) -> Vec<Countdown> {
         // It may name one of them.
         crate::bar::tooltip::hide();
     }
-    if was_open && panels::showing() == "timer" {
+    if was_open && panels::showing() == PanelName::Timer {
         panels::back();
     }
     schedule_tick();
     gone
 }
 
-pub fn any() -> bool {
-    with(|st| !st.timers.is_empty())
+pub const PANEL: panels::Panel = panels::Panel {
+    name: PanelName::Timer,
+    id: "timer",
+    title: "Active timers",
+    icon: "timer",
+    description: "Manage running timers",
+    words: "active countdown",
+    available: || with(|st| !st.timers.is_empty()),
+    shown,
+};
+
+fn shown(shown: bool) {
+    let changed = with(|st| {
+        if !shown {
+            st.timers.retain(Countdown::is_set);
+            st.open_key = 0;
+            return true;
+        }
+        if !st.timers.iter().any(|t| t.key == st.open_key)
+            && let Some(last) = st.timers.last()
+        {
+            (st.open_key, st.open_epoch) = (last.key, st.open_epoch.wrapping_add(1));
+            return true;
+        }
+        false
+    });
+    if changed {
+        publish();
+    }
 }
 
 /// Creates (or reuses) an unset timer and opens its panel at the corresponding chip.
@@ -450,7 +477,7 @@ fn find(name: &str, running_filter: Option<bool>) -> Option<i32> {
 }
 
 fn open_panel(key: i32, screen: &str, x: Option<f32>) {
-    if panels::showing_on("timer", screen) && with(|st| st.open_key == key) {
+    if panels::showing_on(PanelName::Timer, screen) && with(|st| st.open_key == key) {
         return panels::back();
     }
     let exists = with(|st| {
@@ -463,7 +490,7 @@ fn open_panel(key: i32, screen: &str, x: Option<f32>) {
     });
     if exists {
         publish();
-        panels::open_at("timer", screen, x);
+        panels::open_at(PanelName::Timer, screen, x);
     }
 }
 
@@ -557,28 +584,6 @@ pub fn start() {
     restore();
     publish();
     crate::power::session::on_resume(tick);
-
-    panels::register("timer", |shown| {
-        if shown {
-            if with(|st| {
-                if (st.open_key == 0 || !st.timers.iter().any(|t| t.key == st.open_key))
-                    && let Some(last) = st.timers.last()
-                {
-                    (st.open_key, st.open_epoch) = (last.key, st.open_epoch.wrapping_add(1));
-                    return true;
-                }
-                false
-            }) {
-                publish();
-            }
-        } else {
-            with(|st| {
-                st.timers.retain(Countdown::is_set);
-                st.open_key = 0;
-            });
-            publish();
-        }
-    });
 }
 
 #[cfg(test)]

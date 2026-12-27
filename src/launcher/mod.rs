@@ -18,7 +18,7 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 use crate::core::{Task, compositor, icon_theme, launch, paths, settings, windows};
 use crate::platform::{self, LayerSpec, with_spec};
 use crate::themes::{self, fx};
-use crate::{LauncherScope, LauncherWindow};
+use crate::{LauncherScope, LauncherWindow, PanelName};
 
 use preview::{Preview, preview_selected};
 use search::{Action, Search};
@@ -436,8 +436,8 @@ fn activate(i: i32, secondary: bool) {
         }
         Action::Note(name) => crate::notes::open(&screen(), &name),
         Action::NewTimer => crate::clock::timers::create_and_open(&screen()),
-        Action::Dashboard => crate::bar::panels::open_dashboard("", &screen()),
-        Action::Panel(id) => crate::bar::panels::open_at(id, &screen(), None),
+        Action::Dashboard => crate::bar::panels::open_dashboard(PanelName::None, &screen()),
+        Action::Panel(name) => crate::bar::panels::open_at(name, &screen(), None),
         Action::Wallpaper(path) => {
             if let Err(error) = themes::set_wallpaper(&path, false) {
                 crate::notifications::toast("Couldn’t apply wallpaper", &error, &[], None);

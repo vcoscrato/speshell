@@ -16,7 +16,7 @@ use crate::bar::panels;
 use crate::components::sync_rows;
 use crate::core::{self, Task, ipc, launch, settings, windows};
 use crate::themes;
-use crate::{WeatherDay, WeatherHour, WeatherState};
+use crate::{PanelName, WeatherDay, WeatherHour, WeatherState};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30 * 60);
 const RETRY_INTERVAL: Duration = Duration::from_secs(2 * 60);
@@ -465,11 +465,6 @@ fn is_stale(s: &mut State) -> bool {
 fn handle_ipc(args: &str) -> Option<String> {
     let (cmd, rest) = args.split_once(' ').map_or((args, ""), |(c, r)| (c, r.trim()));
     Some(match cmd {
-        "" | "panel" if with(|s| s.enabled) => {
-            panels::toggle_on_focused("weather");
-            "ok".into()
-        }
-        "" | "panel" => "error: no weather panel here".into(),
         "status" => with(|s| {
             if !s.enabled {
                 "disabled".into()
@@ -497,7 +492,36 @@ fn handle_ipc(args: &str) -> Option<String> {
     })
 }
 
-pub const COMMAND: ipc::Command = ipc::Command::new("weather", "[panel | status | refresh | location [NAME]]", handle_ipc);
+pub const PANEL: panels::Panel = panels::Panel {
+    name: PanelName::Weather,
+    id: "weather",
+    title: "Weather",
+    icon: "weather-partly",
+    description: "Local conditions and forecast",
+    words: "forecast temperature",
+    available: || settings::get().weather.enabled,
+    shown,
+};
+
+fn shown(shown: bool) {
+    if shown {
+        if with(is_stale) {
+            refresh()
+        } else {
+            publish()
+        }
+        with(|s| {
+            if s.enabled {
+                s.panel_timer.start(slint::TimerMode::Repeated, Duration::from_secs(60), publish)
+            }
+        });
+    } else {
+        with(|s| s.panel_timer.stop());
+        windows::publish("weather.edit", |w| w.global::<crate::Weather>().set_editing_location(false));
+    }
+}
+
+pub const COMMAND: ipc::Command = ipc::Command::new("weather", "[status | refresh | location [NAME]]", handle_ipc);
 
 pub fn start() {
     let cfg = settings::get();
@@ -508,23 +532,6 @@ pub fn start() {
             set_hours => ModelRc::from(hours.clone()), set_days => ModelRc::from(days.clone()),
             on_refresh => refresh, on_set_location => |loc| set_location(&loc),
         );
-    });
-    panels::register("weather", |shown| {
-        if shown {
-            if with(is_stale) {
-                refresh()
-            } else {
-                publish()
-            }
-            with(|s| {
-                if s.enabled {
-                    s.panel_timer.start(slint::TimerMode::Repeated, Duration::from_secs(60), publish)
-                }
-            });
-        } else {
-            with(|s| s.panel_timer.stop());
-            windows::publish("weather.edit", |w| w.global::<crate::Weather>().set_editing_location(false));
-        }
     });
     crate::power::session::on_resume(|| {
         if with(is_stale) {

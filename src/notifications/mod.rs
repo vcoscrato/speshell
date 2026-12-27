@@ -15,10 +15,11 @@ use std::{
 
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 
+use crate::bar::panels;
 use crate::core::icon_theme::{self, Decoded};
 use crate::core::{Task, compositor, files, ipc, paths, settings, spawn, windows};
 use crate::launcher::apps::{self, App};
-use crate::{Action, ButtonKind, NotificationItem, NotificationsState, Toast};
+use crate::{Action, ButtonKind, NotificationItem, NotificationsState, PanelName, Toast};
 use server::{Incoming, Picture, Reason};
 
 const HISTORY: usize = 50;
@@ -335,7 +336,7 @@ fn rebuild_toasts() {
 
 /// Whether the list is there to read, so that what comes is no news.
 fn in_sight() -> bool {
-    crate::bar::panels::in_sight("notifications")
+    panels::in_sight(PanelName::Notifications)
 }
 
 /// Takes the bell's dot away once the list is in sight.
@@ -757,7 +758,7 @@ fn activate(key: &str) {
 
 fn go(key: &str) {
     if let Some(app) = with(|s| s.history.iter().find(|n| n.key == key).and_then(|n| entry(s, n))) {
-        crate::bar::panels::close();
+        panels::close();
         go_to(app, false);
     }
 }
@@ -777,10 +778,6 @@ pub fn set_dnd(on: bool) {
 fn command(args: &str) -> Option<String> {
     let mut words = args.split_whitespace();
     match (words.next().unwrap_or(""), words.next()) {
-        ("", _) => crate::bar::panels::toggle_on_focused("notifications"),
-        ("open", _) => crate::bar::panels::open_on_focused("notifications"),
-        ("close", _) if crate::bar::panels::showing() == "notifications" => crate::bar::panels::back(),
-        ("close", _) => {}
         ("clear", _) => clear_history(),
         ("list", _) => {
             return Some(with(|s| s.history.iter().map(|n| format!("{}\t{}\t{}", n.key, n.text.app, n.text.summary)).collect::<Vec<_>>().join("\n")));
@@ -796,7 +793,30 @@ fn command(args: &str) -> Option<String> {
     Some(String::new())
 }
 
-pub const COMMAND: ipc::Command = ipc::Command::new("notifications", "[open | close | clear | list | dnd [on|off|toggle]]", command).early();
+pub const PANEL: panels::Panel = panels::Panel {
+    name: PanelName::Notifications,
+    id: "notifications",
+    title: "Notifications",
+    icon: "bell",
+    description: "History and Do Not Disturb",
+    words: "alerts history do not disturb dnd",
+    available: || true,
+    shown,
+};
+
+fn shown(shown: bool) {
+    AGES.with(|timer| {
+        if shown {
+            with(|s| s.open_group.clear());
+            sync_history();
+            timer.start(slint::TimerMode::Repeated, Duration::from_secs(30), sync_history);
+        } else {
+            timer.stop();
+        }
+    });
+}
+
+pub const COMMAND: ipc::Command = ipc::Command::new("notifications", "[clear | list | dnd [on|off|toggle]]", command).early();
 
 pub fn start() {
     with(|s| {
@@ -820,17 +840,6 @@ pub fn start() {
     toasts::start();
     osd::start();
     server::start();
-    crate::bar::panels::register("notifications", |shown| {
-        AGES.with(|timer| {
-            if shown {
-                with(|s| s.open_group.clear());
-                sync_history();
-                timer.start(slint::TimerMode::Repeated, Duration::from_secs(30), sync_history);
-            } else {
-                timer.stop();
-            }
-        });
-    });
     let corner = std::cell::Cell::new(from_bottom());
     settings::on_change(move |_| {
         if corner.replace(from_bottom()) != from_bottom() {

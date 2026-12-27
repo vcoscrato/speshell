@@ -10,7 +10,7 @@ use crate::core::{
     bus::{self, Follow, Mirror, Part},
     ipc, windows,
 };
-use crate::{BluetoothState, BtDevice};
+use crate::{BluetoothState, BtDevice, PanelName};
 
 const ADAPTER: &str = "org.bluez.Adapter1";
 const DEVICE: &str = "org.bluez.Device1";
@@ -89,7 +89,7 @@ fn devices(adapter: Option<&Adapter>) -> Vec<Device> {
     .collect()
 }
 
-pub fn available() -> bool {
+fn available() -> bool {
     adapter().is_some()
 }
 
@@ -234,12 +234,10 @@ fn command(args: &str) -> Option<String> {
     let (verb, rest) = args.trim().split_once(' ').unwrap_or((args.trim(), ""));
     let rest = rest.trim();
     let adapter = adapter();
-    if !matches!(verb, "" | "panel" | "status") && adapter.is_none() {
+    if verb != "status" && adapter.is_none() {
         return Some("error: no bluetooth adapter here".into());
     }
     match verb {
-        "" | "panel" if adapter.is_some() => panels::toggle_on_focused("bluetooth"),
-        "" | "panel" => return Some("error: no bluetooth panel here".into()),
         "status" => {
             let (devices, on) = (devices(adapter.as_ref()), |f: fn(&Adapter) -> bool| adapter.as_ref().is_some_and(f));
             return Some(format!(
@@ -273,8 +271,24 @@ fn command(args: &str) -> Option<String> {
     Some("ok".into())
 }
 
+pub const PANEL: panels::Panel = panels::Panel {
+    name: PanelName::Bluetooth,
+    id: "bluetooth",
+    title: "Bluetooth",
+    icon: "bluetooth",
+    description: "Connect and pair devices",
+    words: "pair devices headphones",
+    available,
+    shown,
+};
+
+fn shown(shown: bool) {
+    with(|s| s.panel = shown);
+    if shown { publish() } else { stop_scan() }
+}
+
 pub const COMMAND: ipc::Command =
-    ipc::Command::new("bluetooth", "[panel | status | on | off | toggle | scan [on|off|toggle] | connect DEV | disconnect DEV | cancel]", command);
+    ipc::Command::new("bluetooth", "[status | on | off | toggle | scan [on|off|toggle] | connect DEV | disconnect DEV | cancel]", command);
 
 pub fn start() {
     windows::publish("bluetooth.actions", |w| {
@@ -284,10 +298,6 @@ pub fn start() {
             on_set_enabled => set_enabled, on_toggle_scan => toggle_scan,
             on_connect => |path, on| connect(&path, on), on_cancel_pairing => cancel_pairing,
         );
-    });
-    panels::register("bluetooth", |shown| {
-        with(|s| s.panel = shown);
-        if shown { publish() } else { stop_scan() }
     });
     let parts = [ADAPTER, DEVICE, BATTERY].map(|iface| Part::Under("/org/bluez", iface)).into();
     let follow = bluez().follow(parts, |_| heard());

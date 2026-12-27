@@ -14,7 +14,7 @@ import { NotificationsPanel } from "../notifications/notifications.slint";
 import { Power } from "../power/power.slint";
 import { Weather } from "../weather/weather.slint";
 import { PanelBody } from "body.slint";
-import { Panels } from "open.slint";
+import { PanelName, Panels } from "open.slint";
 import { Tray } from "tray.slint";
 import { Bar, EmblemButton, Groups, ShortForms } from "widgets.slint";
 
@@ -58,7 +58,7 @@ component Strip inherits Surface {
     short := ShortForms { weather: Bar.widgets.weather; activity: Bar.widgets.activity; }
     overview := Rectangle {
         x: root.edge; y: root.edge; width: Bar.size + Bar.division; height: Bar.size;
-        EmblemButton { x: 0; width: Bar.size; label: "Overview"; open: Bar.open-panel == ""; clicked => { Panels.back(); } }
+        EmblemButton { x: 0; width: Bar.size; label: "Overview"; open: Bar.open-panel == PanelName.none; clicked => { Panels.back(); } }
         Separator { x: parent.width - (Bar.division + self.width) / 2; height: Theme.icon-medium; }
     }
     // Outgrown, the left side ends where the right one begins.
@@ -124,7 +124,7 @@ component Overview inherits VerticalLayout {
             Label { text: Clock.state.long-date; color: Theme.subtext; min-width: 0px; horizontal-stretch: 1; }
             IconButton {
                 cross-axis-self-alignment: center; icon: "calendar"; label: "Calendar"; tooltip-below: true;
-                clicked => { Panels.toggle("clock", Bar.monitor, 0px); }
+                clicked => { Panels.toggle(PanelName.clock, Bar.monitor, 0px); }
             }
         }
         HorizontalLayout {
@@ -138,18 +138,18 @@ component Overview inherits VerticalLayout {
                 changed(percent) => { Audio.set-volume(true, percent); }
                 icon-clicked => { Audio.toggle-mute(true); }
             }
-            IconButton { icon: "chevron-right"; label: "Speakers"; clicked => { Panels.toggle("audio", Bar.monitor, 0px); } }
+            IconButton { icon: "chevron-right"; label: "Speakers"; clicked => { Panels.toggle(PanelName.audio, Bar.monitor, 0px); } }
         }
         HorizontalLayout {
             spacing: Theme.spacing-small;
             ConnectionButton {
                 icon: Network.state.icon; text: Network.status; yields: true;
                 on: !Network.state.airplane && (Network.state.wired != "" || Network.state.connected != "");
-                clicked => { Panels.toggle("network", Bar.monitor, 0px); }
+                clicked => { Panels.toggle(PanelName.network, Bar.monitor, 0px); }
             }
             if Bluetooth.state.available: ConnectionButton {
                 icon: Bluetooth.state.enabled ? "bluetooth" : "bluetooth-off"; text: "Bluetooth"; on: Bluetooth.state.enabled;
-                clicked => { Panels.toggle("bluetooth", Bar.monitor, 0px); }
+                clicked => { Panels.toggle(PanelName.bluetooth, Bar.monitor, 0px); }
             }
             if Display.night-available || Versions.available || root.awake: HorizontalLayout {
                 spacing: Theme.spacing-tiny;
@@ -174,8 +174,8 @@ component Overview inherits VerticalLayout {
 
 export component Dashboard inherits Rectangle {
     in property <DashboardLayout> layout;
-    // The panel that shows as a page, "" for the Overview.
-    in property <string> page;
+    // The panel that shows as a page, none for the Overview.
+    in property <PanelName> page;
     // Opacity of its parents, for the clock's face.
     in property <float> fade: 1;
     // The Overview is back, and the keyboard with it.
@@ -183,24 +183,24 @@ export component Dashboard inherits Rectangle {
     property <length> cards-y: root.layout.strip-height + root.layout.gap;
     property <length> cards-height: root.layout.height - root.cards-y;
     // A page has a field open, or a menu on its way, whose focus goes with it.
-    property <bool> asking: root.page == "weather" ? Weather.editing-location
-        : root.page == "network" ? Network.state.password-for != "" || Network.vpn-prompt.kind != ""
-        : root.page == "tray-menu" && Tray.menu.loading;
+    property <bool> asking: root.page == PanelName.weather ? Weather.editing-location
+        : root.page == PanelName.network ? Network.state.password-for != "" || Network.vpn-prompt.kind != ""
+        : root.page == PanelName.tray-menu && Tray.menu.loading;
     // How far the page goes on past the card while it asks, at its end, whether to keep a display's change.
-    property <length> question: root.page == "display" && Display.seconds-left >= 0 ? max(0px, panel.preferred-height - view.height) : 0px;
+    property <length> question: root.page == PanelName.display && Display.seconds-left >= 0 ? max(0px, panel.preferred-height - view.height) : 0px;
     function tend-page() {
         // A new timer has its name field take the keyboard. Else the next Tab goes into the page.
-        if root.page != "timer" || Timers.state.open-set { entry.focus(); }
+        if root.page != PanelName.timer || Timers.state.open-set { entry.focus(); }
     }
     changed asking => {
-        if !root.asking && root.page != "" { root.tend-page(); }
+        if !root.asking && root.page != PanelName.none { root.tend-page(); }
     }
     changed question => {
         if root.question > 0px { view.content-y = -root.question; }
     }
     changed page => {
         view.content-y = 0px;
-        if root.page == "" { root.returned(); } else { root.tend-page(); }
+        if root.page == PanelName.none { root.returned(); } else { root.tend-page(); }
     }
     // Opened, it shows no focus until a key is used.
     init => { Keys.used = false; }
@@ -219,10 +219,10 @@ export component Dashboard inherits Rectangle {
     Surface {
         x: root.layout.width - self.width; y: root.cards-y; width: root.layout.control-width; height: root.cards-height; casts: false;
         // Hidden behind a page rather than gone, it is found as it was left.
-        Overview { visible: root.page == ""; alone: !root.layout.wide; }
+        Overview { visible: root.page == PanelName.none; alone: !root.layout.wide; }
         Rectangle {
-            visible: root.page != "";
-            entry := FocusScope { width: 0px; height: 0px; enabled: root.page != ""; focus-on-tab-navigation: false; }
+            visible: root.page != PanelName.none;
+            entry := FocusScope { width: 0px; height: 0px; enabled: root.page != PanelName.none; focus-on-tab-navigation: false; }
             view := Flickable {
                 width: 100%; height: 100%; mouse-drag-pan-enabled: false; content-height: max(self.height, panel.preferred-height);
                 panel := PanelBody { width: root.layout.control-width; name: root.page; page: true; fade: root.fade; room: view.height; }

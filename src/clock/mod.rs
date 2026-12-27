@@ -15,7 +15,7 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use crate::bar::panels;
 use crate::core::{launch, settings, windows};
 use crate::themes::{self, fx};
-use crate::{ClockState, Day, PanelWindow};
+use crate::{ClockState, Day, PanelName, PanelWindow};
 
 /// How far round the dial the hour and the minute hand are.
 pub fn hands(now: &DateTime<Local>) -> (f32, f32) {
@@ -141,15 +141,31 @@ fn arm(part: &Rc<ClockPart>) {
 }
 
 fn attach_face(window: &PanelWindow) -> (Rc<RefCell<fx::host::ClockFace>>, fx::host::HostHandle) {
-    let (face, handle) = fx::host::attach_dial(window, |w| w.get_panel() == "clock" || (w.get_dashboard() && w.get_dashboard_layout().wide));
+    let (face, handle) = fx::host::attach_dial(window, |w| w.get_panel() == PanelName::Clock || (w.get_dashboard() && w.get_dashboard_layout().wide));
     window.global::<crate::Fx>().on_dial(face.borrow().effect.reporter(window));
     (face, handle)
 }
 
-pub const COMMAND: crate::core::ipc::Command = crate::core::ipc::Command::new("clock", "", |_| {
-    panels::toggle_on_focused("clock");
-    Some("ok".into())
-});
+pub const PANEL: panels::Panel = panels::Panel {
+    name: PanelName::Clock,
+    id: "clock",
+    title: "Clock",
+    icon: "calendar",
+    description: "Clock and calendar",
+    words: "date time calendar",
+    available: || true,
+    shown,
+};
+
+fn shown(shown: bool) {
+    let Some(part) = clock() else { return };
+    if shown {
+        part.back_to_today();
+        agenda::ask_as_opened();
+    } else if let Some((face, _)) = &part.face {
+        face.borrow_mut().pause();
+    }
+}
 
 pub fn start() {
     let Some(window) = panels::window() else { return };
@@ -192,15 +208,6 @@ pub fn start() {
         if let Some(part) = clock() {
             part.publish();
             arm(&part);
-        }
-    });
-    panels::register("clock", |shown| {
-        let Some(part) = clock() else { return };
-        if shown {
-            part.back_to_today();
-            agenda::ask_as_opened();
-        } else if let Some((face, _)) = &part.face {
-            face.borrow_mut().pause();
         }
     });
     part.publish();

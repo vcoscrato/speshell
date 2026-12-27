@@ -16,9 +16,10 @@ use futures_lite::{AsyncReadExt, AsyncWriteExt};
 use pulseaudio::protocol::{self as pa, Command, CommandTag, SubscriptionEventFacility, SubscriptionMask, TagStructRead};
 use slint::{ModelRc, VecModel};
 
+use crate::bar::panels;
 use crate::core::{Task, ipc, settings, watch, windows};
 use crate::notifications::osd;
-use crate::{AudioDevice, AudioEndpoint, AudioState};
+use crate::{AudioDevice, AudioEndpoint, AudioState, PanelName};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -597,6 +598,27 @@ fn command(kind: Kind, args: &str) -> Option<String> {
     })
 }
 
+pub const SPEAKERS: panels::Panel = panels::Panel {
+    name: PanelName::Audio,
+    id: "audio",
+    title: "Speaker",
+    icon: "audio-output",
+    description: "Volume and output devices",
+    words: "sound volume output headphones speakers",
+    available: || true,
+    shown: |_| {},
+};
+pub const MICROPHONES: panels::Panel = panels::Panel {
+    name: PanelName::Microphone,
+    id: "microphone",
+    title: "Microphone",
+    icon: "audio-input",
+    description: "Volume and input devices",
+    words: "input sound mic volume",
+    available: || true,
+    shown: |_| {},
+};
+
 pub const VOLUME: ipc::Command = ipc::Command::new("volume", "[up | down | mute | set PERCENT]", |args| command(Kind::Output, args));
 pub const MIC: ipc::Command = ipc::Command::new("mic", "[up | down | mute | set PERCENT]", |args| command(Kind::Input, args));
 
@@ -620,9 +642,6 @@ pub fn start() {
             on_pick => |o, n| pick(Kind::of(o), &n), on_cycle => |o| cycle(Kind::of(o)),
         );
     });
-    for panel in ["audio", "microphone"] {
-        crate::bar::panels::register(panel, |_| {});
-    }
     settings::on_change(|_| publish());
     if let Some(path) = socket()
         && let (Some(dir), Some(name)) = (path.parent(), path.file_name())

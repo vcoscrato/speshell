@@ -6,12 +6,13 @@ use std::{cell::RefCell, rc::Rc};
 use slint::{ModelRc, VecModel};
 use zbus::zvariant::OwnedObjectPath;
 
+use crate::bar::panels;
 use crate::core::{
     Task,
     bus::{self, Follow, Mirror, News, Part},
     settings, windows,
 };
-use crate::{BatteryState, PeripheralBattery};
+use crate::{BatteryState, PanelName, PeripheralBattery};
 
 const UPOWER: &str = "org.freedesktop.UPower";
 const ROOT: &str = "/org/freedesktop/UPower";
@@ -239,7 +240,18 @@ fn heard() {
     }
 }
 
-fn panel_shown(shown: bool) {
+pub const PANEL: panels::Panel = panels::Panel {
+    name: PanelName::Battery,
+    id: "battery",
+    title: "Battery",
+    icon: "battery",
+    description: "Battery level and health",
+    words: "charge health energy",
+    available,
+    shown,
+};
+
+fn shown(shown: bool) {
     let panel = shown.then(|| {
         let listed = |signal| Part::Signal(ROOT, UPOWER, signal);
         let follow = upower().follow(vec![listed("DeviceAdded"), listed("DeviceRemoved")], |_| {
@@ -320,7 +332,6 @@ pub fn start() {
         warn();
         publish();
     });
-    crate::bar::panels::register("battery", panel_shown);
     publish();
     follow(heard);
 }

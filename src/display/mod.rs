@@ -8,7 +8,7 @@ mod night;
 
 use crate::bar::panels;
 use crate::core::{compositor, ipc, windows};
-use crate::{platform, themes};
+use crate::{PanelName, platform, themes};
 use backlight::Kind;
 use slint::{ComponentHandle, Image, Model};
 
@@ -30,9 +30,29 @@ pub fn start_early() {
     night::start();
 }
 
+pub const PANEL: panels::Panel = panels::Panel {
+    name: PanelName::Display,
+    id: "display",
+    title: "Display settings",
+    icon: "display",
+    description: "Brightness and display controls",
+    words: "screen brightness monitors night light",
+    available,
+    shown,
+};
+
+fn shown(shown: bool) {
+    if shown {
+        backlight::refresh();
+        monitors::refresh();
+    } else {
+        monitors::refresh_soon();
+    }
+}
+
 /// Whether the panel has anything to show: the compositor's monitors, a backlight or the night
 /// light.
-pub(crate) fn available() -> bool {
+fn available() -> bool {
     compositor::available() || backlight::available() || platform::gamma_supported()
 }
 
@@ -46,14 +66,14 @@ fn load_wallpaper() {
     let Some(window) = panels::window() else { return };
     let display = window.global::<crate::Display>();
     display.set_wallpaper(Image::default());
-    if !themes::draws_wallpaper() || panels::showing() != "display" || display.get_names().row_count() < 2 {
+    if !themes::draws_wallpaper() || panels::showing() != PanelName::Display || display.get_names().row_count() < 2 {
         return;
     }
     let source = themes::wallpaper_source(&themes::active());
     let _ = slint::spawn_local(async move {
         let Some(pixels) = source.pixels(480, 270).await else { return };
         if let Some(window) = panels::window()
-            && panels::showing() == "display"
+            && panels::showing() == PanelName::Display
             && themes::draws_wallpaper()
             && themes::wallpaper_source(&themes::active()) == source
         {
@@ -75,13 +95,5 @@ pub fn start() {
         );
     });
     // Opening reads the displays and the backlights again, for changes no event tells of.
-    panels::register("display", |shown| {
-        if shown {
-            backlight::refresh();
-            monitors::refresh();
-        } else {
-            monitors::refresh_soon();
-        }
-    });
     publish_bar();
 }

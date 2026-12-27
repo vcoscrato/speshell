@@ -4,10 +4,10 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
 use slint::{ModelRc, VecModel};
 
-use crate::KeyboardLayout;
 use crate::bar::panels;
 use crate::core::{Coalesce, compositor, ipc, paths, windows};
 use crate::notifications::osd;
+use crate::{KeyboardLayout, PanelName};
 
 #[derive(Default, PartialEq, Debug)]
 struct Devices {
@@ -157,11 +157,6 @@ fn handle_touchpad_ipc(args: &str) -> Option<String> {
 fn handle_keyboard_ipc(args: &str) -> Option<String> {
     let mut parts = args.split_whitespace();
     Some(match parts.next().unwrap_or("") {
-        "" | "panel" if layouts() > 1 => {
-            panels::toggle_on_focused("keyboard");
-            "ok".into()
-        }
-        "" | "panel" => "error: no keyboard panel here".into(),
         "status" if !compositor::available() => "unavailable".into(),
         "status" => with(|s| {
             let list: Vec<String> =
@@ -188,8 +183,19 @@ pub fn layouts() -> usize {
     with(|s| s.devices.layouts.len())
 }
 
+pub const PANEL: panels::Panel = panels::Panel {
+    name: PanelName::Keyboard,
+    id: "keyboard",
+    title: "Keyboard",
+    icon: "keyboard",
+    description: "Switch input layouts",
+    words: "input language layout",
+    available: || layouts() > 1,
+    shown: |_| {},
+};
+
 pub const TOUCHPAD: ipc::Command = ipc::Command::new("touchpad", ipc::SWITCH, handle_touchpad_ipc).public("");
-pub const KEYBOARD: ipc::Command = ipc::Command::new("keyboard", "[panel | status | next | prev | set INDEX]", handle_keyboard_ipc).early();
+pub const KEYBOARD: ipc::Command = ipc::Command::new("keyboard", "[status | next | prev | set INDEX]", handle_keyboard_ipc).early();
 
 pub fn start() {
     let model = LAYOUT_MODEL.with(Rc::clone);
@@ -198,7 +204,6 @@ pub fn start() {
             set_layouts => ModelRc::from(model.clone()), on_switch_layout => switch_layout, on_step_layout => step_layout,
         );
     });
-    panels::register("keyboard", |_| {});
 
     if !compositor::available() {
         return publish();

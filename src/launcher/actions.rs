@@ -54,9 +54,9 @@ pub(super) fn notes() -> impl Iterator<Item = Extra> {
 pub(super) fn panels() -> impl Iterator<Item = Extra> {
     let pair = row("Dashboard", "The clock, controls and notifications in one place", "apps", "PANELS", Action::Dashboard);
     let dashboard = Extra::new(Scope::All, pair, "dashboard".into(), "Dashboard", "", "overview control center", 0.0);
-    std::iter::once(dashboard).chain(crate::bar::panels::available().map(|&[id, title, icon, description, terms]| {
-        let pair = row(title, description, icon, "PANELS", Action::Panel(id));
-        Extra::new(Scope::All, pair, format!("panel:{id}"), title, id, terms, 0.0)
+    std::iter::once(dashboard).chain(crate::bar::panels::available().map(|p| {
+        let pair = row(p.title, p.description, p.icon, "PANELS", Action::Panel(p.name));
+        Extra::new(Scope::All, pair, format!("panel:{}", p.id), p.title, p.id, p.words, 0.0)
     }))
 }
 

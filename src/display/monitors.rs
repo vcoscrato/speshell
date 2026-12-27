@@ -20,7 +20,7 @@ pub use crate::core::compositor::Monitor;
 use crate::core::compositor::{self, mode_key, parse_mode};
 use crate::core::{Coalesce, files, paths, windows};
 use crate::notifications::osd;
-use crate::{DisplayTile, MonitorsState};
+use crate::{DisplayTile, MonitorsState, PanelName};
 
 const KEEP: i32 = 15;
 const SCALES: [f64; 8] = [1.0, 1.25, 1.5, 1.6, 1.75, 2.0, 2.5, 3.0];
@@ -606,7 +606,7 @@ fn follow_panel() {
         shows().find(|m| m.focused).or_else(|| shows().find(|m| m.name != was)).map(|m| m.name.clone())
     });
     if let Some(screen) = screen {
-        panels::open_at("display", &screen, None);
+        panels::open_at(PanelName::Display, &screen, None);
     }
 }
 
@@ -635,7 +635,7 @@ fn run(monitors: Vec<Monitor>, phase: Phase) -> bool {
     with(|s| {
         s.phase = phase;
         s.change_error.clear();
-        s.watched = panels::placed().filter(|_| panels::showing() == "display").map(|(screen, _)| (screen, Instant::now()));
+        s.watched = panels::placed().filter(|_| panels::showing() == PanelName::Display).map(|(screen, _)| (screen, Instant::now()));
     });
     publish();
     let _ = slint::spawn_local(async move {

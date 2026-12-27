@@ -1,9 +1,14 @@
+// Every panel. `none` is no panel, or the dashboard's Overview.
+export enum PanelName {
+    none, audio, battery, bluetooth, clock, display, keyboard, media, microphone, network, notifications, power, timer, tray-menu, weather
+}
+
 // The panel that shows, and on which screen, for the buttons that open them.
 export global Panels {
-    in property <string> open;
+    in property <PanelName> open;
     in property <string> screen;
-    callback toggle(string, string, length);
-    callback align(string, string, length);
+    callback toggle(PanelName, string, length);
+    callback align(PanelName, string, length);
     // From a page of the dashboard to its Overview.
     callback back();
     callback close();

@@ -2,10 +2,11 @@ import { Theme } from "../components/theme.slint";
 import { Surface, Shadow } from "../components/base.slint";
 import { PanelBody } from "body.slint";
 import { Dashboard, DashboardLayout } from "dashboard.slint";
+import { PanelName } from "open.slint";
 
 export component PanelWindow inherits Window {
     // The dropdown's, or the dashboard's page.
-    in property <string> panel;
+    in property <PanelName> panel;
     in property <bool> dashboard;
     in property <DashboardLayout> dashboard-layout;
     // What the dashboard's strip holds, to lay it out by.
@@ -47,7 +48,7 @@ export component PanelWindow inherits Window {
             animate opacity { duration: Theme.anim-fast; }
             content := PanelBody {
                 width: self.preferred-width; height: self.preferred-height;
-                name: root.dashboard ? "" : root.panel; fade: surface.opacity; room: root.room;
+                name: root.dashboard ? PanelName.none : root.panel; fade: surface.opacity; room: root.room;
             }
         }
     }

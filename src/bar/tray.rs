@@ -15,13 +15,13 @@ use zbus::{
     zvariant::{OwnedValue, Value},
 };
 
-use crate::TrayItemData;
 use crate::bar::{
     panels,
     tray_menu::{self, Menu},
 };
 use crate::core::{Task, bus, compositor, icon_theme, ipc, windows, within};
 use crate::launcher::apps::{self, App};
+use crate::{PanelName, TrayItemData};
 
 const WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
@@ -434,7 +434,7 @@ fn open_item_menu(key: &str, screen: &str, x: f32) {
     if crate::lock::engaged() {
         return;
     }
-    if panels::showing_on("tray-menu", screen) && tray_menu::current_item_key() == key {
+    if panels::showing_on(PanelName::TrayMenu, screen) && tray_menu::current_item_key() == key {
         return panels::back();
     }
     let menu = |i: &mut Item| {
@@ -444,7 +444,7 @@ fn open_item_menu(key: &str, screen: &str, x: f32) {
     match of_item(key, menu) {
         Some(Some((menu, title))) => {
             tray_menu::open(menu, title);
-            panels::open_at("tray-menu", screen, Some(x));
+            panels::open_at(PanelName::TrayMenu, screen, Some(x));
         }
         // The app draws it, where the panels would cover it.
         Some(None) => {
@@ -477,7 +477,7 @@ fn activate_item(key: &str, screen: &str, x: f32) {
             }
         } else if has_menu && !panels::is_open() && crate::launcher::placed().is_none() && crate::notes::placed().is_none() && !crate::lock::engaged() {
             if from_dashboard {
-                panels::open_dashboard("", &screen);
+                panels::open_dashboard(PanelName::None, &screen);
             }
             open_item_menu(&key, &screen, x);
         }
@@ -622,6 +622,22 @@ fn handle_ipc(args: &str) -> Option<String> {
     })
 }
 
+/// An item's menu, which only its icon opens.
+pub const PANEL: panels::Panel = panels::Panel {
+    name: PanelName::TrayMenu,
+    id: "tray-menu",
+    title: "",
+    icon: "",
+    description: "",
+    words: "",
+    available: || false,
+    shown: |shown| {
+        if !shown {
+            tray_menu::close();
+        }
+    },
+};
+
 pub const COMMAND: ipc::Command =
     ipc::Command::new("tray", "[list | activate KEY | secondary KEY | scroll KEY DELTA [vertical|horizontal] | menu KEY]", handle_ipc);
 
@@ -636,11 +652,6 @@ pub fn start() {
             on_scroll => |k, d, o| tell_item(&k, "Scroll", (d, o.to_string())),
             on_menu_click => tray_menu::click, on_menu_back => || { tray_menu::back(); },
         );
-    });
-    panels::register("tray-menu", |shown| {
-        if !shown {
-            tray_menu::close();
-        }
     });
     let _ = slint::spawn_local(async {
         if let Err(e) = run_service().await {

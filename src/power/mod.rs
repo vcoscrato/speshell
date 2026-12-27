@@ -7,7 +7,9 @@ pub mod idle;
 pub mod lid;
 pub mod session;
 
-use std::{cell::RefCell, os::unix::fs::MetadataExt, path::PathBuf, pin::Pin};
+use std::{cell::RefCell, os::unix::fs::MetadataExt, path::PathBuf};
+
+use futures_lite::future::BoxedLocal;
 
 use crate::bar::panels;
 use crate::core::{
@@ -17,7 +19,7 @@ use crate::core::{
     watch, windows,
 };
 use crate::notifications;
-use crate::{PowerState, SessionAction};
+use crate::{PanelName, PowerState, SessionAction};
 
 const PROFILES: &str = "org.freedesktop.UPower.PowerProfiles";
 const PROFILES_PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
@@ -170,7 +172,7 @@ fn run(action: SessionAction) -> bool {
     }
     set_phase(Phase::Idle);
     // Each with what to say when it fails without saying why.
-    let (work, failure): (Pin<Box<dyn Future<Output = Result<(), String>>>>, _) = match action {
+    let (work, failure): (BoxedLocal<Result<(), String>>, _) = match action {
         SessionAction::None => return true,
         SessionAction::Lock => {
             crate::lock::lock();
@@ -274,6 +276,17 @@ fn relaunch() {
     });
 }
 
+pub const PANEL: panels::Panel = panels::Panel {
+    name: PanelName::Power,
+    id: "power",
+    title: "Power",
+    icon: "power",
+    description: "Lock, sign out or shut down",
+    words: "lock logout restart sleep shutdown session",
+    available: || true,
+    shown: |_| {},
+};
+
 pub const MODE: ipc::Command = ipc::Command::new("mode", "[maximum | balanced | saver]", |args| {
     if !args.is_empty() {
         pick(Mode::parse(args)?);
@@ -281,12 +294,8 @@ pub const MODE: ipc::Command = ipc::Command::new("mode", "[maximum | balanced | 
     Some(describe_mode())
 })
 .early();
-pub const COMMAND: ipc::Command = ipc::Command::new("power", "[panel | status | lock | sleep | hibernate | logout | restart | poweroff]", |args| {
+pub const COMMAND: ipc::Command = ipc::Command::new("power", "[status | lock | sleep | hibernate | logout | restart | poweroff]", |args| {
     Some(match args {
-        "" | "panel" => {
-            panels::toggle_on_focused("power");
-            "ok".into()
-        }
         "status" => {
             let p = with(|p| format!("phase={:?}, profiles={:?}, version={}", p.phase, p.performance, env!("SPESHELL_VERSION")));
             format!("mode=({}), {p}, logind=({}), idle=({})", describe_mode(), session::describe(), idle::describe())
@@ -295,18 +304,7 @@ pub const COMMAND: ipc::Command = ipc::Command::new("power", "[panel | status | 
     })
 })
 .early();
-pub const BATTERY: ipc::Command = ipc::Command::new("battery", "[panel | status]", |args| {
-    Some(match args {
-        "" | "panel" if battery::available() => {
-            panels::toggle_on_focused("battery");
-            "ok".into()
-        }
-        "" | "panel" => "error: no battery here".into(),
-        "status" => battery::describe(),
-        _ => return None,
-    })
-})
-.early();
+pub const BATTERY: ipc::Command = ipc::Command::new("battery", "", |_| Some(battery::describe())).early();
 pub const AWAKE: ipc::Command = ipc::Command::new("awake", ipc::SWITCH, |args| {
     ipc::switch(args, idle::keep_awake(), |on| {
         idle::set_keep_awake(on);
@@ -342,7 +340,6 @@ pub fn start() {
             on_relaunch => relaunch,
         );
     });
-    panels::register("power", |_| {});
     settings::on_change(|_| apply());
     apply();
     battery::start();

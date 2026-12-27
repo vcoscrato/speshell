@@ -1,21 +1,18 @@
 //! The window the panels show in, laid out in one of two ways. The dropdown from the bar holds one
 //! panel, hung under the button that opened it, or over it on a bottom bar; opening another swaps
 //! it in place. The dashboard (dashboard.slint) is a set of cards in the middle of the screen: the
-//! panels of its Overview, the bar's widgets, and any other panel as a page. A part registers its
-//! panel by name (and lists it in PanelBody). A panel asked for on the screen where
-//! the dashboard is open shows in it. A click outside or Escape closes either.
+//! panels of its Overview, the bar's widgets, and any other panel as a page. A part declares its
+//! panel as a `Panel`, listed in `PANELS` and drawn in PanelBody. A panel asked for on the screen
+//! where the dashboard is open shows in it. A click outside or Escape closes either.
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::cell::{Cell, RefCell};
 
 use slint::ComponentHandle;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::core::{compositor, ipc, settings, windows};
 use crate::platform::{self, LayerSpec, with_spec};
-use crate::{DashboardLayout, PanelWindow};
+use crate::{DashboardLayout, PanelName, PanelWindow};
 
 /// The room kept between the dropdown and the bar, and the screen's sides.
 const MARGIN: i32 = 8;
@@ -36,26 +33,57 @@ const ROWS: usize = 3;
 const COLUMN: f32 = 720.0;
 
 /// The panels in the dashboard's Overview. The notifications have a page too. The clock is there where it is wide, else a page.
-const OVERVIEW: [&str; 3] = ["clock", "notifications", "media"];
+const OVERVIEW: [PanelName; 3] = [PanelName::Clock, PanelName::Notifications, PanelName::Media];
 
 pub const LOCKED: &str = "error: the session is locked";
 
-/// Told when its panel shows (true), again as it moves to another screen, and when it goes (false).
-type Shown = Rc<dyn Fn(bool)>;
+/// A panel, as the part it belongs to declares it.
+pub struct Panel {
+    pub name: PanelName,
+    /// Its name in `speshell panel`.
+    pub id: &'static str,
+    /// What the launcher shows, and the words it searches besides these.
+    pub title: &'static str,
+    pub icon: &'static str,
+    pub description: &'static str,
+    pub words: &'static str,
+    /// Whether it can be asked for by name.
+    pub available: fn() -> bool,
+    /// Told when it shows (true), again as it moves to another screen, and when it goes (false).
+    pub shown: fn(bool),
+}
+
+/// Every panel, in the order lists have them.
+const PANELS: &[Panel] = &[
+    crate::audio::sound::SPEAKERS,
+    crate::power::battery::PANEL,
+    crate::network::BLUETOOTH_PANEL,
+    crate::clock::PANEL,
+    crate::display::PANEL,
+    crate::input::PANEL,
+    crate::audio::media::PANEL,
+    crate::audio::sound::MICROPHONES,
+    crate::network::PANEL,
+    crate::notifications::PANEL,
+    crate::power::PANEL,
+    crate::clock::timers::PANEL,
+    crate::weather::PANEL,
+    super::tray::PANEL,
+];
 
 #[derive(Clone, PartialEq)]
 struct Open {
     screen: String,
-    /// The dropdown's panel or the dashboard's page, "" on its Overview.
-    panel: String,
+    /// The dropdown's panel or the dashboard's page, None on its Overview.
+    panel: PanelName,
     dashboard: bool,
     /// Whether the dashboard has the clock in a card of its own.
     wide: bool,
 }
 
 impl Open {
-    fn shows(&self, name: &str) -> bool {
-        self.panel == name || (self.dashboard && OVERVIEW.contains(&name) && (name != "clock" || self.wide))
+    fn shows(&self, name: PanelName) -> bool {
+        self.panel == name || (self.dashboard && OVERVIEW.contains(&name) && (name != PanelName::Clock || self.wide))
     }
 }
 
@@ -64,7 +92,6 @@ type Fitted = (i32, i32, f32, i32, settings::BarWidgets);
 
 thread_local! {
     static WINDOW: RefCell<Option<PanelWindow>> = const { RefCell::new(None) };
-    static PANELS: RefCell<Vec<(&'static str, Shown)>> = const { RefCell::new(Vec::new()) };
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
     /// Bar-local button center. Without a visible button, use the middle of the bar.
     static CENTER: Cell<Option<f32>> = const { Cell::new(None) };
@@ -74,16 +101,6 @@ thread_local! {
 /// The panels' window, for a part that draws into it (the clock's face).
 pub fn window() -> Option<PanelWindow> {
     WINDOW.with(|w| w.borrow().as_ref().map(|w| w.clone_strong()))
-}
-
-/// Registers a panel by the name PanelWindow shows it by; `shown` is told when it shows
-/// and when it goes.
-pub fn register(name: &'static str, shown: impl Fn(bool) + 'static) {
-    PANELS.with(|p| p.borrow_mut().push((name, Rc::new(shown))));
-}
-
-fn hook(name: &str) -> Option<Shown> {
-    PANELS.with(|p| p.borrow().iter().find(|(n, _)| *n == name).map(|(_, h)| h.clone()))
 }
 
 fn state() -> Option<Open> {
@@ -104,23 +121,23 @@ pub fn dashboard_open() -> bool {
     OPEN.with(|o| o.borrow().as_ref().is_some_and(|o| o.dashboard))
 }
 
-/// The dropdown's panel or the dashboard's page, "" for none.
-pub fn showing() -> String {
-    state().map_or_else(String::new, |o| o.panel)
+/// The dropdown's panel or the dashboard's page.
+pub fn showing() -> PanelName {
+    state().map_or(PanelName::None, |o| o.panel)
 }
 
 /// Whether a panel is there to see, in the dashboard's Overview too. Behind a page it counts as well.
-pub fn visible(name: &str) -> bool {
+pub fn visible(name: PanelName) -> bool {
     OPEN.with(|o| o.borrow().as_ref().is_some_and(|o| o.shows(name)))
 }
 
 /// Whether a panel can be seen now, which one behind a page can't.
-pub fn in_sight(name: &str) -> bool {
-    OPEN.with(|o| o.borrow().as_ref().is_some_and(|o| o.panel == name || (o.panel.is_empty() && o.shows(name))))
+pub fn in_sight(name: PanelName) -> bool {
+    OPEN.with(|o| o.borrow().as_ref().is_some_and(|o| o.panel == name || (o.panel == PanelName::None && o.shows(name))))
 }
 
 /// Whether it is the dropdown's panel or the dashboard's page on a screen, the focused one for "".
-pub fn showing_on(name: &str, screen: &str) -> bool {
+pub fn showing_on(name: PanelName, screen: &str) -> bool {
     OPEN.with(|o| o.borrow().as_ref().is_some_and(|o| o.panel == name && o.screen == resolve(screen)))
 }
 
@@ -132,21 +149,20 @@ pub fn dashboard_on(screen: &str) -> bool {
 /// Goes over to `next`, and then tells the panels that went and those that came.
 fn turn(window: &PanelWindow, next: Option<Open>) {
     let was = OPEN.with(|o| o.replace(next.clone()));
-    let (panel, screen, dashboard) = next.as_ref().map_or_else(Default::default, |o| (o.panel.clone(), o.screen.clone(), o.dashboard));
-    let (open, on) = (slint::SharedString::from(&panel), slint::SharedString::from(&screen));
+    let (panel, screen, dashboard) = next.as_ref().map_or_else(Default::default, |o| (o.panel, o.screen.clone(), o.dashboard));
+    let on = slint::SharedString::from(&screen);
     windows::publish("panels", move |w| {
-        crate::slint_set!(w.global::<crate::Panels>(), set_open => open.clone(), set_screen => on.clone());
+        crate::slint_set!(w.global::<crate::Panels>(), set_open => panel, set_screen => on.clone());
     });
-    window.set_panel(panel.into());
+    window.set_panel(panel);
     window.set_dashboard(dashboard);
-    let shows = |open: &Option<Open>, name: &str| open.as_ref().is_some_and(|o| o.shows(name));
+    let shows = |open: &Option<Open>, panel: &Panel| open.as_ref().is_some_and(|o| o.shows(panel.name));
     let moved = was.as_ref().is_some_and(|was| was.screen != screen);
-    let panels = PANELS.with(|p| p.borrow().clone());
-    for (_, went) in panels.iter().filter(|(name, _)| shows(&was, name) && !shows(&next, name)) {
-        went(false);
+    for went in PANELS.iter().filter(|p| shows(&was, p) && !shows(&next, p)) {
+        (went.shown)(false);
     }
-    for (_, came) in panels.iter().filter(|(name, _)| shows(&next, name) && (moved || !shows(&was, name))) {
-        came(true);
+    for came in PANELS.iter().filter(|p| shows(&next, p) && (moved || !shows(&was, p))) {
+        (came.shown)(true);
     }
     // The dashboard has what it shows.
     super::activity::follow();
@@ -158,7 +174,7 @@ fn resolve(screen: &str) -> String {
 }
 
 /// Opens a panel on a screen, or goes back from it when it shows there.
-fn toggle(name: &str, screen: &str, x: Option<f32>) {
+fn toggle(name: PanelName, screen: &str, x: Option<f32>) {
     let screen = resolve(screen);
     if showing_on(name, &screen) {
         return back();
@@ -169,9 +185,9 @@ fn toggle(name: &str, screen: &str, x: Option<f32>) {
 /// Opens a panel on a screen, the focused one for "": as the dashboard's page where that is open,
 /// else as the dropdown. Clicks supply a bar-local center immediately. For shortcuts, the
 /// highlighted button reports its center after layout, including newly created timer chips.
-pub fn open_at(name: &str, screen: &str, x: Option<f32>) {
+pub fn open_at(name: PanelName, screen: &str, x: Option<f32>) {
     let Some(window) = window() else { return };
-    if hook(name).is_none() || crate::lock::engaged() {
+    if crate::lock::engaged() {
         return;
     }
     crate::launcher::close();
@@ -183,14 +199,14 @@ pub fn open_at(name: &str, screen: &str, x: Option<f32>) {
     super::tooltip::hide_for(window.window());
     let was = state();
     CENTER.set(x);
-    turn(&window, Some(Open { screen: screen.clone(), panel: name.into(), dashboard: false, wide: false }));
+    turn(&window, Some(Open { screen: screen.clone(), panel: name, dashboard: false, wide: false }));
     window.invoke_focus_panel();
     // Swapped on the same screen, the new panel shows at once; else the dropdown comes in.
     present(&window, was.is_none_or(|w| w.dashboard || w.screen != screen).then_some(screen));
 }
 
-/// Opens the dashboard on a screen, at a page or its Overview (""). On another screen it goes from there.
-pub fn open_dashboard(page: &str, screen: &str) {
+/// Opens the dashboard on a screen, at a page or its Overview (None). On another screen it goes from there.
+pub fn open_dashboard(page: PanelName, screen: &str) {
     let Some(window) = window() else { return };
     crate::launcher::close();
     crate::notes::close();
@@ -198,7 +214,7 @@ pub fn open_dashboard(page: &str, screen: &str) {
         return show_page(&window, page);
     }
     super::tooltip::hide_for(window.window());
-    window.set_panel(slint::SharedString::new());
+    window.set_panel(PanelName::None);
     if dashboard_open() {
         // Its cards go now, to come fresh on the other screen. To the panels it stays open, so a new timer isn't given up.
         window.set_dashboard(false);
@@ -214,13 +230,13 @@ pub fn open_dashboard(page: &str, screen: &str) {
     present(&window, Some(screen.into()));
 }
 
-/// The page a panel is in the dashboard: "" for what plays, and for a clock with a card of its own.
-fn page_for(window: &PanelWindow, name: &str) -> String {
-    let on_cards = name == "media" || (name == "clock" && window.get_dashboard_layout().wide);
-    if on_cards { String::new() } else { name.into() }
+/// The page a panel is in the dashboard: None for what plays, and for a clock with a card of its own.
+fn page_for(window: &PanelWindow, name: PanelName) -> PanelName {
+    let on_cards = name == PanelName::Media || (name == PanelName::Clock && window.get_dashboard_layout().wide);
+    if on_cards { PanelName::None } else { name }
 }
 
-fn show_page(window: &PanelWindow, name: &str) {
+fn show_page(window: &PanelWindow, name: PanelName) {
     let panel = page_for(window, name);
     let cards = window.get_dashboard_layout();
     if let Some(open) = state().filter(|o| o.panel != panel || o.wide != cards.wide) {
@@ -247,7 +263,7 @@ fn present(window: &PanelWindow, comes: Option<String>) {
 /// From a page to the Overview; a dropdown closes.
 pub fn back() {
     match window() {
-        Some(window) if dashboard_open() => show_page(&window, ""),
+        Some(window) if dashboard_open() => show_page(&window, PanelName::None),
         _ => close(),
     }
 }
@@ -255,21 +271,21 @@ pub fn back() {
 /// Escape: out of a submenu and of a page first.
 fn dismiss() {
     let Some(open) = state().filter(|o| o.dashboard) else { return close() };
-    if open.panel == "tray-menu" && super::tray_menu::back() {
+    if open.panel == PanelName::TrayMenu && super::tray_menu::back() {
         return;
     }
-    if open.panel.is_empty() { close() } else { back() }
+    if open.panel == PanelName::None { close() } else { back() }
 }
 
 /// The mouse's Back button: as Escape, but it leaves the Overview and the dropdowns open.
 fn turn_back() {
-    if dashboard_open() && !showing().is_empty() {
+    if dashboard_open() && showing() != PanelName::None {
         dismiss();
     }
 }
 
 // A button can move as the bar reflows. Ignore events from a previous panel or output.
-fn align(name: &str, screen: &str, x: f32) {
+fn align(name: PanelName, screen: &str, x: f32) {
     if showing_on(name, screen)
         && !dashboard_open()
         && CENTER.replace(Some(x)) != Some(x)
@@ -398,7 +414,7 @@ pub fn follow() {
     place(&window);
     if dashboard_open() {
         // Wide now, it has the clock beside the page.
-        show_page(&window, &showing());
+        show_page(&window, showing());
     }
     dim();
 }
@@ -424,85 +440,47 @@ pub fn placed() -> Option<(String, (f32, f32))> {
     Some((screen, (left(&window) as f32 - room, top)))
 }
 
-pub fn toggle_on_focused(name: &str) {
-    toggle(name, "", None);
+/// The panels that can be asked for now.
+pub(crate) fn available() -> impl Iterator<Item = &'static Panel> {
+    PANELS.iter().filter(|p| (p.available)())
 }
 
-pub fn open_on_focused(name: &str) {
-    let screen = compositor::focused_output();
-    if !showing_on(name, &screen) {
-        open_at(name, &screen, None);
+/// The panel called `id`, for a command, or why it can't show.
+fn asked(id: &str) -> Result<PanelName, String> {
+    if crate::lock::engaged() {
+        return Err(LOCKED.into());
     }
-}
-
-/// Every panel: its name, then what the launcher shows and searches: title, icon, description, more words.
-const CATALOG: &[[&str; 5]] = &[
-    ["audio", "Speaker", "audio-output", "Volume and output devices", "sound volume output headphones speakers"],
-    ["battery", "Battery", "battery", "Battery level and health", "charge health energy"],
-    ["bluetooth", "Bluetooth", "bluetooth", "Connect and pair devices", "pair devices headphones"],
-    ["clock", "Clock", "calendar", "Clock and calendar", "date time calendar"],
-    ["display", "Display settings", "display", "Brightness and display controls", "screen brightness monitors night light"],
-    ["keyboard", "Keyboard", "keyboard", "Switch input layouts", "input language layout"],
-    ["media", "Now playing", "media", "Playback and track controls", "media music video playback"],
-    ["microphone", "Microphone", "audio-input", "Volume and input devices", "input sound mic volume"],
-    ["network", "Network", "wifi", "Wi-Fi and VPN connections", "wifi wi-fi vpn ethernet internet"],
-    ["notifications", "Notifications", "bell", "History and Do Not Disturb", "alerts history do not disturb dnd"],
-    ["power", "Power", "power", "Lock, sign out or shut down", "lock logout restart sleep shutdown session"],
-    ["timer", "Active timers", "timer", "Manage running timers", "active countdown"],
-    ["weather", "Weather", "weather-partly", "Local conditions and forecast", "forecast temperature"],
-];
-
-pub(crate) fn available() -> impl Iterator<Item = &'static [&'static str; 5]> {
-    CATALOG.iter().filter(|p| supported(p[0]))
-}
-
-/// Check registration and hardware availability before offering a panel.
-fn supported(name: &str) -> bool {
-    CATALOG.iter().any(|p| p[0] == name)
-        && hook(name).is_some()
-        && match name {
-            "battery" => crate::power::battery::available(),
-            "bluetooth" => crate::network::bluetooth_available(),
-            "display" => crate::display::available(),
-            "keyboard" => crate::input::layouts() > 1,
-            "media" => crate::audio::media::has_player(),
-            "timer" => crate::clock::timers::any(),
-            "weather" => crate::core::settings::get().weather.enabled,
-            _ => true,
-        }
-}
-
-fn unavailable(name: &str) -> String {
-    format!("error: no {name} panel here (see speshell panel list)")
+    available().find(|p| p.id == id).map(|p| p.name).ok_or_else(|| format!("error: no {id} panel here (see speshell panel list)"))
 }
 
 /// `msg panel`, as `speshell panel` asks it; a NAME alone toggles that panel and says
 /// whether it shows.
 fn command(args: &str) -> Option<String> {
-    let (verb, name) = args.split_once(' ').map_or((args, ""), |(v, n)| (v, n.trim()));
-    Some(match verb {
-        "open" | "toggle" if name.is_empty() => return None,
-        "" | "list" => available().map(|[name, title, ..]| format!("{name}\t{title}")).collect::<Vec<_>>().join("\n"),
+    let (verb, id) = args.split_once(' ').map_or((args, ""), |(v, n)| (v, n.trim()));
+    let done = match verb {
+        "" | "list" => return Some(available().map(|p| format!("{}\t{}", p.id, p.title)).collect::<Vec<_>>().join("\n")),
         "close" => {
             back();
+            return Some(String::new());
+        }
+        "open" | "toggle" if id.is_empty() => return None,
+        "open" => asked(id).map(|name| {
+            let screen = compositor::focused_output();
+            if !showing_on(name, &screen) {
+                open_at(name, &screen, None);
+            }
             String::new()
-        }
-        _ if crate::lock::engaged() => LOCKED.into(),
-        "open" | "toggle" if !supported(name) => unavailable(name),
-        name if !matches!(name, "open" | "toggle") && !supported(name) => unavailable(name),
-        "open" => {
-            open_on_focused(name);
+        }),
+        "toggle" => asked(id).map(|name| {
+            toggle(name, "", None);
             String::new()
-        }
-        "toggle" => {
-            toggle_on_focused(name);
-            String::new()
-        }
-        name => {
-            toggle_on_focused(name);
-            if visible(name) { "open" } else { "closed" }.to_string()
-        }
-    })
+        }),
+        id => asked(id).map(|name| {
+            toggle(name, "", None);
+            if visible(name) { "open" } else { "closed" }.into()
+        }),
+    };
+    Some(done.unwrap_or_else(|why| why))
 }
 
 pub const COMMAND: ipc::Command = ipc::Command::new("panel", "[list | open NAME | toggle NAME | close | NAME]", command).public("");
@@ -510,17 +488,20 @@ pub const COMMAND: ipc::Command = ipc::Command::new("panel", "[list | open NAME 
 /// Opens the dashboard on the focused screen, coming from another; closes it where it is open.
 fn toggle_dashboard() {
     let screen = compositor::focused_output();
-    if state().is_some_and(|o| o.dashboard && o.screen == screen) { close() } else { open_dashboard("", &screen) }
+    if state().is_some_and(|o| o.dashboard && o.screen == screen) { close() } else { open_dashboard(PanelName::None, &screen) }
 }
 
 fn dashboard_command(args: &str) -> Option<String> {
-    let (verb, name) = args.split_once(' ').map_or((args, ""), |(v, n)| (v, n.trim()));
-    match (verb, name) {
+    let (verb, page) = args.split_once(' ').map_or((args, ""), |(v, n)| (v, n.trim()));
+    match (verb, page) {
         ("close", "") if dashboard_open() => close(),
         ("close", "") => {}
-        ("open", _) | ("" | "toggle", "") if crate::lock::engaged() => return Some(LOCKED.into()),
-        ("open", name) if !name.is_empty() && !supported(name) => return Some(unavailable(name)),
-        ("open", name) => open_dashboard(name, &compositor::focused_output()),
+        ("open", "") | ("" | "toggle", "") if crate::lock::engaged() => return Some(LOCKED.into()),
+        ("open", "") => open_dashboard(PanelName::None, &compositor::focused_output()),
+        ("open", page) => match asked(page) {
+            Ok(page) => open_dashboard(page, &compositor::focused_output()),
+            Err(why) => return Some(why),
+        },
         ("" | "toggle", "") => toggle_dashboard(),
         _ => return None,
     }
@@ -576,7 +557,7 @@ pub fn start() {
     WINDOW.set(Some(window));
     windows::publish("panels.actions", |w| {
         crate::slint_set!(w.global::<crate::Panels>(),
-            on_toggle => |n, s, x| toggle(&n, &s, Some(x)), on_align => |n, s, x| align(&n, &s, x), on_back => back, on_close => close,
+            on_toggle => |n, s, x| toggle(n, &s, Some(x)), on_align => |n, s, x| align(n, &s, x), on_back => back, on_close => close,
         );
     });
     settings::on_change(|_| follow());

@@ -9,13 +9,13 @@ mod radio;
 mod tailscale;
 mod vpn;
 
+use crate::PanelName;
 use crate::bar::panels;
 use crate::core::{ipc, windows};
 
 fn command(args: &str) -> Option<String> {
     let words: Vec<&str> = args.split_whitespace().collect();
     match words.as_slice() {
-        [] | ["panel"] => panels::toggle_on_focused("network"),
         ["status"] => {
             let airplane = if !radio::available() {
                 "none"
@@ -43,9 +43,22 @@ fn command(args: &str) -> Option<String> {
     Some("ok".into())
 }
 
-/// Whether there is a Bluetooth adapter, as the Bluetooth panel needs.
-pub fn bluetooth_available() -> bool {
-    bluetooth::available()
+pub const PANEL: panels::Panel = panels::Panel {
+    name: PanelName::Network,
+    id: "network",
+    title: "Network",
+    icon: "wifi",
+    description: "Wi-Fi and VPN connections",
+    words: "wifi wi-fi vpn ethernet internet",
+    available: || true,
+    shown,
+};
+
+fn shown(shown: bool) {
+    nm::shown(shown);
+    if shown {
+        tailscale::refresh();
+    }
 }
 
 /// Airplane mode and its command, which work with an invalid config.ini too.
@@ -53,11 +66,11 @@ pub fn start_radio() {
     radio::start();
 }
 
-pub use bluetooth::COMMAND as BLUETOOTH;
+pub use bluetooth::{COMMAND as BLUETOOTH, PANEL as BLUETOOTH_PANEL};
 pub use radio::COMMAND as AIRPLANE;
 pub const COMMAND: ipc::Command = ipc::Command::new(
     "network",
-    "[panel | status | wifi on|off|toggle|scan|disconnect | vpn [list | connect UUID | disconnect UUID] | tailscale [status|up|down|cancel]]",
+    "[status | wifi on|off|toggle|scan|disconnect | vpn [list | connect UUID | disconnect UUID] | tailscale [status|up|down|cancel]]",
     command,
 );
 
@@ -77,12 +90,6 @@ pub fn start() {
             on_vpn_cancel => vpn::cancel, on_vpn_submit_login => |u, p| vpn::submit_login(&u, &p), on_vpn_answer => |t| vpn::answer(&t),
             on_tailscale_set_up => tailscale::set_up, on_tailscale_open_login => tailscale::open_login, on_tailscale_cancel => tailscale::cancel,
         );
-    });
-    panels::register("network", |shown| {
-        nm::shown(shown);
-        if shown {
-            tailscale::refresh();
-        }
     });
     nm::start();
     tailscale::start();

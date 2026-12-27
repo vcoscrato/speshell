@@ -14,8 +14,9 @@ use zbus::{
     zvariant::{ObjectPath, OwnedValue, Value},
 };
 
-use crate::MediaState;
+use crate::bar::panels;
 use crate::core::{Coalesce, Listeners, bus, ipc, paths, pictures, windows, within};
+use crate::{MediaState, PanelName};
 
 #[derive(Default, PartialEq)]
 struct Track {
@@ -68,8 +69,23 @@ fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
 
-pub fn has_player() -> bool {
-    STATE.with(|s| !s.borrow().shown.player.is_empty())
+pub const PANEL: panels::Panel = panels::Panel {
+    name: PanelName::Media,
+    id: "media",
+    title: "Now playing",
+    icon: "media",
+    description: "Playback and track controls",
+    words: "media music video playback",
+    available: || with(|s| !s.shown.player.is_empty()),
+    shown,
+};
+
+fn shown(shown: bool) {
+    with(|s| s.panel = shown);
+    if shown {
+        changed();
+    }
+    sync_ticker();
 }
 
 pub fn playing() -> bool {
@@ -251,7 +267,7 @@ async fn follow() -> zbus::Result<()> {
     let owners = bus::signals(&conn, |r| bus::owners(r)?.arg0ns(PREFIX.trim_end_matches('.'))).await?;
     with(|s| {
         s.conn = Some(conn);
-        s.panel = crate::bar::panels::visible("media");
+        s.panel = panels::visible(PanelName::Media);
     });
     changed();
     let mut signals = changes.or(seeks).or(owners);
@@ -278,13 +294,6 @@ pub fn start() {
         crate::slint_set!(w.global::<crate::Media>(),
             on_toggle => || call("PlayPause"), on_previous => || call("Previous"), on_next => || call("Next"), on_seek => seek,
         );
-    });
-    crate::bar::panels::register("media", |shown| {
-        with(|s| s.panel = shown);
-        if shown {
-            changed();
-        }
-        sync_ticker();
     });
     let _ = slint::spawn_local(async {
         if let Err(e) = follow().await {
