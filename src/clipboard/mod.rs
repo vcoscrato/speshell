@@ -19,6 +19,7 @@ use slint::SharedString;
 
 use crate::LauncherScope;
 use crate::core::{self, compositor, files, ipc, launch, paths};
+use crate::launcher::apps;
 use crate::platform::clipboard::{self as wayland, Formats, Offer, Selection, TEXT};
 
 /// The most copies kept.
@@ -341,11 +342,15 @@ pub fn with_entries<T>(f: impl FnOnce(&[Entry]) -> T) -> T {
     HISTORY.with(|h| f(&h.borrow().entries))
 }
 
+/// All an entry holds.
+fn formats_of(id: u64) -> Option<Formats> {
+    let mimes = with(|h| h.entries.iter().find(|e| e.id == id).map(|e| e.formats.clone()))?;
+    mimes.into_iter().enumerate().map(|(n, mime)| Some((mime, fs::read(data_path(id, n)).ok()?.into()))).collect()
+}
+
 /// Puts an entry back on the clipboard, in all its formats.
 fn offer_entry(id: u64) -> bool {
-    let Some(mimes) = with(|h| h.entries.iter().find(|e| e.id == id).map(|e| e.formats.clone())) else { return false };
-    let formats = mimes.into_iter().enumerate().map(|(n, mime)| Some((mime, fs::read(data_path(id, n)).ok()?.into()))).collect::<Option<Formats>>();
-    formats.is_some_and(offer)
+    formats_of(id).is_some_and(offer)
 }
 
 /// Puts the newest copy back on the clipboard; false when there is none.
@@ -415,15 +420,9 @@ pub fn clear() {
     crate::launcher::clipboard_changed();
 }
 
-/// Whether Speshell can press an app's paste shortcut for it.
+/// Whether Speshell can paste into an app.
 pub fn can_paste() -> bool {
     compositor::available() || launch::has_command("wtype")
-}
-
-/// Presses the focused app's paste shortcut: Ctrl+Shift+V in a terminal, Ctrl+V elsewhere.
-pub fn paste_into_focused(terminal: bool) {
-    let mods: &[&str] = if terminal { &["ctrl", "shift"] } else { &["ctrl"] };
-    let _ = slint::spawn_local(press(mods, "v"));
 }
 
 /// Presses a key in the focused app, which has been sent it once this ends. wtype does it where the
@@ -439,11 +438,28 @@ async fn press(mods: &[&str], key: &str) {
     }
 }
 
-/// Pastes `text` into the focused field, then puts the newest copy back on the clipboard. False when
-/// no app read the text.
+/// Pastes `text` into the focused app; false when it didn't read it.
 pub async fn paste_text(text: &str) -> bool {
-    // Shift+Insert pastes in every app: the clipboard in most, the primary selection in some terminals.
-    let Some(reads) = wayland::lend(text) else { return false };
+    paste(vec![(TEXT[0].into(), text.as_bytes().into())]).await
+}
+
+/// Pastes an entry into the focused app; false when it didn't read it.
+pub async fn paste_entry(id: u64) -> bool {
+    let Some(formats) = formats_of(id) else { return false };
+    paste(formats).await
+}
+
+/// Whether the focused app is a terminal.
+async fn in_terminal() -> bool {
+    let windows = compositor::open_windows().await;
+    let Some(focused) = windows.first() else { return false };
+    let apps = apps::current().await;
+    apps::match_entry(&apps, &focused.app_id).is_some_and(|i| apps[i].terminal_emulator)
+}
+
+/// Lends `formats` to the focused app for a paste, then puts the newest copy back on the clipboard.
+async fn paste(formats: Formats) -> bool {
+    let Some(reads) = wayland::lend(formats) else { return false };
     let generation = with(|h| {
         h.generation += 1;
         h.generation
@@ -451,7 +467,13 @@ pub async fn paste_text(text: &str) -> bool {
     let (tell, told) = async_channel::bounded(1);
     // On its own, so the clipboard comes back even if the caller stops waiting.
     let _ = slint::spawn_local(async move {
-        press(&["shift"], "Insert").await;
+        // Shift+Insert pastes in every other app. In some terminals it is for the primary selection,
+        // which Hyprland offers only to the window under the pointer.
+        if in_terminal().await {
+            press(&["ctrl", "shift"], "v").await
+        } else {
+            press(&["shift"], "Insert").await
+        }
         let read = core::within(PASTE_WAIT, reads.recv()).await.is_some_and(|read| read.is_ok());
         let _ = tell.try_send(read);
         if read {

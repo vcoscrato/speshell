@@ -202,8 +202,6 @@ wait_for_reply $'text\t5|link' history
 wl-copy --clear
 wait_for_reply 5 timeout 3 wl-paste --no-newline
 # Enter pastes into the app that had the focus.
-mkdir -p /root/.config/foot
-printf '[key-bindings]\nclipboard-paste=Control+v Control+Shift+v\n' > /root/.config/foot/foot.ini
 foot --app-id=paste sh -c 'cat > /out/pasted.txt' >/out/foot-paste.log 2>&1 &
 focused_app() { swaymsg -t get_tree | jq -r '.. | objects | select(.focused == true) | .app_id'; }
 wait_for_reply paste focused_app

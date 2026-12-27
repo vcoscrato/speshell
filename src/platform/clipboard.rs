@@ -211,10 +211,10 @@ pub fn set(formats: Formats) -> bool {
     offer(0, Arc::new(formats), None)
 }
 
-/// Offers `text` as both the clipboard and the primary selection, and tells each time an app reads it.
-pub fn lend(text: &str) -> Option<Receiver<()>> {
+/// Offers `formats` as both the clipboard and the primary selection, and tells each time an app reads one.
+pub fn lend(formats: Formats) -> Option<Receiver<()>> {
     let (read, reads) = async_channel::unbounded();
-    let formats: Arc<Formats> = Arc::new(vec![(TEXT[0].into(), text.as_bytes().into())]);
+    let formats = Arc::new(formats);
     (offer(1, formats.clone(), Some(read.clone())) && offer(0, formats, Some(read))).then_some(reads)
 }
 

@@ -476,11 +476,6 @@ impl Search {
         }
     }
 
-    /// Whether the window focused before the launcher opened is a terminal.
-    pub fn focused_terminal(&self) -> bool {
-        self.windows.first().and_then(|w| apps::match_entry(&self.apps, &w.app_id)).is_some_and(|i| self.apps[i].terminal_emulator)
-    }
-
     pub fn update_windows(&mut self, windows: Vec<compositor::Window>, window: &LauncherWindow) {
         self.windows = windows;
         self.extras.retain(|e| e.scope != Scope::Windows);

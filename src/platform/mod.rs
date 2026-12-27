@@ -19,7 +19,7 @@ mod wallpaper;
 
 pub use event_loop::{
     activation_token, caps_lock, gamma_supported, init, lock_session, lock_supported, on_exit, outputs, scale_of, screen_size, set_dim, set_night_light,
-    set_wallpaper, unlock_session,
+    set_wallpaper, settled, unlock_session,
 };
 pub use idle::{
     IdleWatchId, idle_inhibit_supported, idle_inhibited, idle_inhibitor_active, idle_notify_supported, set_idle_inhibited, unwatch_idle, watch_idle,

@@ -409,15 +409,17 @@ fn activate(i: i32, secondary: bool) {
         }
         Action::Hidden(index) => l.search.borrow().apps[index].launch(),
         Action::Clipboard(id) => {
-            let paste = !secondary && crate::clipboard::can_paste();
-            let terminal = l.search.borrow().focused_terminal();
             if !crate::clipboard::copy(id) {
                 return;
             }
-            if paste {
-                // Let the app that had the focus take it back before its paste shortcut.
+            if !secondary && crate::clipboard::can_paste() {
                 l.hide_immediately();
-                slint::Timer::single_shot(std::time::Duration::from_millis(180), move || crate::clipboard::paste_into_focused(terminal));
+                let _ = slint::spawn_local(async move {
+                    platform::settled().await;
+                    if !crate::clipboard::paste_entry(id).await {
+                        crate::notifications::toast("Nothing was pasted", "No app took it. It's still on the clipboard.", &[], None);
+                    }
+                });
             }
         }
         Action::Dictation(text) if secondary => {

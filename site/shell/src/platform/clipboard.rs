@@ -63,9 +63,9 @@ pub fn set(formats: Formats) -> bool {
     true
 }
 
-/// Holds `text` for a paste, which the page's apps read at once.
-pub fn lend(text: &str) -> Option<async_channel::Receiver<()>> {
-    HELD.set(vec![(TEXT[0].into(), text.as_bytes().into())]);
+/// Holds `formats` for a paste, which the page's apps read at once.
+pub fn lend(formats: Formats) -> Option<async_channel::Receiver<()>> {
+    HELD.set(formats);
     let (read, reads) = async_channel::bounded(1);
     read.try_send(()).ok()?;
     Some(reads)

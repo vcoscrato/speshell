@@ -8,7 +8,12 @@ use std::{
 
 use calloop_wayland_source::WaylandSource;
 use slint::Window;
-use wayland_client::{Connection, globals::registry_queue_init};
+use smithay_client_toolkit::dispatch2::Dispatch2;
+use wayland_client::{
+    Connection, QueueHandle,
+    globals::registry_queue_init,
+    protocol::wl_callback::{self, WlCallback},
+};
 
 use crate::themes::wallpaper::Source;
 
@@ -76,6 +81,25 @@ pub fn unlock_session() {
 pub fn activation_token(window: &Window, done: impl FnOnce(Option<String>) + 'static) {
     let (id, adapter) = (super::activation::ask(done), super::adapter_of(window));
     ask(None, move |shell| shell.request_token(id, adapter));
+}
+
+struct Settled(async_channel::Sender<()>);
+
+impl Dispatch2<WlCallback, Shell> for Settled {
+    fn event(&self, _: &mut Shell, _: &WlCallback, _: wl_callback::Event, _: &Connection, _: &QueueHandle<Shell>) {
+        let _ = self.0.try_send(());
+    }
+}
+
+/// Resolves once the compositor has done all it was asked, such as taking a closed window away
+/// and giving the keyboard back to the app that had it.
+pub async fn settled() {
+    let (done, settled) = async_channel::bounded(1);
+    ask(None, move |shell| {
+        shell.sync();
+        shell.conn.display().sync(&shell.qh, Settled(done));
+    });
+    let _ = settled.recv().await;
 }
 
 pub(super) fn set_caps_lock(on: bool) {

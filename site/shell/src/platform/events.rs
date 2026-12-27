@@ -36,6 +36,9 @@ pub(super) fn asked() -> bool {
     ASKED.with_borrow(|asked| !asked.is_empty())
 }
 
+/// The page gives an app the keyboard as soon as it is asked.
+pub async fn settled() {}
+
 pub fn set_dim(dim: Option<Dim>) {
     ask(Some("dim"), move || screens::set_dim(dim));
 }
