@@ -274,22 +274,22 @@ fn actives() -> Vec<Active> {
     nm().each(ACTIVE).into_iter().map(active).collect()
 }
 
-fn wifi_active(state: u32) -> Option<Active> {
-    actives().into_iter().find(|a| a.kind == WIFI && a.state == state)
+fn wifi_active(actives: &[Active], state: u32) -> Option<&Active> {
+    actives.iter().find(|a| a.kind == WIFI && a.state == state)
 }
 
 /// The connected Ethernet adapter's name.
-fn wired() -> Option<String> {
-    let devices = actives().into_iter().filter(|a| a.state == ACTIVATED).flat_map(|a| a.devices);
+fn wired(actives: &[Active]) -> Option<String> {
+    let devices = actives.iter().filter(|a| a.state == ACTIVATED).flat_map(|a| &a.devices);
     devices
-        .map(|path| nm().props(&path, DEVICE))
+        .map(|path| nm().props(path, DEVICE))
         .find(|props| bus::get(props, "DeviceType") == Some(DEVICE_WIRED))
         .and_then(|props| bus::get(&props, "Interface"))
 }
 
 /// The connected access point.
-fn connected_ap() -> Option<Point> {
-    let props = nm().props(&wifi_active(ACTIVATED)?.ap, AP);
+fn connected_ap(actives: &[Active]) -> Option<Point> {
+    let props = nm().props(&wifi_active(actives, ACTIVATED)?.ap, AP);
     (!props.is_empty()).then(|| Point::of("", &props))
 }
 
@@ -311,9 +311,9 @@ impl State {
     }
 
     /// The connected Wi-Fi network's name, or nothing.
-    fn connected(&self) -> String {
-        let named = || wifi_active(ACTIVATED).map(|a| self.profile_name(&a));
-        connected_ap().map(|ap| ap.name).filter(|name| !name.is_empty()).or_else(named).unwrap_or_default()
+    fn connected(&self, actives: &[Active]) -> String {
+        let named = || wifi_active(actives, ACTIVATED).map(|a| self.profile_name(a));
+        connected_ap(actives).map(|ap| ap.name).filter(|name| !name.is_empty()).or_else(named).unwrap_or_default()
     }
 
     fn saved(&self, ap: &Point) -> Option<&Profile> {
@@ -331,8 +331,8 @@ impl State {
     }
 
     /// The network being connected to, by Speshell or another program.
-    fn connecting(&self) -> String {
-        wifi_active(ACTIVATING).map(|a| self.profile_name(&a)).or_else(|| self.joining().map(str::to_string)).unwrap_or_default()
+    fn connecting(&self, actives: &[Active]) -> String {
+        wifi_active(actives, ACTIVATING).map(|a| self.profile_name(a)).or_else(|| self.joining().map(str::to_string)).unwrap_or_default()
     }
 
     /// Takes the access points in range, the best of each name. Unless a scan just told them all,
@@ -462,14 +462,14 @@ fn device_changed(device: &str, state: u32, old: u32, reason: u32) {
 }
 
 /// Follows the connected access point, whose strength the bar shows.
-fn follow_ap() {
-    let ap = wifi_active(ACTIVATED).map(|a| a.ap).filter(|path| path != "/");
+fn follow_ap(actives: &[Active]) {
+    let ap = wifi_active(actives, ACTIVATED).map(|a| a.ap.clone()).filter(|path| path != "/");
     if with(|s| s.ap.as_ref().map(|(path, _)| path) == ap.as_ref()) {
         return;
     }
     let follow = ap.map(|path| {
         let follow = nm().follow(vec![Part::Object(path.clone(), AP)], |_| {
-            if with(|s| s.panel || s.icon != s.bar_icon()) {
+            if with(|s| s.panel || s.icon != bar_icon(&self::actives())) {
                 update();
             }
         });
@@ -498,9 +498,10 @@ pub fn shown(open: bool) {
 }
 
 fn update() {
-    let (ready, wired) = (wifi_ready(), wired().is_some());
-    let relinked = with(|s| {
-        let connected = s.connected();
+    let actives = actives();
+    let (ready, wired) = (wifi_ready(), wired(&actives).is_some());
+    let (relinked, panel) = with(|s| {
+        let connected = s.connected(&actives);
         if !ready || s.joining() == Some(connected.as_str()) {
             s.op = None;
         }
@@ -510,15 +511,17 @@ fn update() {
             s.scanned = false;
         }
         let link = (connected, wired);
-        std::mem::replace(&mut s.link, link.clone()) != link
+        (std::mem::replace(&mut s.link, link.clone()) != link, s.panel)
     });
-    follow_ap();
+    follow_ap(&actives);
     follow_around(ready);
     if relinked {
         tailscale::refresh();
     }
-    publish();
-    vpn::publish();
+    publish_with(&actives);
+    if panel {
+        vpn::publish();
+    }
 }
 
 // ── Publishing ──
@@ -532,24 +535,24 @@ fn signal_icon(strength: u8) -> &'static str {
     }
 }
 
-impl State {
-    /// Airplane mode, then a VPN, the wire, or the Wi-Fi's strength.
-    fn bar_icon(&self) -> &'static str {
-        if radio::airplane() {
-            "airplane"
-        } else if actives().iter().any(|a| (a.kind == "vpn" || a.kind == "wireguard") && a.state == ACTIVATED) {
-            "vpn"
-        } else if wired().is_some() {
-            "network-wired"
-        } else if wifi_active(ACTIVATED).is_some() {
-            connected_ap().map_or("wifi", |ap| signal_icon(ap.strength))
-        } else {
-            "wifi-off"
-        }
+/// Airplane mode, then a VPN, the wire, or the Wi-Fi's strength.
+fn bar_icon(actives: &[Active]) -> &'static str {
+    if radio::airplane() {
+        "airplane"
+    } else if actives.iter().any(|a| (a.kind == "vpn" || a.kind == "wireguard") && a.state == ACTIVATED) {
+        "vpn"
+    } else if wired(actives).is_some() {
+        "network-wired"
+    } else if wifi_active(actives, ACTIVATED).is_some() {
+        connected_ap(actives).map_or("wifi", |ap| signal_icon(ap.strength))
+    } else {
+        "wifi-off"
     }
+}
 
-    fn rows(&self) -> Vec<WifiNetwork> {
-        let (connected, connecting) = (self.connected(), self.connecting());
+impl State {
+    fn rows(&self, actives: &[Active]) -> Vec<WifiNetwork> {
+        let (connected, connecting) = (self.connected(actives), self.connecting(actives));
         // The panel shows this one above the list.
         let current = if connected.is_empty() { &connecting } else { &connected };
         let listed = self.nearby.iter().filter(|p| p.name != *current && (p.live || p.seen.elapsed() <= KEEP));
@@ -557,37 +560,29 @@ impl State {
         listed.sort_by(|(a_saved, a), (b_saved, b)| b_saved.cmp(a_saved).then(b.strength.cmp(&a.strength)).then(a.name.cmp(&b.name)));
         let row = |(saved, p): (bool, &Point)| {
             let busy = p.name == connecting || self.joining() == Some(&p.name);
-            let detail = format!("{}{} · {}%", if saved { "Saved · " } else { "" }, p.security(), p.strength);
-            WifiNetwork {
-                name: p.name.as_str().into(),
-                detail: if busy { "Connecting…".into() } else { detail.into() },
-                icon: signal_icon(p.strength).into(),
-                saved,
-                secured: !p.join.open(),
-                busy,
-            }
+            WifiNetwork { name: p.name.as_str().into(), icon: signal_icon(p.strength).into(), saved, secured: !p.join.open(), busy }
         };
         listed.into_iter().map(row).collect()
     }
 
-    fn view(&self, rows: &[WifiNetwork]) -> NetworkState {
-        let ap = connected_ap();
+    fn view(&self, actives: &[Active], rows: &[WifiNetwork]) -> NetworkState {
+        let ap = connected_ap(actives);
         let error = self.op.as_ref().filter(|op| !op.error().is_empty());
         let error_for = error.map_or("", Op::name);
         NetworkState {
             icon: self.icon.into(),
             radios: radio::available(),
             airplane: radio::airplane(),
-            wired: wired().unwrap_or_default().into(),
+            wired: wired(actives).unwrap_or_default().into(),
             wifi_device: wifi_device().is_some(),
             wifi_enabled: wifi_enabled(),
             scanning: self.scanning,
             scanned: self.scanned,
             scan_error: self.scan_error.as_str().into(),
-            connected: self.connected().into(),
+            connected: self.connected(actives).into(),
             connected_detail: ap.as_ref().map(|ap| format!("Connected · {} · {}%", ap.security(), ap.strength)).unwrap_or_default().into(),
             connected_icon: ap.map_or("wifi", |ap| signal_icon(ap.strength)).into(),
-            connecting: self.connecting().into(),
+            connecting: self.connecting(actives).into(),
             password_for: if let Some(Op::Password { name, .. }) = &self.op { name.as_str() } else { "" }.into(),
             error: error.map_or("", Op::error).into(),
             error_for: error_for.into(),
@@ -597,20 +592,27 @@ impl State {
 }
 
 pub fn publish() {
+    publish_with(&actives());
+}
+
+fn publish_with(actives: &[Active]) {
     let (state, rows) = with(|s| {
-        s.icon = s.bar_icon();
-        let rows = s.rows();
-        (s.view(&rows), rows)
+        s.icon = bar_icon(actives);
+        let rows = s.panel.then(|| s.rows(actives));
+        (s.view(actives, rows.as_deref().unwrap_or(&[])), rows)
     });
-    NETWORKS.with(|model| crate::components::sync_rows(model, rows));
+    if let Some(r) = rows {
+        NETWORKS.with(|model| crate::components::sync_rows(model, r));
+    }
     windows::publish("network", move |w| w.global::<crate::Network>().set_state(state.clone()));
 }
 
 pub fn describe() -> String {
+    let actives = actives();
     let on = |on| if on { "on" } else { "off" };
-    let (connected, nearby) = with(|s| (s.connected(), s.nearby.len()));
+    let (connected, nearby) = with(|s| (s.connected(&actives), s.nearby.len()));
     let connected = if connected.is_empty() { "none" } else { &connected };
-    format!("wifi={}, connected={connected}, wired={}, nearby={nearby}", on(wifi_enabled()), on(wired().is_some()))
+    format!("wifi={}, connected={connected}, wired={}, nearby={nearby}", on(wifi_enabled()), on(wired(&actives).is_some()))
 }
 
 // ── Scanning ──
@@ -658,8 +660,9 @@ fn error_text(e: &zbus::Error) -> String {
 // ── Joining and leaving ──
 
 pub fn activate(name: &str) {
+    let actives = actives();
     let target = with(|s| {
-        if s.joining().is_some() || s.connecting() == name || s.connected() == name {
+        if s.joining().is_some() || s.connecting(&actives) == name || s.connected(&actives) == name {
             return None;
         }
         s.target(name)
@@ -808,7 +811,7 @@ pub fn forget(name: &str) {
 }
 
 pub fn disconnect() {
-    if let Some(active) = wifi_active(ACTIVATED) {
+    if let Some(active) = wifi_active(&actives(), ACTIVATED) {
         nm().tell(ROOT, NM, "DeactivateConnection", (path(&active.path),));
     }
 }

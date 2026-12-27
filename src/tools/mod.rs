@@ -159,7 +159,7 @@ fn toast_open(summary: &str, body: &str, target: &str) {
             &[("open", "Open")],
             Some(Rc::new(move |id| {
                 if id == "open" {
-                    launch::run("xdg-open", &["xdg-open".into(), target.clone()], None);
+                    launch::open(&target);
                 }
             })),
         );

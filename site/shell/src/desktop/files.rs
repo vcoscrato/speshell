@@ -100,7 +100,6 @@ pub fn weather() -> Value {
             "temperature_2m_max": [19.0, 20.5, 22.0, 20.0, 17.0, 19.5, 21.0],
             "temperature_2m_min": [9.0, 9.5, 10.0, 11.0, 9.0, 8.0, 9.5],
             "weather_code": [61, 2, 0, 3, 80, 1, 0],
-            "precipitation_probability_max": [65, 10, 0, 20, 70, 5, 0],
             "sunrise": days(&|d| day(d, 7).into()),
             "sunset": days(&|d| day(d, 19).into()),
         },

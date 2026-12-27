@@ -187,6 +187,7 @@ thread_local! {
     static FOCUS_LISTENERS: Listeners = const { Listeners::new() };
     static DEVICE_LISTENERS: Listeners = const { Listeners::new() };
     static TRACKS_WORKSPACES: Cell<bool> = const { Cell::new(false) };
+    static WORKSPACES_SHOWN: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Displays came or went.
@@ -280,7 +281,8 @@ fn on_event(line: &[u8]) {
             workspaces_changed();
         }
         "workspace" | "workspacev2" | "createworkspace" | "createworkspacev2" | "destroyworkspace" | "destroyworkspacev2" | "openwindow" | "closewindow"
-        | "movewindow" | "movewindowv2" | "moveworkspace" | "moveworkspacev2" | "renameworkspace" | "windowtitle" | "windowtitlev2" => workspaces_changed(),
+        | "movewindow" | "movewindowv2" | "moveworkspace" | "moveworkspacev2" | "renameworkspace" => workspaces_changed(),
+        "windowtitle" | "windowtitlev2" if WORKSPACES_SHOWN.get() => workspaces_changed(),
         "activelayout" => DEVICE_LISTENERS.with(Listeners::notify),
         "configreloaded" => {
             DEVICE_LISTENERS.with(Listeners::notify);
@@ -537,7 +539,12 @@ pub async fn end_session() -> Option<Result<(), String>> {
 pub fn start() {
     windows::publish("workspaces", |w| {
         crate::slint_set!(w.global::<crate::Workspaces>(),
-            on_list => |m| ModelRc::from(model(&m)),
+            on_list => |m| {
+                if !WORKSPACES_SHOWN.replace(true) {
+                    workspaces_changed();
+                }
+                ModelRc::from(model(&m))
+            },
             on_focus => |id| dispatch(format!("hl.dsp.focus({{ workspace = {id} }})")),
         );
     });

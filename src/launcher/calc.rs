@@ -4,7 +4,7 @@
 pub enum CalcResult {
     NotCandidate,
     Ok { expression: String, result: String },
-    Err { expression: String, error: String },
+    Err { error: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -244,7 +244,7 @@ pub fn evaluate(query: &str) -> CalcResult {
     });
     match res {
         Ok(v) => CalcResult::Ok { expression: expr.into(), result: format_num(v) },
-        Err(error) => CalcResult::Err { expression: expr.into(), error },
+        Err(error) => CalcResult::Err { error },
     }
 }
 

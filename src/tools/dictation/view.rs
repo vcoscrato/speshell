@@ -21,6 +21,7 @@ pub(super) struct View {
     window: Option<DictationWindow>,
     spot: Option<(i32, i32)>,
     drag_start: Option<(i32, i32)>,
+    last_status: Option<(Phase, crate::SpeechModel)>,
 }
 
 fn load_spot() -> Option<(i32, i32)> {
@@ -141,11 +142,16 @@ fn sync_window() {
 }
 
 pub(super) fn publish() {
-    let (state, text) = with(|s| (DictationState { can_copy: crate::clipboard::available(), ..s.shown.clone() }, s.text.clone()));
+    let (state, text, changed) = with(|s| {
+        let key = (s.shown.phase, s.shown.model);
+        (DictationState { can_copy: crate::clipboard::available(), ..s.shown.clone() }, s.text.clone(), s.view.last_status.replace(key) != Some(key))
+    });
     // Both at once: Hyprland can leave the card at the size it has between two changes.
     windows::publish("dictation", move |w| crate::slint_set!(w.global::<crate::Dictation>(), set_text => text.clone(), set_state => state.clone()));
     sync_window();
-    LISTENERS.with(Listeners::notify);
+    if changed {
+        LISTENERS.with(Listeners::notify);
+    }
 }
 
 pub(super) fn publish_level(level: f32) {

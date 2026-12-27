@@ -78,6 +78,7 @@ thread_local! {
     static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
     static STACK: Cell<u32> = const { Cell::new(0) };
     static WALLPAPER: RefCell<Option<Source>> = const { RefCell::new(None) };
+    static DIM_CLICK: Closure<dyn FnMut()> = Closure::new(emit_dim_clicked);
 }
 
 pub fn host() -> Host {
@@ -230,7 +231,7 @@ pub(super) fn set_dim(dim: Option<Dim>) {
     let shade: HtmlElement = made.map(JsCast::unchecked_into).unwrap_or_else(|| {
         let shade = element("div", "speshell-dim");
         style(&shade, &[("z-index", &depth(Layer::Overlay).to_string())]);
-        shade.set_onpointerdown(Some(&Closure::<dyn FnMut()>::new(emit_dim_clicked).into_js_value().unchecked_into()));
+        DIM_CLICK.with(|cb| shade.set_onpointerdown(Some(cb.as_ref().unchecked_ref())));
         let _ = screen.element.append_child(&shade);
         screen.dim.replace(Some(shade.clone().into()));
         shade

@@ -170,7 +170,7 @@ pub fn start() {
             on_choose => |number| if let Some(c) = clock() { c.choose(c.month.get().with_day(number as u32)); },
             on_step => |days| if let Some(c) = clock() { c.choose(c.chosen.get().checked_add_signed(chrono::Duration::days(days.into()))); },
             on_today => || if let Some(c) = clock() { c.back_to_today(); },
-            on_open_calendar => || { launch::run("xdg-open", &["xdg-open".into(), settings::get().clock.calendar_url.clone()], None); panels::close(); },
+            on_open_calendar => || { launch::open(&settings::get().clock.calendar_url); panels::close(); },
         );
     });
     themes::on_change(|| {

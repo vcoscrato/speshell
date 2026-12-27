@@ -11,7 +11,7 @@ paint = []
 
 [dependencies]
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "serde", "renderer-software", "renderer-femtovg"] }
-glow = "0.17"
+glow = "0.18"
 i-slint-core = { version = "=1.19.1", features = ["svg", "image-decoders"] }
 i-slint-renderer-femtovg = "=1.19.1"
 smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop", "xkbcommon"] }

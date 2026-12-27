@@ -192,8 +192,6 @@ struct DailyReply {
     temperature_2m_max: Vec<f64>,
     temperature_2m_min: Vec<f64>,
     weather_code: Vec<i64>,
-    #[serde(default)]
-    precipitation_probability_max: Vec<Option<f64>>,
     sunrise: Vec<i64>,
     sunset: Vec<i64>,
 }
@@ -239,7 +237,6 @@ fn view(s: &State, now_secs: i64) -> (WeatherState, Vec<WeatherHour>, Vec<Weathe
         current_icon: "weather-cloudy".into(),
         sun_icon: "weather-sunset".into(),
         sun_time: "–".into(),
-        sun_label: "Sunset".into(),
         ..Default::default()
     };
     let Some((_, r)) = &s.forecast else {
@@ -295,13 +292,10 @@ fn view(s: &State, now_secs: i64) -> (WeatherState, Vec<WeatherHour>, Vec<Weathe
             let (low, high) = (r.daily.temperature_2m_min[i], r.daily.temperature_2m_max[i]);
             let start = ((low - w_low) / span).clamp(0.0, 1.0) as f32;
             let width = ((high - low) / span).clamp(0.0, 1.0 - start as f64) as f32;
-            let rain = r.daily.precipitation_probability_max.get(i).and_then(|v| *v).unwrap_or(0.0);
             WeatherDay {
                 name: if idx == 0 { "Today".into() } else { date.format("%a").to_string().into() },
                 today: idx == 0,
                 icon: wmo(r.daily.weather_code[i], true).1.into(),
-                rain: format!("{}%", rain.round() as i64).into(),
-                show_rain: rain >= 20.0,
                 low: temp(low).into(),
                 high: temp(high).into(),
                 range_start: start,
@@ -315,10 +309,10 @@ fn view(s: &State, now_secs: i64) -> (WeatherState, Vec<WeatherHour>, Vec<Weathe
         let ss = r.daily.sunset.get(i).copied().unwrap_or(0);
         (sr > now_secs).then_some((true, sr)).or_else(|| (ss > now_secs).then_some((false, ss)))
     });
-    let (sun_icon, sun_time, sun_label) = match next_sun {
-        Some((true, ts)) => ("weather-sunrise", spot_hm(ts, tz), "Sunrise"),
-        Some((false, ts)) => ("weather-sunset", spot_hm(ts, tz), "Sunset"),
-        None => ("weather-sunset", "–".into(), "Sunset"),
+    let (sun_icon, sun_time) = match next_sun {
+        Some((true, ts)) => ("weather-sunrise", spot_hm(ts, tz)),
+        Some((false, ts)) => ("weather-sunset", spot_hm(ts, tz)),
+        None => ("weather-sunset", "–".into()),
     };
     let state = WeatherState {
         ready: true,
@@ -331,7 +325,6 @@ fn view(s: &State, now_secs: i64) -> (WeatherState, Vec<WeatherHour>, Vec<Weathe
         wind: format!("{} {}", r.current.wind_speed_10m.round() as i64, if s.imperial { "mph" } else { "km/h" }).into(),
         sun_icon: sun_icon.into(),
         sun_time: sun_time.into(),
-        sun_label: sun_label.into(),
         ..base
     };
     (state, hours, days)
@@ -373,7 +366,7 @@ async fn locate(location: &str) -> Result<Spot, Trouble> {
 async fn forecast(spot: &Spot, imperial: bool) -> Result<ForecastReply, Trouble> {
     let unit = if imperial { "&temperature_unit=fahrenheit&wind_speed_unit=mph" } else { "" };
     let url = format!(
-        "https://api.open-meteo.com/v1/forecast?timezone=auto&timeformat=unixtime&forecast_days=7&forecast_hours=24&latitude={}&longitude={}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset{unit}",
+        "https://api.open-meteo.com/v1/forecast?timezone=auto&timeformat=unixtime&forecast_days=7&forecast_hours=24&latitude={}&longitude={}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset{unit}",
         spot.latitude, spot.longitude
     );
     serde_json::from_slice(&fetch_bytes(&url).await?).map_err(|_| Trouble::Offline)
@@ -593,7 +586,7 @@ mod tests {
         assert_eq!(days[1].name, "Wed"); // 2023-11-15 in UTC-3
         assert!((days[0].range_start - (2.0 / 12.0)).abs() < 1e-4);
         assert!((days[0].range_width - (10.0 / 12.0)).abs() < 1e-4);
-        assert_eq!(view.sun_label, "Sunset");
+        assert_eq!(view.sun_icon, "weather-sunset");
         assert_eq!(view.sun_time, "20:36"); // 1700005000 UTC is 23:36:40 -> UTC-3 is 20:36
     }
 }

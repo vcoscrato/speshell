@@ -218,13 +218,9 @@ pub fn check(service: &str, user: &str, first: Option<Secret>, tell: impl Fn(Eve
     Check { answers }
 }
 
-/// The user the shell runs as: the account name, and the full name from its GECOS field
-/// (the account name without one).
-pub fn current_user() -> (String, String) {
-    user_by_uid(unsafe { libc::getuid() }).unwrap_or_else(|| {
-        let name = std::env::var("USER").unwrap_or_default();
-        (name.clone(), name)
-    })
+/// The account name the shell runs as.
+pub fn current_user() -> String {
+    user_by_uid(unsafe { libc::getuid() }).map_or_else(|| std::env::var("USER").unwrap_or_default(), |(name, _)| name)
 }
 
 /// A user's account name and full name, by uid.

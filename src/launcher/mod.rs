@@ -454,9 +454,7 @@ fn activate(i: i32, secondary: bool) {
         Action::Mirror => {
             crate::display::monitors::toggle_mirror();
         }
-        Action::Web(url) => {
-            launch::run("xdg-open", &["xdg-open".into(), url], None);
-        }
+        Action::Web(url) => launch::open(&url),
     }
     close();
 }

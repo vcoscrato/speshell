@@ -3,7 +3,7 @@ import { Label, LabelRole, ScrollView } from "../components/base.slint";
 import { Button, ButtonKind, IconButton, ToggleSwitch, Field } from "../components/controls.slint";
 import { PanelTitle, SectionHeader, ActiveCard, DeviceRow, Notice, EmptyState } from "../components/layout.slint";
 
-export struct WifiNetwork { name: string, detail: string, icon: string, saved: bool, secured: bool, busy: bool }
+export struct WifiNetwork { name: string, icon: string, saved: bool, secured: bool, busy: bool }
 
 export struct VpnItem { uuid: string, name: string, subtitle: string, connected: bool, busy: bool, can-retry: bool, error: string }
 
@@ -21,7 +21,7 @@ export struct NetworkState {
 // What the VPN login asks: a "login", a "question" or a "choice"; "" for nothing.
 export struct VpnPrompt { uuid: string, kind: string, message: string, label: string, masked: bool, user: string, need-user: bool }
 
-export struct TailscaleState { visible: bool, connected: bool, busy: bool, detail: string, auth-url: string, error: string }
+export struct TailscaleState { visible: bool, connected: bool, busy: bool, detail: string, needs-login: bool, error: string }
 
 export global Network {
     in property <NetworkState> state;
@@ -176,12 +176,12 @@ export component NetworkPanel inherits VerticalLayout {
         show-actions: true;
         title: "Tailscale"; detail: Network.tailscale.detail; icon: "vpn"; current: Network.tailscale.connected;
         busy: Network.tailscale.busy;
-        actions: Network.tailscale.auth-url != "" ? []
+        actions: Network.tailscale.needs-login ? []
             : Network.tailscale.connected && !Network.tailscale.busy ? [{ id: "disconnect", text: "Disconnect", kind: ButtonKind.secondary }]
             : !Network.tailscale.busy ? [{ id: "connect", text: "Connect", kind: ButtonKind.secondary }]
             : [];
         clicked => {
-            if !Network.tailscale.connected && !Network.tailscale.busy && Network.tailscale.auth-url == "" {
+            if !Network.tailscale.connected && !Network.tailscale.busy && !Network.tailscale.needs-login {
                 Network.tailscale-set-up(true);
             }
         }
@@ -189,7 +189,7 @@ export component NetworkPanel inherits VerticalLayout {
             if id == "disconnect" { Network.tailscale-set-up(false); }
             else if id == "connect" { Network.tailscale-set-up(true); }
         }
-        if Network.tailscale.auth-url != "": HorizontalLayout {
+        if Network.tailscale.needs-login: HorizontalLayout {
             spacing: Theme.spacing-tiny; alignment: start;
             Button { kind: primary; text: "Open login"; clicked => { Network.tailscale-open-login(); } }
             Button { text: "Cancel"; clicked => { Network.tailscale-cancel(); } }
@@ -211,7 +211,7 @@ export component NetworkPanel inherits VerticalLayout {
         if Network.networks.length > 0: ScrollView {
             max-height: root.list-room; spacing: 0px;
             for net in Network.networks: DeviceRow {
-                secured: net.secured; title: net.name; detail: net.busy ? net.detail : ""; icon: net.icon; whole: "wifi"; busy: net.busy;
+                secured: net.secured; title: net.name; detail: net.busy ? "Connecting…" : ""; icon: net.icon; whole: "wifi"; busy: net.busy;
                 actions: net.saved && !net.busy ? [{ id: "forget", text: "Forget", kind: ButtonKind.danger }] : [];
                 clicked => {
                     if !net.busy { Network.activate-wifi(net.name); }

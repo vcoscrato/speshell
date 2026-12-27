@@ -6,8 +6,7 @@ import { EmptyState } from "../components/layout.slint";
 export struct WeatherHour { time: string, icon: string, temp: string, rain: string, show-rain: bool }
 
 export struct WeatherDay {
-    name: string, today: bool, icon: string, rain: string, show-rain: bool, low: string, high: string, range-start: float,
-    range-width: float,
+    name: string, today: bool, icon: string, low: string, high: string, range-start: float, range-width: float,
 }
 
 export struct WeatherState {
@@ -26,7 +25,6 @@ export struct WeatherState {
     wind: string,
     sun-icon: string,
     sun-time: string,
-    sun-label: string,
 }
 
 // Weather state from Open-Meteo for the bar button and WeatherPanel.

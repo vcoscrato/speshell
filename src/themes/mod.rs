@@ -50,10 +50,10 @@ fx::theme::themes! {
 /// A built-in theme's mark, and nothing for others.
 pub(crate) fn emblem(id: &str) -> Image {
     thread_local! {
-        static EMBLEMS: Vec<Image> = Theme::ALL.iter().map(|t| Image::load_from_svg_data(t.emblem()).expect("built-in emblem")).collect();
+        static EMBLEMS: RefCell<Vec<Option<Image>>> = RefCell::new(vec![None; Theme::ALL.len()]);
     }
-    let index = Theme::ALL.iter().position(|t| t.id() == id);
-    index.map(|i| EMBLEMS.with(|e| e[i].clone())).unwrap_or_default()
+    let Some(index) = Theme::ALL.iter().position(|t| t.id() == id) else { return Image::default() };
+    EMBLEMS.with_borrow_mut(|cache| cache[index].get_or_insert_with(|| Image::load_from_svg_data(Theme::ALL[index].emblem()).expect("built-in emblem")).clone())
 }
 
 pub struct Active {
@@ -198,9 +198,12 @@ fn follow_the_sun(follow: bool) -> Result<(), String> {
 
 /// Wears the version to wear now, and looks again when the sun next rises or sets.
 pub fn follow_day() {
-    let library = Library::scan();
-    keep(&library, reconcile(&library, saved(), false));
-    wear(false, false);
+    follow_day_with(&Library::scan());
+}
+
+fn follow_day_with(library: &Library) {
+    keep(library, reconcile(library, saved(), false));
+    wear(library, false, false);
     publish_versions();
     let auto = settings::get().appearance.mode == settings::ThemeMode::Auto;
     TURN.with(|timer| {
@@ -293,9 +296,8 @@ fn notify_switched() {
     windows::redraw_all();
 }
 
-fn wear(instant: bool, again: bool) {
-    let library = Library::scan();
-    let (id, wallpaper, selected) = selection(&library);
+fn wear(library: &Library, instant: bool, again: bool) {
+    let (id, wallpaper, selected) = selection(library);
     let theme = library.theme(&id);
     let version = version_of(theme);
     let worn = ACTIVE.with(|a| a.borrow().as_ref().map(|a| (a.id.clone(), a.version, a.wallpaper.clone())));
@@ -305,7 +307,7 @@ fn wear(instant: bool, again: bool) {
     let (palette, font, has_light) = (theme.palette(version), theme.font.clone(), theme.has_light());
     let effects = theme.fx().filter(|_| effects_can_draw());
     wear_palette(&palette, &font);
-    skies::wear(&library, &id, version, &palette);
+    skies::wear(library, &id, version, &palette);
     let mark = emblem(&id);
     windows::publish("theme.emblem", move |w| w.global::<crate::Theme>().set_emblem(mark.clone()));
     let switched = worn.as_ref().is_some_and(|w| w.0 != id || w.1 != version) || again;
@@ -336,7 +338,7 @@ fn wear_palette(p: &palette::Palette, font: &str) {
 fn select(library: &Library, s: Saved, instant: bool) {
     ASKED.set(None);
     keep(library, s);
-    wear(instant, false);
+    wear(library, instant, false);
 }
 
 pub fn set_theme(id: &str, instant: bool) -> Result<(), String> {
@@ -401,7 +403,7 @@ pub fn ask(name: &str) -> String {
         return format!("error: no such theme; themes: {}", library.ids().join(", "));
     }
     ASKED.set(Some(name.to_string()));
-    wear(false, false);
+    wear(&library, false, false);
     describe()
 }
 
@@ -454,7 +456,7 @@ fn wallpaper_verb(args: &str) -> Option<String> {
 pub fn rescan() {
     let library = Library::scan();
     keep(&library, reconcile(&library, saved(), false));
-    wear(true, true);
+    wear(&library, true, true);
 }
 
 fn drawn(answer: impl FnOnce() -> String) -> Option<String> {
@@ -488,7 +490,7 @@ pub fn start() {
             }
         });
     });
-    follow_day();
+    follow_day_with(&library);
     fx::host::on_resumed(prewarm);
     crate::power::session::on_resume(follow_day);
     show_text_scale(&settings::get());
@@ -510,7 +512,7 @@ pub fn start() {
                 let library = Library::scan();
                 ASKED.set(None);
                 keep(&library, reconcile(&library, read, false));
-                wear(false, false);
+                wear(&library, false, false);
             }
         });
     }

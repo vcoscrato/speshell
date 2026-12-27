@@ -271,11 +271,8 @@ pub fn show(source: Option<Source>, look: Option<Look>, instant: bool, force: bo
         let outgoing = (!frozen).then(|| was.clone());
         let incoming = source.clone();
         let _ = slint::spawn_local(async move {
-            let old = match &outgoing {
-                Some(outgoing) => outgoing.pixels(pw, ph).await,
-                None => None,
-            };
-            let new = incoming.pixels(pw, ph).await;
+            let old = async { if let Some(o) = &outgoing { o.pixels(pw, ph).await } else { None } };
+            let (old, new) = futures_lite::future::zip(old, incoming.pixels(pw, ph)).await;
             let Some(screen) = self::screen(&output).filter(|s| s.asked.get() == asked) else { return };
             let Some(new) = new.filter(|_| old.is_some() || outgoing.is_none()) else { return finish(&screen) };
             gl::make_current();

@@ -232,7 +232,7 @@ pub fn cancel() {
 
 /// Opens the login's page in the browser, out from under the panels.
 fn open_page(url: String) {
-    launch::run("xdg-open", &["xdg-open".into(), url], None);
+    launch::open(&url);
     crate::bar::panels::close();
 }
 
@@ -273,7 +273,7 @@ fn publish() {
             connected: state == RUNNING,
             busy: s.switch.is_some() || state == STARTING,
             detail: detail.into(),
-            auth_url: s.auth_url.as_str().into(),
+            needs_login: !s.auth_url.is_empty(),
             error: s.error.as_str().into(),
         }
     });

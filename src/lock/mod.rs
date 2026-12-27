@@ -3,17 +3,16 @@
 //! is locked: other UI stays away from the first, while logind's LockedHint, `lock get` and
 //! sleep only count the second.
 
-pub(crate) mod pam;
+mod pam;
 mod polkit;
 
 use std::{
     cell::RefCell,
     path::PathBuf,
-    rc::Rc,
     time::{Duration, Instant},
 };
 
-use slint::{ModelRc, SharedString, VecModel};
+use slint::SharedString;
 
 use crate::core::{files, ipc, paths, windows};
 use crate::gate::{self, Secret};
@@ -430,7 +429,6 @@ fn publish() {
         let (prompt, visible) = s.conversation.as_ref().and_then(|c| c.asking.clone()).unwrap_or_default();
         let phase = auth_phase(s);
         gate::set(|g| {
-            g.user = 0;
             g.phase = phase.into();
             g.prompt = prompt.into();
             g.prompt_visible = visible;
@@ -477,14 +475,12 @@ pub const COMMAND: ipc::Command = ipc::Command::new("lock", "[get | status]", |a
 .early();
 
 pub fn start() {
-    let (user, full_name) = pam::current_user();
-    let users = Rc::new(VecModel::from(vec![SharedString::from(full_name.as_str())]));
-    with(|s| s.user = user);
+    with(|s| s.user = pam::current_user());
     gate::start(gate::Role::Lock);
-    windows::publish("lock.actions", move |w| {
+    windows::publish("lock.actions", |w| {
         if let windows::Win::Gate(w) = w {
             crate::slint_set!(slint::ComponentHandle::global::<crate::Gate>(w),
-                set_users => ModelRc::from(users.clone()), on_submit => |o, t| submit(&o, t), on_cancel => |_| cancel(),
+                on_submit => |o, t| submit(&o, t), on_cancel => |_| cancel(),
             );
         }
     });

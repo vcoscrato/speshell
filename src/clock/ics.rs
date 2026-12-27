@@ -100,8 +100,8 @@ impl When {
     }
 
     /// The same moment on the wall here. A whole day is that day wherever you are.
-    fn here(&self, local: &TimeZone) -> Option<ZonedDateTime> {
-        if self.all_day { local.to_ambiguous_zoned_datetime(self.at).compatible().ok() } else { self.moment().map(|t| t.to_zoned_datetime(local.clone())) }
+    fn here(&self, moment: Timestamp, local: &TimeZone) -> Option<ZonedDateTime> {
+        if self.all_day { local.to_ambiguous_zoned_datetime(self.at).compatible().ok() } else { Some(moment.to_zoned_datetime(local.clone())) }
     }
 }
 
@@ -364,6 +364,7 @@ fn read(text: &str, me: &str, local: &TimeZone) -> Vec<Raw> {
 pub fn events(text: &str, me: &str, from: Date, to: Date, local: &TimeZone) -> Vec<Event> {
     let raws = read(text, me, local);
     let replaced: HashSet<(&str, Timestamp)> = raws.iter().filter_map(|r| Some((r.uid.as_str(), r.instead.as_ref()?.moment()?))).collect();
+    let latest = to.saturating_add(2.days());
     let mut out = Vec::new();
     for raw in raws.iter().filter(|r| !r.cancelled && !r.declined) {
         let Some(start) = &raw.start else { continue };
@@ -386,21 +387,29 @@ pub fn events(text: &str, me: &str, from: Date, to: Date, local: &TimeZone) -> V
             starts = rule.dates(start, to.saturating_add(1.day())).into_iter().map(|d| start.on(d)).collect();
         }
         starts.extend(raw.extra.iter().cloned());
+        let span = length.total((jiff::Unit::Day, jiff::SpanRelativeTo::days_are_24_hours())).ok();
+        let earliest = span.and_then(|d| from.checked_sub(jiff::Span::new().try_days(d.max(0.0).ceil() as i64 + 3).ok()?).ok());
+        starts.retain(|at| earliest.is_none_or(|e| at.at.date() >= e) && at.at.date() <= latest);
+        if starts.is_empty() {
+            continue;
+        }
         let except: HashSet<Timestamp> = raw.except.iter().filter_map(When::moment).collect();
+        let instead_moment = raw.instead.as_ref().and_then(When::moment);
+        let title = if raw.title.trim().is_empty() { "Untitled".into() } else { raw.title.trim().to_owned() };
+        let link = raw.link.clone().or_else(|| call(&raw.place));
+        let alone = raw.others.0 > 0 && raw.others.0 == raw.others.1;
+        let place = raw.place.lines().next().unwrap_or("").trim();
+        // The call's address says nothing its button doesn't.
+        let place = if link.is_some() && place.starts_with("https://") { "" } else { place }.to_owned();
         for at in starts {
-            let (Some(moment), Some(begin)) = (at.moment(), at.here(local)) else { continue };
+            let Some(moment) = at.moment() else { continue };
             if except.contains(&moment) || raw.instead.is_none() && replaced.contains(&(raw.uid.as_str(), moment)) {
                 continue;
             }
+            let Some(begin) = at.here(moment, local) else { continue };
             let end = begin.checked_add(length).unwrap_or_else(|_| begin.clone());
-            let title = if raw.title.trim().is_empty() { "Untitled".into() } else { raw.title.trim().to_owned() };
-            let link = raw.link.clone().or_else(|| call(&raw.place));
-            let alone = raw.others.0 > 0 && raw.others.0 == raw.others.1;
-            let place = raw.place.lines().next().unwrap_or("").trim();
-            // The call's address says nothing its button doesn't.
-            let place = if link.is_some() && place.starts_with("https://") { "" } else { place }.to_owned();
-            let occurrence = (!raw.uid.is_empty()).then(|| (raw.uid.clone(), raw.instead.as_ref().and_then(When::moment).unwrap_or(moment)));
-            let event = Event { occurrence, start: begin, end, all_day: at.all_day, title, place, link, alone };
+            let occurrence = (!raw.uid.is_empty()).then(|| (raw.uid.clone(), instead_moment.unwrap_or(moment)));
+            let event = Event { occurrence, start: begin, end, all_day: at.all_day, title: title.clone(), place: place.clone(), link: link.clone(), alone };
             if event.start.date() <= to && from <= event.last_day() {
                 out.push(event);
             }
@@ -425,8 +434,10 @@ mod tests {
     #[test]
     fn durations_keep_seconds_and_whole_days_across_dst() {
         let body = "BEGIN:VEVENT\nDTSTART;VALUE=DATE:20260307\nDURATION:P3D\nEND:VEVENT\n\
-                    BEGIN:VEVENT\nDTSTART:20260307T130000\nDURATION:PT90S\nEND:VEVENT";
+                    BEGIN:VEVENT\nDTSTART:20260307T130000\nDURATION:PT90S\nEND:VEVENT\n\
+                    BEGIN:VEVENT\nDTSTART:20260307T140000\nDURATION:P7304484D\nEND:VEVENT";
         let list = events(body, "", date(2026, 3, 7), date(2026, 3, 10), &TimeZone::get("America/New_York").unwrap());
+        assert_eq!(list.len(), 3);
         assert_eq!(list[0].last_day(), date(2026, 3, 9));
         assert_eq!(list[0].end.hour(), 0);
         assert_eq!(list[1].end.strftime("%H:%M:%S").to_string(), "13:01:30");

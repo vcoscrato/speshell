@@ -287,7 +287,7 @@ export component LauncherWindow inherits Window {
                     width: !root.expanded || root.results.length == 0 ? parent.width
                         : parent.width * (root.scope == LauncherScope.wallpapers || parent.width <= 610px * Theme.text-scale ? 0.42 : 0.46);
                     height: root.list-height; content-height: max(root.item-height, root.content-height);
-                    changed content-y => { root.panel-changed(); root.preview-requested(root.selected); }
+                    changed content-y => { root.panel-changed(); if root.expanded { root.preview-requested(root.selected); } }
                     for r[i] in root.results: line := Rectangle {
                         property <bool> chosen: root.section < 0 && i == root.selected;
                         x: root.grid ? mod(i, root.columns) * (root.tile-width + root.gap) : 0px; y: root.row-top(i);

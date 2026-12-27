@@ -28,6 +28,7 @@ enum Busy {
 struct State {
     busy: HashMap<String, Busy>,
     pair_failed: Option<String>,
+    panel: bool,
     follow: Option<Follow>,
 }
 
@@ -69,9 +70,9 @@ struct Device {
 }
 
 /// The adapter's devices.
-fn devices() -> Vec<Device> {
-    let (bluez, adapter) = (bluez(), adapter().map(|a| a.path));
-    let mine = bluez.each(DEVICE).into_iter().filter(|(_, props)| adapter.is_some() && bus::text(props, "Adapter") == adapter);
+fn devices(adapter: Option<&Adapter>) -> Vec<Device> {
+    let (bluez, adapter) = (bluez(), adapter.map(|a| a.path.as_str()));
+    let mine = bluez.each(DEVICE).into_iter().filter(|(_, props)| adapter.is_some() && bus::text(props, "Adapter").as_deref() == adapter);
     mine.map(|(path, props)| {
         let text = |name| bus::text(&props, name).filter(|t| !t.is_empty());
         let address = text("Address").unwrap_or_default();
@@ -93,17 +94,18 @@ pub fn available() -> bool {
 }
 
 fn heard() {
-    let devices = devices();
+    let adapter = adapter();
+    let devices = devices(adapter.as_ref());
     let paired: Vec<String> = with(|s| {
         s.busy.retain(|path, _| devices.iter().any(|d| d.path == *path));
         s.pair_failed.take_if(|path| !devices.iter().any(|d| d.path == *path));
-        devices.into_iter().filter(|d| d.paired && s.busy.get(&d.path) == Some(&Busy::Pairing)).map(|d| d.path).collect()
+        devices.iter().filter(|d| d.paired && s.busy.get(&d.path) == Some(&Busy::Pairing)).map(|d| d.path.clone()).collect()
     });
     for path in paired {
         bluez().put(&path, DEVICE, "Trusted", true);
         run(path, "Connect", Busy::Connecting);
     }
-    publish();
+    publish_with(adapter, Some(devices));
 }
 
 fn device_icon(icon: &str) -> &'static str {
@@ -123,18 +125,11 @@ fn device_icon(icon: &str) -> &'static str {
 fn row(s: &State, d: &Device) -> BtDevice {
     let (busy, failed) = (s.busy.get(&d.path), s.pair_failed.as_ref() == Some(&d.path));
     let detail = match busy {
-        Some(Busy::Pairing) => "Pairing…".into(),
-        _ if failed => "Could not pair".into(),
-        Some(Busy::Connecting) => "Connecting…".into(),
-        Some(Busy::Disconnecting) => "Disconnecting…".into(),
-        None => {
-            let state = match (d.connected, d.paired) {
-                (true, _) => "Connected",
-                (_, true) => "Paired",
-                _ => "Available",
-            };
-            d.battery.map_or(state.into(), |b| format!("{state} · Battery {b}%"))
-        }
+        Some(Busy::Pairing) => "Pairing…",
+        _ if failed => "Could not pair",
+        Some(Busy::Connecting) => "Connecting…",
+        Some(Busy::Disconnecting) => "Disconnecting…",
+        None => "",
     };
     BtDevice {
         path: d.path.as_str().into(),
@@ -151,12 +146,17 @@ fn row(s: &State, d: &Device) -> BtDevice {
 }
 
 fn publish() {
-    let mut devices = devices();
-    devices.sort_by_key(|d| d.name.to_lowercase());
-    let rows = |list: fn(&Device) -> bool| with(|s| devices.iter().filter(|d| list(d)).map(|d| row(s, d)).collect());
-    let lists = [rows(|d| d.connected), rows(|d| !d.connected && d.paired), rows(|d| !d.connected && !d.paired)];
-    LISTS.with(|models| models.iter().zip(lists).for_each(|(model, rows)| crate::components::sync_rows(model, rows)));
-    let adapter = adapter();
+    publish_with(adapter(), None);
+}
+
+fn publish_with(adapter: Option<Adapter>, cached: Option<Vec<Device>>) {
+    if with(|s| s.panel) {
+        let mut devices = cached.unwrap_or_else(|| devices(adapter.as_ref()));
+        devices.sort_by_key(|d| d.name.to_lowercase());
+        let rows = |list: fn(&Device) -> bool| with(|s| devices.iter().filter(|d| list(d)).map(|d| row(s, d)).collect());
+        let lists = [rows(|d| d.connected), rows(|d| !d.connected && d.paired), rows(|d| !d.connected && !d.paired)];
+        LISTS.with(|models| models.iter().zip(lists).for_each(|(model, rows)| crate::components::sync_rows(model, rows)));
+    }
     let state = BluetoothState {
         available: adapter.is_some(),
         enabled: adapter.as_ref().is_some_and(|a| a.powered),
@@ -194,7 +194,7 @@ fn toggle_scan() {
 }
 
 fn connect(path: &str, on: bool) {
-    let Some(device) = devices().into_iter().find(|d| d.path == path) else { return };
+    let Some(device) = devices(adapter().as_ref()).into_iter().find(|d| d.path == path) else { return };
     let pairing = with(|s| {
         s.pair_failed = None;
         s.busy.values().any(|b| *b == Busy::Pairing)
@@ -241,7 +241,7 @@ fn command(args: &str) -> Option<String> {
         "" | "panel" if adapter.is_some() => panels::toggle_on_focused("bluetooth"),
         "" | "panel" => return Some("error: no bluetooth panel here".into()),
         "status" => {
-            let (devices, on) = (devices(), |f: fn(&Adapter) -> bool| adapter.as_ref().is_some_and(f));
+            let (devices, on) = (devices(adapter.as_ref()), |f: fn(&Adapter) -> bool| adapter.as_ref().is_some_and(f));
             return Some(format!(
                 "adapter={}, powered={}, discovering={}, devices={}, connected={}",
                 adapter.is_some(),
@@ -262,7 +262,7 @@ fn command(args: &str) -> Option<String> {
         },
         "connect" | "disconnect" => {
             let named = |d: &Device| [&d.address, &d.name, &d.path].iter().any(|t| t.to_lowercase() == rest.to_lowercase());
-            match devices().into_iter().find(named) {
+            match devices(adapter.as_ref()).into_iter().find(named) {
                 Some(device) => connect(&device.path, verb == "connect"),
                 None => return Some(format!("error: no bluetooth device matching {rest}")),
             }
@@ -286,9 +286,8 @@ pub fn start() {
         );
     });
     panels::register("bluetooth", |shown| {
-        if !shown {
-            stop_scan();
-        }
+        with(|s| s.panel = shown);
+        if shown { publish() } else { stop_scan() }
     });
     let parts = [ADAPTER, DEVICE, BATTERY].map(|iface| Part::Under("/org/bluez", iface)).into();
     let follow = bluez().follow(parts, |_| heard());

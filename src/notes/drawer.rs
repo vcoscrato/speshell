@@ -74,7 +74,7 @@ fn make() -> NotesWindow {
         on_open_link => |url| {
             if !url.is_empty() {
                 close();
-                launch::run("xdg-open", &["xdg-open".into(), url.into()], None);
+                launch::open(&url);
             }
         },
     );

@@ -29,6 +29,10 @@ pub fn run(name: &str, argv: &[String], dir: Option<&str>) {
     }
 }
 
+pub fn open(target: &str) {
+    run("xdg-open", &["xdg-open".into(), target.into()], None);
+}
+
 pub fn detach(mut command: std::process::Command, quiet: bool) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
     // Double-fork so the event loop reaps only the intermediate child.
@@ -114,7 +118,7 @@ pub fn edit(path: &Path) {
             break;
         }
     }
-    run("xdg-open", &["xdg-open".into(), file], None);
+    open(&file);
 }
 
 #[cfg(test)]

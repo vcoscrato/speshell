@@ -70,6 +70,7 @@ pub(super) struct Entry {
     pub completion: Option<String>,
     /// The icon theme's name for the row's icon, loaded once the row shows.
     icon_name: String,
+    badge: &'static str,
 }
 
 /// A built-in `!` command: what finds it, and what it does.
@@ -126,12 +127,11 @@ fn url_from_template(template: &str, query: &str) -> String {
     template.replace("{query}", &encode_uri_component(query))
 }
 
-pub(super) fn row(title: &str, subtitle: &str, symbol: &str, badge: &str, action: Action) -> ResultRow {
+pub(super) fn row(title: &str, subtitle: &str, symbol: &str, badge: &'static str, action: Action) -> ResultRow {
     let result = LauncherResult {
         title: title.into(),
         subtitle: subtitle.into(),
         symbol: symbol.into(),
-        badge: badge.into(),
         primary: match (badge, &action) {
             (_, Action::Complete(_)) => "Complete",
             ("WINDOW", _) => "Switch",
@@ -146,30 +146,30 @@ pub(super) fn row(title: &str, subtitle: &str, symbol: &str, badge: &str, action
         activatable: !matches!(action, Action::NonActivatable),
         ..Default::default()
     };
-    (result, Entry { action, face: None, picture: None, thumbnail: None, completion: None, icon_name: String::new() })
+    (result, Entry { action, face: None, picture: None, thumbnail: None, completion: None, icon_name: String::new(), badge })
 }
 
 /// A row with an icon of the icon theme, or the apps glyph until that loads.
-fn themed_row(title: &str, subtitle: &str, icon: &str, badge: &str, action: Action) -> ResultRow {
+fn themed_row(title: &str, subtitle: &str, icon: &str, badge: &'static str, action: Action) -> ResultRow {
     let (result, entry) = row(title, subtitle, "apps", badge, action);
     (result, Entry { icon_name: icon.into(), ..entry })
 }
 
 // Keep context for duplicates, commands, failures and results with a destination.
-fn simplify_rows(rows: &mut [LauncherResult]) {
+fn simplify_rows(rows: &mut [ResultRow]) {
     let mut titles = HashSet::new();
     let mut duplicates = HashSet::new();
-    for row in rows.iter() {
+    for (row, _) in rows.iter() {
         if !titles.insert(row.title.clone()) {
             duplicates.insert(row.title.clone());
         }
     }
-    for row in rows {
+    for (row, entry) in rows {
         if row.activatable
             && !row.busy
             && !row.error
             && !duplicates.contains(&row.title)
-            && matches!(row.badge.as_str(), "APP" | "TOOLS" | "PANELS" | "NOTES" | "THEMES")
+            && matches!(entry.badge, "APP" | "TOOLS" | "PANELS" | "NOTES" | "THEMES")
         {
             row.subtitle = Default::default();
         }
@@ -498,7 +498,9 @@ impl Search {
             let row = themed_row(&app.name, "Hidden in the tray", &app.icon, "WINDOW", Action::Hidden(index));
             self.extras.push(Extra::new(Scope::Windows, row, app.id.clone(), &app.name, "", "", 1.0));
         }
-        self.publish(window);
+        if window.get_scope() != Scope::All || !self.query.trim().is_empty() {
+            self.publish(window);
+        }
     }
 
     pub fn finish_icons(&mut self, decoded: Vec<(String, Option<icon_theme::Decoded>)>) -> bool {
@@ -581,7 +583,7 @@ impl Search {
             calc::CalcResult::Ok { expression, result } => {
                 return vec![row(&result, &format!("{expression}  ·  Enter to copy"), "calculator", "CALC", Action::CalcCopy(result.clone()))];
             }
-            calc::CalcResult::Err { error, .. } => return vec![row("Invalid expression", &error, "alert", "CALC", Action::NonActivatable)],
+            calc::CalcResult::Err { error } => return vec![row("Invalid expression", &error, "alert", "CALC", Action::NonActivatable)],
             calc::CalcResult::NotCandidate => {}
         }
         let hits = self.matches(scope, trimmed, to_fetch);
@@ -600,10 +602,11 @@ impl Search {
         self.index_section(window);
         let mut to_fetch = Vec::new();
         let scope = window.get_scope();
-        let (mut rows, shown): (Vec<_>, Vec<_>) = self.results(scope, &settings::get().launcher, &mut to_fetch).into_iter().unzip();
+        let mut found = self.results(scope, &settings::get().launcher, &mut to_fetch);
         if !matches!(scope, Scope::Themes | Scope::Wallpapers | Scope::Clipboard) {
-            simplify_rows(&mut rows);
+            simplify_rows(&mut found);
         }
+        let (mut rows, shown): (Vec<_>, Vec<_>) = found.into_iter().unzip();
         window.set_empty_message(
             match scope {
                 Scope::All => empty_message(&self.query),
@@ -628,14 +631,14 @@ mod tests {
     #[test]
     fn compact_results_keep_disambiguation_and_errors() {
         let mut rows = [
-            row("Files", "Browse files", "folder", "APP", Action::App(0)).0,
-            row("Editor", "Text", "apps", "APP", Action::App(1)).0,
-            row("Editor", "Code", "apps", "APP", Action::App(2)).0,
-            row("Unavailable", "Missing executable", "alert", "TOOLS", Action::NonActivatable).0,
-            row("Run", "echo 42", "command", "COMMAND", Action::Terminal("echo 42".into())).0,
+            row("Files", "Browse files", "folder", "APP", Action::App(0)),
+            row("Editor", "Text", "apps", "APP", Action::App(1)),
+            row("Editor", "Code", "apps", "APP", Action::App(2)),
+            row("Unavailable", "Missing executable", "alert", "TOOLS", Action::NonActivatable),
+            row("Run", "echo 42", "command", "COMMAND", Action::Terminal("echo 42".into())),
         ];
         simplify_rows(&mut rows);
-        assert_eq!(rows.map(|r| r.subtitle.to_string()), ["", "Text", "Code", "Missing executable", "echo 42"]);
+        assert_eq!(rows.map(|(r, _)| r.subtitle.to_string()), ["", "Text", "Code", "Missing executable", "echo 42"]);
     }
 
     fn cfg() -> settings::Launcher {

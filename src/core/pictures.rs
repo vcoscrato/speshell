@@ -21,11 +21,13 @@ pub fn decode_cover(path: &Path, w: u32, h: u32) -> Option<Vec<u8>> {
     if iw == 0 || ih == 0 {
         return None;
     }
+    if (iw, ih) == (w, h) {
+        return Some(image.into_rgba8().into_raw());
+    }
     let scale = (w as f32 / iw as f32).max(h as f32 / ih as f32);
     let (cw, ch) = (((w as f32 / scale).round() as u32).clamp(1, iw), ((h as f32 / scale).round() as u32).clamp(1, ih));
-    let cropped = image.crop_imm((iw - cw) / 2, (ih - ch) / 2, cw, ch);
-    drop(image);
-    Some(cropped.resize_exact(w, h, FilterType::Triangle).to_rgba8().into_raw())
+    let cropped = if (cw, ch) == (iw, ih) { image } else { image.crop_imm((iw - cw) / 2, (ih - ch) / 2, cw, ch) };
+    Some(cropped.resize_exact(w, h, FilterType::Triangle).into_rgba8().into_raw())
 }
 
 /// A picture covering `w` × `h`.

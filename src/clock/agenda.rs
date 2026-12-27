@@ -280,7 +280,7 @@ fn brief(title: &str) -> String {
 
 /// Shows what's on that day, and works out the days of the month from `first` for `busy`.
 pub fn publish(first: NaiveDate, day: NaiveDate) {
-    let (state, rows) = with(|s| {
+    let state = with(|s| {
         let (now, day) = (ZonedDateTime::now(), date(day));
         let today = now.date();
         s.cover(date(first), today);
@@ -323,13 +323,9 @@ pub fn publish(first: NaiveDate, day: NaiveDate) {
             state.soon_call = e.link.is_some();
             state.soon_tip = format!("{}\n{} at {}", e.title, if e.link.is_some() { "Join the call" } else { "Begins" }, hour(&e.start)).into();
         }
-        (state, s.rows.clone())
+        state
     });
-    windows::publish("agenda", move |w| {
-        let agenda = w.global::<crate::Agenda>();
-        agenda.set_state(state.clone());
-        agenda.set_rows(ModelRc::from(rows.clone()));
-    });
+    windows::publish("agenda", move |w| w.global::<crate::Agenda>().set_state(state.clone()));
 }
 
 /// Whether anything is on that day.
@@ -340,7 +336,7 @@ pub fn busy(day: NaiveDate) -> bool {
 /// Opens an event's call, which has the bar's chip done with.
 fn join(event: Option<Event>) {
     let Some((event, link)) = event.and_then(|e| e.link.clone().map(|link| (e, link))) else { return };
-    launch::run("xdg-open", &["xdg-open".into(), link], None);
+    launch::open(&link);
     with(|s| s.joined = Some(event));
     crate::bar::panels::close();
     super::publish();
@@ -379,8 +375,10 @@ fn adopt(s: &settings::Settings) {
 }
 
 pub fn start() {
-    windows::publish("agenda.calls", |w| {
+    let rows = with(|s| s.rows.clone());
+    windows::publish("agenda.calls", move |w| {
         crate::slint_set!(w.global::<crate::Agenda>(),
+            set_rows => ModelRc::from(rows.clone()),
             on_join => |i| join(with(|s| s.listed.get(i as usize).cloned())),
             on_join_soon => || join(with(|s| s.soon.clone())),
         );

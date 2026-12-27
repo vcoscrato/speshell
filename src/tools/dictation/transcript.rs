@@ -27,7 +27,7 @@ impl Word {
 
 fn special_token(text: &str) -> bool {
     let t = text.trim();
-    !t.contains('\n') && t.len() >= 4 && t.starts_with("[_") && t.ends_with("_]")
+    t.len() >= 4 && t.starts_with("[_") && t.ends_with("_]")
 }
 
 fn norm(text: &str) -> String {

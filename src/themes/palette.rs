@@ -179,7 +179,7 @@ pub fn apply(theme: &crate::Theme, p: &Palette) {
         set_subtext => p.subtext0, set_subtext_bright => p.subtext1,
         set_card_subtext => readable(p.subtext0, p.surface0, p.text), set_accent => p.accent,
         set_highlight => p.highlight, set_mark => p.mark, set_sun => p.sun(), set_cloud => p.cloud(), set_text_on_accent => p.on_accent(), set_success => reads(p.green), set_warning => reads(p.yellow),
-        set_error => reads(p.red), set_sky => reads(p.sky), set_control_fill => alpha(p.surface2, 0.4),
+        set_error => reads(p.red), set_control_fill => alpha(p.surface2, 0.4),
         set_track_fill => alpha(p.surface2, 0.5), set_hairline => p.surface2,
         set_shadow => if p.is_light() { alpha(p.text, 0.36) } else { alpha(Color::from_rgb_u8(0, 0, 0), 0.45) }, set_dim => alpha(p.crust, 0.30),
     );

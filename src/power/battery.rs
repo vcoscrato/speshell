@@ -184,7 +184,6 @@ fn publish() {
         bar_text: if available && !resting { format!("{percent}%").into() } else { "".into() },
         detail: detail.into(),
         watts: watts.into(),
-        low_level: low as i32,
         health,
     };
     windows::publish("power.battery", move |w| w.global::<crate::Power>().set_battery(state.clone()));

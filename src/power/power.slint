@@ -9,7 +9,7 @@ export struct BatteryState {
     available: bool, on-battery: bool, percent: int, icon: string,
     // "success", "accent", "warning" or "error", and the same for the bar, only when it warns.
     tone: string, alert-tone: string,
-    bar-text: string, detail: string, watts: string, low-level: int,
+    bar-text: string, detail: string, watts: string,
     // -1 while unknown.
     health: int,
 }
@@ -17,8 +17,8 @@ export struct BatteryState {
 export struct PowerState {
     // 0 is Saver, 1 Balanced, 2 Maximum.
     mode: int,
-    // Whether the system has power profiles, and whether the battery picked the mode.
-    profiles: bool, saving: bool,
+    // Whether the battery picked the mode.
+    saving: bool,
     keep-awake: bool, can-hibernate: bool,
     // The session action under way, and why the last one failed.
     running: string, error: string,
@@ -32,7 +32,6 @@ export global Power {
     in property <BatteryState> battery;
     in property <[PeripheralBattery]> peripherals;
     in property <PowerState> state;
-    in property <bool> power-shown;
     callback pick-mode(int);
     callback toggle-keep-awake();
     callback run(string);
@@ -141,8 +140,6 @@ component PowerAction inherits Pressable {
 
 export component PowerPanel inherits VerticalLayout {
     property <string> armed;
-    property <bool> shown: Power.power-shown;
-    changed shown => { root.disarm(); }
     function activate(action: string) {
         if Power.state.running != "" {
             return;

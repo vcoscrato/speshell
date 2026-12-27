@@ -541,7 +541,6 @@ pub fn start() {
     osd::register_level("brightness", || osd_level(&current()?), |value| _ = current().map(|kind| set(&kind, value.round() as i32)));
     osd::register_level("keyboard", || osd_level(&Kind::Keyboard), |value| set(&Kind::Keyboard, value.round() as i32));
     platform::on_outputs_changed(look);
-    compositor::on_focus_changed(publish);
     settings::on_change(|_| find());
     find();
 }

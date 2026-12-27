@@ -37,6 +37,6 @@ pub fn check(_: &str, _: &str, _: Option<Secret>, tell: impl Fn(Event) + Send + 
     Check
 }
 
-pub fn current_user() -> (String, String) {
-    ("you".into(), "You".into())
+pub fn current_user() -> String {
+    "you".into()
 }

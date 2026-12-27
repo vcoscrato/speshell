@@ -121,7 +121,6 @@ fn publish() {
     let mode = MODES.iter().position(|m| *m == mode()).unwrap_or(0) as i32;
     let state = with(|p| PowerState {
         mode,
-        profiles: p.performance.is_some(),
         saving: p.saving,
         keep_awake: idle::keep_awake(),
         can_hibernate: session::can_hibernate(),
@@ -338,9 +337,7 @@ pub fn start() {
             on_relaunch => relaunch,
         );
     });
-    panels::register("power", |shown| {
-        windows::publish("power.shown", move |w| w.global::<crate::Power>().set_power_shown(shown));
-    });
+    panels::register("power", |_| {});
     settings::on_change(|_| apply());
     apply();
     battery::start();

@@ -1,6 +1,7 @@
 //! System tray: `org.kde.StatusNotifierWatcher` server + `StatusNotifierItem` host,
 //! per-item signal subscriptions, ARGB32 pixmap & icon theme resolution, dbusmenu dropdowns,
 //! and hidden-app detection.
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc, time::Duration};
 
 use i_slint_core::graphics::{ImageInner, SharedImageBuffer};
@@ -127,6 +128,7 @@ struct Icon {
     name: String,
     named: Option<Picture>,
     pixmap: Option<Picture>,
+    pixmap_hash: Option<u64>,
 }
 
 impl Icon {
@@ -200,27 +202,30 @@ fn sync_model() {
 
 // ── Icons ─────────────────────────────────────────────────────────────────────
 
-fn decode_argb_pixmap(value: &OwnedValue) -> Option<(u32, u32, Vec<u8>)> {
+fn best_argb_pixmap(value: &OwnedValue) -> Option<(u32, u32, Vec<u8>)> {
     let entries: Vec<(i32, i32, Vec<u8>)> = value.try_clone().ok()?.try_into().ok()?;
-    let valid: Vec<_> = entries
+    let (w, h, raw) = entries
         .into_iter()
         .filter(|(w, h, raw)| *w > 0 && *h > 0 && (*w as usize).checked_mul(*h as usize).and_then(|n| n.checked_mul(4)) == Some(raw.len()))
-        .collect();
-    let (w, h, raw) = valid
-        .iter()
-        .filter(|(w, h, _)| (*w).min(*h) >= SHOWN_PX as i32)
-        .min_by_key(|(w, h, _)| (*w).min(*h))
-        .or_else(|| valid.iter().max_by_key(|(w, h, _)| (*w).min(*h)))?;
-    let mut rgba = Vec::with_capacity(raw.len());
-    for px in raw.as_chunks::<4>().0 {
-        rgba.extend_from_slice(&[px[1], px[2], px[3], px[0]]);
-    }
-    Some((*w as u32, *h as u32, rgba))
+        .min_by_key(|(w, h, _)| {
+            let s = (*w).min(*h);
+            (s < SHOWN_PX as i32, if s >= SHOWN_PX as i32 { s } else { -s })
+        })?;
+    Some((w as u32, h as u32, raw))
 }
 
-fn pixmap_picture(value: &OwnedValue) -> Option<Picture> {
-    let (w, h, rgba) = decode_argb_pixmap(value)?;
-    picture(&Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h)), SHOWN_PX)
+fn argb_to_rgba(raw: &[u8]) -> Vec<u8> {
+    raw.as_chunks::<4>().0.iter().flat_map(|p| [p[1], p[2], p[3], p[0]]).collect()
+}
+
+fn update_pixmap(icon: &mut Icon, value: &OwnedValue) {
+    let Some((w, h, raw)) = best_argb_pixmap(value) else { return (icon.pixmap_hash, icon.pixmap) = (None, None) };
+    let mut hasher = DefaultHasher::new();
+    (w, h, raw.as_slice()).hash(&mut hasher);
+    let digest = hasher.finish();
+    if icon.pixmap_hash.replace(digest) != Some(digest) {
+        icon.pixmap = picture(&Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&argb_to_rgba(&raw), w, h)), SHOWN_PX);
+    }
 }
 
 /// An app's icon at `px` pixels, without the empty margin around it. Apps draw their gray icons for
@@ -313,7 +318,7 @@ fn apply_props(it: &mut Item, props: &HashMap<String, OwnedValue>) {
     for (which, (name, pixmap)) in ICONS.into_iter().enumerate() {
         let icon = &mut it.icons[which];
         if let Some(v) = props.get(pixmap) {
-            icon.pixmap = pixmap_picture(v);
+            update_pixmap(icon, v);
         }
         let renamed = bus::get::<String>(props, name).filter(|v| *v != icon.name);
         let load = moved || renamed.is_some();
@@ -662,7 +667,7 @@ mod tests {
         let small: Vec<u8> = [0xFF, 0x10, 0x20, 0x30].repeat(4);
         let big: Vec<u8> = [0x80, 0xAA, 0xBB, 0xCC].repeat(40 * 40);
         let arr = OwnedValue::try_from(Value::from(vec![(2i32, 2i32, small), (40i32, 40i32, big)])).unwrap();
-        let (w, h, rgba) = decode_argb_pixmap(&arr).unwrap();
-        assert_eq!((w, h, &rgba[..4]), (40, 40, &[0xAA, 0xBB, 0xCC, 0x80][..]));
+        let (w, h, raw) = best_argb_pixmap(&arr).unwrap();
+        assert_eq!((w, h, &argb_to_rgba(&raw)[..4]), (40, 40, &[0xAA, 0xBB, 0xCC, 0x80][..]));
     }
 }
