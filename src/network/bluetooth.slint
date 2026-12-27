@@ -47,9 +47,9 @@ component BtSection inherits VerticalLayout {
 
 export component BluetoothPanel inherits VerticalLayout {
     // The most height the list takes before it scrolls.
-    in property <length> list-room: 330px;
+    in property <length> list-room;
     property <int> count: Bluetooth.connected.length + Bluetooth.paired.length + Bluetooth.nearby.length;
-    width: Theme.panel-width; padding: Theme.spacing-large; padding-bottom: Theme.spacing-medium;
+    min-width: 0px; preferred-width: Theme.panel-width; padding: Theme.spacing-large; padding-bottom: Theme.spacing-medium;
     PanelTitle {
         title: "Bluetooth"; padding-bottom: Theme.spacing-small;
         if Bluetooth.state.enabled && root.count > 0: IconButton {

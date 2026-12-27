@@ -1,17 +1,6 @@
 import { Theme } from "../components/theme.slint";
 import { Surface, Shadow } from "../components/base.slint";
-import { ClockPanel } from "../clock/clock.slint";
-import { TimerPanel } from "../clock/timer.slint";
-import { PowerPanel, BatteryPanel } from "../power/power.slint";
-import { AudioPanel } from "../audio/audio.slint";
-import { MediaPanel } from "../audio/media.slint";
-import { NotificationsPanel } from "../notifications/notifications.slint";
-import { BluetoothPanel } from "../network/bluetooth.slint";
-import { NetworkPanel } from "../network/network.slint";
-import { WeatherPanel } from "../weather/weather.slint";
-import { KeyboardPanel } from "../input/input.slint";
-import { TrayMenuPanel } from "tray.slint";
-import { DisplayPanel } from "../display/display.slint";
+import { PanelBody } from "body.slint";
 import { Dashboard, DashboardLayout } from "dashboard.slint";
 
 export component PanelWindow inherits Window {
@@ -21,7 +10,6 @@ export component PanelWindow inherits Window {
     in property <DashboardLayout> dashboard-layout;
     // What the dashboard's strip holds, to lay it out by.
     out property <length> strip-holds: cards.preferred-width;
-    property <string> single: root.dashboard ? "" : root.panel;
     // Read from Rust as it opens, for the fade to begin at 0.
     out property <float> fade: root.entered ? 1 : 0;
     animate fade { duration: Theme.anim-fast; }
@@ -57,22 +45,9 @@ export component PanelWindow inherits Window {
             animate y { duration: Theme.anim; easing: ease-out; }
             width: content.preferred-width; height: content.preferred-height; opacity: root.entered ? 1 : 0;
             animate opacity { duration: Theme.anim-fast; }
-            content := VerticalLayout {
+            content := PanelBody {
                 width: self.preferred-width; height: self.preferred-height;
-                if root.single == "clock": ClockPanel { fade: surface.opacity; room: root.room; }
-                if root.single == "timer": TimerPanel { }
-                if root.single == "power": PowerPanel { }
-                if root.single == "battery": BatteryPanel { }
-                if root.single == "audio": AudioPanel { output: true; }
-                if root.single == "microphone": AudioPanel { output: false; }
-                if root.single == "media": MediaPanel { }
-                if root.single == "notifications": NotificationsPanel { }
-                if root.single == "network": NetworkPanel { }
-                if root.single == "bluetooth": BluetoothPanel { }
-                if root.single == "weather": WeatherPanel { }
-                if root.single == "keyboard": KeyboardPanel { }
-                if root.single == "tray-menu": TrayMenuPanel { }
-                if root.single == "display": DisplayPanel { }
+                name: root.dashboard ? "" : root.panel; fade: surface.opacity; room: root.room;
             }
         }
     }

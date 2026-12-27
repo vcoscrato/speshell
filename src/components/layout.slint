@@ -144,30 +144,6 @@ export component DeviceRow inherits Pressable {
     FocusRing { shown: root.focused; border-radius: 16px; }
 }
 
-// What is connected: the accent, with the one thing to do about it.
-export component ActiveCard inherits Rectangle {
-    in property <string> icon;
-    in property <string> title;
-    in property <string> detail;
-    in property <string> action-text;
-    in property <bool> busy;
-    callback activated();
-    min-height: layout.min-height; preferred-height: layout.preferred-height; border-radius: Theme.card-radius; background: Theme.accent;
-    layout := HorizontalLayout {
-        padding: 14px; spacing: Theme.spacing-medium;
-        Icon { cross-axis-self-alignment: center; name: root.icon; size: 32px; busy: root.busy; tint: Theme.text-on-accent; }
-        VerticalLayout {
-            alignment: center; horizontal-stretch: 1;
-            Label { role: LabelRole.title; text: root.title; font-size: Theme.font-large - 1px; color: Theme.text-on-accent; }
-            if root.detail != "": Label { role: LabelRole.caption; text: root.detail; color: Theme.text-on-accent.with-alpha(0.85); }
-        }
-        if root.action-text != "": Button {
-            cross-axis-self-alignment: center; text: root.action-text; fill: Theme.text-on-accent.with-alpha(0.16); plain-ink: Theme.text-on-accent;
-            clicked => { root.activated(); }
-        }
-    }
-}
-
 export component Notice inherits Rectangle {
     in property <string> heading;
     in property <string> detail;

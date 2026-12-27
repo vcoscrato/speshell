@@ -227,7 +227,7 @@ export component DisplayPanel inherits VerticalLayout {
     changed kelvin => { root.warmth = 8000 - self.kelvin; }
     property <bool> open;
     property <bool> confirming: Display.seconds-left >= 0;
-    width: Theme.panel-width; padding: Theme.spacing-large; spacing: 14px;
+    min-width: 0px; preferred-width: Theme.panel-width; padding: Theme.spacing-large; spacing: 14px;
     if Display.multiple: VerticalLayout {
         spacing: Theme.spacing-small;
         DisplayMap { }
@@ -265,6 +265,27 @@ export component DisplayPanel inherits VerticalLayout {
             }
         }
     }
+    if root.m.selected-on: fold := Pressable {
+        min-height: Theme.control-height; max-height: self.min-height; accessible-role: button; accessible-label: "Display settings";
+        accessible-expandable: true; accessible-expanded: root.open;
+        clicked => { root.open = !root.open; }
+        HorizontalLayout {
+            padding-left: Theme.spacing-tiny; padding-right: Theme.spacing-small;
+            Label { text: "Display settings"; font-weight: 600; horizontal-stretch: 1; color: fold.hovered ? Theme.text : Theme.subtext-bright; }
+            Icon {
+                cross-axis-self-alignment: center; name: "chevron-down"; size: Theme.icon-small; tint: fold.hovered ? Theme.text : Theme.subtext;
+                transform-rotation: root.open ? 180deg : 0deg;
+                animate transform-rotation { duration: Theme.anim; easing: ease-out; }
+            }
+        }
+        FocusRing { shown: fold.focused; }
+    }
+    if root.m.selected-on && root.open: DisplaySetup { }
+    // These are the same on every display.
+    if root.b.keyboard-max > 0 || Versions.available || Display.night-available: HorizontalLayout {
+        padding-left: Theme.spacing-tiny; padding-top: Theme.spacing-tiny;
+        Label { role: LabelRole.section; text: "Theme and light"; }
+    }
     if root.b.keyboard-max > 0: HorizontalLayout {
         spacing: Theme.spacing-tiny;
         Rectangle { width: Theme.control-height; Icon { name: "keyboard"; size: 20px; tint: Theme.subtext; } }
@@ -297,22 +318,6 @@ export component DisplayPanel inherits VerticalLayout {
             }
         }
     }
-    if root.m.selected-on: fold := Pressable {
-        min-height: Theme.control-height; max-height: self.min-height; accessible-role: button; accessible-label: "Display settings";
-        accessible-expandable: true; accessible-expanded: root.open;
-        clicked => { root.open = !root.open; }
-        HorizontalLayout {
-            padding-left: Theme.spacing-tiny; padding-right: Theme.spacing-small;
-            Label { text: "Display settings"; font-weight: 600; horizontal-stretch: 1; color: fold.hovered ? Theme.text : Theme.subtext-bright; }
-            Icon {
-                cross-axis-self-alignment: center; name: "chevron-down"; size: Theme.icon-small; tint: fold.hovered ? Theme.text : Theme.subtext;
-                transform-rotation: root.open ? 180deg : 0deg;
-                animate transform-rotation { duration: Theme.anim; easing: ease-out; }
-            }
-        }
-        FocusRing { shown: fold.focused; }
-    }
-    if root.m.selected-on && root.open: DisplaySetup { }
     if root.confirming || root.m.restoring || root.m.can-retry: Notice {
         icon: "display"; heading: root.confirming ? "Keep this?" : root.m.can-retry ? "It didn't go back" : "Going back…";
         detail: root.confirming ? "Goes back in " + Display.seconds-left + " s" : "";

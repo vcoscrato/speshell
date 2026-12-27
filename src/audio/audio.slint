@@ -33,7 +33,7 @@ export component AudioPanel inherits VerticalLayout {
     property <int> count: root.output ? Audio.outputs.length : Audio.inputs.length;
     property <float> level: root.volume;
     changed volume => { root.level = self.volume; }
-    width: Theme.panel-width; padding: Theme.spacing-large; spacing: Theme.spacing-medium;
+    min-width: 0px; preferred-width: Theme.panel-width; padding: Theme.spacing-large; spacing: Theme.spacing-medium;
     if root.s.available && root.ep.present: VerticalLayout {
         spacing: Theme.spacing-small;
         HorizontalLayout {

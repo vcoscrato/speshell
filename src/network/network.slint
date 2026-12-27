@@ -1,7 +1,7 @@
 import { Theme } from "../components/theme.slint";
 import { Label, LabelRole, ScrollView } from "../components/base.slint";
 import { Button, ButtonKind, IconButton, ToggleSwitch, Field } from "../components/controls.slint";
-import { PanelTitle, SectionHeader, ActiveCard, DeviceRow, Notice, EmptyState } from "../components/layout.slint";
+import { PanelTitle, SectionHeader, DeviceRow, Notice, EmptyState } from "../components/layout.slint";
 
 export struct WifiNetwork { name: string, icon: string, saved: bool, secured: bool, busy: bool }
 
@@ -94,10 +94,10 @@ component VpnLoginForm inherits VerticalLayout {
 
 export component NetworkPanel inherits VerticalLayout {
     // The most height the list takes before it scrolls.
-    in property <length> list-room: 330px;
+    in property <length> list-room;
     property <NetworkState> net: Network.state;
     property <bool> wifi-ready: root.net.wifi-device && root.net.wifi-enabled;
-    width: Theme.panel-width; padding: Theme.spacing-large; padding-bottom: Theme.spacing-medium; spacing: Theme.spacing-tiny;
+    min-width: 0px; preferred-width: Theme.panel-width; padding: Theme.spacing-large; padding-bottom: Theme.spacing-medium; spacing: Theme.spacing-tiny;
     PanelTitle {
         title: "Network"; padding-bottom: Theme.spacing-small;
         if root.net.radios: IconButton {
@@ -123,10 +123,12 @@ export component NetworkPanel inherits VerticalLayout {
     if root.net.airplane: Notice {
         heading: "Airplane mode"; detail: "Wi-Fi, Bluetooth, and mobile broadband are off."; icon: "airplane"; tone: Theme.highlight;
     }
-    if root.net.wired != "": ActiveCard { title: root.net.wired; detail: "Wired"; icon: "network-wired"; }
-    if root.net.connected != "": ActiveCard {
-        title: root.net.connected; detail: root.net.connected-detail; icon: root.net.connected-icon; action-text: "Disconnect";
-        activated => { Network.disconnect-wifi(); }
+    if root.net.wired != "": DeviceRow { title: root.net.wired; detail: "Wired"; icon: "network-wired"; current: true; enabled: false; }
+    if root.net.connected != "": DeviceRow {
+        title: root.net.connected; detail: root.net.connected-detail; icon: root.net.connected-icon; whole: "wifi"; current: true;
+        enabled: false; show-actions: true;
+        actions: [{ id: "disconnect", text: "Disconnect", kind: ButtonKind.secondary }];
+        action(_) => { Network.disconnect-wifi(); }
     }
     if root.net.connecting != "" && root.net.connected == "": DeviceRow {
         title: root.net.connecting; detail: "Connecting…"; icon: "wifi"; busy: true; enabled: false;

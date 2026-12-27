@@ -41,7 +41,7 @@ component LayoutRow inherits Pressable {
 }
 
 export component KeyboardPanel inherits VerticalLayout {
-    width: Theme.panel-width; padding: Theme.spacing-large; padding-bottom: Theme.spacing-medium;
+    min-width: 0px; preferred-width: Theme.panel-width; padding: Theme.spacing-large; padding-bottom: Theme.spacing-medium;
     PanelTitle { title: "Keyboard"; padding-bottom: Theme.spacing-small; }
     if Input.layouts.length == 0: EmptyState { icon: "keyboard"; title: "No keyboard layouts"; }
     for layout[index] in Input.layouts: LayoutRow {

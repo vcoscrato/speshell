@@ -55,7 +55,7 @@ component PowerModeRow inherits VerticalLayout {
 
 export component BatteryPanel inherits VerticalLayout {
     property <color> tone: Power.battery.tone == "error" ? Theme.error : Power.battery.tone == "warning" ? Theme.warning : Theme.accent;
-    width: Theme.panel-width; padding: Theme.spacing-large; spacing: Theme.spacing-medium;
+    min-width: 0px; preferred-width: Theme.panel-width; padding: Theme.spacing-large; spacing: Theme.spacing-medium;
     HorizontalLayout {
         PanelTitle { cross-axis-self-alignment: center; title: "Battery"; detail: Power.battery.detail; horizontal-stretch: 1; }
         Label { role: LabelRole.display; text: Power.battery.percent + "%"; horizontal-stretch: 0; }
@@ -163,7 +163,7 @@ export component PowerPanel inherits VerticalLayout {
     }
     countdown := Timer { interval: 5s; running: false; triggered => { root.disarm(); } }
     guard := Timer { interval: 400ms; running: false; triggered => { self.stop(); } }
-    width: Theme.panel-width; padding: Theme.spacing-large; spacing: 10px;
+    min-width: 0px; preferred-width: Theme.panel-width; padding: Theme.spacing-large; spacing: 10px;
     PanelTitle {
         title: "Power"; padding-bottom: Theme.spacing-tiny;
         IconButton { icon: "config"; label: "Edit config.ini"; tooltip-below: true; clicked => { Power.open-config(); } }

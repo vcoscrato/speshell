@@ -1,0 +1,39 @@
+import { AudioPanel } from "../audio/audio.slint";
+import { MediaPanel } from "../audio/media.slint";
+import { ClockPanel } from "../clock/clock.slint";
+import { TimerPanel } from "../clock/timer.slint";
+import { DisplayPanel } from "../display/display.slint";
+import { KeyboardPanel } from "../input/input.slint";
+import { BluetoothPanel } from "../network/bluetooth.slint";
+import { NetworkPanel } from "../network/network.slint";
+import { NotificationsPanel } from "../notifications/notifications.slint";
+import { PowerPanel, BatteryPanel } from "../power/power.slint";
+import { WeatherPanel } from "../weather/weather.slint";
+import { Theme } from "../components/theme.slint";
+import { TrayMenuPanel } from "tray.slint";
+
+// The panel called `name`, in the dropdown or as a page of the dashboard.
+export component PanelBody inherits VerticalLayout {
+    in property <string> name;
+    // A page scrolls as a whole, so its lists don't.
+    in property <bool> page;
+    // The opacity of its parents, and the height there is, for the clock.
+    in property <float> fade: 1;
+    in property <length> room;
+    pure function list(most: length) -> length { root.page ? 100000px : most }
+    alignment: start;
+    if root.name == "clock": ClockPanel { fade: root.fade; room: root.room; }
+    if root.name == "timer": TimerPanel { }
+    if root.name == "power": PowerPanel { }
+    if root.name == "battery": BatteryPanel { }
+    if root.name == "audio": AudioPanel { output: true; }
+    if root.name == "microphone": AudioPanel { output: false; }
+    if root.name == "media": MediaPanel { }
+    if root.name == "notifications": NotificationsPanel { list-room: root.list(480px * max(1, Theme.text-scale)); }
+    if root.name == "network": NetworkPanel { list-room: root.list(330px); }
+    if root.name == "bluetooth": BluetoothPanel { list-room: root.list(330px); }
+    if root.name == "weather": WeatherPanel { }
+    if root.name == "keyboard": KeyboardPanel { }
+    if root.name == "tray-menu": TrayMenuPanel { list-room: root.list(520px); }
+    if root.name == "display": DisplayPanel { }
+}

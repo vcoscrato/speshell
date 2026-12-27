@@ -86,9 +86,9 @@ component TrayMenuRow inherits Pressable {
 
 export component TrayMenuPanel inherits VerticalLayout {
     // The most height the entries take before they scroll.
-    in property <length> list-room: 520px;
+    in property <length> list-room;
     property <TrayMenuState> m: Tray.menu;
-    width: Theme.panel-width * 0.72; padding: Theme.spacing-small;
+    min-width: 0px; preferred-width: Theme.panel-width * 0.72; padding: Theme.spacing-small;
     if root.m.can-back || root.m.title != "": HorizontalLayout {
         padding-left: root.m.can-back ? 0px : Theme.spacing-small; padding-bottom: Theme.spacing-tiny; spacing: Theme.spacing-tiny;
         if root.m.can-back: IconButton { icon: "chevron-left"; label: "Back"; tooltip-below: true; clicked => { Tray.menu-back(); } }

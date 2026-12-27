@@ -82,6 +82,10 @@ component NotificationRow inherits Pressable {
                     role: LabelRole.title; text: root.item.summary; wrap: root.expanded ? word-wrap : no-wrap; horizontal-stretch: 1;
                     accessible-role: none;
                 }
+                if root.item.app != "" && root.item.app != root.item.summary && root.item.app != root.item.line: Label {
+                    role: LabelRole.caption; text: root.item.app; color: Theme.card-subtext; horizontal-stretch: 0; max-width: 96px;
+                    visible: !root.tended; accessible-role: none;
+                }
                 if root.grouped: Label { role: LabelRole.caption; text: root.item.group-count; font-weight: 700; color: Theme.highlight; horizontal-stretch: 0; }
                 // The buttons take the age's place while the row is tended.
                 Rectangle {
@@ -119,18 +123,14 @@ component NotificationRow inherits Pressable {
             detail := Label {
                 text: root.expanded && root.item.body != "" ? root.item.body : root.item.line; wrap: word-wrap;
                 max-lines: root.expanded ? 12 : 2; visible: self.text != ""; accessible-role: none;
-            }
-            if root.expanded && root.item.body != "" && root.item.app != "": Label {
-                role: LabelRole.caption; text: root.item.app; color: Theme.card-subtext; accessible-role: none;
-            }
-        }
+            }        }
     }
     FocusRing { shown: root.focused; border-radius: Theme.card-radius; }
 }
 
 export component NotificationsPanel inherits VerticalLayout {
     // The most height the list takes before it scrolls.
-    in property <length> list-room: 480px * max(1, Theme.text-scale);
+    in property <length> list-room;
     property <NotificationsState> s: Notifications.state;
     property <string> expanded;
     property <int> history-count: root.s.count;
@@ -139,7 +139,7 @@ export component NotificationsPanel inherits VerticalLayout {
             root.expanded = "";
         }
     }
-    width: 420px * max(1, Theme.text-scale); padding: Theme.spacing-large; spacing: Theme.spacing-medium;
+    min-width: 0px; preferred-width: 420px * max(1, Theme.text-scale); padding: Theme.spacing-large; spacing: Theme.spacing-medium;
     PanelTitle {
         title: "Notifications";
         IconButton {

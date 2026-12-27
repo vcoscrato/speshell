@@ -3,19 +3,19 @@
 import { Theme, Versions } from "../components/theme.slint";
 import { Surface, SurfaceShadow, Label, LabelRole, Icon, FocusRing, Keys, ScrollHandle, Separator } from "../components/base.slint";
 import { IconButton, LevelRow, Pressable } from "../components/controls.slint";
-import { Audio, AudioPanel } from "../audio/audio.slint";
+import { Audio } from "../audio/audio.slint";
 import { Media, NowPlayingRow } from "../audio/media.slint";
 import { Clock, ClockPanel } from "../clock/clock.slint";
-import { Timers, TimerPanel } from "../clock/timer.slint";
-import { Display, DisplayPanel } from "../display/display.slint";
-import { KeyboardPanel } from "../input/input.slint";
-import { Bluetooth, BluetoothPanel } from "../network/bluetooth.slint";
-import { Network, NetworkPanel } from "../network/network.slint";
+import { Timers } from "../clock/timer.slint";
+import { Display } from "../display/display.slint";
+import { Bluetooth } from "../network/bluetooth.slint";
+import { Network } from "../network/network.slint";
 import { NotificationsPanel } from "../notifications/notifications.slint";
-import { Power, PowerPanel, BatteryPanel } from "../power/power.slint";
-import { Weather, WeatherPanel } from "../weather/weather.slint";
+import { Power } from "../power/power.slint";
+import { Weather } from "../weather/weather.slint";
+import { PanelBody } from "body.slint";
 import { Panels } from "open.slint";
-import { Tray, TrayMenuPanel } from "tray.slint";
+import { Tray } from "tray.slint";
 import { Bar, EmblemButton, Groups, ShortForms } from "widgets.slint";
 
 // Its cards on this screen, worked out in panels.rs: they never move with what they hold.
@@ -225,25 +225,7 @@ export component Dashboard inherits Rectangle {
             entry := FocusScope { width: 0px; height: 0px; enabled: root.page != ""; focus-on-tab-navigation: false; }
             view := Flickable {
                 width: 100%; height: 100%; mouse-drag-pan-enabled: false; content-height: max(self.height, panel.preferred-height);
-                // A page scrolls as a whole, so its lists don't.
-                panel := VerticalLayout {
-                    property <length> page-width: root.layout.control-width;
-                    property <length> all: 100000px;
-                    alignment: start;
-                    if root.page == "clock": ClockPanel { width: panel.page-width; room: view.height; fade: root.fade; }
-                    if root.page == "timer": TimerPanel { width: panel.page-width; }
-                    if root.page == "power": PowerPanel { width: panel.page-width; }
-                    if root.page == "battery": BatteryPanel { width: panel.page-width; }
-                    if root.page == "audio": AudioPanel { width: panel.page-width; output: true; }
-                    if root.page == "microphone": AudioPanel { width: panel.page-width; output: false; }
-                    if root.page == "notifications": NotificationsPanel { width: panel.page-width; list-room: panel.all; }
-                    if root.page == "network": NetworkPanel { width: panel.page-width; list-room: panel.all; }
-                    if root.page == "bluetooth": BluetoothPanel { width: panel.page-width; list-room: panel.all; }
-                    if root.page == "weather": WeatherPanel { width: panel.page-width; }
-                    if root.page == "keyboard": KeyboardPanel { width: panel.page-width; }
-                    if root.page == "tray-menu": TrayMenuPanel { width: panel.page-width; list-room: panel.all; }
-                    if root.page == "display": DisplayPanel { width: panel.page-width; }
-                }
+                panel := PanelBody { width: root.layout.control-width; name: root.page; page: true; fade: root.fade; room: view.height; }
             }
             ScrollHandle {
                 x: parent.width - self.width - Theme.spacing-micro; height: view.height;

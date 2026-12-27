@@ -102,7 +102,7 @@ export component WeatherPanel inherits VerticalLayout {
     // The whole week, or its first days.
     property <bool> week;
     property <int> days: root.week ? Weather.days.length : min(4, Weather.days.length);
-    width: max(440px, 440px * Theme.text-scale);
+    min-width: 0px; preferred-width: max(440px, 440px * Theme.text-scale);
     head := Rectangle {
         height: root.s.ready ? 246px : 148px; clip: true; background: Theme.card;
         m-day := Label { visible: false; text: "Today"; font-weight: 700; }

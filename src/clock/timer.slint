@@ -59,7 +59,7 @@ export component TimerPanel inherits VerticalLayout {
     property <string> draft;
     property <bool> length-ok;
     function clear() { root.draft = ""; root.length-ok = false; }
-    width: 320px * max(1, Theme.text-scale); padding: Theme.spacing-large; spacing: Theme.spacing-medium;
+    min-width: 0px; preferred-width: 320px * max(1, Theme.text-scale); padding: Theme.spacing-large; spacing: Theme.spacing-medium;
     init => { root.clear(); }
     changed sync-epoch => { root.clear(); }
     if Timers.chips.length > 1 && root.s.open-set: HorizontalLayout {
