@@ -7,9 +7,8 @@ pub mod idle;
 pub mod lid;
 pub mod session;
 
-use std::{cell::RefCell, os::unix::fs::MetadataExt, path::PathBuf};
+use std::{cell::RefCell, os::unix::fs::MetadataExt, path::PathBuf, pin::Pin};
 
-use crate::PowerState;
 use crate::bar::panels;
 use crate::core::{
     bus::{self, Follow, Mirror, News, Part},
@@ -18,25 +17,16 @@ use crate::core::{
     watch, windows,
 };
 use crate::notifications;
+use crate::{PowerState, SessionAction};
 
 const PROFILES: &str = "org.freedesktop.UPower.PowerProfiles";
 const PROFILES_PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
-
-/// The session's actions, and what each says when it fails without saying why.
-const ACTIONS: [(&str, &str); 6] = [
-    ("lock", "Could not lock the screen."),
-    ("sleep", "Could not suspend the system."),
-    ("hibernate", "Could not hibernate the system."),
-    ("logout", "Could not log out."),
-    ("restart", "Could not restart the system."),
-    ("poweroff", "Could not power off the system."),
-];
 
 #[derive(Clone, Default, PartialEq, Debug)]
 enum Phase {
     #[default]
     Idle,
-    Running(&'static str),
+    Running(SessionAction),
     Failed(String),
     Relaunching,
 }
@@ -124,7 +114,7 @@ fn publish() {
         saving: p.saving,
         keep_awake: idle::keep_awake(),
         can_hibernate: session::can_hibernate(),
-        running: if let Phase::Running(action) = p.phase { action.into() } else { "".into() },
+        running: if let Phase::Running(action) = p.phase { action } else { SessionAction::None },
         error: if let Phase::Failed(error) = &p.phase { error.into() } else { "".into() },
         version: env!("SPESHELL_VERSION").into(),
         relaunching: p.phase == Phase::Relaunching,
@@ -160,35 +150,54 @@ fn describe_mode() -> String {
     format!("{} on {}: {rate}", mode().name(), if battery::on_battery() { "battery" } else { "AC" })
 }
 
-fn run(name: &str) -> bool {
-    let Some(&(action, failure)) = ACTIONS.iter().find(|(n, _)| *n == name) else { return false };
+/// A session action by its name in `msg power`.
+fn action(name: &str) -> Option<SessionAction> {
+    Some(match name {
+        "lock" => SessionAction::Lock,
+        "sleep" => SessionAction::Sleep,
+        "hibernate" => SessionAction::Hibernate,
+        "logout" => SessionAction::LogOut,
+        "restart" | "reboot" => SessionAction::Restart,
+        "poweroff" => SessionAction::PowerOff,
+        _ => return None,
+    })
+}
+
+/// False when another action is under way.
+fn run(action: SessionAction) -> bool {
     if with(|p| matches!(p.phase, Phase::Running(_) | Phase::Relaunching)) {
         return false;
     }
     set_phase(Phase::Idle);
-    if action == "lock" {
-        crate::lock::lock();
-        return true;
-    }
+    // Each with what to say when it fails without saying why.
+    let (work, failure): (Pin<Box<dyn Future<Output = Result<(), String>>>>, _) = match action {
+        SessionAction::None => return true,
+        SessionAction::Lock => {
+            crate::lock::lock();
+            return true;
+        }
+        SessionAction::Sleep => (Box::pin(sleep("Suspend")), "Could not suspend the system."),
+        SessionAction::Hibernate => (Box::pin(sleep("Hibernate")), "Could not hibernate the system."),
+        SessionAction::LogOut => (Box::pin(log_out()), "Could not log out."),
+        SessionAction::Restart => (Box::pin(session::manager("Reboot")), "Could not restart the system."),
+        SessionAction::PowerOff => (Box::pin(session::manager("PowerOff")), "Could not power off the system."),
+    };
     set_phase(Phase::Running(action));
     let _ = slint::spawn_local(async move {
-        let done = match action {
-            "sleep" => sleep("Suspend").await,
-            "hibernate" => sleep("Hibernate").await,
-            "restart" => session::manager("Reboot").await,
-            "poweroff" => session::manager("PowerOff").await,
-            _ => match compositor::end_session().await {
-                Some(done) => done,
-                None => session::terminate().await,
-            },
-        };
-        set_phase(match done {
+        set_phase(match work.await {
             Ok(()) => Phase::Idle,
             Err(e) if e.is_empty() => Phase::Failed(failure.into()),
             Err(e) => Phase::Failed(e),
         });
     });
     true
+}
+
+async fn log_out() -> Result<(), String> {
+    match compositor::end_session().await {
+        Some(done) => done,
+        None => session::terminate().await,
+    }
 }
 
 /// Sleeps once the compositor confirmed the session lock, waking turned-off displays first so
@@ -282,11 +291,7 @@ pub const COMMAND: ipc::Command = ipc::Command::new("power", "[panel | status | 
             let p = with(|p| format!("phase={:?}, profiles={:?}, version={}", p.phase, p.performance, env!("SPESHELL_VERSION")));
             format!("mode=({}), {p}, logind=({}), idle=({})", describe_mode(), session::describe(), idle::describe())
         }
-        name => {
-            let name = if name == "reboot" { "restart" } else { name };
-            ACTIONS.iter().find(|(n, _)| *n == name)?;
-            if run(name) { "ok" } else { "error: another power action is running" }.into()
-        }
+        name => if run(action(name)?) { "ok" } else { "error: another power action is running" }.into(),
     })
 })
 .early();
@@ -332,7 +337,7 @@ pub fn start() {
         crate::slint_set!(w.global::<crate::Power>(),
             on_pick_mode => |i| pick(MODES[i.clamp(0, 2) as usize]),
             on_toggle_keep_awake => || idle::set_keep_awake(!idle::keep_awake()),
-            on_run => |a| { run(&a); },
+            on_run => |action| { run(action); },
             on_open_config => || { panels::close(); settings::open_config(); },
             on_relaunch => relaunch,
         );

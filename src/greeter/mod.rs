@@ -20,6 +20,7 @@ use crate::themes::{
     library::{self, Library, Saved, Version},
     palette,
 };
+use crate::{GatePhase, SessionAction};
 use greetd::{Client, Request, Response};
 
 const STATE_DIR: &str = "/var/lib/speshell";
@@ -439,15 +440,16 @@ fn pick_session(index: i32) {
     publish();
 }
 
-fn power(action: &str) {
+fn power(action: SessionAction) {
     if matches!(with(|s| s.phase), Phase::Starting | Phase::Launching) {
         return;
     }
     let (method, failure) = match action {
-        "sleep" => ("Suspend", "Could not suspend the system."),
-        "restart" => ("Reboot", "Could not restart the system."),
-        "poweroff" => ("PowerOff", "Could not power off the system."),
-        _ => return,
+        SessionAction::Sleep => ("Suspend", "Could not suspend the system."),
+        SessionAction::Restart => ("Reboot", "Could not restart the system."),
+        SessionAction::PowerOff => ("PowerOff", "Could not power off the system."),
+        // The login has no buttons for these.
+        SessionAction::None | SessionAction::Lock | SessionAction::Hibernate | SessionAction::LogOut => return,
     };
     let _ = slint::spawn_local(async move {
         if let Err(e) = crate::power::session::manager(method).await {
@@ -461,15 +463,15 @@ fn publish() {
     with(|s| {
         let why = unavailable(s);
         let phase = match s.phase {
-            Phase::Idle => "idle",
-            Phase::Checking => "checking",
-            Phase::Prompt => "prompt",
-            Phase::Starting | Phase::Launching => "unlocking",
+            Phase::Idle => GatePhase::Idle,
+            Phase::Checking => GatePhase::Checking,
+            Phase::Prompt => GatePhase::Prompt,
+            Phase::Starting | Phase::Launching => GatePhase::Unlocking,
         };
         gate::set(|g| {
             g.user = if s.users.is_empty() { -1 } else { s.user as i32 };
             g.session = if s.sessions.is_empty() { -1 } else { s.session as i32 };
-            g.phase = phase.into();
+            g.phase = phase;
             g.prompt = s.prompt.as_str().into();
             g.prompt_visible = s.prompt_visible;
             g.message = if why.is_empty() { s.message.as_str() } else { why }.into();
@@ -499,7 +501,7 @@ pub fn start() {
             crate::slint_set!(w.global::<crate::Gate>(),
                 set_users => ModelRc::from(user_labels.clone()), set_sessions => ModelRc::from(session_names.clone()),
                 on_submit => |o, t| submit(&o, t), on_cancel => |_| cancel(),
-                on_pick_user => pick_user, on_pick_session => pick_session, on_power => |a| power(&a),
+                on_pick_user => pick_user, on_pick_session => pick_session, on_power => power,
             );
         }
     });

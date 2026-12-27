@@ -14,6 +14,7 @@ use std::{
 
 use slint::SharedString;
 
+use crate::GatePhase;
 use crate::core::{files, ipc, paths, windows};
 use crate::gate::{self, Secret};
 use crate::platform::{self, LockEvent};
@@ -415,12 +416,12 @@ fn heard(serial: u64, event: pam::Event) {
     publish();
 }
 
-fn auth_phase(s: &State) -> &'static str {
+fn auth_phase(s: &State) -> GatePhase {
     match (&s.phase, &s.conversation) {
-        (Phase::Opening { .. } | Phase::Releasing, _) => "unlocking",
-        (_, Some(c)) if c.asking.is_some() => "prompt",
-        (_, Some(_)) => "checking",
-        _ => "idle",
+        (Phase::Opening { .. } | Phase::Releasing, _) => GatePhase::Unlocking,
+        (_, Some(c)) if c.asking.is_some() => GatePhase::Prompt,
+        (_, Some(_)) => GatePhase::Checking,
+        _ => GatePhase::Idle,
     }
 }
 
@@ -429,7 +430,7 @@ fn publish() {
         let (prompt, visible) = s.conversation.as_ref().and_then(|c| c.asking.clone()).unwrap_or_default();
         let phase = auth_phase(s);
         gate::set(|g| {
-            g.phase = phase.into();
+            g.phase = phase;
             g.prompt = prompt.into();
             g.prompt_visible = visible;
             g.message = s.message.as_str().into();
@@ -446,7 +447,7 @@ fn describe() -> String {
             .sleep_until
             .map_or_else(|| "none".to_string(), |until| format!("held, {:.1}s left", until.saturating_duration_since(Instant::now()).as_secs_f32()));
         format!(
-            "phase={:?}, confirmed={}, supported={}, auth={}, failures={}, retries={}, sleep={sleep}, screens=[{}], polkit=({})",
+            "phase={:?}, confirmed={}, supported={}, auth={:?}, failures={}, retries={}, sleep={sleep}, screens=[{}], polkit=({})",
             s.phase,
             matches!(s.phase, Phase::Locked | Phase::Opening { confirmed: true }),
             platform::lock_supported(),

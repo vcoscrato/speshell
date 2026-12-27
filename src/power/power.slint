@@ -14,6 +14,8 @@ export struct BatteryState {
     health: int,
 }
 
+export enum SessionAction { none, lock, sleep, hibernate, log-out, restart, power-off }
+
 export struct PowerState {
     // 0 is Saver, 1 Balanced, 2 Maximum.
     mode: int,
@@ -21,7 +23,7 @@ export struct PowerState {
     saving: bool,
     keep-awake: bool, can-hibernate: bool,
     // The session action under way, and why the last one failed.
-    running: string, error: string,
+    running: SessionAction, error: string,
     version: string, relaunching: bool,
     // Whether a new version was installed over the running one.
     updated: bool,
@@ -34,7 +36,7 @@ export global Power {
     in property <PowerState> state;
     callback pick-mode(int);
     callback toggle-keep-awake();
-    callback run(string);
+    callback run(SessionAction);
     callback open-config();
     callback relaunch();
 }
@@ -90,7 +92,7 @@ export component BatteryPanel inherits VerticalLayout {
 // A session action: a tile for the two that end the session, or a row's part. All but Lock ask
 // for a second click, within five seconds.
 component PowerAction inherits Pressable {
-    in property <string> action;
+    in property <SessionAction> action;
     in property <string> name;
     in property <string> icon;
     in property <bool> tile;
@@ -103,7 +105,7 @@ component PowerAction inherits Pressable {
     property <color> ink: root.filled ? Theme.text-on-accent : Theme.text;
     property <length> radius: root.tile ? 20px : 14px;
     min-height: root.tile ? 112px : 44px; max-height: self.min-height; horizontal-stretch: 1; preferred-width: 0px;
-    enabled: Power.state.running == ""; picks: !root.busy; opacity: root.enabled || root.busy ? 1 : Theme.disabled-opacity;
+    enabled: Power.state.running == SessionAction.none; picks: !root.busy; opacity: root.enabled || root.busy ? 1 : Theme.disabled-opacity;
     accessible-role: button; accessible-label: root.label;
     clicked => { root.activated(); }
     Rectangle {
@@ -139,12 +141,12 @@ component PowerAction inherits Pressable {
 }
 
 export component PowerPanel inherits VerticalLayout {
-    property <string> armed;
-    function activate(action: string) {
-        if Power.state.running != "" {
+    property <SessionAction> armed;
+    function activate(action: SessionAction) {
+        if Power.state.running != SessionAction.none {
             return;
         }
-        if action == "lock" {
+        if action == SessionAction.lock {
             root.disarm();
             Power.run(action);
         } else if root.armed != action {
@@ -158,7 +160,7 @@ export component PowerPanel inherits VerticalLayout {
         } else if !guard.running { root.disarm(); Power.run(action); }
     }
     function disarm() {
-        root.armed = "";
+        root.armed = SessionAction.none;
         countdown.stop();
     }
     countdown := Timer { interval: 5s; running: false; triggered => { root.disarm(); } }
@@ -180,25 +182,25 @@ export component PowerPanel inherits VerticalLayout {
     }
     HorizontalLayout {
         spacing: 10px;
-        for t in [{ action: "poweroff", name: "Power off", icon: "power" }, { action: "restart", name: "Restart", icon: "restart" }]: PowerAction {
-            action: t.action; name: t.name; icon: t.icon; tile: true; primary: t.action == "poweroff"; armed: root.armed == t.action;
+        for t in [{ action: SessionAction.power-off, name: "Power off", icon: "power" }, { action: SessionAction.restart, name: "Restart", icon: "restart" }]: PowerAction {
+            action: t.action; name: t.name; icon: t.icon; tile: true; primary: t.action == SessionAction.power-off; armed: root.armed == t.action;
             activated => { root.activate(t.action); }
         }
     }
     HorizontalLayout {
         spacing: Theme.spacing-tiny;
-        for t in [{ action: "lock", name: "Lock", icon: "lock" }, { action: "sleep", name: "Sleep", icon: "sleep" }]: PowerAction {
+        for t in [{ action: SessionAction.lock, name: "Lock", icon: "lock" }, { action: SessionAction.sleep, name: "Sleep", icon: "sleep" }]: PowerAction {
             action: t.action; name: t.name; icon: t.icon; armed: root.armed == t.action;
             activated => { root.activate(t.action); }
         }
         if !Power.state.can-hibernate: PowerAction {
-            action: "logout"; name: "Log out"; icon: "logout"; armed: root.armed == "logout";
-            activated => { root.activate("logout"); }
+            action: SessionAction.log-out; name: "Log out"; icon: "logout"; armed: root.armed == SessionAction.log-out;
+            activated => { root.activate(SessionAction.log-out); }
         }
     }
     if Power.state.can-hibernate: HorizontalLayout {
         spacing: Theme.spacing-tiny;
-        for t in [{ action: "hibernate", name: "Hibernate", icon: "hibernate" }, { action: "logout", name: "Log out", icon: "logout" }]: PowerAction {
+        for t in [{ action: SessionAction.hibernate, name: "Hibernate", icon: "hibernate" }, { action: SessionAction.log-out, name: "Log out", icon: "logout" }]: PowerAction {
             action: t.action; name: t.name; icon: t.icon; armed: root.armed == t.action;
             activated => { root.activate(t.action); }
         }

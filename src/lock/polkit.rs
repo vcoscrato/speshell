@@ -19,10 +19,10 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 use zbus::zvariant::{OwnedValue, Value};
 
 use super::pam;
-use crate::PolkitWindow;
 use crate::core::{self, Task, bus, compositor, windows};
 use crate::gate::{self, Secret};
 use crate::platform::{self, LayerSpec, with_spec};
+use crate::{GatePhase, PolkitWindow};
 
 const AUTHORITY: &str = "org.freedesktop.PolicyKit1";
 const AUTHORITY_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
@@ -533,14 +533,13 @@ fn publish() {
         let names: Vec<SharedString> =
             flow.identities.iter().map(|(_, name, full)| if full != name { format!("{full} ({name})") } else { name.clone() }.into()).collect();
         let phase = match flow.step {
-            Step::Starting => "starting",
-            Step::Asking => "prompt",
-            Step::Checking => "checking",
-            Step::Failed => "failed",
+            Step::Starting | Step::Failed => GatePhase::Idle,
+            Step::Asking => GatePhase::Prompt,
+            Step::Checking => GatePhase::Checking,
         };
         crate::slint_set!(g,
             set_message => flow.request.message.as_str().into(), set_identities => ModelRc::new(VecModel::from(names)),
-            set_identity => flow.identity as i32, set_phase => phase.into(), set_prompt => flow.prompt.as_str().into(),
+            set_identity => flow.identity as i32, set_phase => phase, set_failed => flow.step == Step::Failed, set_prompt => flow.prompt.as_str().into(),
             set_prompt_visible => flow.prompt_visible, set_note => flow.note.as_str().into(), set_note_is_error => flow.note_is_error,
         );
     });

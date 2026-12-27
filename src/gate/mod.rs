@@ -64,7 +64,7 @@ struct Timers {
 
 thread_local! {
     static ROLE: Cell<Role> = const { Cell::new(Role::Lock) };
-    static STATE: RefCell<GateState> = RefCell::new(GateState { user: -1, session: -1, phase: "idle".into(), ..Default::default() });
+    static STATE: RefCell<GateState> = RefCell::new(GateState { user: -1, session: -1, ..Default::default() });
     static SHOWN: Cell<bool> = const { Cell::new(false) };
     static SCREENS: RefCell<Vec<Screen>> = const { RefCell::new(Vec::new()) };
     static PICTURES: RefCell<Vec<Picture>> = const { RefCell::new(Vec::new()) };

@@ -1,13 +1,15 @@
 import { Theme } from "../components/theme.slint";
 import { Icon, Label, LabelRole, Surface } from "../components/base.slint";
 import { Button, ButtonKind, SelectMenu } from "../components/controls.slint";
-import { Shaker, GatePassword } from "../gate/gate.slint";
+import { Shaker, GatePassword, GatePhase } from "../gate/gate.slint";
 
 export global Polkit {
     in property <string> message;
     in property <[string]> identities;
     in property <int> identity;
-    in property <string> phase: "starting";
+    in property <GatePhase> phase;
+    // Whether it can't be answered any more, just before it closes.
+    in property <bool> failed;
     in property <string> prompt;
     in property <bool> prompt-visible;
     in property <string> note;
@@ -25,7 +27,7 @@ export component PolkitWindow inherits Window {
         password.focus-field();
     }
     function send() {
-        if Polkit.phase == "prompt" && root.draft != "" {
+        if Polkit.phase == GatePhase.prompt && root.draft != "" {
             Polkit.submit(root.draft);
         }
     }
@@ -69,8 +71,8 @@ export component PolkitWindow inherits Window {
                         password := GatePassword {
                             draft <=> root.draft;
                             placeholder: Polkit.identities.length == 1 ? "Password for " + Polkit.identities[0] : "Password";
-                            phase: Polkit.phase == "prompt" || Polkit.phase == "checking" ? Polkit.phase : "idle";
-                            enabled: Polkit.phase != "failed"; prompt: Polkit.prompt; prompt-visible: Polkit.prompt-visible;
+                            phase: Polkit.phase;
+                            enabled: !Polkit.failed; prompt: Polkit.prompt; prompt-visible: Polkit.prompt-visible;
                             message: Polkit.note; message-is-error: Polkit.note-is-error; caps-lock: Polkit.caps-lock;
                             accepted => { root.send(); }
                             cancelled => { Polkit.cancel(); }

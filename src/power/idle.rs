@@ -129,7 +129,7 @@ fn idled(stage: Stage, idle: bool) {
             });
         }
         Stage::Sleep if idle => {
-            super::run("sleep");
+            super::run(crate::SessionAction::Sleep);
         }
         _ => {}
     }

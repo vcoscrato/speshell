@@ -2,6 +2,10 @@ import { Theme } from "../components/theme.slint";
 import { Icon, Label, LabelRole, ClockDial, Surface } from "../components/base.slint";
 import { SelectMenu, IconButton } from "../components/controls.slint";
 import { Input } from "../input/input.slint";
+import { SessionAction } from "../power/power.slint";
+
+// How far the password is: nothing sent, being checked, the login asks something more, or let in.
+export enum GatePhase { idle, checking, prompt, unlocking }
 
 export component Shaker inherits HorizontalLayout {
     in property <int> count;
@@ -16,7 +20,7 @@ export component Shaker inherits HorizontalLayout {
 // The password's field, with the keyboard's layout and the button that sends it.
 export component GatePassword inherits VerticalLayout {
     in-out property <string> draft;
-    in property <string> phase: "idle";
+    in property <GatePhase> phase;
     in property <string> prompt;
     in property <bool> prompt-visible;
     in property <string> placeholder: "Password";
@@ -24,10 +28,10 @@ export component GatePassword inherits VerticalLayout {
     in property <string> message;
     in property <bool> message-is-error;
     in property <bool> caps-lock;
-    in property <bool> enabled: root.phase != "unlocking";
-    property <bool> hidden: root.phase != "prompt" || !root.prompt-visible;
-    property <string> hint: root.phase == "checking" ? root.checking-text
-        : root.phase == "prompt" ? (root.prompt != "" ? root.prompt : "Answer")
+    in property <bool> enabled: root.phase != GatePhase.unlocking;
+    property <bool> hidden: root.phase != GatePhase.prompt || !root.prompt-visible;
+    property <string> hint: root.phase == GatePhase.checking ? root.checking-text
+        : root.phase == GatePhase.prompt ? (root.prompt != "" ? root.prompt : "Answer")
         : root.placeholder;
     callback accepted();
     callback cancelled();
@@ -68,13 +72,13 @@ export component GatePassword inherits VerticalLayout {
                     color: Theme.subtext;
                 }
             }
-            if root.caps-lock && root.phase != "unlocking": Label { text: "Caps Lock"; font-weight: 600; color: Theme.warning; horizontal-stretch: 0; }
+            if root.caps-lock && root.phase != GatePhase.unlocking: Label { text: "Caps Lock"; font-weight: 600; color: Theme.warning; horizontal-stretch: 0; }
             if Input.layouts.length > 1: Label {
                 role: LabelRole.caption; text: Input.active-code; font-weight: 700; horizontal-stretch: 0;
             }
             IconButton {
                 icon: "chevron-right"; label: "Continue"; primary: true; size: 42px; icon-size: 20px; focusable: false;
-                enabled: root.enabled; busy: root.phase == "checking" || root.phase == "unlocking";
+                enabled: root.enabled; busy: root.phase == GatePhase.checking || root.phase == GatePhase.unlocking;
                 clicked => { root.accepted(); }
             }
         }
@@ -93,7 +97,7 @@ export struct GateState {
     date: string,
     hour-turn: float,
     minute-turn: float,
-    phase: string,
+    phase: GatePhase,
     prompt: string,
     prompt-visible: bool,
     message: string,
@@ -114,7 +118,7 @@ export global Gate {
     callback claim(string, string);
     callback pick-user(int);
     callback pick-session(int);
-    callback power(string);
+    callback power(SessionAction);
 }
 
 // One screen of the lock or login gate: the wallpaper, and on the active output the clock over a
@@ -130,7 +134,7 @@ export component GateWindow inherits Window {
     property <GateState> s: Gate.state;
     property <duration> fade: Theme.anim * 1.5;
     property <bool> login: root.s.role == GateRole.login;
-    property <bool> interactive: root.gate && root.s.phase != "unlocking";
+    property <bool> interactive: root.gate && root.s.phase != GatePhase.unlocking;
     public function take-keys() {
         if root.gate && !root.resting {
             password.focus-field();
@@ -234,13 +238,13 @@ export component GateWindow inherits Window {
                             }
                             Rectangle { horizontal-stretch: 1; }
                             for act in [
-                                { id: "sleep", icon: "sleep", label: "Sleep" },
-                                { id: "restart", icon: "restart", label: "Restart" },
-                                { id: "poweroff", icon: "power", label: "Power off" },
+                                { action: SessionAction.sleep, icon: "sleep", label: "Sleep" },
+                                { action: SessionAction.restart, icon: "restart", label: "Restart" },
+                                { action: SessionAction.power-off, icon: "power", label: "Power off" },
                             ]: IconButton {
                                 enabled: root.interactive; icon: act.icon; label: act.label;
                                 clicked => {
-                                    Gate.power(act.id);
+                                    Gate.power(act.action);
                                     password.focus-field();
                                 }
                             }
