@@ -186,15 +186,9 @@ fn finish(text: String) {
 
 /// Writes `text` into the focused field; false when it surely didn't get there.
 async fn write(text: &str) -> bool {
-    let keys = clipboard::can_paste();
-    // Terminals built on xterm.js, such as Orca's, drop an input method's line breaks but keep a paste's.
-    if keys && text.contains('\n') {
-        return clipboard::paste_text(text).await;
-    }
-    if keys {
-        clipboard::tap_shift().await;
-    }
-    platform::input_method::insert(text)
+    // An app that takes a paste reads it. What an input method types, an app can drop without a sign:
+    // terminals built on xterm.js, such as Orca's, do so with line breaks, and at times with all of it.
+    if clipboard::available() && clipboard::can_paste() { clipboard::paste_text(text).await } else { platform::input_method::insert(text) }
 }
 
 /// Puts the text into the focused field, once the card lets go of the keyboard.

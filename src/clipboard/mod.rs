@@ -439,12 +439,6 @@ async fn press(mods: &[&str], key: &str) {
     }
 }
 
-/// Has the focused app take new text. Terminals built on xterm.js, such as Orca's, drop it while they
-/// think a key is down, as after one released in another of them. The release of any key ends that.
-pub async fn tap_shift() {
-    press(&[], "Shift_L").await;
-}
-
 /// Pastes `text` into the focused field, then puts the newest copy back on the clipboard. False when
 /// no app read the text.
 pub async fn paste_text(text: &str) -> bool {
