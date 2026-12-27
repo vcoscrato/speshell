@@ -101,14 +101,13 @@ export component DeviceRow inherits Pressable {
                 Label { text: root.battery + "%"; font-weight: 600; color: root.battery > 15 ? Theme.subtext : Theme.error; }
             }
             if root.actions.length > 0: Rectangle {
-                horizontal-stretch: 0; min-width: root.revealed ? trailing.min-width : 0px;
+                cross-axis-self-alignment: center; horizontal-stretch: 0; min-width: root.revealed ? trailing.min-width : 0px;
                 preferred-width: root.revealed ? trailing.preferred-width : 0px; clip: true;
                 opacity: root.revealed ? 1 : 0;
                 animate opacity { duration: Theme.anim-fast; }
                 trailing := HorizontalLayout {
                     spacing: Theme.spacing-tiny; alignment: end;
                     for action[index] in root.actions: Button {
-                        cross-axis-self-alignment: center;
                         text: action.text; icon: action.icon; kind: action.kind;
                         enabled: !action.disabled;
                         clicked => { root.action(action.id); }
