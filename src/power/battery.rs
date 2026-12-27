@@ -12,7 +12,7 @@ use crate::core::{
     bus::{self, Follow, Mirror, News, Part},
     settings, windows,
 };
-use crate::{BatteryState, PanelName, PeripheralBattery};
+use crate::{BatteryState, PanelName, PeripheralBattery, Tone};
 
 const UPOWER: &str = "org.freedesktop.UPower";
 const ROOT: &str = "/org/freedesktop/UPower";
@@ -145,11 +145,11 @@ fn publish() {
     let (low, critical) = (cfg.battery.low_level, cfg.battery.critical_level);
     let (d, on_battery) = (Device::at(DISPLAY), on_battery());
     let (available, percent) = (d.laptop_battery(), d.rounded());
-    let tone = match (on_battery, percent) {
-        (false, _) => "success",
-        (_, p) if p <= critical => "error",
-        (_, p) if p <= low => "warning",
-        _ => "accent",
+    let tone = match percent {
+        _ if !available || !on_battery => Tone::Neutral,
+        p if p <= critical => Tone::Error,
+        p if p <= low => Tone::Warning,
+        _ => Tone::Neutral,
     };
     let resting = !on_battery && matches!(d.state, FULL | PENDING_CHARGE);
     let icon = match percent {
@@ -180,8 +180,7 @@ fn publish() {
         on_battery,
         percent: percent as i32,
         icon: icon.into(),
-        tone: tone.into(),
-        alert_tone: if available && matches!(tone, "warning" | "error") { tone.into() } else { "".into() },
+        tone,
         bar_text: if available && !resting { format!("{percent}%").into() } else { "".into() },
         detail: detail.into(),
         watts: watts.into(),

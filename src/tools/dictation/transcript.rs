@@ -3,12 +3,11 @@
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Word {
     text: String,
-    start: f64,
     end: f64,
 }
 
 impl Word {
-    pub(super) fn append(words: &mut Vec<Self>, piece: &str, start: f64, end: f64) {
+    pub(super) fn append(words: &mut Vec<Self>, piece: &str, end: f64) {
         // A control character becomes a keystroke in the focused window.
         let text: String = piece.chars().filter(|c| !c.is_control()).collect();
         if text.is_empty() || special_token(&text) {
@@ -20,7 +19,7 @@ impl Word {
             last.text.push_str(&text);
             last.end = end;
         } else {
-            words.push(Self { text, start, end });
+            words.push(Self { text, end });
         }
     }
 }
@@ -91,7 +90,6 @@ impl Stream {
 
     pub(super) fn apply_pass(&mut self, mut heard: Vec<Word>, length: f64) -> (String, String) {
         for word in &mut heard {
-            word.start += self.offset;
             word.end += self.offset;
         }
         let words = after_repeat(self.committed(), &heard).to_vec();
@@ -118,7 +116,7 @@ mod tests {
     fn joins_parakeet_tokens_and_strips_control_keys() {
         let mut words = Vec::new();
         for text in ["A", "man", "hã", ",", " ", "sim", "!\r\n", "[_BEG_]"] {
-            Word::append(&mut words, text, 0.0, 0.5);
+            Word::append(&mut words, text, 0.5);
         }
         assert_eq!(text_of(&words), "Amanhã, sim!");
         assert_eq!(words.len(), 2);
@@ -126,8 +124,7 @@ mod tests {
 
     #[test]
     fn streaming_settle_agrees_across_passes_and_trims() {
-        let pass =
-            |text: &str| text.split(' ').enumerate().map(|(i, w)| Word { text: format!(" {w}"), start: i as f64, end: i as f64 + 0.5 }).collect::<Vec<_>>();
+        let pass = |text: &str| text.split(' ').enumerate().map(|(i, w)| Word { text: format!(" {w}"), end: i as f64 + 0.5 }).collect::<Vec<_>>();
         let shown = |settled: &str, pending: &str| (settled.to_string(), pending.to_string());
         let mut st = Stream::default();
         assert_eq!(st.apply_pass(pass("olá mundo"), 2.0), shown("", "olá mundo"));

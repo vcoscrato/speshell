@@ -9,7 +9,7 @@ import { Clock, ClockPanel } from "../clock/clock.slint";
 import { Timers } from "../clock/timer.slint";
 import { Display } from "../display/display.slint";
 import { Bluetooth } from "../network/bluetooth.slint";
-import { Network } from "../network/network.slint";
+import { Network, VpnPromptKind } from "../network/network.slint";
 import { NotificationsPanel } from "../notifications/notifications.slint";
 import { Power } from "../power/power.slint";
 import { Weather } from "../weather/weather.slint";
@@ -184,7 +184,7 @@ export component Dashboard inherits Rectangle {
     property <length> cards-height: root.layout.height - root.cards-y;
     // A page has a field open, or a menu on its way, whose focus goes with it.
     property <bool> asking: root.page == PanelName.weather ? Weather.editing-location
-        : root.page == PanelName.network ? Network.state.password-for != "" || Network.vpn-prompt.kind != ""
+        : root.page == PanelName.network ? Network.state.password-for != "" || Network.vpn-prompt.kind != VpnPromptKind.none
         : root.page == PanelName.tray-menu && Tray.menu.loading;
     // How far the page goes on past the card while it asks, at its end, whether to keep a display's change.
     property <length> question: root.page == PanelName.display && Display.seconds-left >= 0 ? max(0px, panel.preferred-height - view.height) : 0px;

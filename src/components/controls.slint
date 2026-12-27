@@ -482,7 +482,6 @@ export component Slider {
         if root.themed: ThemeKnob {
             width: parent.width; height: parent.height; travel: knob.x; hovered: touch.has-hover || root.guided;
             pressed: touch.pressed; pointer-x: root.held ? touch.mouse-x - knob.x : knob.width / 2;
-            pointer-y: root.held ? touch.mouse-y - knob.y : knob.height / 2;
         }
         FocusRing {
             x: -Theme.outline-width; y: -Theme.outline-width; width: parent.width + Theme.outline-width * 2;

@@ -5,10 +5,10 @@ use std::cell::RefCell;
 use slint::ComponentHandle;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
-use crate::ConfigErrorWindow;
-use crate::core::settings::{self, Phase, Tone};
+use crate::core::settings::{self, Phase};
 use crate::core::{compositor, windows};
 use crate::platform::{self, LayerSpec, with_spec};
+use crate::{ConfigErrorWindow, Tone};
 
 thread_local! {
     static WINDOW: RefCell<Option<ConfigErrorWindow>> = const { RefCell::new(None) };
@@ -68,7 +68,7 @@ fn follow() {
             let (feedback, tone) = settings::feedback();
             crate::slint_set!(window,
                 set_path => settings::path().display().to_string().into(), set_report => settings::error_report().into(),
-                set_feedback => feedback.into(), set_feedback_tone => tone as i32,
+                set_feedback => feedback.into(), set_feedback_tone => tone,
             );
             let _ = window.show();
         }

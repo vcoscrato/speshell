@@ -1,4 +1,4 @@
-import { Theme } from "../components/theme.slint";
+import { Theme, Tone } from "../components/theme.slint";
 import { Icon, Label, LabelRole, FocusRing, ProgressBar } from "../components/base.slint";
 import { Pressable, ButtonKind, IconButton, ToggleSwitch, SegmentedControl } from "../components/controls.slint";
 import { PanelTitle, SectionHeader, SettingRow, DeviceRow, Notice } from "../components/layout.slint";
@@ -7,8 +7,8 @@ export struct PeripheralBattery { name: string, icon: string, percent: int }
 
 export struct BatteryState {
     available: bool, on-battery: bool, percent: int, icon: string,
-    // "success", "accent", "warning" or "error", and the same for the bar, only when it warns.
-    tone: string, alert-tone: string,
+    // Warning or error while it runs low.
+    tone: Tone,
     bar-text: string, detail: string, watts: string,
     // -1 while unknown.
     health: int,
@@ -56,7 +56,7 @@ component PowerModeRow inherits VerticalLayout {
 }
 
 export component BatteryPanel inherits VerticalLayout {
-    property <color> tone: Power.battery.tone == "error" ? Theme.error : Power.battery.tone == "warning" ? Theme.warning : Theme.accent;
+    property <color> tone: Theme.tint(Power.battery.tone, Theme.accent);
     min-width: 0px; preferred-width: Theme.panel-width; padding: Theme.spacing-large; spacing: Theme.spacing-medium;
     HorizontalLayout {
         PanelTitle { cross-axis-self-alignment: center; title: "Battery"; detail: Power.battery.detail; horizontal-stretch: 1; }

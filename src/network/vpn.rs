@@ -17,7 +17,7 @@ use slint::{SharedString, VecModel};
 
 use super::nm;
 use crate::core::{self, bus, windows};
-use crate::{VpnItem, VpnPrompt};
+use crate::{VpnItem, VpnPrompt, VpnPromptKind};
 
 enum Kind {
     Connect,
@@ -28,8 +28,7 @@ enum Kind {
 #[derive(Clone, Default)]
 struct Prompt {
     uuid: String,
-    /// "login", "question", or "choice".
-    kind: &'static str,
+    kind: VpnPromptKind,
     message: String,
     label: String,
     masked: bool,
@@ -170,7 +169,7 @@ fn ask_login(message: &str) {
         let Some(x) = &s.session else { return };
         s.prompt = Some(Prompt {
             uuid: x.uuid.clone(),
-            kind: "login",
+            kind: VpnPromptKind::Login,
             message: message.into(),
             user: x.user.clone(),
             need_user: x.user.is_empty() || !message.is_empty(),
@@ -184,7 +183,7 @@ fn ask_login(message: &str) {
 pub fn submit_login(user: &str, password: &str) {
     let live = with(|s| {
         let (x, asked) = (s.session.as_mut()?, s.prompt.as_ref()?);
-        if asked.kind != "login" || password.is_empty() || (asked.need_user && user.is_empty()) {
+        if asked.kind != VpnPromptKind::Login || password.is_empty() || (asked.need_user && user.is_empty()) {
             return None;
         }
         x.password = password.into();
@@ -361,7 +360,7 @@ fn prompted() {
         if !x.openconnect {
             let (label, field) = nmcli_prompt(tail).unwrap_or_else(|| (tail.trim().trim_end_matches(':').to_string(), String::new()));
             let masked = !one_time(&format!("{label} {field}"));
-            let prompt = Prompt { masked, ..prompt("question", label) };
+            let prompt = Prompt { masked, ..prompt(VpnPromptKind::Question, label) };
             x.field = field.clone();
             if masked && !x.fresh && field.contains('.') && x.tried.insert(field.clone()) {
                 return Some(Ask::Lookup(prompt, field, s.generation));
@@ -373,14 +372,14 @@ fn prompted() {
             return Some(Ask::Fail("This VPN signs in through a web browser, which Speshell can't do."));
         }
         if let Some((label, choices)) = choice(tail) {
-            return Some(Ask::Prompt(Prompt { choices, ..prompt("choice", label) }));
+            return Some(Ask::Prompt(Prompt { choices, ..prompt(VpnPromptKind::Choice, label) }));
         }
         if !message.is_empty() && lines[..lines.len().saturating_sub(1)].iter().any(|l| l.trim() == message) {
             return Some(Ask::Login);
         }
         let lower = tail.to_lowercase();
         let masked = !["user", "name", "group", "realm"].iter().any(|w| lower.contains(w));
-        Some(Ask::Prompt(Prompt { masked, ..prompt("question", tail.trim().trim_end_matches(':').to_string()) }))
+        Some(Ask::Prompt(Prompt { masked, ..prompt(VpnPromptKind::Question, tail.trim().trim_end_matches(':').to_string()) }))
     });
     match ask {
         Some(Ask::Lookup(prompt, field, generation)) => {
@@ -436,11 +435,11 @@ fn one_time(text: &str) -> bool {
 pub fn answer(text: &str) {
     let ok = with(|s| {
         let (x, asked) = (s.session.as_mut()?, s.prompt.take()?);
-        if asked.kind == "login" {
+        if asked.kind == VpnPromptKind::Login {
             s.prompt = Some(asked);
             return None;
         }
-        if asked.kind == "choice" {
+        if asked.kind == VpnPromptKind::Choice {
             x.authgroup = text.into();
         } else if !x.openconnect && x.field.find('.').is_some_and(|i| i > 0) && !one_time(&format!("{} {}", asked.label, x.field)) {
             x.answers.push((x.field.clone(), text.into()));
@@ -595,7 +594,7 @@ pub fn publish() {
     CHOICES.with(|m| crate::components::sync_rows(m, options));
     let prompt = VpnPrompt {
         uuid: prompt.uuid.into(),
-        kind: prompt.kind.into(),
+        kind: prompt.kind,
         message: prompt.message.into(),
         label: prompt.label.into(),
         masked: prompt.masked,

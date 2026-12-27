@@ -136,18 +136,6 @@ export component Chip inherits Rectangle {
     Icon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; name: root.icon; busy: root.busy; size: 20px; tint: root.tint; }
 }
 
-export component Pill inherits Rectangle {
-    in property <string> text;
-    in property <color> tone: Theme.accent;
-    in property <color> text-color: root.tone;
-    min-width: label.preferred-width + Theme.spacing-small * 2; max-width: self.min-width;
-    min-height: max(Theme.icon-medium, label.preferred-height + Theme.spacing-tiny); max-height: self.min-height;
-    border-radius: self.height / 2; background: root.tone.with-alpha(Theme.tint-strong);
-    label := Label {
-        role: LabelRole.caption; text: root.text; font-weight: 700; color: root.text-color; horizontal-alignment: center;
-    }
-}
-
 export component ProgressBar inherits Rectangle {
     in property <float> value;
     in property <color> fill: Theme.accent;

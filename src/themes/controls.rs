@@ -124,13 +124,13 @@ fn hand_of(s: &KnobState) -> Hand {
         checked: s.checked,
         hovered: s.hovered,
         pressed: s.pressed,
-        pointer: (s.pointer_x, s.pointer_y),
+        pointer: s.pointer_x,
         switch_area: (s.area_width > 0.0).then(|| Rect::new(s.area_x, s.area_y, s.area_width, s.area_height)),
     }
 }
 
 fn at_rest(hand: &Hand) -> Hand {
-    Hand { hovered: false, pressed: false, pointer: (0.0, 0.0), ..*hand }
+    Hand { hovered: false, pressed: false, pointer: 0.0, ..*hand }
 }
 
 fn place(image: &Image, at: (f32, f32), size: (f32, f32), origin: (f32, f32), scale: f32) -> KnobPicture {

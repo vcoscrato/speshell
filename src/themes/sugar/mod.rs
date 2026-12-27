@@ -115,7 +115,7 @@ impl SugarKnob {
             0.0
         } else {
             let s = h.size.max(1.0);
-            1.0 - (((h.pointer.0 - h.size / 2.0).abs() - s) / (s * 5.0)).clamp(0.0, 1.0)
+            1.0 - (((h.pointer - h.size / 2.0).abs() - s) / (s * 5.0)).clamp(0.0, 1.0)
         }
     }
 

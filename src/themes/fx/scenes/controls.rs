@@ -142,15 +142,8 @@ pub(super) fn controls_scene(look: &Look, out: &Path, speed: f32) -> Result<Stri
     let end = 4.4 + 0.6 / speed.max(0.01);
     let fx_clock = EffectClock::new(0, speed);
     let mut fx = look.interactions(fx_clock);
-    let hand = |size: f32, travel: f32, hovered: bool, pressed: bool, pointer: (f32, f32)| Hand {
-        size,
-        travel,
-        checked: true,
-        hovered,
-        pressed,
-        pointer,
-        switch_area: None,
-    };
+    let hand =
+        |size: f32, travel: f32, hovered: bool, pressed: bool, pointer: f32| Hand { size, travel, checked: true, hovered, pressed, pointer, switch_area: None };
     let volume_at = |t: f32| if t < 1.2 { ease(0.2, 0.85, 0.3, 1.1, t) } else { ease(0.85, 0.45, 1.3, 1.6, t) };
     let dragging = |t: f32| (t > 0.25 && t < 1.15) || (t > 1.25 && t < 1.65);
     let brightness_at = |t: f32| 0.4 + 0.05 * [1.8, 1.9, 2.0, 2.1].iter().filter(|s| t >= **s).count() as f32;
@@ -169,15 +162,15 @@ pub(super) fn controls_scene(look: &Look, out: &Path, speed: f32) -> Result<Stri
         }
     };
     let (size0, x0) = volume_knob(0.0);
-    let mut volume = look.theme.knob(&hand(size0, x0, true, false, (volume_pointer(0.0, x0) - x0, 10.0 - (10.0 - size0 / 2.0))));
-    let mut brightness = look.theme.knob(&hand(18.0, brightness_at(0.0) * 282.0, false, false, (230.0 - brightness_at(0.0) * 282.0, 9.0)));
+    let mut volume = look.theme.knob(&hand(size0, x0, true, false, volume_pointer(0.0, x0) - x0));
+    let mut brightness = look.theme.knob(&hand(18.0, brightness_at(0.0) * 282.0, false, false, 230.0 - brightness_at(0.0) * 282.0));
     let switch_hand = |on: bool, x: f32, hovered: bool| Hand {
         size: 20.0,
         travel: x,
         checked: on,
         hovered,
         pressed: false,
-        pointer: (22.0 - x, 10.0),
+        pointer: 22.0 - x,
         switch_area: Some(Rect::new(-x, -3.0, 44.0, 26.0)),
     };
     let mut switch = look.theme.knob(&switch_hand(false, 3.0, false));
@@ -252,8 +245,8 @@ pub(super) fn controls_scene(look: &Look, out: &Path, speed: f32) -> Result<Stri
         let k = ((t - switch_at) / 0.18).min(1.0);
         let thumb_x = if switch_on { 3.0 + 18.0 * k } else { 21.0 - 18.0 * k.max(0.0) };
         // The knobs follow their controls, and every effect steps a virtual 1/60 s.
-        volume.set(&hand(vs, vx, t < 2.1, dragging(t), (volume_pointer(t, vx) - vx, vs / 2.0)));
-        brightness.set(&hand(18.0, bx, t > 1.7 && t < 2.3, false, (230.0 - bx, 9.0)));
+        volume.set(&hand(vs, vx, t < 2.1, dragging(t), volume_pointer(t, vx) - vx));
+        brightness.set(&hand(18.0, bx, t > 1.7 && t < 2.3, false, 230.0 - bx));
         switch.set(&switch_hand(switch_on, thumb_x, t > 3.1 && t < 4.25));
         for k in [&mut volume, &mut brightness, &mut switch] {
             k.advance(1.0 / 60.0);

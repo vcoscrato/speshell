@@ -16,7 +16,7 @@ use crate::bar::panels;
 use crate::components::sync_rows;
 use crate::core::{self, Task, ipc, launch, settings, windows};
 use crate::themes;
-use crate::{PanelName, WeatherDay, WeatherHour, WeatherState};
+use crate::{PanelName, WeatherDay, WeatherHour, WeatherPhase, WeatherSky, WeatherState};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30 * 60);
 const RETRY_INTERVAL: Duration = Duration::from_secs(2 * 60);
@@ -55,13 +55,12 @@ struct State {
 }
 
 impl State {
-    fn phase(&self) -> &'static str {
+    fn phase(&self) -> WeatherPhase {
         match self.trouble {
-            _ if self.forecast.is_some() => "ready",
-            _ if self.fetch.is_some() => "loading",
-            Some(Trouble::Offline) => "offline",
-            Some(Trouble::Unknown) => "unknown",
-            None => "",
+            _ if self.forecast.is_some() => WeatherPhase::Ready,
+            Some(Trouble::Offline) if self.fetch.is_none() => WeatherPhase::Offline,
+            Some(Trouble::Unknown) if self.fetch.is_none() => WeatherPhase::Unknown,
+            _ => WeatherPhase::Loading,
         }
     }
 
@@ -89,36 +88,36 @@ fn detect_imperial() -> bool {
     ["LC_ALL", "LC_MEASUREMENT", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).is_some_and(|v| is_us_locale(&v))
 }
 
-fn wmo(code: i64, day: bool) -> (&'static str, &'static str) {
-    let clear = if day { "weather-clear" } else { "weather-night" };
-    let partly = if day { "weather-partly" } else { "weather-partly-night" };
+fn wmo(code: i64, day: bool) -> (&'static str, WeatherSky) {
+    let clear = if day { WeatherSky::Clear } else { WeatherSky::Night };
+    let partly = if day { WeatherSky::Partly } else { WeatherSky::PartlyNight };
     match code {
         0 => ("Clear", clear),
         1 => ("Mainly clear", partly),
         2 => ("Partly cloudy", partly),
-        3 => ("Overcast", "weather-cloudy"),
-        45 => ("Fog", "weather-fog"),
-        48 => ("Freezing fog", "weather-fog"),
-        51 => ("Light drizzle", "weather-rain"),
-        53 => ("Drizzle", "weather-rain"),
-        55 => ("Heavy drizzle", "weather-rain"),
-        56 | 57 => ("Freezing drizzle", "weather-rain"),
-        61 => ("Light rain", "weather-rain"),
-        63 => ("Rain", "weather-rain"),
-        65 => ("Heavy rain", "weather-rain"),
-        66 | 67 => ("Freezing rain", "weather-rain"),
-        71 => ("Light snow", "weather-snow"),
-        73 => ("Snow", "weather-snow"),
-        75 => ("Heavy snow", "weather-snow"),
-        77 => ("Snow grains", "weather-snow"),
-        80 => ("Light showers", "weather-rain"),
-        81 => ("Showers", "weather-rain"),
-        82 => ("Heavy showers", "weather-rain"),
-        85 => ("Snow showers", "weather-snow"),
-        86 => ("Heavy snow showers", "weather-snow"),
-        95 => ("Thunderstorm", "weather-storm"),
-        96 | 99 => ("Thunderstorm with hail", "weather-storm"),
-        _ => ("Unknown", "weather-cloudy"),
+        3 => ("Overcast", WeatherSky::Cloudy),
+        45 => ("Fog", WeatherSky::Fog),
+        48 => ("Freezing fog", WeatherSky::Fog),
+        51 => ("Light drizzle", WeatherSky::Rain),
+        53 => ("Drizzle", WeatherSky::Rain),
+        55 => ("Heavy drizzle", WeatherSky::Rain),
+        56 | 57 => ("Freezing drizzle", WeatherSky::Rain),
+        61 => ("Light rain", WeatherSky::Rain),
+        63 => ("Rain", WeatherSky::Rain),
+        65 => ("Heavy rain", WeatherSky::Rain),
+        66 | 67 => ("Freezing rain", WeatherSky::Rain),
+        71 => ("Light snow", WeatherSky::Snow),
+        73 => ("Snow", WeatherSky::Snow),
+        75 => ("Heavy snow", WeatherSky::Snow),
+        77 => ("Snow grains", WeatherSky::Snow),
+        80 => ("Light showers", WeatherSky::Rain),
+        81 => ("Showers", WeatherSky::Rain),
+        82 => ("Heavy showers", WeatherSky::Rain),
+        85 => ("Snow showers", WeatherSky::Snow),
+        86 => ("Heavy snow showers", WeatherSky::Snow),
+        95 => ("Thunderstorm", WeatherSky::Storm),
+        96 | 99 => ("Thunderstorm with hail", WeatherSky::Storm),
+        _ => ("Unknown", WeatherSky::Cloudy),
     }
 }
 
@@ -231,12 +230,10 @@ fn spot_hm(ts: i64, tz: FixedOffset) -> String {
 fn view(s: &State, now_secs: i64) -> (WeatherState, Vec<WeatherHour>, Vec<WeatherDay>) {
     let base = WeatherState {
         enabled: s.enabled,
-        phase: s.phase().into(),
+        phase: s.phase(),
         busy: s.fetch.is_some(),
         location: s.location.as_str().into(),
-        current_icon: "weather-cloudy".into(),
-        sun_icon: "weather-sunset".into(),
-        sun_time: "–".into(),
+        sky: WeatherSky::Cloudy,
         ..Default::default()
     };
     let Some((_, r)) = &s.forecast else {
@@ -247,28 +244,28 @@ fn view(s: &State, now_secs: i64) -> (WeatherState, Vec<WeatherHour>, Vec<Weathe
     let ahead = || (0..h_len).filter(|&i| r.hourly.time[i] + 3600 > now_secs).skip(1);
     let sky = |i: usize| wmo(r.hourly.weather_code[i], r.hourly.is_day.get(i).copied().unwrap_or(1) == 1).1;
     let hour = |ts| DateTime::from_timestamp(ts, 0).map_or_else(String::new, |dt| dt.with_timezone(&tz).format("%H").to_string());
-    let (condition, icon) = wmo(r.current.weather_code, r.current.is_day == 1);
-    let now = WeatherHour { time: "Now".into(), icon: icon.into(), temp: temp(r.current.temperature_2m).into(), ..Default::default() };
+    let (condition, now_sky) = wmo(r.current.weather_code, r.current.is_day == 1);
+    let now = WeatherHour { time: "Now".into(), sky: now_sky, temp: temp(r.current.temperature_2m).into(), ..Default::default() };
     let hours = std::iter::once(now)
         .chain(ahead().take(6).map(|i| {
             let rain = r.hourly.precipitation_probability.get(i).and_then(|v| *v).unwrap_or(0.0);
             WeatherHour {
                 time: hour(r.hourly.time[i]).into(),
-                icon: sky(i).into(),
+                sky: sky(i),
                 temp: temp(r.hourly.temperature_2m[i]).into(),
                 rain: format!("{}%", rain.round() as i64).into(),
                 show_rain: rain >= 20.0,
             }
         }))
         .collect();
-    let falls = |icon| match icon {
-        "weather-rain" => Some("Rain"),
-        "weather-storm" => Some("Storms"),
-        "weather-snow" => Some("Snow"),
+    let falls = |sky| match sky {
+        WeatherSky::Rain => Some("Rain"),
+        WeatherSky::Storm => Some("Storms"),
+        WeatherSky::Snow => Some("Snow"),
         _ => None,
     };
     // When it next rains, or stops, within half a day; else how it feels.
-    let turn = ahead().take(12).find(|&i| falls(sky(i)).is_some() != falls(icon).is_some());
+    let turn = ahead().take(12).find(|&i| falls(sky(i)).is_some() != falls(now_sky).is_some());
     let outlook = turn.map_or_else(
         || format!("Feels like {}", temp(r.current.apparent_temperature)),
         |i| format!("{} from {}", falls(sky(i)).unwrap_or("Dry"), spot_hm(r.hourly.time[i], tz)),
@@ -295,7 +292,7 @@ fn view(s: &State, now_secs: i64) -> (WeatherState, Vec<WeatherHour>, Vec<Weathe
             WeatherDay {
                 name: if idx == 0 { "Today".into() } else { date.format("%a").to_string().into() },
                 today: idx == 0,
-                icon: wmo(r.daily.weather_code[i], true).1.into(),
+                sky: wmo(r.daily.weather_code[i], true).1,
                 low: temp(low).into(),
                 high: temp(high).into(),
                 range_start: start,
@@ -312,13 +309,12 @@ fn view(s: &State, now_secs: i64) -> (WeatherState, Vec<WeatherHour>, Vec<Weathe
     let (sun_icon, sun_time) = match next_sun {
         Some((true, ts)) => ("weather-sunrise", spot_hm(ts, tz)),
         Some((false, ts)) => ("weather-sunset", spot_hm(ts, tz)),
-        None => ("weather-sunset", "–".into()),
+        None => ("", String::new()),
     };
     let state = WeatherState {
-        ready: true,
         place: s.spot.as_ref().map_or("", |sp| sp.place.as_str()).into(),
         current_temp: temp(r.current.temperature_2m).into(),
-        current_icon: icon.into(),
+        sky: now_sky,
         condition: condition.into(),
         outlook: outlook.into(),
         humidity: format!("{}%", r.current.relative_humidity_2m.round() as i64).into(),
@@ -474,8 +470,9 @@ fn handle_ipc(args: &str) -> Option<String> {
                 [condition, &temp(r.current.temperature_2m), place].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ")
             } else {
                 match s.phase() {
-                    "unknown" => format!("unknown: {}", s.location),
-                    phase => phase.into(),
+                    WeatherPhase::Unknown => format!("unknown: {}", s.location),
+                    WeatherPhase::Offline => "offline".into(),
+                    WeatherPhase::Loading | WeatherPhase::Ready => "loading".into(),
                 }
             }
         }),
@@ -587,7 +584,7 @@ mod tests {
         assert_eq!(hours[1].time, "20"); // 1700003600 UTC is 23:13:20 -> UTC-3 is 20:13
         assert_eq!(hours[1].temp, "23°");
         assert!(hours[1].show_rain && !hours[2].show_rain);
-        assert_eq!(hours[3].icon, "weather-night");
+        assert_eq!(hours[3].sky, WeatherSky::Night);
         assert_eq!(days.len(), 2);
         assert_eq!(days[0].name, "Today");
         assert_eq!(days[1].name, "Wed"); // 2023-11-15 in UTC-3

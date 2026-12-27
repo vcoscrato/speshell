@@ -500,7 +500,7 @@ pub fn start() {
         if let windows::Win::Gate(w) = w {
             crate::slint_set!(w.global::<crate::Gate>(),
                 set_users => ModelRc::from(user_labels.clone()), set_sessions => ModelRc::from(session_names.clone()),
-                on_submit => |o, t| submit(&o, t), on_cancel => |_| cancel(),
+                on_submit => |o, t| submit(&o, t), on_cancel => cancel,
                 on_pick_user => pick_user, on_pick_session => pick_session, on_power => power,
             );
         }

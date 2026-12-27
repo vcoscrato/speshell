@@ -114,7 +114,7 @@ export global Gate {
     in property <[string]> users;
     in property <[string]> sessions;
     callback submit(string, string);
-    callback cancel(string);
+    callback cancel();
     callback claim(string, string);
     callback pick-user(int);
     callback pick-session(int);
@@ -144,7 +144,7 @@ export component GateWindow inherits Window {
     function escape() {
         if root.draft != "" {
             root.draft = "";
-        } else { Gate.cancel(root.output); }
+        } else { Gate.cancel(); }
     }
     background: Theme.crust; default-font-family: Theme.font-family; forward-focus: keys;
     changed resting => {

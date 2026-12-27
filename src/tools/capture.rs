@@ -11,7 +11,7 @@ use std::{
     time::SystemTime,
 };
 
-use super::{basename, preview, selection_color, toast_open};
+use super::{Tool, basename, preview, selection_color, toast_open};
 use crate::core::{self, compositor, files, launch, paths, settings};
 use crate::{clipboard, notifications, themes};
 
@@ -174,8 +174,8 @@ async fn record(mut cmd: Command) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) async fn run(id: &str, mode: &str) -> io::Result<()> {
-    if id == "color" {
+pub(super) async fn run(tool: Tool, screen: bool) -> io::Result<()> {
+    if tool == Tool::Color {
         if let Some(value) = select(true).await?
             && value.len() == 7
             && value.starts_with('#')
@@ -186,8 +186,8 @@ pub(super) async fn run(id: &str, mode: &str) -> io::Result<()> {
         }
         return Ok(());
     }
-    let mut cmd = program(if id == "record" { "wf-recorder" } else { "grim" });
-    if mode == "screen" {
+    let mut cmd = program(if tool == Tool::Record { "wf-recorder" } else { "grim" });
+    if screen {
         let output = compositor::focused_output();
         if !output.is_empty() {
             cmd.args(["-o", &output]);
@@ -197,9 +197,11 @@ pub(super) async fn run(id: &str, mode: &str) -> io::Result<()> {
     } else {
         return Ok(());
     }
-    match id {
-        "record" => record(cmd).await,
-        "screenshot" => screenshot(cmd).await,
-        _ => recognize(cmd, id == "ocr").await,
+    match tool {
+        Tool::Record => record(cmd).await,
+        Tool::Screenshot => screenshot(cmd).await,
+        Tool::Ocr => recognize(cmd, true).await,
+        Tool::Qr => recognize(cmd, false).await,
+        Tool::Color | Tool::Dictate => Ok(()),
     }
 }

@@ -88,8 +88,6 @@ struct RawMonitor {
     x: i64,
     y: i64,
     mirror_of: String,
-    physical_width: f64,
-    physical_height: f64,
     active_workspace: WorkspaceRef,
     special_workspace: WorkspaceRef,
 }
@@ -392,8 +390,6 @@ pub struct Monitor {
     pub x: i64,
     pub y: i64,
     pub mirror_of: String,
-    /// Its diagonal, to the half inch; 0 when it doesn't say.
-    pub inches: f64,
 }
 
 pub fn parse_mode(text: &str) -> Option<(i64, i64, f64)> {
@@ -429,7 +425,6 @@ fn parse_monitor(m: &RawMonitor, names: &HashMap<i64, String>) -> Option<Monitor
         x: m.x,
         y: m.y,
         mirror_of: m.mirror_of.parse().ok().and_then(|id| names.get(&id).cloned()).unwrap_or_default(),
-        inches: (m.physical_width.hypot(m.physical_height) / 25.4 * 2.0).round() / 2.0,
     })
 }
 

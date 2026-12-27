@@ -21,6 +21,7 @@ use crate::themes::{
     fx::Look,
     library::{Library, Version},
 };
+use crate::tools::{Mode, Tool};
 use crate::{LauncherResult, LauncherScope as Scope, LauncherSection, LauncherWindow, PanelName};
 
 const ICON_CACHE_MAX: usize = 512;
@@ -28,9 +29,9 @@ const ICON_CACHE_MAX: usize = 512;
 #[derive(Clone)]
 pub(super) enum Action {
     Tool {
-        id: String,
-        mode: String,
-        secondary: String,
+        tool: Tool,
+        mode: Mode,
+        secondary: Option<Mode>,
         busy: bool,
     },
     Theme(String),

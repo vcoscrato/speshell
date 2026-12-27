@@ -1,4 +1,4 @@
-import { Theme } from "../components/theme.slint";
+import { Theme, Tone } from "../components/theme.slint";
 import { Label, LabelRole, Chip, Surface } from "../components/base.slint";
 import { Button, ButtonKind } from "../components/controls.slint";
 
@@ -6,7 +6,7 @@ export component ConfigErrorWindow inherits Window {
     in property <string> path;
     in property <string> report;
     in property <string> feedback;
-    in property <int> feedback-tone;
+    in property <Tone> feedback-tone;
     in property <bool> behind;
     callback quit();
     callback open-config();
@@ -52,7 +52,7 @@ export component ConfigErrorWindow inherits Window {
                     spacing: Theme.spacing-small;
                     Label {
                         horizontal-stretch: 1; text: root.feedback;
-                        color: root.feedback-tone == 1 ? Theme.success : root.feedback-tone == 2 ? Theme.error : Theme.subtext;
+                        color: Theme.tint(root.feedback-tone, Theme.subtext);
                     }
                     Button { text: "Quit"; icon: "close"; clicked => { root.quit(); } }
                     Button { text: "Open config"; icon: "folder-open"; clicked => { root.open-config(); } }

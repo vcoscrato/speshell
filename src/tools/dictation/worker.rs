@@ -48,7 +48,7 @@ pub(crate) fn run(dir: &Path) -> Result<(), Box<dyn Error>> {
         let pass = model.transcribe_samples(samples, RATE as u32, 1, Some(TimestampMode::Tokens))?;
         let mut words = Vec::new();
         for token in pass.tokens {
-            Word::append(&mut words, &token.text, token.start.into(), token.end.into());
+            Word::append(&mut words, &token.text, token.end.into());
         }
         serde_json::to_writer(&mut output, &words)?;
         writeln!(output)?;

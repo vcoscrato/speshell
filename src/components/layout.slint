@@ -1,6 +1,6 @@
 // What panels are laid out with: titles, sections, setting and device rows, notices and empty states.
 import { Theme } from "theme.slint";
-import { Icon, Label, LabelRole, FocusRing, Chip, Pill } from "base.slint";
+import { Icon, Label, LabelRole, FocusRing, Chip } from "base.slint";
 import { Pressable, Button, Action } from "controls.slint";
 
 // The top of a panel: its name, and what it does as a whole at the right.
@@ -21,14 +21,10 @@ export component PanelTitle inherits HorizontalLayout {
 // The name of a group of rows.
 export component SectionHeader {
     in property <string> title;
-    in property <int> count;
     min-height: Theme.control-height-small; max-height: self.min-height;
     HorizontalLayout {
         padding-left: Theme.spacing-small; padding-right: Theme.spacing-small; spacing: Theme.spacing-small;
         Label { role: LabelRole.section; text: root.title; horizontal-stretch: 0; }
-        if root.count > 0: Pill {
-            cross-axis-self-alignment: center; text: root.count; tone: Theme.overlay; text-color: Theme.subtext;
-        }
         Rectangle { horizontal-stretch: 1; }
         HorizontalLayout {
             spacing: Theme.spacing-tiny;

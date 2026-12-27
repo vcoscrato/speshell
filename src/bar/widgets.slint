@@ -14,7 +14,7 @@ import { Bluetooth } from "../network/bluetooth.slint";
 import { Network } from "../network/network.slint";
 import { PanelName, Panels } from "open.slint";
 import { Notifications } from "../notifications/notifications.slint";
-import { Weather, WeatherGlyph } from "../weather/weather.slint";
+import { Weather, WeatherGlyph, WeatherPhase } from "../weather/weather.slint";
 import { Input } from "../input/input.slint";
 import { Activity } from "../tools/tools.slint";
 import { Tray, TrayIcon } from "tray.slint";
@@ -66,7 +66,7 @@ export global Bar {
     out property <length> time-size: min(Theme.lettered(15px), root.state.height * 0.62);
     out property <length> weather-size: min(22px, root.size - Theme.spacing-tiny);
     out property <PanelName> open-panel: Panels.screen == root.monitor ? Panels.open : PanelName.none;
-    out property <bool> show-weather: Weather.state.enabled && (Weather.state.ready || Weather.state.phase == "unknown" || root.open-panel == PanelName.weather);
+    out property <bool> show-weather: Weather.state.enabled && (Weather.state.phase == WeatherPhase.ready || Weather.state.phase == WeatherPhase.unknown || root.open-panel == PanelName.weather);
     out property <int> chip-count: Timers.chips.length + Activity.chips.length + (Agenda.state.soon == "" ? 0 : 1);
 }
 
@@ -133,17 +133,17 @@ export component ClockButton inherits PanelButton {
 }
 
 component WeatherButton inherits PanelButton {
-    property <string> summary: !Weather.state.ready ? "" : root.joined(root.joined(Weather.state.condition, Weather.state.current-temp), Weather.state.place)
+    property <string> summary: Weather.state.phase != WeatherPhase.ready ? "" : root.joined(root.joined(Weather.state.condition, Weather.state.current-temp), Weather.state.place)
         + "\nHumidity " + Weather.state.humidity + " · Wind " + Weather.state.wind;
     pure function joined(a: string, b: string) -> string {
         a == "" ? b : b == "" ? a : a + " · " + b
     }
     panel: PanelName.weather; preferred-width: max(self.size, content.preferred-width);
-    label: Weather.state.phase == "unknown" ? "Weather: location not found" : root.summary != "" ? root.summary : "Weather";
+    label: Weather.state.phase == WeatherPhase.unknown ? "Weather: location not found" : root.summary != "" ? root.summary : "Weather";
     content := HorizontalLayout {
         alignment: center; spacing: Theme.spacing-small;
         padding-left: Bar.compact || Weather.state.current-temp == "" ? 0px : Theme.spacing-small; padding-right: self.padding-left;
-        WeatherGlyph { cross-axis-self-alignment: center; name: Weather.state.current-icon; size: Bar.weather-size; }
+        WeatherGlyph { cross-axis-self-alignment: center; sky: Weather.state.sky; size: Bar.weather-size; }
         if !Bar.compact && Weather.state.current-temp != "": Text {
             text: Weather.state.current-temp; font-size: Theme.font-body; font-weight: 600; color: Theme.text; vertical-alignment: center;
         }
@@ -175,9 +175,9 @@ export component ActivityChips inherits Rectangle {
         }
         for chip in (root.alone ? Activity.lasting : Activity.chips): BarButton {
             size: root.chip-size; compact: Bar.compact-chips; panel-button: false;
-            icon: chip.icon; busy: chip.busy; tone: Activity.tint(chip.tone); detail: chip.label + "  "; text: chip.elapsed; label: chip.tooltip;
-            clicked => { Activity.act(chip.id, false); }
-            right-clicked => { Activity.act(chip.id, true); }
+            icon: chip.icon; busy: chip.busy; tone: Theme.tint(chip.tone, Theme.highlight); detail: chip.label + "  "; text: chip.elapsed; label: chip.tooltip;
+            clicked => { Activity.act(chip.kind, false); }
+            right-clicked => { Activity.act(chip.kind, true); }
         }
     }
 }
@@ -252,7 +252,7 @@ component Widget inherits Rectangle {
         if root.name == "battery" && Power.battery.available: PanelButton {
             panel: PanelName.battery; icon: Power.battery.icon; text: Power.battery.bar-text;
             label: Power.battery.detail != "" ? "Battery: " + Power.battery.percent + "% · " + Power.battery.detail : "Battery: " + Power.battery.percent + "%";
-            tone: Power.battery.alert-tone == "error" ? Theme.error : Power.battery.alert-tone == "warning" ? Theme.warning : transparent;
+            tone: Theme.tint(Power.battery.tone, transparent);
         }
         if root.name == "power": PanelButton {
             panel: PanelName.power; icon: "power"; label: Power.state.updated ? "Power\nSpeshell was updated" : "Power";

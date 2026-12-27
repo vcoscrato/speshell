@@ -15,7 +15,7 @@ use crate::themes::{
 use crate::tools::{ToolRow, dictation::recent};
 
 fn tool(t: ToolRow) -> Extra {
-    let action = Action::Tool { id: t.id.into(), mode: t.mode.into(), secondary: t.secondary_mode.into(), busy: t.busy };
+    let action = Action::Tool { tool: t.tool, mode: t.mode, secondary: t.secondary_mode, busy: t.busy };
     let (mut result, entry) = row(t.title, t.about, t.icon, "TOOLS", action);
     result.primary = t.primary.into();
     result.secondary = t.secondary_label.into();

@@ -3,6 +3,9 @@ import "fonts/RacingSansOne.ttf";
 import "fonts/BerkshireSwash.ttf";
 import "fonts/YesevaOne.ttf";
 
+// How something stands, which gives it its color.
+export enum Tone { neutral, success, warning, error }
+
 // Rust supplies both palette and derived colors when a theme loads.
 export global Theme {
     in-out property <image> emblem;
@@ -37,6 +40,10 @@ export global Theme {
     out property <color> pressed-fill: card-hover.mix(surface2, 0.5);
     public pure function primary-fill(pressed: bool, hovered: bool) -> color {
         pressed ? accent.mix(crust, 0.85) : hovered ? accent.mix(text, 0.88) : accent
+    }
+    // The color of a tone; `neutral` is the one for something as it should be.
+    public pure function tint(tone: Tone, neutral: color) -> color {
+        tone == Tone.error ? error : tone == Tone.warning ? warning : tone == Tone.success ? success : neutral
     }
     in-out property <float> text-scale: 1.0;
     // The family of titles and big numbers, for a theme with its own.

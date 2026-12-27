@@ -4,7 +4,7 @@ export struct KnobPicture { image: image, x: length, y: length, width: length, h
 // What a knob is told: its control's state, as a theme's Knob takes it.
 export struct KnobState {
     id: int, x: length, y: length, size: length, travel: length, checked: bool, hovered: bool, pressed: bool, pointer-x: length,
-    pointer-y: length, area-x: length, area-y: length, area-width: length, area-height: length,
+    area-x: length, area-y: length, area-width: length, area-height: length,
 }
 
 export global Fx {
@@ -28,7 +28,6 @@ export component ThemeKnob {
     in property <bool> hovered;
     in property <bool> pressed;
     in property <length> pointer-x;
-    in property <length> pointer-y;
     in property <length> area-x;
     in property <length> area-y;
     in property <length> area-width;
@@ -44,7 +43,6 @@ export component ThemeKnob {
         hovered: root.hovered,
         pressed: root.pressed,
         pointer-x: root.pointer-x,
-        pointer-y: root.pointer-y,
         area-x: root.area-x,
         area-y: root.area-y,
         area-width: root.area-width,

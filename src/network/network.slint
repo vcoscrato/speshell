@@ -18,8 +18,10 @@ export struct NetworkState {
     password-for: string, error: string, error-for: string, error-in-list: bool,
 }
 
-// What the VPN login asks: a "login", a "question" or a "choice"; "" for nothing.
-export struct VpnPrompt { uuid: string, kind: string, message: string, label: string, masked: bool, user: string, need-user: bool }
+// What the VPN login asks, if anything.
+export enum VpnPromptKind { none, login, question, choice }
+
+export struct VpnPrompt { uuid: string, kind: VpnPromptKind, message: string, label: string, masked: bool, user: string, need-user: bool }
 
 export struct TailscaleState { visible: bool, connected: bool, busy: bool, detail: string, needs-login: bool, error: string }
 
@@ -134,7 +136,7 @@ export component NetworkPanel inherits VerticalLayout {
         title: root.net.connecting; detail: "Connecting…"; icon: "wifi"; busy: true; enabled: false;
     }
     for vpn in Network.vpns: DeviceRow {
-        property <bool> prompting: Network.vpn-prompt.uuid == vpn.uuid && Network.vpn-prompt.kind != "";
+        property <bool> prompting: Network.vpn-prompt.uuid == vpn.uuid && Network.vpn-prompt.kind != VpnPromptKind.none;
         show-actions: true;
         title: vpn.name; detail: vpn.subtitle; icon: "vpn"; current: vpn.connected; busy: vpn.busy;
         actions: vpn.connected && !vpn.busy ? [{ id: "disconnect", text: "Disconnect", kind: ButtonKind.secondary }]
@@ -155,15 +157,15 @@ export component NetworkPanel inherits VerticalLayout {
         }
         if self.prompting && Network.vpn-prompt.message != "": Label {
             role: LabelRole.caption; text: Network.vpn-prompt.message;
-            color: Network.vpn-prompt.kind == "login" ? Theme.error : Theme.subtext; wrap: word-wrap;
+            color: Network.vpn-prompt.kind == VpnPromptKind.login ? Theme.error : Theme.subtext; wrap: word-wrap;
         }
-        if self.prompting && Network.vpn-prompt.kind == "login": VpnLoginForm {}
-        if self.prompting && Network.vpn-prompt.kind == "question": PromptField {
+        if self.prompting && Network.vpn-prompt.kind == VpnPromptKind.login: VpnLoginForm {}
+        if self.prompting && Network.vpn-prompt.kind == VpnPromptKind.question: PromptField {
             placeholder: Network.vpn-prompt.label; password: Network.vpn-prompt.masked; button-text: "Continue";
             submitted(text) => { Network.vpn-answer(text); }
             cancelled => { Network.vpn-cancel(); }
         }
-        if self.prompting && Network.vpn-prompt.kind == "choice": VerticalLayout {
+        if self.prompting && Network.vpn-prompt.kind == VpnPromptKind.choice: VerticalLayout {
             spacing: Theme.spacing-tiny;
             if Network.vpn-prompt.label != "": Label { role: LabelRole.caption; text: Network.vpn-prompt.label; color: Theme.subtext; }
             HorizontalLayout {

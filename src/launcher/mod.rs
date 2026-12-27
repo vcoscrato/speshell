@@ -18,6 +18,7 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 use crate::core::{Task, compositor, icon_theme, launch, paths, settings, windows};
 use crate::platform::{self, LayerSpec, with_spec};
 use crate::themes::{self, fx};
+use crate::tools::{Tool, UNMAPPED};
 use crate::{LauncherScope, LauncherWindow, PanelName};
 
 use preview::{Preview, preview_selected};
@@ -379,16 +380,14 @@ fn activate(i: i32, secondary: bool) {
         Action::NonActivatable => return,
         Action::Complete(text) => return complete_to(&l, &text),
         Action::Browse(scope) => return browse(scope),
-        Action::Tool { id, mode, secondary: alternate, busy } => {
-            if (secondary && alternate.is_empty()) || (!secondary && busy) {
-                return;
-            }
-            let target = if secondary { alternate } else { mode };
-            // Unmap the transition stage and let the compositor present a clean frame.
+        Action::Tool { tool, mode, secondary: alternate, busy } => {
+            let Some(mode) = (if secondary { alternate } else { (!busy).then_some(mode) }) else { return };
             l.hide_immediately();
-            slint::Timer::single_shot(std::time::Duration::from_millis(180), move || {
-                let _ = crate::tools::run(&id, &target, true);
-            });
+            let run = move || {
+                let _ = crate::tools::run(tool, mode, true);
+            };
+            // The launcher is to be off the screen before a capture of it.
+            if tool == Tool::Dictate { run() } else { slint::Timer::single_shot(UNMAPPED, run) }
         }
         Action::Theme(id) => {
             if secondary {

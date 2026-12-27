@@ -10,6 +10,7 @@ use std::{
     rc::Rc,
 };
 
+use crate::Tone;
 use crate::core::{Listeners, Task, files, paths, watch};
 pub use schema::*;
 use schema::{Line, parse, parse_line, trim};
@@ -19,14 +20,6 @@ pub enum Phase {
     Loading,
     Valid,
     Invalid,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Tone {
-    #[default]
-    Neutral,
-    Success,
-    Error,
 }
 
 struct State {

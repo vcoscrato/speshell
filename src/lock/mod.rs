@@ -484,7 +484,7 @@ pub fn start() {
     windows::publish("lock.actions", |w| {
         if let windows::Win::Gate(w) = w {
             crate::slint_set!(slint::ComponentHandle::global::<crate::Gate>(w),
-                on_submit => |o, t| submit(&o, t), on_cancel => |_| cancel(),
+                on_submit => |o, t| submit(&o, t), on_cancel => cancel,
             );
         }
     });

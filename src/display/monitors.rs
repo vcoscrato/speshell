@@ -74,7 +74,6 @@ impl Monitor {
             x: s.x.round() as i64,
             y: s.y.round() as i64,
             mirror_of: s.mirror_of,
-            inches: 0.0,
         })
     }
 
@@ -997,7 +996,6 @@ mod tests {
             x,
             y: 0,
             mirror_of: String::new(),
-            inches: 0.0,
         }
     }
 
@@ -1024,7 +1022,7 @@ mod tests {
     #[test]
     fn modes_read_as_sizes_and_rates() {
         let modes = ["1920x1080@300.00", "1920x1080@60.00", "1920x1080@59.94", "1280x720@60.00"].map(String::from).to_vec();
-        let m = Monitor { modes, inches: 24.5, model: "25G64".into(), ..monitor("DP-2", "1920x1080@300.00", 1.0, 0, 0) };
+        let m = Monitor { modes, model: "25G64".into(), ..monitor("DP-2", "1920x1080@300.00", 1.0, 0, 0) };
         assert_eq!(resolutions(&m), [(1920, 1080), (1280, 720)]);
         assert_eq!(rates(&m, (1920, 1080)), [300.0, 60.0]);
         assert_eq!(title(&m, std::slice::from_ref(&m)), "25G64");

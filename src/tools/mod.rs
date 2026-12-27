@@ -18,15 +18,35 @@ use std::{
 use async_process::Child;
 use slint::{Color, Model, ModelRc, VecModel};
 
-use crate::ActivityChipData;
 use crate::bar::panels;
 use crate::clock::timers::format_clock;
 use crate::core::{self, Task, ipc, launch, paths, pipewire, windows};
-use crate::{launcher::apps, notifications};
+use crate::{ActivityChipData, ActivityKind, Tone, launcher::apps, notifications};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Dictate,
+    Ocr,
+    Screenshot,
+    Record,
+    Qr,
+    Color,
+}
+
+/// How a tool is run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Its usual way: an area of the screen, a pixel, or the next step of a dictation.
+    Usual,
+    Screen,
+    Stop,
+    Cancel,
+}
 
 struct ToolSpec {
+    /// Its name in `msg tool`.
     id: &'static str,
-    /// Its short name, for toasts and `msg tool`.
+    /// Its short name, for toasts and the list of `msg tool`.
     label: &'static str,
     icon: &'static str,
     requires: &'static [&'static str],
@@ -38,74 +58,108 @@ struct ToolSpec {
     keywords: &'static str,
 }
 
-const CATALOG: &[ToolSpec] = &[
-    ToolSpec {
-        id: "dictate",
-        label: "Dictation",
-        icon: "dictation",
-        requires: &["pw-record"],
-        screen_mode: false,
-        title: "Dictation",
-        about: "Speak, then type the transcript into the focused app.",
-        primary: "Start dictation",
-        keywords: "dictate voice speech stop",
-    },
-    ToolSpec {
-        id: "ocr",
-        label: "Copy text",
-        icon: "text-scan",
-        requires: &["grim", "slurp", "tesseract"],
-        screen_mode: false,
-        title: "Copy text from screen",
-        about: "Select an area to read its text into the clipboard.",
-        primary: "Select area",
-        keywords: "ocr recognize scan",
-    },
-    ToolSpec {
-        id: "screenshot",
-        label: "Screenshot",
-        icon: "screenshot",
-        requires: &["grim", "slurp"],
-        screen_mode: true,
-        title: "Screenshot",
-        about: "Save to Pictures and copy to the clipboard.",
-        primary: "Select area",
-        keywords: "capture print screen snapshot snip",
-    },
-    ToolSpec {
-        id: "record",
-        label: "Record",
-        icon: "record",
-        requires: &["wf-recorder", "slurp"],
-        screen_mode: true,
-        title: "Record screen",
-        about: "Record video with sound and save it to Videos.",
-        primary: "Select area",
-        keywords: "capture video recording screencast stop",
-    },
-    ToolSpec {
-        id: "qr",
-        label: "Scan code",
-        icon: "qrcode",
-        requires: &["grim", "slurp", "zbarimg"],
-        screen_mode: false,
-        title: "Scan code",
-        about: "Select a QR code or barcode to copy its contents.",
-        primary: "Select area",
-        keywords: "qr barcode scan",
-    },
-    ToolSpec {
-        id: "color",
-        label: "Pick color",
-        icon: "color-picker",
-        requires: &["hyprpicker"],
-        screen_mode: false,
-        title: "Pick screen color",
-        about: "Copy a pixel’s color to the clipboard.",
-        primary: "Pick color",
-        keywords: "eyedropper colour hex",
-    },
-];
+impl Tool {
+    const ALL: [Tool; 6] = [Tool::Dictate, Tool::Ocr, Tool::Screenshot, Tool::Record, Tool::Qr, Tool::Color];
+
+    fn named(id: &str) -> Option<Tool> {
+        Tool::ALL.into_iter().find(|t| t.spec().id == id)
+    }
+
+    /// The mode of that name, if this tool has it.
+    fn mode(self, name: &str) -> Option<Mode> {
+        match (self, name) {
+            (_, "") | (Tool::Screenshot | Tool::Record, "region") => Some(Mode::Usual),
+            (Tool::Screenshot | Tool::Record, "screen") => Some(Mode::Screen),
+            (Tool::Record, "stop") => Some(Mode::Stop),
+            (Tool::Dictate, "cancel") => Some(Mode::Cancel),
+            _ => None,
+        }
+    }
+
+    fn installed(self) -> bool {
+        self.missing().is_empty()
+    }
+
+    /// What has to be installed for it.
+    fn missing(self) -> Vec<&'static str> {
+        let own = if self == Tool::Dictate { dictation::missing_dependency() } else { None };
+        self.spec().requires.iter().copied().filter(|c| !launch::has_command(c)).chain(own).collect()
+    }
+
+    const fn spec(self) -> ToolSpec {
+        match self {
+            Tool::Dictate => ToolSpec {
+                id: "dictate",
+                label: "Dictation",
+                icon: "dictation",
+                requires: &["pw-record"],
+                screen_mode: false,
+                title: "Dictation",
+                about: "Speak, then type the transcript into the focused app.",
+                primary: "Start dictation",
+                keywords: "dictate voice speech stop",
+            },
+            Tool::Ocr => ToolSpec {
+                id: "ocr",
+                label: "Copy text",
+                icon: "text-scan",
+                requires: &["grim", "slurp", "tesseract"],
+                screen_mode: false,
+                title: "Copy text from screen",
+                about: "Select an area to read its text into the clipboard.",
+                primary: "Select area",
+                keywords: "ocr recognize scan",
+            },
+            Tool::Screenshot => ToolSpec {
+                id: "screenshot",
+                label: "Screenshot",
+                icon: "screenshot",
+                requires: &["grim", "slurp"],
+                screen_mode: true,
+                title: "Screenshot",
+                about: "Save to Pictures and copy to the clipboard.",
+                primary: "Select area",
+                keywords: "capture print screen snapshot snip",
+            },
+            Tool::Record => ToolSpec {
+                id: "record",
+                label: "Record",
+                icon: "record",
+                requires: &["wf-recorder", "slurp"],
+                screen_mode: true,
+                title: "Record screen",
+                about: "Record video with sound and save it to Videos.",
+                primary: "Select area",
+                keywords: "capture video recording screencast stop",
+            },
+            Tool::Qr => ToolSpec {
+                id: "qr",
+                label: "Scan code",
+                icon: "qrcode",
+                requires: &["grim", "slurp", "zbarimg"],
+                screen_mode: false,
+                title: "Scan code",
+                about: "Select a QR code or barcode to copy its contents.",
+                primary: "Select area",
+                keywords: "qr barcode scan",
+            },
+            Tool::Color => ToolSpec {
+                id: "color",
+                label: "Pick color",
+                icon: "color-picker",
+                requires: &["hyprpicker"],
+                screen_mode: false,
+                title: "Pick screen color",
+                about: "Copy a pixel’s color to the clipboard.",
+                primary: "Pick color",
+                keywords: "eyedropper colour hex",
+            },
+        }
+    }
+}
+
+/// How long a window of the shell takes to be off the screen once it closes.
+pub(crate) const UNMAPPED: Duration = Duration::from_millis(180);
 
 struct ActiveRecording {
     pid: libc::pid_t,
@@ -132,12 +186,7 @@ thread_local! {
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
-fn find_tool(id: &str) -> Option<&'static ToolSpec> {
-    CATALOG.iter().find(|t| t.id == id)
-}
-fn is_installed(spec: &ToolSpec) -> bool {
-    spec.requires.iter().all(|c| launch::has_command(c)) && (spec.id != "dictate" || dictation::missing_dependency().is_none())
-}
+
 fn basename(path: &str) -> &str {
     Path::new(path).file_name().and_then(|s| s.to_str()).unwrap_or(path)
 }
@@ -174,29 +223,29 @@ fn toast_open(summary: &str, body: &str, target: &str) {
 fn publish_chips() {
     let now = SystemTime::now();
     let (recording, sharing) = with(|s| (s.recording.as_ref().map(|r| r.started_at), s.sharing.as_ref().map(|(_, names)| names.clone())));
-    let chip = |id: &str, label: &str, icon: &str, tone: &str, busy, about: &[&str]| ActivityChipData {
-        id: id.into(),
+    let chip = |kind, label: &str, icon: &str, tone, busy, about: &[&str]| ActivityChipData {
+        kind,
         label: label.into(),
         icon: icon.into(),
-        tone: tone.into(),
+        tone,
         busy,
         tooltip: [label].iter().chain(about).filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ").into(),
         ..Default::default()
     };
     let mut chips = Vec::new();
     if let Some(started) = recording {
-        chips.push((started, chip("record", "Recording", "record", "error", false, &["Click to stop and save"])));
+        chips.push((started, chip(ActivityKind::Recording, "Recording", "record", Tone::Error, false, &["Click to stop and save"])));
     }
     if let Some(names) = sharing {
-        chips.push((now, chip("share", "Sharing", "screen-share", "warning", false, &[&names])));
+        chips.push((now, chip(ActivityKind::Sharing, "Sharing", "screen-share", Tone::Warning, false, &[&names])));
     }
     if let Some(d) = dictation::status() {
         let hint = if d.next.is_empty() { String::new() } else { format!("Click to {}, right-click to discard", d.next.to_lowercase()) };
-        chips.push((now, chip("dictate", "Dictation", d.icon, "accent", d.busy, &[d.doing, &hint])));
+        chips.push((now, chip(ActivityKind::Dictation, "Dictation", d.icon, Tone::Neutral, d.busy, &[d.doing, &hint])));
     }
     let changed = with(|s| {
         for (started, chip) in &mut chips {
-            if let Some((was, _)) = s.chips.iter().find(|(_, c)| c.id == chip.id) {
+            if let Some((was, _)) = s.chips.iter().find(|(_, c)| c.kind == chip.kind) {
                 *started = *was;
             }
         }
@@ -226,23 +275,23 @@ fn tick_chips() {
         // It may name the one that goes.
         crate::bar::tooltip::hide();
     }
-    LASTING.with(|m| crate::components::sync_rows(m, rows.iter().filter(|c| c.id != "dictate").cloned().collect()));
+    LASTING.with(|m| crate::components::sync_rows(m, rows.iter().filter(|c| c.kind != ActivityKind::Dictation).cloned().collect()));
     CHIPS.with(|m| crate::components::sync_rows(m, rows));
 }
 
 /// A click on a chip does what the tool's key does; a right click discards a dictation.
-fn chip_clicked(id: &str, right: bool) {
-    let _ = match (id, right) {
-        ("record", false) => run(id, "stop", false),
-        ("dictate", false) => run(id, "", false),
-        ("dictate", true) => run(id, "cancel", false),
-        _ => Ok(()),
+fn chip_clicked(kind: ActivityKind, right: bool) {
+    let _ = match (kind, right) {
+        (ActivityKind::Recording, false) => run(Tool::Record, Mode::Stop, false),
+        (ActivityKind::Dictation, false) => run(Tool::Dictate, Mode::Usual, false),
+        (ActivityKind::Dictation, true) => run(Tool::Dictate, Mode::Cancel, false),
+        (ActivityKind::Recording, true) | (ActivityKind::Sharing, _) => Ok(()),
     };
 }
 
 /// A tool as the launcher shows it now.
-#[derive(Clone, Copy, Default)]
 pub(crate) struct ToolRow {
+    pub tool: Tool,
     pub id: &'static str,
     pub title: &'static str,
     pub about: &'static str,
@@ -250,8 +299,8 @@ pub(crate) struct ToolRow {
     pub primary: &'static str,
     pub secondary_icon: &'static str,
     pub secondary_label: &'static str,
-    pub mode: &'static str,
-    pub secondary_mode: &'static str,
+    pub mode: Mode,
+    pub secondary_mode: Option<Mode>,
     pub busy: bool,
     pub keywords: &'static str,
 }
@@ -259,39 +308,45 @@ pub(crate) struct ToolRow {
 pub(crate) fn rows() -> Vec<ToolRow> {
     let recording = with(|s| s.recording.is_some());
     let dictating = dictation::status();
-    CATALOG
-        .iter()
-        .filter(|s| is_installed(s))
-        .map(|spec| {
+    Tool::ALL
+        .into_iter()
+        .filter(|t| t.installed())
+        .map(|tool| {
+            let spec = tool.spec();
             let row = ToolRow {
+                tool,
                 id: spec.id,
                 title: spec.title,
                 about: spec.about,
                 icon: spec.icon,
                 primary: spec.primary,
                 keywords: spec.keywords,
-                ..Default::default()
+                secondary_icon: "",
+                secondary_label: "",
+                mode: Mode::Usual,
+                secondary_mode: None,
+                busy: false,
             };
-            match (spec.id, &dictating) {
-                ("record", _) if recording => ToolRow {
+            match (tool, &dictating) {
+                (Tool::Record, _) if recording => ToolRow {
                     title: "Stop recording",
                     about: "Save the screen recording to Videos.",
                     icon: "record-stop",
                     primary: "Stop and save",
-                    mode: "stop",
+                    mode: Mode::Stop,
                     ..row
                 },
-                ("dictate", Some(d)) => ToolRow {
+                (Tool::Dictate, Some(d)) => ToolRow {
                     about: d.doing,
                     icon: d.icon,
                     primary: if d.busy { "Working…" } else { d.next },
                     secondary_icon: "close",
                     secondary_label: "Discard",
-                    secondary_mode: "cancel",
+                    secondary_mode: Some(Mode::Cancel),
                     busy: d.busy,
                     ..row
                 },
-                _ if spec.screen_mode => ToolRow { secondary_icon: "display", secondary_label: "Entire screen", secondary_mode: "screen", ..row },
+                _ if spec.screen_mode => ToolRow { secondary_icon: "display", secondary_label: "Entire screen", secondary_mode: Some(Mode::Screen), ..row },
                 _ => row,
             }
         })
@@ -423,69 +478,54 @@ fn follow_shares() {
 
 // ── Dispatch & IPC ───────────────────────────────────────────────────────────
 
-fn valid_mode(id: &str, mode: &str) -> bool {
-    match id {
-        "screenshot" => matches!(mode, "" | "region" | "screen"),
-        "record" => matches!(mode, "" | "region" | "screen" | "stop"),
-        "dictate" => matches!(mode, "" | "cancel"),
-        _ => mode.is_empty(),
-    }
-}
-
-pub fn run(id: &str, mode: &str, close_panels: bool) -> Result<(), String> {
-    let Some(spec) = find_tool(id) else {
-        return Err(format!("no tool {id} (see speshell tool list)"));
-    };
-    if !valid_mode(id, mode) {
-        return Err(format!("invalid mode for {id}: {mode}"));
-    }
-    if !is_installed(spec) && !(id == "dictate" && dictation::status().is_some()) {
-        let mut missing: Vec<&str> = spec.requires.iter().copied().filter(|c| !launch::has_command(c)).collect();
-        if id == "dictate" {
-            missing.extend(dictation::missing_dependency());
-        }
+pub fn run(tool: Tool, mode: Mode, close_panels: bool) -> Result<(), String> {
+    let spec = tool.spec();
+    let missing = tool.missing();
+    if !missing.is_empty() && !(tool == Tool::Dictate && dictation::status().is_some()) {
         notifications::notice(
-            &format!("tool-{id}"),
+            &format!("tool-{}", spec.id),
             &format!("{} unavailable", spec.label),
             &format!("Install {} to use it.", missing.join(", ")),
             true,
             false,
         );
-        return Err(format!("{id} is not installed (see speshell tool list)"));
+        return Err(format!("{} is not installed (see speshell tool list)", spec.id));
     }
-    let mode_owned = mode.to_string();
-    let exec = move || match spec.id {
-        "dictate" if mode_owned == "cancel" => dictation::cancel(),
-        "dictate" => dictation::toggle(),
-        "record" if stop_recording() || mode_owned == "stop" => {}
-        other => {
+    let stopping = tool == Tool::Record && (mode == Mode::Stop || with(|s| s.recording.is_some()));
+    let exec = move || match tool {
+        Tool::Dictate if mode == Mode::Cancel => dictation::cancel(),
+        Tool::Dictate => dictation::toggle(),
+        Tool::Record if stop_recording() || mode == Mode::Stop => {}
+        _ => {
             let _ = slint::spawn_local(async move {
-                if let Err(error) = capture::run(other, &mode_owned).await {
+                if let Err(error) = capture::run(tool, mode == Mode::Screen).await {
                     notifications::toast(&format!("{} failed", spec.label), &error.to_string(), &[], None);
                 }
             });
         }
     };
-    let stopping_record = spec.id == "record" && (mode == "stop" || with(|s| s.recording.is_some()));
-    if (close_panels || spec.id == "dictate") && panels::is_open() {
+    let covered = (close_panels || tool == Tool::Dictate) && panels::is_open();
+    if covered {
         panels::close();
-        if stopping_record {
-            exec();
-        } else {
-            slint::Timer::single_shot(Duration::from_millis(180), exec);
-        }
+    }
+    // The panel is to be off the screen before a capture of it.
+    if covered && tool != Tool::Dictate && !stopping {
+        slint::Timer::single_shot(UNMAPPED, exec)
     } else {
-        exec();
+        exec()
     }
     Ok(())
 }
 
 fn handle_ipc(args: &str) -> Option<String> {
     let (name, mode) = args.split_once(' ').unwrap_or((args, ""));
-    match name {
-        "" | "list" => Some(CATALOG.iter().filter(|s| is_installed(s)).map(|s| format!("{}\t{}", s.id, s.label)).collect::<Vec<_>>().join("\n")),
-        _ => Some(run(name, mode, false).map_or_else(|e| format!("error: {e}"), |()| "ok".into())),
+    if matches!(name, "" | "list") {
+        let installed = Tool::ALL.into_iter().filter(|t| t.installed()).map(Tool::spec);
+        return Some(installed.map(|s| format!("{}\t{}", s.id, s.label)).collect::<Vec<_>>().join("\n"));
     }
+    let asked = Tool::named(name).ok_or_else(|| format!("no tool {name} (see speshell tool list)"));
+    let asked = asked.and_then(|tool| Ok((tool, tool.mode(mode).ok_or_else(|| format!("invalid mode for {name}: {mode}"))?)));
+    Some(asked.and_then(|(tool, mode)| run(tool, mode, false)).map_or_else(|e| format!("error: {e}"), |()| "ok".into()))
 }
 
 pub const COMMAND: ipc::Command = ipc::Command::new("tool", "[list | NAME [MODE]]", handle_ipc).public("");
@@ -495,7 +535,7 @@ pub fn start() {
     windows::publish("activity", move |w| {
         crate::slint_set!(
             w.global::<crate::Activity>(),
-            set_chips => ModelRc::from(chips.clone()), set_lasting => ModelRc::from(lasting.clone()), on_act => |id, right| chip_clicked(&id, right),
+            set_chips => ModelRc::from(chips.clone()), set_lasting => ModelRc::from(lasting.clone()), on_act => chip_clicked,
         );
     });
     dictation::on_change(sync_all);

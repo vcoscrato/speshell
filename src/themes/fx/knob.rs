@@ -15,7 +15,8 @@ pub struct Hand {
     pub checked: bool,
     pub hovered: bool,
     pub pressed: bool,
-    pub pointer: (f32, f32),
+    /// Where the pointer is, from its left.
+    pub pointer: f32,
     /// The switch around it, from the thumb's top left; none on a slider.
     pub switch_area: Option<Rect>,
 }
