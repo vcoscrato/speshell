@@ -24,6 +24,17 @@ enum Busy {
     Disconnecting,
 }
 
+impl Busy {
+    /// Whether it still isn't so, after it failed.
+    fn wanting(self, d: &Device) -> bool {
+        match self {
+            Busy::Pairing => !d.paired,
+            Busy::Connecting => !d.connected,
+            Busy::Disconnecting => d.connected,
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     busy: HashMap<String, Busy>,
@@ -99,7 +110,7 @@ fn heard() {
     let devices = devices(adapter.as_ref());
     let paired: Vec<String> = with(|s| {
         s.busy.retain(|path, _| devices.iter().any(|d| d.path == *path));
-        s.failed.take_if(|(path, what)| !devices.iter().any(|d| d.path == *path && d.connected == (*what == Busy::Disconnecting)));
+        s.failed.take_if(|(path, what)| !devices.iter().any(|d| d.path == *path && what.wanting(d)));
         devices.iter().filter(|d| d.paired && s.busy.get(&d.path) == Some(&Busy::Pairing)).map(|d| d.path.clone()).collect()
     });
     for path in paired {
@@ -224,7 +235,7 @@ fn run(path: String, method: &'static str, busy: Busy) {
                 s.failed = done.is_err().then_some((path, busy));
             }
         });
-        publish();
+        heard();
     });
 }
 

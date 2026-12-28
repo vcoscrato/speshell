@@ -1,10 +1,7 @@
 //! Clamshell manager: turns the laptop's internal display off while the lid is closed and
 //! an external display is on, restoring it when the lid opens or the last external leaves.
 
-use std::{
-    cell::{Cell, RefCell},
-    path::PathBuf,
-};
+use std::{cell::RefCell, path::PathBuf};
 
 use serde_json::Value;
 
@@ -15,25 +12,56 @@ fn parked_path() -> PathBuf {
     paths::data_dir().join("lid.json")
 }
 
-fn park(monitor: Option<Monitor>) {
-    let path = parked_path();
-    let text = monitor.as_ref().map_or_else(|| "null".to_string(), |m| m.to_json().to_string());
-    if let Err(e) = files::write_atomic(&path, text) {
-        eprintln!("speshell: {}: {e}", path.display());
-    }
-    PARKED.with(|p| *p.borrow_mut() = Some(monitor));
+/// The laptop's display as it was when the lid closed, to turn back on.
+#[derive(Clone)]
+struct Parked {
+    monitor: Monitor,
+    /// The user turned it on again behind the closed lid.
+    kept_on: bool,
 }
 
 thread_local! {
-    static PARKED: RefCell<Option<Option<Monitor>>> = const { RefCell::new(None) };
-    /// The displays are as the compositor's config has them, so the internal one is on though it was parked.
-    static RESET: Cell<bool> = const { Cell::new(true) };
+    static PARKED: RefCell<Option<Option<Parked>>> = const { RefCell::new(None) };
     static COALESCE: Coalesce = Coalesce::default();
 }
 
+fn parked() -> Option<Parked> {
+    let read = || {
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(parked_path()).ok()?).ok()?;
+        Some(Parked { monitor: Monitor::from_json(&saved)?, kept_on: saved["keptOn"] == true })
+    };
+    PARKED.with_borrow_mut(|p| p.get_or_insert_with(read).clone())
+}
+
+fn park(parked: Option<Parked>) {
+    let path = parked_path();
+    let saved = parked.as_ref().map_or(Value::Null, |p| {
+        let mut saved = p.monitor.to_json();
+        saved["keptOn"] = p.kept_on.into();
+        saved
+    });
+    if let Err(e) = files::write_atomic(&path, saved.to_string()) {
+        eprintln!("speshell: {}: {e}", path.display());
+    }
+    PARKED.set(Some(parked));
+}
+
+/// The user keeps the displays as they are `now`. The laptop's, turned on behind the closed lid, stays on until the lid opens.
+pub fn arranged(was: &[Monitor], now: &[Monitor]) {
+    if super::session::lid_closed() != Some(true) {
+        return;
+    }
+    let internal = |monitors: &[Monitor]| monitors.iter().find(|m| m.on && m.internal()).cloned();
+    match (parked(), internal(now)) {
+        (Some(parked), on) if parked.kept_on != on.is_some() => park(Some(Parked { kept_on: on.is_some(), ..parked })),
+        (None, Some(monitor)) if internal(was).is_none() => park(Some(Parked { monitor, kept_on: true })),
+        _ => {}
+    }
+}
+
 pub fn describe() -> String {
-    let parked = PARKED.with(|p| p.borrow().clone().flatten().map(|m| m.name));
-    format!("lid_closed={:?}, parked={}", super::session::lid_closed(), parked.as_deref().unwrap_or("none"))
+    let parked = parked().map_or("none".into(), |p| if p.kept_on { format!("{} (kept on)", p.monitor.name) } else { p.monitor.name });
+    format!("lid_closed={:?}, parked={parked}", super::session::lid_closed())
 }
 
 pub fn follow() {
@@ -44,12 +72,6 @@ pub fn follow() {
     monitors::refresh_soon();
 }
 
-/// The user arranged the displays, which the lid leaves so until it moves or the config is read again.
-pub fn arranged() {
-    RESET.set(false);
-    follow();
-}
-
 async fn sync_lid() {
     if monitors::holds_lid() {
         return;
@@ -58,32 +80,19 @@ async fn sync_lid() {
     if monitors::holds_lid() {
         return;
     }
-    let parked = PARKED.with(|p| {
-        p.borrow_mut()
-            .get_or_insert_with(|| {
-                std::fs::read_to_string(parked_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).and_then(|v: Value| Monitor::from_json(&v))
-            })
-            .clone()
-    });
-    let closed = super::session::lid_closed() == Some(true);
+    let parked = parked();
+    let internal = monitors.iter().find(|m| m.on && m.internal());
     let others_on = monitors.iter().any(|m| m.on && !m.internal());
-    match (parked, monitors.iter().find(|m| m.on && m.internal())) {
-        (parked, Some(internal)) if closed && others_on && (parked.is_none() || RESET.get()) => {
-            // Before, so that a reload during it counts for the next pass.
-            RESET.set(false);
-            if !apply_one(internal.off()).await {
-                RESET.set(true);
-            } else if parked.is_none() {
-                park(Some(internal.clone()));
-            }
+    if super::session::lid_closed() == Some(true) && others_on {
+        let Some(internal) = internal.filter(|_| !parked.as_ref().is_some_and(|p| p.kept_on)) else { return };
+        // It is on though parked when the compositor read its config again: what was parked stays.
+        if apply_one(internal.off()).await && parked.is_none() {
+            park(Some(Parked { monitor: internal.clone(), kept_on: false }));
         }
-        (Some(parked), None) if !closed || !others_on => {
-            if apply_one(parked).await {
-                park(None);
-            }
-        }
-        (Some(_), Some(_)) if !closed || !others_on => park(None),
-        _ => {}
+    } else if let Some(parked) = parked
+        && (internal.is_some() || apply_one(parked.monitor).await)
+    {
+        park(None);
     }
 }
 
@@ -99,8 +108,5 @@ async fn apply_one(monitor: Monitor) -> bool {
 
 pub fn start() {
     compositor::on_outputs_changed(follow);
-    compositor::on_reloaded(|| {
-        RESET.set(true);
-        follow();
-    });
+    compositor::on_reloaded(follow);
 }

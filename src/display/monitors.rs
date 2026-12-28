@@ -250,6 +250,7 @@ fn kept() -> Vec<Kept> {
 }
 
 fn keep_arrangement(was: Vec<Monitor>, now: Vec<Monitor>) {
+    crate::power::lid::arranged(&was, &now);
     let mut kept = kept();
     remember(&mut kept, was, now);
     let json = |list: &[Monitor]| Value::from_iter(list.iter().map(Monitor::to_json));
@@ -544,7 +545,7 @@ fn publish() {
     super::backlight::publish();
     let holds = holds_lid();
     if HELD.replace(holds) && !holds {
-        crate::power::lid::arranged();
+        crate::power::lid::follow();
     }
 }
 

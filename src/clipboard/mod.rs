@@ -440,13 +440,14 @@ async fn press(mods: &[&str], key: &str) {
 
 /// Pastes `text` into the focused app; false when it didn't read it.
 pub async fn paste_text(text: &str) -> bool {
-    paste(vec![(TEXT[0].into(), text.as_bytes().into())]).await
+    paste(vec![(TEXT[0].into(), text.as_bytes().into())], Kind::Text).await
 }
 
 /// Pastes an entry into the focused app; false when it didn't read it.
 pub async fn paste_entry(id: u64) -> bool {
-    let Some(formats) = formats_of(id) else { return false };
-    paste(formats).await
+    let kind = with(|h| h.entries.iter().find(|e| e.id == id).map(|e| e.kind));
+    let (Some(kind), Some(formats)) = (kind, formats_of(id)) else { return false };
+    paste(formats, kind).await
 }
 
 /// Whether the focused app is a terminal.
@@ -458,11 +459,16 @@ async fn in_terminal() -> bool {
 }
 
 /// Lends `formats` to the focused app for a paste, then puts the newest copy back on the clipboard.
-async fn paste(formats: Formats) -> bool {
-    // Shift+Insert pastes in every app but some terminals, where it is for the primary selection,
-    // which Hyprland offers only to the window under the pointer.
-    let terminal = in_terminal().await;
-    let Some((loan, reads)) = wayland::lend(formats, !terminal) else { return false };
+async fn paste(formats: Formats, kind: Kind) -> bool {
+    // Shift+Insert pastes text in every app but some terminals, where it is for the primary selection,
+    // which Hyprland offers only to the window under the pointer. Many apps take pictures and files with
+    // Ctrl+V only, as what runs in a terminal does a picture.
+    let (mods, key): (&[&str], _) = match (in_terminal().await, kind) {
+        (true, Kind::Image) | (false, Kind::Files | Kind::Image | Kind::Data) => (&["ctrl"], "v"),
+        (true, _) => (&["ctrl", "shift"], "v"),
+        (false, Kind::Text | Kind::Link) => (&["shift"], "Insert"),
+    };
+    let Some((loan, reads)) = wayland::lend(formats, key == "Insert") else { return false };
     let generation = with(|h| {
         h.generation += 1;
         h.generation
@@ -470,11 +476,7 @@ async fn paste(formats: Formats) -> bool {
     let (tell, told) = async_channel::bounded(1);
     // On its own, so the clipboard comes back even if the caller stops waiting.
     let _ = slint::spawn_local(async move {
-        if terminal {
-            press(&["ctrl", "shift"], "v").await
-        } else {
-            press(&["shift"], "Insert").await
-        }
+        press(mods, key).await;
         let read = core::within(PASTE_WAIT, reads.recv()).await.is_some_and(|read| read.is_ok());
         let _ = tell.try_send(read);
         if read {
