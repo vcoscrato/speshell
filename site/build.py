@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["fonttools==4.69.1", "markdown==3.11.5"]
+# ///
 """Builds the website into a folder.
 
 Its desktop is the shell itself, compiled for the browser: the shell's sources, with the files in
@@ -10,6 +14,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -107,6 +112,19 @@ def output(*command):
     return subprocess.run(command, check=True, capture_output=True, text=True, cwd=ROOT).stdout.strip()
 
 
+def check_tools():
+    """Says at once what is missing, not halfway through."""
+    missing = [tool for tool in ("cargo", "rustc", "magick") if not shutil.which(tool)]
+    if not FONTS.is_dir():
+        missing.append("noto-fonts")
+    if "rustc" not in missing:
+        target = output("rustc", "--print", "target-libdir", "--target", "wasm32-unknown-unknown")
+        if not Path(target).is_dir():
+            missing.append("Rust's wasm32-unknown-unknown target")
+    if missing:
+        raise SystemExit(f"The website can't be built without: {', '.join(missing)}")
+
+
 def put(path, data):
     """Writes a file unless it has that already, so that cargo builds only what changed."""
     data = data.encode() if isinstance(data, str) else data
@@ -194,12 +212,23 @@ def cargo(*command):
     run("cargo", *command, "--locked", "--target", "wasm32-unknown-unknown", cwd=CRATE, env=env)
 
 
+def wasm_bindgen():
+    """The tool at the version the site's code has, as no other fits. It is built once for each."""
+    lock = (HERE / "shell/Cargo.lock").read_text()
+    version = re.search(r'name = "wasm-bindgen"\nversion = "(.+)"', lock)[1]
+    folder = WORK / f"wasm-bindgen-{version}"
+    if not (folder / "bin/wasm-bindgen").is_file():
+        package = f"wasm-bindgen-cli@{version}"
+        run("cargo", "install", "--quiet", "--locked", "--root", folder, "--target-dir", WORK / "cargo", package)
+    return folder / "bin/wasm-bindgen"
+
+
 def compile_shell(out, dev):
     cargo("build", *([] if dev else ["--release"]))
     built = WORK / "cargo/wasm32-unknown-unknown" / ("debug" if dev else "release") / "speshell_web.wasm"
     slim = [] if dev else ["--remove-name-section", "--remove-producers-section"]
     run(
-        "wasm-bindgen",
+        wasm_bindgen(),
         "--target",
         "web",
         "--no-typescript",
@@ -342,6 +371,7 @@ def main():
     args = parser.parse_args()
     if args.check:
         return cargo("check", "--quiet")
+    check_tools()
     args.out.mkdir(parents=True, exist_ok=True)
     furnish(args.out)
     pages(args.out)

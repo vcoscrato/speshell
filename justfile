@@ -69,10 +69,12 @@ gate out=(dev / "gate"):
 
 # Build the website, with the shell in it. Pass --serve to open it at http://localhost:8080, --dev to build faster.
 site *args:
-    python3 site/build.py {{ args }}
+    uv run --script site/build.py {{ args }}
 
 # Build the website and put it online, at speshell.vcoscrato.com.
-site-publish: site
+site-publish:
+    @command -v wrangler > /dev/null || { echo "Publishing the website needs wrangler." >&2; exit 1; }
+    just site
     wrangler deploy --config site/wrangler.jsonc --assets {{quote(target / "site/out")}}
 
 # Compare with Quickshell. Use desktop, laptop or laptop-battery to record this run in benchmarks/.

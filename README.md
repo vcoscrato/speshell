@@ -191,8 +191,7 @@ screen with settings of its own, and `just lint test` and `just smoke` check it.
 [AGENTS.md](AGENTS.md) how the code is laid out.
 
 The website is this shell compiled for the browser. `just site --serve` builds it and `just site-publish` puts it
-online. It needs Rust's `wasm32-unknown-unknown` target and
-`wasm-bindgen imagemagick noto-fonts python-fonttools python-markdown wrangler`.
+online. It needs Rust's `wasm32-unknown-unknown` target and `uv imagemagick noto-fonts wrangler`.
 
 ## License
 
