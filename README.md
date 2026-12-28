@@ -156,6 +156,7 @@ speshell-system init    # write down this computer
 speshell-system         # show what differs
 speshell-system apply   # put it right
 speshell-system update  # upgrade, then the same
+speshell-system sync    # share the configuration between computers
 ```
 
 Each computer has a `~/.config/speshell/system/HOSTNAME.conf`:
@@ -179,6 +180,9 @@ file ~/.bashrc
 | `run COMMAND` | Runs it once |
 
 Files it replaces are kept, and a system file's original comes back when you remove its line. `speshell-system help` has the rest.
+
+To share it, keep `~/.config/speshell` in a private Git repository. `sync`, or `!sync` in the launcher, shows what it would
+send and receive, then commits, pulls and pushes. After a while away from a computer, update it before you sync.
 
 ## Development
 

@@ -348,3 +348,70 @@ fn adopt_normalizes_dots_and_triggers_distinguish_root_vs_user() {
     let triggers = desired.triggers(&f.host, &[PathBuf::from("/etc/a"), dest]);
     assert_eq!(triggers.len(), 2);
 }
+
+#[test]
+fn sync_carries_edits_both_ways_and_a_clash_touches_no_file() {
+    let root = tempfile::tempdir().unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(root.path(), &["init", "-q", "--bare", "-b", "main", "remote"]);
+    let computer = |name: &str| {
+        git(root.path(), &["clone", "-q", "remote", name]);
+        let dir = root.path().join(name);
+        for (key, value) in [("user.name", name), ("user.email", "nobody@example.org"), ("commit.gpgsign", "false")] {
+            git(&dir, &["config", key, value]);
+        }
+        Host { config: dir.join("system"), data: dir.join("state"), home: root.path().into(), name: name.into(), user: "alice".into() }
+    };
+    let write = |host: &Host, path: &str, text: &str| {
+        let path = host.config.parent().unwrap().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let read = |host: &Host, path: &str| fs::read_to_string(host.config.parent().unwrap().join(path)).unwrap();
+
+    let nave = computer("nave");
+    write(&nave, "config.ini", "one\n\n\n\ntwo\n");
+    write(&nave, "system/base.conf", "git\n");
+    git(&root.path().join("nave"), &["checkout", "-q", "-B", "main"]);
+    git(&root.path().join("nave"), &["add", "--all"]);
+    git(&root.path().join("nave"), &["commit", "-q", "-m", "first"]);
+    git(&root.path().join("nave"), &["push", "-q", "-u", "origin", "main"]);
+    let note = computer("note");
+    assert!(note.sync().unwrap().is_empty());
+
+    // Different lines of one file merge, and a module that arrives asks for an apply.
+    write(&nave, "config.ini", "ONE\n\n\n\ntwo\n");
+    write(&nave, "system/base.conf", "git\njq\n");
+    write(&nave, "system/files/base/é", "");
+    let sync = nave.sync().unwrap();
+    assert_eq!(sync.sending, ["config.ini", "system/base.conf", "system/files/base/é (new)"]);
+    assert!(sync.receiving.is_empty() && !sync.needs_apply());
+    sync.run().unwrap();
+    assert_eq!(git(&root.path().join("nave"), &["log", "-1", "--format=%s"]), "nave: config.ini, base.conf, é\n");
+    write(&note, "config.ini", "one\n\n\n\nTWO\n");
+    let sync = note.sync().unwrap();
+    assert_eq!((sync.sending.len(), sync.receiving.len(), sync.needs_apply()), (1, 3, true));
+    sync.run().unwrap();
+    nave.sync().unwrap().run().unwrap();
+    assert_eq!(read(&nave, "config.ini"), "ONE\n\n\n\nTWO\n");
+    assert!(nave.sync().unwrap().is_empty() && note.sync().unwrap().is_empty());
+
+    // The desktop reads these files live, so it never sees a clash in them.
+    write(&nave, "config.ini", "nave\n");
+    nave.sync().unwrap().run().unwrap();
+    write(&note, "config.ini", "note\n");
+    let error = note.sync().unwrap().run().unwrap_err().to_string();
+    assert!(error.contains("the same part of config.ini"), "{error}");
+    assert_eq!(read(&note, "config.ini"), "note\n");
+    assert_eq!(git(&root.path().join("note"), &["status", "--porcelain"]), "");
+
+    // Without the remote, edits stay as they are, uncommitted.
+    fs::rename(root.path().join("remote"), root.path().join("away")).unwrap();
+    write(&nave, "config.ini", "later\n");
+    assert!(nave.sync().is_err());
+    assert_eq!(git(&root.path().join("nave"), &["status", "--porcelain"]), " M config.ini\n");
+}

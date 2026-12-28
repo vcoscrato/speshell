@@ -278,7 +278,7 @@ fn built_in_commands(lib: &Library) -> Vec<CommandSpec> {
         "Apply system",
         "Bring this machine to what its modules declare",
         "check",
-        "speshell modules packages install services dotfiles config sync pacman paru",
+        "speshell modules packages install services dotfiles config pacman paru",
         Action::System("apply"),
     ));
     cmds.push(command(
@@ -288,6 +288,14 @@ fn built_in_commands(lib: &Library) -> Vec<CommandSpec> {
         "refresh",
         "speshell upgrade packages pacman paru aur",
         Action::System("update"),
+    ));
+    cmds.push(command(
+        "sync",
+        "Sync config",
+        "Share your configuration between your computers",
+        "sync",
+        "speshell git push pull commit save dotfiles modules computers",
+        Action::System("sync"),
     ));
     if crate::clipboard::available() {
         cmds.push(command(

@@ -12,6 +12,7 @@ const HELP: &str = "Manage this Arch machine from ~/.config/speshell/system/
   speshell-system [status [--remove PACKAGE]...]
   speshell-system apply [--yes] [--hold] [--remove PACKAGE]...
   speshell-system update [--yes] [--hold]
+  speshell-system sync [--yes] [--hold]
   speshell-system init
   speshell-system add MODULE PACKAGE...
   speshell-system remove PACKAGE...
@@ -28,6 +29,7 @@ enum Action<'a> {
     Status { remove: Vec<String> },
     Apply { yes: bool, after: bool, remove: Vec<String> },
     Update { raw_args: &'a [String] },
+    Sync { yes: bool },
 }
 
 fn parse(argv: &[String]) -> Result<(Action<'_>, bool)> {
@@ -41,7 +43,7 @@ fn parse(argv: &[String]) -> Result<(Action<'_>, bool)> {
         ("remove", names) if !names.is_empty() => (Action::Remove(names), false),
         ("enable" | "disable", [id]) => (Action::Switch(id, cmd == "enable"), false),
         ("adopt" | "restore", [path]) => (Action::HomeFile(path, cmd == "adopt"), false),
-        ("status" | "apply" | "update", _) => {
+        ("status" | "apply" | "update" | "sync", _) => {
             let (mut yes, mut hold, mut after, mut remove) = (false, false, false, Vec::new());
             let mut iter = args.iter();
             while let Some(arg) = iter.next() {
@@ -49,7 +51,7 @@ fn parse(argv: &[String]) -> Result<(Action<'_>, bool)> {
                     "--yes" if cmd != "status" => yes = true,
                     "--hold" if cmd != "status" => hold = true,
                     "--after-update" if cmd == "apply" => after = true,
-                    "--remove" if cmd != "update" => {
+                    "--remove" if matches!(cmd, "status" | "apply") => {
                         let Some(pkg) = iter.next() else { bail!("--remove takes a package") };
                         remove.push(pkg.clone());
                     }
@@ -59,6 +61,7 @@ fn parse(argv: &[String]) -> Result<(Action<'_>, bool)> {
             let act = match cmd {
                 "status" => Action::Status { remove },
                 "apply" => Action::Apply { yes, after, remove },
+                "sync" => Action::Sync { yes },
                 _ => Action::Update { raw_args: args },
             };
             (act, hold)
@@ -116,16 +119,44 @@ fn run_action(action: Action<'_>) -> Result<()> {
             return Err(Command::new(executable).args(["apply", "--after-update"]).args(raw_args).exec().into());
         }
         Action::Status { remove } => print_plan(&host, &host.plan(&remove)?),
-        Action::Apply { yes, after, remove } => {
-            let plan = host.plan(&remove)?;
-            print_plan(&host, &plan);
-            if !plan.changes().is_empty() && (yes || (after && !plan.destructive()) || prompt("\nApply? [Y/n] ")?) {
-                plan.apply()?;
-                println!("\nApplied the plan for {}.", host.name);
+        Action::Apply { yes, after, remove } => apply(&host, &remove, |plan| yes || (after && !plan.destructive()))?,
+        Action::Sync { yes } => {
+            let sync = host.sync()?;
+            print_paths("Sending", &sync.sending);
+            print_paths("Receiving", &sync.receiving);
+            if sync.is_empty() || !(yes || prompt("\nSync? [Y/n] ")?) {
+                return Ok(());
+            }
+            sync.run()?;
+            println!("\nSynced.");
+            if sync.needs_apply() {
+                println!();
+                apply(&host, &[], |_| false)?;
             }
         }
     }
     Ok(())
+}
+
+/// Shows the plan and applies it once `agreed`, or once the user says so.
+fn apply(host: &Host, remove: &[String], agreed: impl FnOnce(&Plan) -> bool) -> Result<()> {
+    let plan = host.plan(remove)?;
+    print_plan(host, &plan);
+    if !plan.changes().is_empty() && (agreed(&plan) || prompt("\nApply? [Y/n] ")?) {
+        plan.apply()?;
+        println!("\nApplied the plan for {}.", host.name);
+    }
+    Ok(())
+}
+
+fn print_paths(title: &str, paths: &[String]) {
+    println!("{title}");
+    if paths.is_empty() {
+        println!("  nothing");
+    }
+    for path in paths {
+        println!("  {path}");
+    }
 }
 
 fn print_plan(host: &Host, plan: &Plan) {

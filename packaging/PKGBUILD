@@ -126,7 +126,7 @@ package_speshell-system-git() {
   pkgdesc="Plan and apply declarative Arch Linux configurations"
   license=('GPL-3.0-only')
   depends=('bash' 'coreutils' 'diffutils' 'gcc-libs' 'glibc' 'pacman' 'shadow' 'sudo' 'systemd' 'tar' 'zstd')
-  optdepends=('paru: AUR packages (or yay)')
+  optdepends=('paru: AUR packages (or yay)' 'git: sharing the configuration between computers')
   provides=('speshell-system')
   conflicts=('speshell-system')
   cd speshell

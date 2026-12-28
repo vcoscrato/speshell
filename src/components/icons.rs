@@ -35,6 +35,7 @@ const GLYPHS: &[(&str, &str)] = &[
     ("preview", "M2 12Q12 -3 22 12Q12 27 2 12Z M9 12A3 3 0 1 0 15 12A3 3 0 1 0 9 12"),
     ("trash", "M3 6H21 M9 5V3H15V5 M5 7L6 19Q6 21 8 21H16Q18 21 18 19L19 7 M10 10V17 M14 10V17"),
     ("loader", "M12 2A10 10 0 1 1 2 12 M3.5 7V7.2 M7 3.5V3.7"),
+    ("sync", "M7 20V4 M3 8L7 4L11 8 M17 4V20 M13 16L17 20L21 16"),
     ("refresh", "M3 11A9 9 0 0 1 19 6L21 9 M21 4V9H16 M21 13A9 9 0 0 1 5 18L3 15 M3 20V15H8"),
     // Sound and media
     ("audio-input", "M8 6A4 4 0 0 1 16 6V10A4 4 0 0 1 8 10Z M4 10A8 8 0 0 0 20 10 M12 18V22"),

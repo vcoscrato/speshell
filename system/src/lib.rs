@@ -5,6 +5,7 @@ mod edit;
 mod files;
 mod machine;
 mod plan;
+mod sync;
 
 use anyhow::{Context, Result, ensure};
 use nix::unistd::{Uid, User, gethostname};
@@ -17,6 +18,7 @@ use std::{
 
 pub use config::Config;
 pub use plan::Plan;
+pub use sync::Sync;
 
 /// The existing XDG paths are shared with installations of the original manager.
 #[derive(Clone, Debug)]
