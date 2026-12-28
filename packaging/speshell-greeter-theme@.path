@@ -1,11 +1,11 @@
 # Watches %i's theme.json in their home, which speshell-greeter-theme's generator adds
-# as PathChanged= once this is enabled.
+# as PathChanged= once this is enabled. It copies once as it starts, for what changed before.
 [Unit]
 Description=Show %i's Speshell theme on the login screen
+Wants=speshell-greeter-theme@%i.service
 
 [Path]
 Unit=speshell-greeter-theme@%i.service
 
 [Install]
 WantedBy=multi-user.target
-Also=speshell-greeter-theme@%i.service

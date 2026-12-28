@@ -13,43 +13,52 @@ as_user() { setpriv --reuid="$uid" --regid="$gid" --init-groups -- "$@"; }
 # Like the wallpaper below: a regular file, read no further than 1 MiB and for no longer
 # than ten seconds.
 theme_file=$home/.local/share/speshell/theme.json
-as_user test -f "$theme_file" || { echo "speshell-greeter-theme: no $theme_file" >&2; exit 1; }
-state=$(as_user timeout 10 head -c $((1024 * 1024)) -- "$theme_file")
-if [ -z "$state" ] || ! jq -e 'type == "object"' >/dev/null <<<"$state"; then
-    echo "speshell-greeter-theme: invalid $theme_file" >&2
-    exit 1
-fi
+read_state() {
+    as_user test -f "$theme_file" || { echo "speshell-greeter-theme: no $theme_file" >&2; exit 1; }
+    state=$(as_user timeout 10 head -c $((1024 * 1024)) -- "$theme_file")
+    if [ -z "$state" ] || ! jq -e 'type == "object"' >/dev/null <<<"$state"; then
+        echo "speshell-greeter-theme: invalid $theme_file" >&2
+        exit 1
+    fi
+}
 out=/var/lib/speshell/theme/$user
 install -d -m 0755 "$out"
 tmp=$(mktemp -d "$out/.next.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
-wallpaper=$(jq -r '.wallpaper // ""' <<<"$state")
-ext=${wallpaper##*.}
-ext=${ext,,}
-shown=""
-# Only a regular file, read no further than the limit and for no longer than a minute,
-# so a wallpaper path at a pipe or a device can't keep root writing.
-limit=$((64 * 1024 * 1024))
-case "$ext" in
-    jpg|jpeg|png|webp)
-        if as_user test -f "$wallpaper" \
-            && as_user timeout 60 head -c $((limit + 1)) -- "$wallpaper" > "$tmp/wallpaper.$ext" \
-            && [ "$(stat -c %s -- "$tmp/wallpaper.$ext")" -le "$limit" ]; then
-            shown=$out/wallpaper.$ext
-        else
-            rm -f -- "$tmp/wallpaper.$ext"
-            echo "speshell-greeter-theme: wallpaper not a file of at most 64 MiB, left out" >&2
-        fi
-        ;;
-esac
-jq --arg wallpaper "$shown" \
-    '{ theme: .theme, effects: .snapshot.effects, font: .snapshot.font, colors: .snapshot.colors, wallpaper: $wallpaper }' \
-    <<<"$state" > "$tmp/theme.json"
-chmod 0644 "$tmp"/*
+# systemd misses a change made while this runs, so copy until the theme is the one copied.
+copied=""
+read_state
+while [ "$state" != "$copied" ]; do
+    wallpaper=$(jq -r '.wallpaper // ""' <<<"$state")
+    ext=${wallpaper##*.}
+    ext=${ext,,}
+    shown=""
+    # Only a regular file, read no further than the limit and for no longer than a minute,
+    # so a wallpaper path at a pipe or a device can't keep root writing.
+    limit=$((64 * 1024 * 1024))
+    case "$ext" in
+        jpg|jpeg|png|webp)
+            if as_user test -f "$wallpaper" \
+                && as_user timeout 60 head -c $((limit + 1)) -- "$wallpaper" > "$tmp/wallpaper.$ext" \
+                && [ "$(stat -c %s -- "$tmp/wallpaper.$ext")" -le "$limit" ]; then
+                shown=$out/wallpaper.$ext
+            else
+                rm -f -- "$tmp/wallpaper.$ext"
+                echo "speshell-greeter-theme: wallpaper not a file of at most 64 MiB, left out" >&2
+            fi
+            ;;
+    esac
+    jq --arg wallpaper "$shown" \
+        '{ theme: .theme, effects: .snapshot.effects, font: .snapshot.font, colors: .snapshot.colors, wallpaper: $wallpaper }' \
+        <<<"$state" > "$tmp/theme.json"
+    chmod 0644 "$tmp"/*
 
-# Place the new wallpaper and theme.json before removing stale wallpapers, so theme.json
-# never points at a deleted file.
-[ -z "$shown" ] || mv -f "$tmp/wallpaper.$ext" "$shown"
-mv -f "$tmp/theme.json" "$out/theme.json"
-find "$out" -maxdepth 1 -name 'wallpaper.*' ! -path "$shown" -delete
+    # Place the new wallpaper and theme.json before removing stale wallpapers, so theme.json
+    # never points at a deleted file.
+    [ -z "$shown" ] || mv -f "$tmp/wallpaper.$ext" "$shown"
+    mv -f "$tmp/theme.json" "$out/theme.json"
+    find "$out" -maxdepth 1 -name 'wallpaper.*' ! -path "$shown" -delete
+    copied=$state
+    read_state
+done

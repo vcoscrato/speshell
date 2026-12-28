@@ -1,5 +1,8 @@
 [Unit]
 Description=Copy %i's Speshell theme to the login screen
+Before=greetd.service
+# Trying on a few themes in a row would reach the limit, which stops the watch until a reboot.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
@@ -11,6 +14,3 @@ PrivateNetwork=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-
-[Install]
-WantedBy=multi-user.target
