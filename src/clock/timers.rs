@@ -15,7 +15,7 @@ use slint::{ModelRc, VecModel};
 
 use crate::bar::panels;
 use crate::components::sync_rows;
-use crate::core::{files, ipc, paths, windows};
+use crate::core::{files, ipc, windows};
 use crate::{PanelName, TimerChipData, TimersState};
 
 const LONGEST_SECS: u64 = 24 * 3600;
@@ -245,7 +245,7 @@ fn with<T>(f: impl FnOnce(&mut Store) -> T) -> T {
 
 /// The set timers, on file for a relaunch.
 fn path() -> PathBuf {
-    paths::own_runtime_dir().join("timers.json")
+    ipc::beside_socket("timers.json")
 }
 
 fn save() {

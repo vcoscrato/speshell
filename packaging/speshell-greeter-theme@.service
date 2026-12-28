@@ -6,6 +6,8 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
+# The login screen waits for it at boot, but no longer than this.
+TimeoutStartSec=90
 ExecStart=/usr/share/speshell/greeter/speshell-greeter-theme %i
 StateDirectory=speshell/theme
 ProtectSystem=strict

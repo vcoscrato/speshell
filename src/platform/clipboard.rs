@@ -220,6 +220,11 @@ pub fn lend(formats: Formats, primary: bool) -> Option<(Arc<Formats>, Receiver<(
     lent.then_some((loan, reads))
 }
 
+/// Whether the clipboard still holds a loan.
+pub fn lends(loan: &Arc<Formats>) -> bool {
+    with(|c| matches!(&c.held[0], Selection::Ours(held) if Arc::ptr_eq(held, loan)).then_some(())).is_some()
+}
+
 /// Ends a loan: empties what still offers it.
 pub fn take_back(loan: &Arc<Formats>) {
     with(|c| {

@@ -505,7 +505,8 @@ pub async fn is_hidden_app(app: &App) -> bool {
     if !compositor::available() {
         return false;
     }
-    let names_it = |name: &str| apps::match_entry(std::slice::from_ref(app), name).is_some();
+    let apps = apps::current().await;
+    let names_it = |name: &str| apps::match_entry(&apps, name).is_some_and(|i| apps[i].id == app.id);
     let in_tray = tray_candidates().iter().any(|(id, title)| names_it(id) || names_it(title));
     in_tray && !app_open_in(app, &compositor::open_windows().await)
 }

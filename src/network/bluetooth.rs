@@ -211,7 +211,7 @@ fn toggle_scan() {
 fn connect(path: &str, on: bool) {
     let Some(device) = devices(adapter().as_ref()).into_iter().find(|d| d.path == path) else { return };
     let pairing = with(|s| {
-        s.failed = None;
+        s.failed.take_if(|(failed, _)| *failed == device.path);
         s.busy.values().any(|b| *b == Busy::Pairing)
     });
     match (on, device.paired) {
@@ -232,7 +232,9 @@ fn run(path: String, method: &'static str, busy: Busy) {
         with(|s| {
             if s.busy.get(&path) == Some(&busy) {
                 s.busy.remove(&path);
-                s.failed = done.is_err().then_some((path, busy));
+                if done.is_err() {
+                    s.failed = Some((path, busy));
+                }
             }
         });
         heard();

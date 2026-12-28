@@ -469,10 +469,8 @@ async fn paste(formats: Formats, kind: Kind) -> bool {
         (false, Kind::Text | Kind::Link) => (&["shift"], "Insert"),
     };
     let Some((loan, reads)) = wayland::lend(formats, key == "Insert") else { return false };
-    let generation = with(|h| {
-        h.generation += 1;
-        h.generation
-    });
+    // No copy still being read is kept.
+    with(|h| h.generation += 1);
     let (tell, told) = async_channel::bounded(1);
     // On its own, so the clipboard comes back even if the caller stops waiting.
     let _ = slint::spawn_local(async move {
@@ -482,7 +480,8 @@ async fn paste(formats: Formats, kind: Kind) -> bool {
         if read {
             async_io::Timer::after(PASTE_TIME).await;
         }
-        if with(|h| h.generation) == generation {
+        // Unless something was copied since, here or in an app.
+        if wayland::lends(&loan) {
             restore();
         }
         wayland::take_back(&loan);

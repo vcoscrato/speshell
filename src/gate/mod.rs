@@ -403,13 +403,13 @@ fn show_wallpaper(output: &str, window: &GateWindow) {
                 if GENERATION.get() != generation {
                     return;
                 }
-                // One that can't be read leaves the plain background, not the picture from before.
-                let image = pixels.map_or_else(Image::default, Image::from_rgba8);
-                pictures(|p| {
-                    if let Some(p) = p.iter_mut().find(|p| p.key == key) {
-                        p.image = Some(image.clone());
-                    }
+                let image = pixels.map(Image::from_rgba8);
+                pictures(|p| match &image {
+                    Some(_) => p.iter_mut().filter(|p| p.key == key).for_each(|p| p.image = image.clone()),
+                    None => p.retain(|p| p.key != key),
                 });
+                // One that can't be read leaves the plain background, not the picture from before.
+                let image = image.unwrap_or_default();
                 screens(|s| {
                     for screen in s.iter().filter(|s| physical_size(&s.output) == (key.1, key.2)) {
                         screen.window.set_wallpaper(image.clone());

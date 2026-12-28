@@ -72,8 +72,12 @@ pub fn lend(formats: Formats, _primary: bool) -> Option<(Arc<Formats>, async_cha
     Some((loan, reads))
 }
 
+pub fn lends(loan: &Arc<Formats>) -> bool {
+    HELD.with_borrow(|held| Arc::ptr_eq(held, loan))
+}
+
 pub fn take_back(loan: &Arc<Formats>) {
-    if HELD.with_borrow(|held| Arc::ptr_eq(held, loan)) {
+    if lends(loan) {
         HELD.take();
     }
 }

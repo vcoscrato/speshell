@@ -9,8 +9,6 @@ pub mod session;
 
 use std::{cell::RefCell, os::unix::fs::MetadataExt, path::PathBuf};
 
-use futures_lite::future::BoxedLocal;
-
 use crate::bar::panels;
 use crate::core::{
     bus::{self, Follow, Mirror, News, Part},
@@ -171,22 +169,22 @@ fn run(action: SessionAction) -> bool {
         return false;
     }
     set_phase(Phase::Idle);
-    // Each with what to say when it fails without saying why.
-    let (work, failure): (BoxedLocal<Result<(), String>>, _) = match action {
-        SessionAction::None => return true,
-        SessionAction::Lock => {
-            crate::lock::lock();
-            return true;
-        }
-        SessionAction::Sleep => (Box::pin(sleep("Suspend")), "Could not suspend the system."),
-        SessionAction::Hibernate => (Box::pin(sleep("Hibernate")), "Could not hibernate the system."),
-        SessionAction::LogOut => (Box::pin(log_out()), "Could not log out."),
-        SessionAction::Restart => (Box::pin(session::manager("Reboot")), "Could not restart the system."),
-        SessionAction::PowerOff => (Box::pin(session::manager("PowerOff")), "Could not power off the system."),
-    };
+    if action == SessionAction::Lock {
+        crate::lock::lock();
+        return true;
+    }
     set_phase(Phase::Running(action));
     let _ = slint::spawn_local(async move {
-        set_phase(match work.await {
+        // Each with what to say when it fails without saying why.
+        let (done, failure) = match action {
+            SessionAction::None | SessionAction::Lock => (Ok(()), ""),
+            SessionAction::Sleep => (sleep("Suspend").await, "Could not suspend the system."),
+            SessionAction::Hibernate => (sleep("Hibernate").await, "Could not hibernate the system."),
+            SessionAction::LogOut => (log_out().await, "Could not log out."),
+            SessionAction::Restart => (session::manager("Reboot").await, "Could not restart the system."),
+            SessionAction::PowerOff => (session::manager("PowerOff").await, "Could not power off the system."),
+        };
+        set_phase(match done {
             Ok(()) => Phase::Idle,
             Err(e) if e.is_empty() => Phase::Failed(failure.into()),
             Err(e) => Phase::Failed(e),
@@ -304,7 +302,7 @@ pub const COMMAND: ipc::Command = ipc::Command::new("power", "[status | lock | s
     })
 })
 .early();
-pub const BATTERY: ipc::Command = ipc::Command::new("battery", "", |_| Some(battery::describe())).early();
+pub const BATTERY: ipc::Command = ipc::Command::new("battery", "[status]", |args| matches!(args, "" | "status").then(battery::describe)).early();
 pub const AWAKE: ipc::Command = ipc::Command::new("awake", ipc::SWITCH, |args| {
     ipc::switch(args, idle::keep_awake(), |on| {
         idle::set_keep_awake(on);

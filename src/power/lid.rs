@@ -53,8 +53,8 @@ pub fn arranged(was: &[Monitor], now: &[Monitor]) {
     }
     let internal = |monitors: &[Monitor]| monitors.iter().find(|m| m.on && m.internal()).cloned();
     match (parked(), internal(now)) {
-        (Some(parked), on) if parked.kept_on != on.is_some() => park(Some(Parked { kept_on: on.is_some(), ..parked })),
-        (None, Some(monitor)) if internal(was).is_none() => park(Some(Parked { monitor, kept_on: true })),
+        (Some(parked), None) if parked.kept_on => park(Some(Parked { kept_on: false, ..parked })),
+        (parked, Some(monitor)) if parked.is_some() || internal(was).is_none() => park(Some(Parked { monitor, kept_on: true })),
         _ => {}
     }
 }
@@ -83,8 +83,13 @@ async fn sync_lid() {
     let parked = parked();
     let internal = monitors.iter().find(|m| m.on && m.internal());
     let others_on = monitors.iter().any(|m| m.on && !m.internal());
-    if super::session::lid_closed() == Some(true) && others_on {
-        let Some(internal) = internal.filter(|_| !parked.as_ref().is_some_and(|p| p.kept_on)) else { return };
+    let closed = super::session::lid_closed() == Some(true);
+    if closed && let Some(kept) = parked.as_ref().filter(|p| p.kept_on) {
+        if internal.is_none() {
+            apply_one(kept.monitor.clone()).await;
+        }
+    } else if closed && others_on {
+        let Some(internal) = internal else { return };
         // It is on though parked when the compositor read its config again: what was parked stays.
         if apply_one(internal.off()).await && parked.is_none() {
             park(Some(Parked { monitor: internal.clone(), kept_on: false }));
