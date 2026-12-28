@@ -54,8 +54,9 @@ fn screen_or_focused(name: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// A little above the middle, by the panel at about its tallest.
 fn launcher_top(height: i32, full_height: i32) -> i32 {
-    24.max((height - full_height) / 2 - height / 10)
+    24.max((height - full_height) / 2 - height / 20)
 }
 
 fn place_stage(w: &LauncherWindow, width: f32, height: f32) {
