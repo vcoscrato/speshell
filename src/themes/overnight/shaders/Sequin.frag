@@ -52,7 +52,7 @@ vec4 draw() {
         float shine = pow(1.0 - abs(tilt), 3.0);
         return vec4(mix(c.rgb, gloss * c.a, 0.55 * shine), c.a) * round_ * show;
     }
-    vec3 tone = kind < 0.50 ? theme.accent : kind < 0.72 ? violet : kind < 0.88 ? theme.teal : theme.yellow;
+    vec3 tone = kind < 0.44 ? theme.accent : kind < 0.74 ? silver : kind < 0.92 ? violet : theme.pink;
     // A dished disc with a hole at its top, bright on the side to the light.
     float lit = dot(rot(face, axis), vec2(-0.6, -0.8));
     vec3 c = mix(tone, theme.crust, 0.35 * (1.0 - smoothstep(-0.9, 0.1, lit)));

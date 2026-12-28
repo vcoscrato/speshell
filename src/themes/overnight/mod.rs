@@ -1,4 +1,4 @@
-//! Overnight theme effects: a girl's watch, icing & birthday candle knob, wishing dust interactions,
+//! Overnight theme effects: a girl's watch, mirror ball knob, wishing dust interactions,
 //! glittering launcher under a dollhouse, and magazine page wallpaper turn.
 use std::rc::Rc;
 
@@ -6,7 +6,7 @@ use crate::themes::fx::{
     Look, Rect, Shader,
     clock::EffectClock,
     gpu::{Sampler, Texture},
-    knob::{Hand, KnobEffect, SimpleKnob, Thumb},
+    knob::{Hand, KnobEffect, SimpleKnob, Thumb, centered},
     particles::{Particle, Particles, Spawn},
     random, rnd,
     shader::{lighter, mix, shaders},
@@ -15,12 +15,14 @@ use crate::themes::fx::{
 };
 
 shaders! {
-    // Plastic, print and icing.
+    // Foil, print and mirror.
     colors(theme) {
         gloss = lighter(theme.text, 1.04);
         shade = mix(theme.accent, theme.crust, 0.42);
-        dial = mix(theme.text, theme.yellow, 0.12);
-        violet = mix(theme.blue, theme.accent, 0.38);
+        silver = mix(theme.text, theme.overlay0, 0.42);
+        dial = mix(theme.text, theme.blue, 0.08);
+        violet = mix(theme.blue, theme.pink, 0.16);
+        rose = mix(theme.pink, theme.red, 0.40);
     }
 
     Clock: Hands = "Clock.frag" {}
@@ -49,52 +51,8 @@ const FLAKE: f64 = 0.0;
 const GLINT: f64 = 1.0;
 const SHAPE: f64 = 2.0;
 
-/// A rosette whose candle goes out as it is let go, until the pointer comes back to it.
-struct Candle {
-    thumb: SimpleKnob,
-    pressed: bool,
-    out: bool,
-}
-
-impl KnobEffect for Candle {
-    fn set(&mut self, hand: &Hand) {
-        self.out = !hand.pressed && hand.hovered && (self.out || self.pressed);
-        self.pressed = hand.pressed;
-        self.thumb.set(&Hand { hovered: hand.hovered && !self.out, ..*hand });
-    }
-
-    fn advance(&mut self, dt: f64) {
-        self.thumb.advance(dt);
-    }
-
-    fn animating(&self) -> bool {
-        self.thumb.animating()
-    }
-
-    fn set_frame_rate(&mut self, fps: u32) {
-        self.thumb.set_frame_rate(fps);
-    }
-
-    fn time(&self) -> f32 {
-        self.thumb.time()
-    }
-
-    fn bounds(&self) -> Rect {
-        self.thumb.bounds()
-    }
-
-    fn render(&mut self, frame: &Frame, at: (f32, f32)) {
-        self.thumb.render(frame, at);
-    }
-}
-
 pub fn knob(hand: &Hand) -> impl KnobEffect + use<> {
-    let bounds = |h: &Hand| {
-        let s = h.size;
-        // The candle stands on a slider's.
-        if h.slides() { Rect::new(-3.0, -s * 1.4, s + 6.0, s * 2.4 + 3.0) } else { Rect::new(-3.0, -3.0, s + 6.0, s + 6.0) }
-    };
-    Candle { thumb: SimpleKnob::new::<Knob>(hand, bounds).dims_over(0.18), pressed: hand.pressed, out: false }
+    SimpleKnob::new::<Knob>(hand, |h| centered(h.size, 1.4)).dims_over(0.18)
 }
 
 // ── Interactions ──
@@ -120,12 +78,13 @@ impl InteractionEffect for ParticlesOnly<Bit, Glitter> {
     }
 
     fn release(&mut self, at: (f32, f32)) {
-        // The candle goes out, and the wish goes up.
-        let (x, y) = (at.0 as f64, at.1 as f64 - 24.0);
-        for _ in 0..9 {
-            self.toss(x + rnd(-3.0, 3.0), y, rnd(-55.0, 55.0), rnd(-130.0, -50.0), rnd(0.6, 1.0));
+        // The ball stops, and catches the light.
+        let (x, y) = (at.0 as f64, at.1 as f64);
+        for _ in 0..8 {
+            let side = rnd(-1.0, 1.0);
+            self.toss(x + side * 9.0, y - 6.0, side * 80.0, rnd(-110.0, -40.0), rnd(0.5, 0.8));
         }
-        self.bits.emit(GLINT, Spawn::at(x, y, 0.4, 24.0).z(1.0));
+        self.bits.emit(GLINT, Spawn::at(x - 4.0, y - 5.0, 0.4, 20.0).z(1.0));
     }
 
     fn pick(&mut self, area: Rect, at: (f32, f32)) {

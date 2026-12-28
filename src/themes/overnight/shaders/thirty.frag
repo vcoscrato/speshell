@@ -111,6 +111,8 @@ void foil(inout vec3 col, vec2 q, vec2 at, float s, float turn, int which, vec3 
     vec3 n = vec3(g * k, sqrt(max(0.0, 1.0 - k * k)));
     float l = dot(n, normalize(vec3(-0.55, 0.65, 0.52)));
     vec3 c = mix(deep, mid, smoothstep(-0.08, 0.02, l + 0.03 * sin(along)));
+    // What it mirrors: the dark of the room under the bright of the window.
+    c = mix(c, mix(deep, mid, 0.45), smoothstep(0.26, 0.31, l + 0.02 * sin(along)) * (1.0 - smoothstep(0.42, 0.47, l)));
     c = mix(c, mix(mid, lit, 0.45), smoothstep(0.52, 0.58, l));
     c = mix(c, lit, smoothstep(0.86, 0.89, l));
     c = mix(c, mix(mid, lit, 0.5), (1.0 - smoothstep(-0.56, -0.50, l)) * 0.8);
@@ -303,8 +305,8 @@ void curtain(inout vec3 col, vec2 q, float side, vec3 cloth, vec3 fold, vec3 lit
     put(col, lit, max(d, abs(q.y - 0.28 - 0.69 * tie) - 0.010));
 }
 
-const vec3 ROSE = vec3(1.0, 0.36, 0.62), CREAM = vec3(1.0, 0.95, 0.93), GOLD = vec3(1.0, 0.82, 0.52), INK = vec3(0.13, 0.03, 0.12);
-const vec3 SILVER = vec3(0.84, 0.80, 0.90);
+const vec3 CREAM = vec3(0.97, 0.97, 0.99), INK = vec3(0.07, 0.06, 0.11);
+const vec3 SILVER = vec3(0.80, 0.81, 0.87), GREEN = vec3(0.13, 0.62, 0.52), ROSE = vec3(1.0, 0.36, 0.62);
 
 void row(inout vec3 col, vec2 q, float wide, float base, float low, float high, float seed, vec3 dark, float glow) {
     float i = floor(q.x / wide);
@@ -318,11 +320,11 @@ void row(inout vec3 col, vec2 q, float wide, float base, float low, float high, 
     vec3 c = x > w * 0.35 ? dark * 0.82 : dark;
     vec2 cell = vec2(w * 2.0 / floor(w * 2.0 / 0.0092), 0.0125), g = vec2(x + w, top - 0.006 - q.y) / cell, f = abs(fract(g) - 0.5) * cell;
     float on = step(1.0 - glow, hash(floor(g) + vec2(i * 7.0, seed))) * step(0.0, g.y) * step(abs(x), w - 0.001);
-    vec3 lamp = hash(floor(g) + i) > 0.8 ? rgb(255, 190, 214) : rgb(255, 216, 146);
+    vec3 lamp = hash(floor(g) + i) > 0.8 ? rgb(168, 240, 220) : rgb(255, 222, 164);
     col = mix(col, mix(c, lamp, on * fill(max(f.x - 0.0026, f.y - 0.0037))), fill(d));
 }
 
-// A tall stepped tower with a mast, lit pink at the top.
+// A tall stepped tower with a mast, lit green at the top.
 void tower(inout vec3 col, vec2 q, float x, float base, float s) {
     vec2 p = vec2(abs(q.x - x), q.y - base) / s;
     float d = 1e3, px = PX;
@@ -334,28 +336,28 @@ void tower(inout vec3 col, vec2 q, float x, float base, float s) {
     d = min(d, max(p.x - 0.074, p.y - 0.74));
     d = min(d, max(p.x - 0.050, p.y - 0.79));
     d = min(d, max(p.x - 0.026, p.y - 0.87));
-    vec3 c = q.x > x ? rgb(66, 24, 70) : rgb(86, 34, 86);
+    vec3 c = q.x > x ? rgb(54, 28, 72) : rgb(72, 42, 94);
     vec2 g = vec2(p.x / 0.0165, p.y / 0.0220), f = abs(fract(g) - 0.5) * vec2(0.0165, 0.022);
     c = mix(c, rgb(255, 214, 150), fill(max(f.x - 0.0042, f.y - 0.0068)) * step(0.38, hash(floor(g) + (q.x > x ? 5.0 : 0.0))) * step(p.y, 0.655));
     float lit = smoothstep(0.660, 0.664, p.y);
-    c = mix(c, mix(rgb(255, 84, 156), rgb(255, 196, 220), smoothstep(0.66, 0.88, p.y)), lit * (0.55 + 0.45 * step(0.42, fract(p.x / 0.013))));
+    c = mix(c, mix(rgb(34, 190, 152), rgb(200, 255, 238), smoothstep(0.66, 0.88, p.y)), lit * (0.55 + 0.45 * step(0.42, fract(p.x / 0.013))));
     put(col, c, d);
-    put(col, rgb(255, 216, 230), max(p.x - 0.0065 * (1.0 - (p.y - 0.87) / 0.22), abs(p.y - 0.965) - 0.100));
+    put(col, rgb(222, 246, 242), max(p.x - 0.0065 * (1.0 - (p.y - 0.87) / 0.22), abs(p.y - 0.965) - 0.100));
     PX = px;
 }
 
 vec3 outside(vec2 q) {
     float t = (q.y - 0.42) / 0.52;
-    vec3 col = mix(rgb(226, 78, 136), rgb(34, 12, 52), tiers(clamp(pow(clamp(t, 0.0, 1.0), 0.75) + 0.02 * sin(q.x * 8.0), 0.0, 1.0), 10.0));
+    vec3 col = mix(rgb(226, 104, 158), rgb(30, 18, 52), tiers(clamp(pow(clamp(t, 0.0, 1.0), 0.75) + 0.02 * sin(q.x * 8.0), 0.0, 1.0), 10.0));
     col = mix(col, CREAM, starField(q, 0.030, 0.45, 3.0, 0.0018, 0.0006, PX) * smoothstep(0.70, 0.82, q.y));
     vec2 m = q - vec2(1.195, 0.828);
-    col = mix(col, rgb(255, 214, 226), 0.12 * fill(length(m) - 0.082) + 0.14 * fill(length(m) - 0.060));
-    put(col, rgb(255, 238, 222), length(m) - 0.040);
-    put(col, rgb(248, 210, 208), max(length(m) - 0.040, min(length(m - vec2(0.012, 0.010)) - 0.011, length(m + vec2(0.014, 0.012)) - 0.008)));
-    row(col, q, 0.036, 0.42, 0.06, 0.20, 3.0, rgb(150, 50, 116), 0.18);
+    col = mix(col, rgb(226, 228, 244), 0.12 * fill(length(m) - 0.082) + 0.14 * fill(length(m) - 0.060));
+    put(col, rgb(240, 241, 248), length(m) - 0.040);
+    put(col, rgb(206, 206, 224), max(length(m) - 0.040, min(length(m - vec2(0.012, 0.010)) - 0.011, length(m + vec2(0.014, 0.012)) - 0.008)));
+    row(col, q, 0.036, 0.42, 0.06, 0.20, 3.0, rgb(132, 66, 130), 0.18);
     tower(col, q, 1.435, 0.42, 0.440);
-    row(col, q + 0.013, 0.050, 0.40, 0.04, 0.20, 12.0, rgb(98, 32, 92), 0.45);
-    row(col, q + 0.031, 0.064, 0.36, 0.02, 0.125, 25.0, rgb(58, 18, 64), 0.60);
+    row(col, q + 0.013, 0.050, 0.40, 0.04, 0.20, 12.0, rgb(80, 44, 98), 0.45);
+    row(col, q + 0.031, 0.064, 0.36, 0.02, 0.125, 25.0, rgb(44, 24, 62), 0.60);
     return col;
 }
 
@@ -364,7 +366,7 @@ void covers(inout vec3 col, vec2 q) {
     for (int i = 0; i < 2; i++) {
         vec2 p = q - (i == 0 ? vec2(0.732, 0.785) : vec2(0.910, 0.785));
         put(col, INK, box(p - vec2(0.006, -0.008), vec2(-0.082, -0.112), vec2(0.082, 0.112)));
-        put(col, GOLD, box(p, vec2(-0.082, -0.112), vec2(0.082, 0.112)));
+        put(col, SILVER, box(p, vec2(-0.082, -0.112), vec2(0.082, 0.112)));
         put(col, CREAM, box(p, vec2(-0.076, -0.106), vec2(0.076, 0.106)));
         if (i == 1) {
             snapshot(col, p, vec2(0.062, 0.078));
@@ -390,12 +392,12 @@ void photo(inout vec3 col, vec2 q, vec2 at, float turn) {
     put(col, INK, box(p - vec2(0.004, -0.004), -h, h));
     put(col, vec3(1.0, 0.98, 0.95), box(p, -h, h));
     float in_ = box(p, vec2(-0.053, -0.046), vec2(0.053, 0.067));
-    put(col, mix(rgb(255, 176, 202), rgb(255, 202, 220), step(0.5, fract(p.x / 0.018))), in_);
+    put(col, mix(rgb(196, 198, 214), rgb(222, 223, 234), step(0.5, fract(p.x / 0.018))), in_);
     float sag = 0.060 - 0.020 * (1.0 - sq(p.x / 0.053)), n = p.x / 0.0152, f = abs(fract(n) - 0.5);
     int k = int(mod(floor(n), 3.0));
-    put(col, k == 0 ? rgb(255, 219, 107) : k == 1 ? rgb(116, 206, 196) : rgb(180, 146, 236), max(max(in_, f * 0.0152 - 0.0058 * (1.0 - (sag - p.y) / 0.013)), max(p.y - sag, sag - 0.013 - p.y)));
-    foil(col, p, vec2(-0.023, 0.002), 0.088, 0.07, 1, rgb(196, 24, 100), rgb(255, 82, 152), rgb(255, 232, 242));
-    foil(col, p, vec2(0.021, 0.003), 0.088, -0.05, 3, rgb(196, 24, 100), rgb(255, 82, 152), rgb(255, 232, 242));
+    put(col, k == 0 ? rgb(51, 173, 150) : k == 1 ? rgb(189, 163, 235) : rgb(237, 120, 163), max(max(in_, f * 0.0152 - 0.0058 * (1.0 - (sag - p.y) / 0.013)), max(p.y - sag, sag - 0.013 - p.y)));
+    foil(col, p, vec2(-0.023, 0.002), 0.088, 0.07, 1, rgb(4, 84, 78), rgb(34, 164, 142), rgb(218, 255, 243));
+    foil(col, p, vec2(0.021, 0.003), 0.088, -0.05, 3, rgb(4, 84, 78), rgb(34, 164, 142), rgb(218, 255, 243));
     // '87, in pen.
     vec2 t = p - vec2(0.018, -0.068);
     t.x -= t.y * 0.2;
@@ -404,33 +406,48 @@ void photo(inout vec3 col, vec2 q, vec2 at, float turn) {
     put(col, rgb(120, 62, 190), pen);
 }
 
+// Open wings set with two rows of crystals, green round teal, and blue ones down the middle.
+void pendant(inout vec3 col, vec2 p, float s) {
+    vec2 b = vec2(abs(p.x), p.y) / s;
+    for (int i = 0; i < 2; i++) {
+        float d = i == 0 ? ellipse(rot(b - vec2(0.40, -0.40), -0.80), vec2(0.45, 0.32)) : ellipse(rot(b - vec2(0.60, 0.34), 0.58), vec2(0.64, 0.42));
+        put(col, rgb(86, 178, 74), max(d, -0.095 - d) * s);
+        put(col, rgb(10, 122, 132), max(d + 0.085, -0.165 - d) * s);
+    }
+    for (int i = 0; i < 4; i++) {
+        vec2 c = b - vec2(0.0, 0.30 - 0.20 * float(i));
+        put(col, rgb(52, 142, 206), (length(c) - 0.110) * s);
+        put(col, rgb(168, 220, 250), (length(c - vec2(0.0, 0.035)) - 0.045) * s);
+    }
+}
+
 // A proof from the fashion pages: a party dress of our own, and a butterfly on a chain.
 void proof(inout vec3 col, vec2 q, vec2 at, float turn) {
     vec2 p = rot(q - at, -turn), h = vec2(0.152, 0.202);
     put(col, INK, box(p - vec2(0.009, -0.005), -h, h));
-    put(col, rgb(255, 246, 232), box(p, -h, h));
+    put(col, rgb(247, 247, 251), box(p, -h, h));
     vec2 c = abs(p) - h + 0.014;
-    put(col, rgb(120, 70, 100), max(min(abs(c.x), abs(c.y)) - 0.0008, max(abs(c.x), abs(c.y)) - 0.012));
+    put(col, rgb(96, 92, 122), max(min(abs(c.x), abs(c.y)) - 0.0008, max(abs(c.x), abs(c.y)) - 0.012));
     // 2004, and a few lines.
     vec2 t = p - vec2(-0.128, 0.150);
     float s = 0.0185, d = 1e3;
     for (int i = 0; i < 4; i++)
         d = min(d, digit((t - vec2(0.0155 * float(i), 0.0)) / s, i == 0 ? 2 : i == 3 ? 4 : 0) * s);
-    put(col, rgb(206, 28, 98), d);
+    put(col, rgb(16, 128, 110), d);
     for (int i = 0; i < 4; i++)
-        put(col, rgb(120, 70, 100), box(p, vec2(-0.128, 0.132 - 0.011 * float(i)), vec2(-0.074 - 0.009 * float(i % 2) - 0.006 * float(i / 3), 0.1355 - 0.011 * float(i))));
+        put(col, rgb(96, 92, 122), box(p, vec2(-0.128, 0.132 - 0.011 * float(i)), vec2(-0.074 - 0.009 * float(i % 2) - 0.006 * float(i / 3), 0.1355 - 0.011 * float(i))));
     // ── The hanger ──
     vec2 g = p - vec2(-0.008, 0.0);
-    put(col, rgb(150, 110, 134), min(sdSeg(vec2(abs(g.x), g.y), vec2(0.0, 0.158), vec2(0.050, 0.132)), sdSeg(g, vec2(0.0, 0.158), vec2(0.0, 0.168))) - 0.0020);
-    put(col, rgb(150, 110, 134), max(abs(length(g - vec2(0.004, 0.176)) - 0.0085) - 0.0018, min(-g.x, g.y - 0.176) * 1.0));
+    put(col, rgb(140, 142, 162), min(sdSeg(vec2(abs(g.x), g.y), vec2(0.0, 0.158), vec2(0.050, 0.132)), sdSeg(g, vec2(0.0, 0.158), vec2(0.0, 0.168))) - 0.0020);
+    put(col, rgb(140, 142, 162), max(abs(length(g - vec2(0.004, 0.176)) - 0.0085) - 0.0018, min(-g.x, g.y - 0.176) * 1.0));
     // ── The dress ──
     float down = clamp((0.040 - g.y) / 0.185, 0.0, 1.0), wide = g.y > 0.040 ? mix(0.031, 0.043, (g.y - 0.040) / 0.075) : 0.031 + 0.086 * pow(down, 0.80);
     float hem = -0.128 + 0.16 * g.x + 0.0045 * sin(g.x * 105.0), neck = 0.098 + 0.017 * sin(min(abs(g.x) / 0.043, 1.0) * PI);
     float dress = max(abs(g.x) - wide, max(hem - g.y, g.y - neck)) * 0.85;
     dress = min(dress, sdSeg(vec2(abs(g.x), g.y), vec2(0.030, 0.105), vec2(0.036, 0.140)) - 0.0034);
     float ring = length(g - vec2(-0.150, 0.190)) / 0.0290 + 0.30 * sin(g.x * 22.0), id = mod(floor(ring), 5.0), f = fract(ring);
-    vec3 cloth = id < 1.0 ? rgb(178, 226, 60) : id < 2.0 ? rgb(60, 208, 214) : id < 3.0 ? rgb(255, 150, 56) : id < 4.0 ? rgb(176, 104, 232) : rgb(248, 52, 142);
-    vec3 next = id < 1.0 ? rgb(60, 208, 214) : id < 2.0 ? rgb(255, 150, 56) : id < 3.0 ? rgb(176, 104, 232) : id < 4.0 ? rgb(248, 52, 142) : rgb(178, 226, 60);
+    vec3 cloth = id < 1.0 ? rgb(104, 212, 168) : id < 2.0 ? rgb(164, 198, 236) : id < 3.0 ? rgb(122, 26, 50) : id < 4.0 ? rgb(162, 112, 214) : rgb(40, 172, 160);
+    vec3 next = id < 1.0 ? rgb(164, 198, 236) : id < 2.0 ? rgb(122, 26, 50) : id < 3.0 ? rgb(162, 112, 214) : id < 4.0 ? rgb(40, 172, 160) : rgb(104, 212, 168);
     cloth = mix(cloth, next, clamp((f - 1.0) * 0.029 / PX + 1.0, 0.0, 1.0));
     float pleat = fract(g.x / wide * 2.6 + 0.2);
     cloth *= 1.0 - 0.14 * step(0.62, pleat) * step(g.y, 0.036);
@@ -439,9 +456,9 @@ void proof(inout vec3 col, vec2 q, vec2 at, float turn) {
     // ── The chain, over the margin ──
     for (int i = 0; i < 40; i++) {
         float x = (float(i) + 0.5) / 20.0 - 1.0;
-        put(col, i % 2 == 0 ? rgb(236, 172, 60) : rgb(255, 214, 120), length(p - vec2(0.108 + 0.031 * x, 0.052 + 0.146 * pow(abs(x), 1.7))) - 0.0026);
+        put(col, i % 2 == 0 ? rgb(96, 164, 228) : rgb(124, 196, 104), length(p - vec2(0.099 + 0.031 * x, 0.052 + 0.146 * pow(abs(x), 1.7))) - 0.0022);
     }
-    butterfly(col, p - vec2(0.108, 0.026), 0.034, rgb(250, 40, 140), rgb(255, 176, 214), rgb(214, 146, 44));
+    pendant(col, p - vec2(0.099, 0.024), 0.036);
 }
 
 void coupe(inout vec3 col, vec2 q, vec2 at) {
@@ -462,24 +479,24 @@ void lipstick(inout vec3 col, vec2 q, vec2 at) {
     vec2 p = q - at;
     put(col, rgb(232, 22, 92), max(box(p, vec2(-0.0125, 0.06), vec2(0.0125, 0.118)), p.y - 0.106 - p.x * 0.85));
     put(col, rgb(255, 120, 164), max(box(p, vec2(-0.0095, 0.06), vec2(-0.0055, 0.118)), p.y - 0.102 - p.x * 0.85));
-    put(col, GOLD, box(p, vec2(-0.0155, 0.040), vec2(0.0155, 0.070)));
-    put(col, rgb(255, 240, 206), box(p, vec2(-0.0110, 0.040), vec2(-0.0060, 0.070)));
+    put(col, SILVER, box(p, vec2(-0.0155, 0.040), vec2(0.0155, 0.070)));
+    put(col, CREAM, box(p, vec2(-0.0110, 0.040), vec2(-0.0060, 0.070)));
     put(col, INK, box(p, vec2(-0.0190, 0.0), vec2(0.0190, 0.044)));
-    put(col, rgb(96, 50, 90), box(p, vec2(-0.0140, 0.003), vec2(-0.0095, 0.041)));
+    put(col, rgb(74, 70, 100), box(p, vec2(-0.0140, 0.003), vec2(-0.0095, 0.041)));
 }
 
 // A flip phone standing open.
 void flip(inout vec3 col, vec2 q, vec2 at) {
     vec2 p = q - at;
-    put(col, rgb(196, 30, 100), sdRoundRect(p - vec2(0.0, 0.034), vec2(0.030, 0.034), 0.007));
+    put(col, rgb(150, 153, 174), sdRoundRect(p - vec2(0.0, 0.034), vec2(0.030, 0.034), 0.007));
     for (int y = 0; y < 4; y++)
         for (int x = 0; x < 3; x++)
-            put(col, rgb(255, 200, 220), sdRoundRect(p - vec2(-0.016 + 0.016 * float(x), 0.012 + 0.0115 * float(y)), vec2(0.0055, 0.0034), 0.0012));
+            put(col, rgb(238, 240, 247), sdRoundRect(p - vec2(-0.016 + 0.016 * float(x), 0.012 + 0.0115 * float(y)), vec2(0.0055, 0.0034), 0.0012));
     vec2 l = p - vec2(0.004, 0.108);
-    put(col, rgb(255, 92, 154), sdRoundRect(l, vec2(0.030, 0.038), 0.008));
+    put(col, rgb(196, 199, 214), sdRoundRect(l, vec2(0.030, 0.038), 0.008));
     put(col, INK, sdRoundRect(l - vec2(0.0, 0.002), vec2(0.024, 0.027), 0.003));
-    put(col, rgb(150, 226, 244), sdRoundRect(l - vec2(0.0, 0.002), vec2(0.0215, 0.0245), 0.002));
-    put(col, rgb(204, 244, 252), max(sdRoundRect(l - vec2(0.0, 0.002), vec2(0.0215, 0.0245), 0.002), abs(l.y - l.x - 0.010) - 0.0045));
+    put(col, rgb(96, 214, 184), sdRoundRect(l - vec2(0.0, 0.002), vec2(0.0215, 0.0245), 0.002));
+    put(col, rgb(196, 250, 232), max(sdRoundRect(l - vec2(0.0, 0.002), vec2(0.0215, 0.0245), 0.002), abs(l.y - l.x - 0.010) - 0.0045));
     put(col, SILVER, sdRoundRect(p - vec2(0.002, 0.069), vec2(0.028, 0.0045), 0.004));
 }
 
@@ -500,36 +517,36 @@ void main() {
     if (q.x > PANE0.x - 0.03 && q.y > PANE0.y - 0.06) {
         if (box(q, PANE0, PANE1) < PX)
             col = outside(q);
-        frame(col, q, rgb(50, 12, 42), rgb(255, 128, 176), 0.0);
-        put(col, rgb(50, 12, 42), max(min(abs(q.x - 1.282), abs(q.x - 1.560)) - 0.0040, box(q, PANE0, PANE1)));
+        frame(col, q, rgb(38, 13, 36), rgb(196, 190, 210), 0.0);
+        put(col, rgb(38, 13, 36), max(min(abs(q.x - 1.282), abs(q.x - 1.560)) - 0.0040, box(q, PANE0, PANE1)));
     }
-    curtain(col, q, -1.0, rgb(150, 40, 98), rgb(104, 22, 74), rgb(226, 92, 146), 0.96);
-    curtain(col, q, 1.0, rgb(150, 40, 98), rgb(104, 22, 74), rgb(226, 92, 146), 0.96);
-    put(col, GOLD, sdSeg(q, vec2(0.985, 0.972), vec2(1.730, 0.972)) - 0.0055);
+    curtain(col, q, -1.0, rgb(142, 144, 166), rgb(92, 92, 118), rgb(226, 229, 240), 0.96);
+    curtain(col, q, 1.0, rgb(142, 144, 166), rgb(92, 92, 118), rgb(226, 229, 240), 0.96);
+    put(col, SILVER, sdSeg(q, vec2(0.985, 0.972), vec2(1.730, 0.972)) - 0.0055);
     // ── The table: black glass, with the lights in it ──
     const float TOP = 0.205;
-    put(col, rgb(255, 150, 190), q.y - TOP - 0.003);
+    put(col, rgb(200, 204, 220), q.y - TOP - 0.003);
     if (q.y < TOP) {
         float deep = TOP - q.y;
-        vec3 glass = mix(rgb(72, 18, 56), rgb(26, 7, 26), tiers(clamp(deep / 0.20, 0.0, 1.0), 6.0));
-        glass = mix(glass, rgb(226, 72, 132), 0.30 * exp(-sq((q.x - 0.34) / 0.20)) * exp(-deep * 9.0));
-        glass = mix(glass, rgb(255, 190, 170), 0.26 * exp(-sq((q.x - 0.800) / 0.17)) * exp(-deep * 11.0));
-        glass = mix(glass, rgb(255, 120, 170), 0.20 * exp(-sq((q.x - 1.30) / 0.20)) * exp(-deep * 7.0));
+        vec3 glass = mix(rgb(62, 30, 58), rgb(22, 11, 26), tiers(clamp(deep / 0.20, 0.0, 1.0), 6.0));
+        glass = mix(glass, rgb(190, 196, 216), 0.30 * exp(-sq((q.x - 0.34) / 0.20)) * exp(-deep * 9.0));
+        glass = mix(glass, rgb(255, 214, 190), 0.22 * exp(-sq((q.x - 0.800) / 0.17)) * exp(-deep * 11.0));
+        glass = mix(glass, rgb(70, 200, 168), 0.20 * exp(-sq((q.x - 1.30) / 0.20)) * exp(-deep * 7.0));
         put(col, glass, q.y - TOP);
-        put(col, rgb(120, 40, 88), abs(q.y - 0.030) - 0.0014);
+        put(col, rgb(112, 62, 98), abs(q.y - 0.030) - 0.0014);
     }
     // ── Balloons ──
     ribbonTo(col, q, vec2(0.196, 0.450), vec2(0.250, TOP), SILVER);
     ribbonTo(col, q, vec2(0.490, 0.465), vec2(0.262, TOP), SILVER);
-    foil(col, q, vec2(0.192, 0.665), 0.440, 0.06, 3, rgb(120, 62, 104), rgb(232, 176, 200), rgb(255, 250, 250));
-    foil(col, q, vec2(0.492, 0.680), 0.440, -0.05, 0, rgb(120, 62, 104), rgb(232, 176, 200), rgb(255, 250, 250));
-    glossies(col, q, vec2(0.245, TOP), 5, ROSE, SILVER, rgb(214, 34, 104), CREAM);
+    foil(col, q, vec2(0.192, 0.665), 0.440, 0.06, 3, rgb(66, 68, 90), rgb(176, 180, 197), rgb(255, 255, 255));
+    foil(col, q, vec2(0.492, 0.680), 0.440, -0.05, 0, rgb(66, 68, 90), rgb(176, 180, 197), rgb(255, 255, 255));
+    glossies(col, q, vec2(0.245, TOP), 5, ROSE, SILVER, GREEN, CREAM);
     lipstick(col, q, vec2(0.445, TOP));
     coupe(col, q, vec2(0.545, TOP));
-    dollhouse(col, q, vec2(0.800, TOP), 0.360, House(rgb(150, 66, 116), rgb(226, 48, 118), rgb(255, 206, 218), rgb(255, 206, 150), rgb(255, 176, 176), rgb(255, 190, 120), rgb(255, 216, 168), INK));
+    dollhouse(col, q, vec2(0.800, TOP), 0.360, House(rgb(126, 88, 138), rgb(226, 48, 118), rgb(222, 222, 236), rgb(255, 206, 150), rgb(236, 196, 206), rgb(255, 190, 120), rgb(255, 216, 168), INK));
     photo(col, q, vec2(1.040, TOP + 0.080), -0.13);
     proof(col, q, vec2(1.310, TOP + 0.206), 0.05);
     flip(col, q, vec2(1.600, TOP));
-    wish(col, q, vec2(1.045, 0.372), vec2(1.020, 0.620), rgb(255, 226, 190), rgb(255, 208, 108), rgb(255, 130, 184));
+    wish(col, q, vec2(1.045, 0.372), vec2(1.020, 0.620), rgb(226, 240, 255), rgb(202, 208, 224), rgb(78, 216, 176));
     fragColor = vec4(col, 1.0);
 }

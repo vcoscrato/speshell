@@ -18,17 +18,17 @@ vec4 draw() {
     vec2 p = vec2(local.x, u.rect.w * 0.5 - local.y) / u.width;
     p.y /= 1.0 + u.squash;
     p.x += u.sway * p.y;
-    vec3 trim = mix(gloss, theme.pink, 0.12), wall = mix(dial, theme.pink, 0.30), tiles = mix(theme.accent, theme.crust, 0.06);
+    vec3 trim = mix(gloss, silver, 0.25), wall = mix(dial, violet, 0.30), tiles = rose, dark = mix(rose, theme.crust, 0.42);
     vec4 o = vec4(0.0);
-    put(o, shade, box(p, vec2(0.235, 0.80), vec2(0.335, 1.09)));
+    put(o, dark, box(p, vec2(0.235, 0.80), vec2(0.335, 1.09)));
     put(o, trim, box(p, vec2(0.218, 1.070), vec2(0.352, 1.112)));
     float slope = (abs(p.x) * 0.90 + p.y - 1.14) * 0.743, roof = max(slope, 0.61 - p.y);
     put(o, tiles, roof);
     float v = (p.y - 0.60) / 0.098, line = floor(v);
     vec2 c = vec2((fract(p.x / 0.126 + 0.5 * mod(line, 2.0)) - 0.5) * 0.126, fract(v) * 0.098 - 0.068);
-    put(o, shade, max(max(abs(length(c) - 0.063) - 0.007, c.y), roof));
+    put(o, dark, max(max(abs(length(c) - 0.063) - 0.007, c.y), roof));
     put(o, trim, length(p - vec2(0.0, 0.800)) - 0.122);
-    put(o, theme.accent, heart((p - vec2(0.0, 0.728)) / 0.150) * 0.150);
+    put(o, rose, heart((p - vec2(0.0, 0.728)) / 0.150) * 0.150);
     put(o, trim, max(abs(slope) - 0.028, 0.575 - p.y));
     put(o, wall, box(p, vec2(-0.500, 0.0), vec2(0.500, 0.625)));
     put(o, trim, box(p, vec2(-0.530, 0.600), vec2(0.530, 0.645)));
@@ -39,7 +39,7 @@ vec4 draw() {
     float on = smoothstep(i, i + 0.4, u.lit * 4.0);
     vec3 paper = up ? (left ? theme.sky : theme.pink) : (left ? theme.yellow : theme.teal);
     put(o, mix(mix(paper, theme.crust, 0.62), mix(paper, gloss, 0.30), on), room);
-    vec3 thing = mix(shade, theme.accent, on), pale = mix(violet, gloss, 0.25 + 0.75 * on);
+    vec3 thing = mix(dark, rose, on), pale = mix(violet, gloss, 0.25 + 0.75 * on);
     float d, e;
     if (up && left) {
         d = min(sdRoundRect(b - vec2(0.205, 0.040), vec2(0.150, 0.030), 0.012), sdRoundRect(b - vec2(0.062, 0.070), vec2(0.016, 0.070), 0.010));

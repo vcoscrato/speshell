@@ -95,6 +95,8 @@ void foil(inout vec3 col, vec2 q, vec2 at, float s, float turn, int which, vec3 
     vec3 n = vec3(g * k, sqrt(max(0.0, 1.0 - k * k)));
     float l = dot(n, normalize(vec3(-0.55, 0.65, 0.52)));
     vec3 c = mix(deep, mid, smoothstep(-0.08, 0.02, l + 0.03 * sin(along)));
+    // What it mirrors: the dark of the room under the bright of the window.
+    c = mix(c, mix(deep, mid, 0.45), smoothstep(0.26, 0.31, l + 0.02 * sin(along)) * (1.0 - smoothstep(0.42, 0.47, l)));
     c = mix(c, mix(mid, lit, 0.45), smoothstep(0.52, 0.58, l));
     c = mix(c, lit, smoothstep(0.86, 0.89, l));
     c = mix(c, mix(mid, lit, 0.5), (1.0 - smoothstep(-0.56, -0.50, l)) * 0.8);
@@ -293,7 +295,7 @@ void candles(inout vec3 col, vec2 q, vec2 at, int count, vec3 a, vec3 b) {
 void clipping(inout vec3 col, vec2 q, vec2 at, float turn) {
     const vec3 RED = vec3(0.86, 0.10, 0.40), PEN = vec3(0.46, 0.27, 0.86);
     vec2 p = rot(q - at, -turn), h = vec2(0.086, 0.106);
-    put(col, vec3(0.86, 0.46, 0.62), box(p - vec2(0.006, -0.004), -h, h));
+    put(col, vec3(0.58, 0.55, 0.70), box(p - vec2(0.006, -0.004), -h, h));
     put(col, vec3(1.0, 0.98, 0.92), box(p, -h, h));
     put(col, RED, box(p, vec2(-0.074, 0.078), vec2(0.022, 0.094)));
     float s = 0.098;
@@ -359,8 +361,24 @@ void curtain(inout vec3 col, vec2 q, float side, vec3 cloth, vec3 fold, vec3 lit
     put(col, lit, max(d, abs(q.y - 0.28 - 0.69 * tie) - 0.010));
 }
 
-const vec3 ROSE = vec3(1.0, 0.42, 0.64), CREAM = vec3(1.0, 0.97, 0.92), INK = vec3(0.36, 0.10, 0.27);
-const vec3 LEMON = vec3(1.0, 0.86, 0.42), MINT = vec3(0.50, 0.84, 0.79), SKY = vec3(0.52, 0.78, 0.96), LILAC = vec3(0.74, 0.62, 0.93);
+const vec3 ROSE = vec3(1.0, 0.42, 0.64), CREAM = vec3(0.98, 0.98, 0.99), INK = vec3(0.21, 0.17, 0.32);
+const vec3 LEMON = vec3(0.97, 0.85, 0.56), MINT = vec3(0.20, 0.68, 0.59), SILVER = vec3(0.80, 0.81, 0.87), LILAC = vec3(0.74, 0.64, 0.92);
+
+/// Foil fringe, hung from `top`: thin strips, each twisting to and from the light.
+void tinsel(inout vec3 col, vec2 q, float top, float hem) {
+    float x = q.x + 0.0016 * sin(q.y * 13.0 + q.x * 9.0), n = x / 0.0078, id = floor(n), f = abs(fract(n) - 0.5);
+    vec2 h = hash2(vec2(id, 4.0));
+    float end = hem + 0.050 * h.x * h.x, d = max(q.y - top, end - q.y);
+    if (d > PX)
+        return;
+    float lit = 0.66 * vnoise(vec2(id * 3.7, q.y * mix(3.0, 8.0, h.y) + 40.0 * h.x)) + 0.20 * h.y + 0.14 * (0.5 + 0.5 * sin(q.x * 52.0));
+    vec3 c = mix(rgb(146, 149, 172), rgb(224, 226, 236), tiers(lit * 1.7, 4.0));
+    c = mix(c, vec3(1.0), smoothstep(0.56, 0.59, lit));
+    // A little of the room's colors in it.
+    c = mix(c, h.x > 0.5 ? LILAC : MINT, 0.16 * step(0.70, h.y));
+    c *= 1.0 - 0.12 * smoothstep(0.34, 0.46, f);
+    put(col, c, d);
+}
 
 void house(inout vec3 col, vec2 q, vec2 at, float s, vec3 wall, vec3 roof, vec3 door) {
     vec2 p = (q - at) / s;
@@ -397,7 +415,7 @@ vec3 outside(vec2 q) {
     }
     put(col, rgb(150, 206, 170), q.y - 0.548 - 0.022 * vnoise(vec2(q.x * 16.0, 2.0)) - 0.012 * abs(sin(q.x * 44.0)));
     put(col, rgb(166, 216, 130), q.y - 0.505);
-    house(col, q, vec2(1.150, 0.487), 0.074, rgb(255, 238, 196), rgb(196, 108, 112), MINT * 0.8);
+    house(col, q, vec2(1.150, 0.487), 0.074, rgb(255, 238, 196), rgb(196, 108, 112), MINT);
     house(col, q, vec2(1.560, 0.487), 0.074, rgb(196, 224, 244), rgb(126, 118, 170), ROSE);
     house(col, q, vec2(1.355, 0.472), 0.098, rgb(255, 214, 190), rgb(150, 96, 124), LEMON);
     for (int i = 0; i < 3; i++) {
@@ -419,12 +437,12 @@ vec3 outside(vec2 q) {
 void posters(inout vec3 col, vec2 q) {
     // Two bikes, and a heart, taped to the wall.
     vec2 p = rot(q - vec2(0.752, 0.785), 0.035);
-    put(col, rgb(222, 120, 160), box(p - vec2(0.005, -0.006), vec2(-0.078, -0.100), vec2(0.078, 0.092)));
+    put(col, rgb(172, 164, 200), box(p - vec2(0.005, -0.006), vec2(-0.078, -0.100), vec2(0.078, 0.092)));
     put(col, CREAM, box(p, vec2(-0.078, -0.100), vec2(0.078, 0.092)));
     snapshot(col, p - vec2(0.0, 0.004), vec2(0.068, 0.078));
     put(col, mix(LEMON, CREAM, 0.35), box(rot(p - vec2(0.0, 0.092), 0.12), vec2(-0.026, -0.009), vec2(0.026, 0.009)));
     vec2 k = rot(q - vec2(0.915, 0.800), -0.05);
-    put(col, rgb(222, 120, 160), box(k - vec2(0.004, -0.005), vec2(-0.060, -0.075), vec2(0.060, 0.075)));
+    put(col, rgb(172, 164, 200), box(k - vec2(0.004, -0.005), vec2(-0.060, -0.075), vec2(0.060, 0.075)));
     put(col, MINT, box(k, vec2(-0.060, -0.075), vec2(0.060, 0.075)));
     put(col, CREAM, heart((k + vec2(0.0, 0.046)) / 0.086) * 0.086 - 0.006);
     put(col, ROSE, heart((k + vec2(0.0, 0.046)) / 0.086) * 0.086);
@@ -433,7 +451,7 @@ void posters(inout vec3 col, vec2 q) {
 // A push-button telephone with its curly cord, which goes round behind it.
 void phone(inout vec3 col, vec2 q, vec2 at) {
     vec2 p = q - at;
-    vec3 body = rgb(98, 204, 200), dark = rgb(58, 152, 160);
+    vec3 body = rgb(52, 176, 152), dark = rgb(20, 116, 104);
     for (int i = 0; i < 46; i++) {
         float t = float(i) / 45.0;
         vec2 c = vec2(-0.066, 0.036) + vec2(-0.066 * sin(t * PI), 0.030 * cos(t * PI));
@@ -457,9 +475,9 @@ void main() {
     vec2 q = vec2(px.x, u.resolution.y - px.y) / u.resolution.y;
     // ── The wall: striped paper with little hearts ──
     float s = q.x / 0.0741, id = floor(s);
-    vec3 col = mix(rgb(255, 188, 210), rgb(255, 204, 221), step(0.5, fract(s)));
+    vec3 col = mix(rgb(216, 217, 230), rgb(230, 231, 240), step(0.5, fract(s)));
     vec2 g = vec2(fract(s) - 0.75, fract(q.y / 0.092 + 0.5 * mod(id, 2.0)) - 0.5) * vec2(0.0741, 0.092);
-    put(col, rgb(255, 160, 192), heart(g / 0.0145 + vec2(0.0, 0.5)) * 0.0145);
+    put(col, rgb(196, 182, 226), heart(g / 0.0145 + vec2(0.0, 0.5)) * 0.0145);
     // ── Sun from the window lies over the wall ──
     float beam = (q.x - 1.05) + (0.80 - q.y) * 0.9;
     col = mix(col, rgb(255, 238, 214), 0.30 * step(q.x, 1.05) * fill(abs(beam + 0.36) - 0.10));
@@ -467,45 +485,48 @@ void main() {
     if (q.x > PANE0.x - 0.03 && q.y > PANE0.y - 0.06) {
         if (box(q, PANE0, PANE1) < PX)
             col = outside(q);
-        frame(col, q, CREAM, rgb(232, 176, 196), 1.0);
+        frame(col, q, CREAM, rgb(186, 184, 208), 1.0);
     }
-    curtain(col, q, -1.0, rgb(255, 126, 170), rgb(232, 88, 142), rgb(255, 172, 200), 1.0);
-    curtain(col, q, 1.0, rgb(255, 126, 170), rgb(232, 88, 142), rgb(255, 172, 200), 1.0);
-    put(col, rgb(250, 214, 130), sdSeg(q, vec2(0.985, 0.972), vec2(1.730, 0.972)) - 0.0065);
-    put(col, rgb(250, 214, 130), min(length(q - vec2(0.982, 0.972)), length(q - vec2(1.733, 0.972))) - 0.013);
-    // ── Paper streamers and flags from corner to corner ──
+    curtain(col, q, -1.0, rgb(188, 166, 228), rgb(158, 134, 206), rgb(222, 208, 246), 1.0);
+    curtain(col, q, 1.0, rgb(188, 166, 228), rgb(158, 134, 206), rgb(222, 208, 246), 1.0);
+    put(col, rgb(168, 170, 188), sdSeg(q, vec2(0.985, 0.972), vec2(1.730, 0.972)) - 0.0065);
+    put(col, rgb(168, 170, 188), min(length(q - vec2(0.982, 0.972)), length(q - vec2(1.733, 0.972))) - 0.013);
+    // ── Tinsel and flags, on a string from corner to corner ──
     float sag = 0.955 - 0.105 * 4.0 * (q.x / 0.98) * (1.0 - q.x / 0.98);
     if (q.x < 0.98) {
+        if (q.x < 0.655)
+            tinsel(col, q, sag, 0.300);
         put(col, INK * 1.3, abs(q.y - sag) - 0.0011);
         float n = q.x / 0.070, f = fract(n) - 0.5;
         int k = int(mod(floor(n), 5.0));
-        vec3 tone = k == 0 ? ROSE : k == 1 ? LEMON : k == 2 ? MINT : k == 3 ? CREAM : LILAC;
+        vec3 tone = k == 0 ? MINT : k == 1 ? LILAC : k == 2 ? ROSE : k == 3 ? CREAM : rgb(120, 206, 190);
         put(col, tone, max(abs(f) * 0.070 - 0.027 * (1.0 - (sag - q.y) / 0.056), max(q.y - sag, sag - 0.056 - q.y)));
     }
     // ── The dresser ──
     const float TOP = 0.205;
-    put(col, rgb(226, 132, 168), q.y - TOP - 0.004);
-    put(col, rgb(255, 246, 242), q.y - TOP);
-    put(col, rgb(240, 206, 216), q.y - TOP + 0.024);
-    put(col, rgb(255, 232, 234), q.y - TOP + 0.030);
+    put(col, rgb(150, 144, 182), q.y - TOP - 0.004);
+    put(col, rgb(250, 250, 253), q.y - TOP);
+    put(col, rgb(204, 202, 220), q.y - TOP + 0.024);
+    put(col, rgb(232, 231, 241), q.y - TOP + 0.030);
     vec2 dr = vec2(fract(q.x / 0.593) * 0.593 - 0.2965, q.y - 0.075);
     float drawer = sdRoundRect(dr, vec2(0.272, 0.078), 0.008);
-    put(col, rgb(240, 200, 212), abs(drawer) - 0.0022);
-    put(col, rgb(255, 240, 240), drawer + 0.004);
-    put(col, rgb(250, 206, 112), length(dr - vec2(0.0, 0.010)) - 0.0145);
-    put(col, rgb(255, 238, 180), length(dr - vec2(-0.004, 0.014)) - 0.005);
+    put(col, rgb(200, 198, 218), abs(drawer) - 0.0022);
+    put(col, rgb(241, 241, 248), drawer + 0.004);
+    put(col, rgb(20, 122, 108), length(dr - vec2(0.0, 0.010)) - 0.0145);
+    put(col, rgb(48, 178, 154), length(dr - vec2(-0.0015, 0.012)) - 0.0110);
+    put(col, rgb(214, 255, 242), length(dr - vec2(-0.004, 0.015)) - 0.0040);
     // ── Balloons, tied to the presents ──
     ribbonTo(col, q, vec2(0.205, 0.460), vec2(0.215, 0.32), INK);
     ribbonTo(col, q, vec2(0.468, 0.465), vec2(0.345, 0.29), INK);
-    foil(col, q, vec2(0.200, 0.665), 0.440, 0.07, 1, rgb(206, 34, 112), rgb(255, 92, 160), rgb(255, 232, 242));
-    foil(col, q, vec2(0.462, 0.680), 0.440, -0.06, 3, rgb(206, 34, 112), rgb(255, 92, 160), rgb(255, 232, 242));
+    foil(col, q, vec2(0.200, 0.665), 0.440, 0.07, 1, rgb(4, 84, 78), rgb(34, 164, 142), rgb(218, 255, 243));
+    foil(col, q, vec2(0.462, 0.680), 0.440, -0.06, 3, rgb(4, 84, 78), rgb(34, 164, 142), rgb(218, 255, 243));
     clipping(col, q, vec2(0.502, TOP + 0.112), 0.09);
     present(col, q, vec2(0.215, TOP), vec2(0.088, 0.095), MINT, ROSE, true);
-    present(col, q, vec2(0.345, TOP), vec2(0.058, 0.064), LEMON, LILAC * 0.85, false);
-    dollhouse(col, q, vec2(0.800, TOP), 0.360, House(rgb(255, 240, 214), rgb(240, 84, 142), vec3(1.0, 0.99, 0.97), rgb(188, 224, 246), rgb(255, 214, 226), rgb(255, 226, 150), rgb(178, 228, 210), INK));
-    cake(col, q, vec2(1.300, TOP), rgb(255, 250, 242), ROSE, LEMON, rgb(206, 232, 240));
-    candles(col, q, vec2(1.300, TOP), 13, ROSE, SKY);
+    present(col, q, vec2(0.345, TOP), vec2(0.058, 0.064), LILAC, SILVER, false);
+    dollhouse(col, q, vec2(0.800, TOP), 0.360, House(rgb(236, 234, 245), rgb(240, 84, 142), vec3(1.0, 1.0, 1.0), rgb(188, 214, 240), rgb(220, 206, 244), rgb(250, 228, 176), rgb(166, 220, 204), INK));
+    cake(col, q, vec2(1.300, TOP), rgb(255, 250, 242), ROSE, rgb(255, 219, 107), rgb(206, 232, 240));
+    candles(col, q, vec2(1.300, TOP), 13, ROSE, rgb(133, 199, 245));
     phone(col, q, vec2(1.640, TOP));
-    wish(col, q, vec2(0.560, 0.368), vec2(0.640, 0.560), rgb(255, 246, 206), rgb(255, 204, 84), rgb(255, 120, 178));
+    wish(col, q, vec2(0.560, 0.368), vec2(0.640, 0.560), rgb(236, 246, 255), rgb(38, 168, 144), rgb(168, 130, 230));
     fragColor = vec4(col, 1.0);
 }

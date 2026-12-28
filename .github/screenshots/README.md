@@ -24,7 +24,7 @@ Each theme has its own paintings, palette, clock face and effects. Most have a l
 
 ## Overnight
 
-![A watch numbered only 13 and 30 over the calendar, among silver 30 balloons, a dollhouse and a rainbow dress above New York at night](overnight.jpg)
+![A watch numbered only 13 and 30 over the calendar, among silver 30 balloons on a plum wall, a dollhouse and a striped party dress above New York at night](overnight.jpg)
 
 ## Relâmpago
 

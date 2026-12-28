@@ -3,7 +3,7 @@
 
 vec3 toneOf(float seed) {
     int i = int(fract(seed * 7.31) * 4.99);
-    return i == 0 ? theme.accent : i == 1 ? theme.teal : i == 2 ? theme.yellow : i == 3 ? violet : theme.pink;
+    return i == 0 ? theme.accent : i == 1 ? theme.teal : i == 2 ? silver : i == 3 ? violet : theme.pink;
 }
 
 vec4 draw() {

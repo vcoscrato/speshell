@@ -11,10 +11,10 @@ layout(std140, binding = 0) uniform buf {
 #include "../../fx/shaders/sky.glsl"
 
 #ifdef LIGHT
-Air AIR = Air(rgb(255, 246, 206),
-        vec3[](rgb(255, 230, 224), rgb(255, 214, 228), rgb(214, 214, 246), rgb(160, 208, 246), rgb(122, 190, 240)),
-        vec3[](rgb(255, 252, 246), rgb(255, 228, 238), rgb(222, 200, 236)),
-        vec3[](rgb(150, 206, 170), rgb(166, 216, 130), rgb(255, 234, 241)), rgb(255, 250, 246), false);
+Air AIR = Air(rgb(255, 250, 232),
+        vec3[](rgb(240, 238, 248), rgb(224, 216, 242), rgb(202, 200, 238), rgb(166, 190, 230), rgb(134, 174, 222)),
+        vec3[](rgb(255, 255, 255), rgb(226, 226, 238), rgb(196, 190, 220)),
+        vec3[](rgb(96, 184, 160), rgb(132, 204, 166), rgb(236, 235, 243)), rgb(250, 250, 254), false);
 
 // Trees behind a street, its lawns, and the panel's edge.
 float land(float x, int layer) {
@@ -32,7 +32,7 @@ void street(inout vec3 col, vec2 q) {
     float px = PX;
     PX = px / s;
     vec3 wall = k < 1.0 ? rgb(255, 238, 196) : k < 2.0 ? rgb(255, 208, 190) : k < 3.0 ? rgb(200, 226, 246) : rgb(226, 212, 246);
-    vec3 roof = k < 1.0 ? rgb(212, 104, 124) : k < 2.0 ? rgb(158, 98, 134) : k < 3.0 ? rgb(126, 118, 176) : rgb(228, 96, 146);
+    vec3 roof = k < 1.0 ? rgb(196, 108, 128) : k < 2.0 ? rgb(142, 104, 150) : k < 3.0 ? rgb(118, 114, 172) : rgb(40, 140, 124);
     if (mod(i, 2.0) > 0.5)
         p.x = -p.x;
     col = mix(col, wall, fill(slab(p, vec2(-1.05, 0.0), vec2(1.05, 0.64))));
@@ -41,7 +41,7 @@ void street(inout vec3 col, vec2 q) {
     float g = abs(p.x + 0.44);
     col = mix(col, roof, fill(max(p.y - 0.80 - (0.50 - g) * 0.85, 0.64 - p.y)));
     col = mix(col, wall, fill(max(g - 0.44, max(-p.y, p.y - 0.70 - (0.44 - g) * 0.85))));
-    col = mix(col, k < 2.0 ? rgb(86, 178, 176) : rgb(240, 84, 142), fill(slab(p, vec2(0.24, 0.0), vec2(0.50, 0.46))));
+    col = mix(col, k < 2.0 ? rgb(51, 173, 150) : rgb(237, 120, 163), fill(slab(p, vec2(0.24, 0.0), vec2(0.50, 0.46))));
     col = mix(col, rgb(255, 250, 246), fill(min(slab(p, vec2(-0.68, 0.18), vec2(-0.20, 0.50)), slab(p, vec2(0.66, 0.18), vec2(0.94, 0.48)))));
     col = mix(col, rgb(126, 184, 220), fill(max(min(slab(p, vec2(-0.63, 0.23), vec2(-0.25, 0.45)), slab(p, vec2(0.71, 0.23), vec2(0.89, 0.43))), 0.03 - abs(p.x + 0.44))));
     PX = px;
@@ -53,10 +53,10 @@ void street(inout vec3 col, vec2 q) {
     col = mix(col, AIR.land[2], fill(q.y - h + 0.005));
 }
 #else
-Air AIR = Air(rgb(255, 224, 220),
-        vec3[](rgb(240, 96, 146), rgb(178, 54, 118), rgb(112, 32, 92), rgb(66, 20, 70), rgb(36, 11, 48)),
-        vec3[](rgb(255, 160, 192), rgb(196, 72, 132), rgb(128, 42, 104)),
-        vec3[](rgb(138, 44, 108), rgb(86, 26, 78), rgb(43, 13, 39)), rgb(255, 138, 180), true);
+Air AIR = Air(rgb(232, 234, 248),
+        vec3[](rgb(226, 104, 158), rgb(162, 64, 128), rgb(102, 44, 104), rgb(62, 32, 80), rgb(34, 20, 52)),
+        vec3[](rgb(226, 226, 238), rgb(168, 138, 178), rgb(112, 80, 132)),
+        vec3[](rgb(28, 104, 98), rgb(16, 66, 68), rgb(41, 29, 45)), rgb(112, 226, 194), true);
 
 // The near rooftops, which the panel begins under.
 float land(float x, int layer) { return (0.085 + 0.010 * sin(x * 2.4)) * SPREAD.y; }

@@ -23,8 +23,8 @@ vec3 back(vec2 p) {
     c = mix(c, theme.accent, clamp(0.5 - bar, 0.0, 1.0));
     vec2 l = (p - size * vec2(0.76, 0.66)) / (s * 0.21);
     float x = abs(l.x), arch = 1.0 - x * x, up = -0.44 * arch * (0.80 + 0.35 * smoothstep(0.0, 0.32, x)), low = 0.50 * arch;
-    c = mix(c, theme.accent, clamp(0.5 - max(up - l.y, l.y - low) * s * 0.17, 0.0, 1.0));
-    c = mix(c, shade, clamp(0.5 - (abs(l.y + 0.02 - 0.04 * cos(l.x * 5.0)) - 0.075 * arch) * s * 0.19, 0.0, 1.0) * step(x, 1.0));
+    c = mix(c, rose, clamp(0.5 - max(up - l.y, l.y - low) * s * 0.17, 0.0, 1.0));
+    c = mix(c, mix(rose, theme.crust, 0.5), clamp(0.5 - (abs(l.y + 0.02 - 0.04 * cos(l.x * 5.0)) - 0.075 * arch) * s * 0.19, 0.0, 1.0) * step(x, 1.0));
     return mix(c, gloss, 0.7 * clamp(0.5 - (length((l - vec2(-0.20, 0.27)) / vec2(0.20, 0.055)) - 1.0) * s * 0.011, 0.0, 1.0));
 }
 

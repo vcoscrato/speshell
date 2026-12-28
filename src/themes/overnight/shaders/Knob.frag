@@ -1,32 +1,32 @@
-// Overnight's thumb: a rosette of icing, which rolls as it goes. On a slider under the pointer, a
-// birthday candle stands in it, alight.
+// Overnight's thumb: a mirror ball, which rolls as it goes, its tiles flashing as they come round to
+// the light. Under the pointer it is brighter, with a glint.
+const vec3 LIGHT = vec3(-0.50, -0.62, 0.60);
+const float ROWS = 7.0;
 
 vec4 draw() {
-    float s = u.size, R = s * 0.5;
-    vec2 p = pos - u.center;
-    float r = length(p), angle = u.travel / (s * 0.5), a = atan(p.y, p.x) - angle;
+    float R = u.size * 0.5, roll = u.travel / R;
+    vec2 p = (pos - u.center) / R;
+    float r = length(p);
     vec4 o = vec4(0.0);
-    // Eight folds, wound in toward the middle.
-    float fold = a * 8.0 + r / R * 2.6, edge = R * (0.93 + 0.07 * cos(fold));
-    o = over(o, theme.crust, 0.35 * (1.0 - smoothstep(-1.0, 1.6, length(p - vec2(0.4, 1.0)) - R)));
-    vec3 ice = mix(theme.accent, gloss, 0.34 + 0.30 * smoothstep(-0.2, 0.7, cos(fold)));
-    ice = mix(ice, shade, 0.45 * smoothstep(0.1, 1.0, dot(p / R, vec2(0.6, 0.8))));
-    ice = mix(ice, gloss, 0.55 * (1.0 - smoothstep(R * 0.05, R * 0.20, length(p + R * vec2(0.34, 0.40)))));
-    o = over(o, mix(ice, theme.overlay0, 0.65 * u.dim), cover(edge - r));
-    if (u.body.z > 0.0 || u.glow <= 0.0)
-        return over(o, mix(theme.yellow, theme.subtext0, u.dim), cover(R * 0.22 - r));
-    // ── The candle, up out of the middle ──
-    float len = s * 1.15 * u.glow, w = max(1.6, s * 0.13);
-    vec2 c = vec2(p.x, -p.y);
-    vec4 k = vec4(0.0);
-    float stick = max(abs(c.x) - w, max(-c.y, c.y - len));
-    k = over(k, theme.crust, 0.45 * cover(0.8 - stick));
-    float stripe = fract((c.y + c.x * 0.8) / (s * 0.30) + angle * 0.4);
-    k = over(k, mix(gloss, theme.accent, step(0.5, stripe)), cover(-stick));
-    vec2 f = c - vec2(0.0, len + s * 0.24);
-    f.x -= 0.10 * s * sin(angle * 1.7) * clamp(f.y / s + 0.2, 0.0, 1.0);
-    k = over(k, theme.yellow, 0.22 * cover(s * 0.36 - length(f)));
-    k = over(k, theme.peach, cover(s * 0.15 - length(vec2(f.x * (1.0 + 1.6 * max(0.0, f.y) / (s * 0.25)), f.y * 0.62))));
-    k = over(k, mix(theme.yellow, gloss, 0.55), cover(s * 0.085 - length(vec2(f.x * 1.2, (f.y + s * 0.05) * 0.8))));
-    return k * u.glow + o * (1.0 - k.a * u.glow);
+    o = over(o, theme.crust, 0.40 * (1.0 - smoothstep(-1.0, 1.6, (length(p - vec2(0.04, 0.10)) - 1.0) * R)));
+    // ── The tile here, and which way it faces ──
+    float lat = asin(clamp(p.y, -1.0, 1.0)), v = (lat / PI + 0.5) * ROWS, row = min(floor(v), ROWS - 1.0);
+    float up = ((row + 0.5) / ROWS - 0.5) * PI, count = floor(ROWS * 2.0 * cos(up) + 0.5);
+    float lon = asin(clamp(p.x / max(cos(lat), 1e-3), -1.0, 1.0)), w = (lon - roll) / TAU * count, column = floor(w);
+    float turn = (column + 0.5) / count * TAU + roll;
+    vec3 n = vec3(cos(up) * sin(turn), sin(up), cos(up) * cos(turn));
+    vec2 h = hash2(vec2(mod(column, count), row + 2.0));
+    float lit = dot(n, normalize(LIGHT)) + 0.35 * (h.x - 0.5) + 0.22 * u.glow;
+    vec3 c = mix(mix(silver, theme.crust, 0.62), silver, smoothstep(-0.25, 0.40, lit));
+    // What it mirrors: the room's colors, and now and then the light.
+    vec3 room = h.y < 0.22 ? theme.accent : h.y < 0.38 ? rose : h.y < 0.50 ? violet : c;
+    c = mix(c, room, 0.60);
+    c = mix(c, gloss, max(smoothstep(0.58, 0.95, lit), 0.9 * pow(max(0.0, cos(turn * 2.0 + h.x * TAU)), 24.0)));
+    // ── The gaps between the tiles, and the ball's round side ──
+    vec2 gap = (0.5 - abs(fract(vec2(w, v)) - 0.5)) * R * vec2(TAU / count * cos(up) * cos(lon), PI / ROWS * cos(lat));
+    c = mix(c, theme.crust, 0.42 * (1.0 - smoothstep(0.10, 0.60, min(gap.x, gap.y))));
+    c = mix(c, theme.crust, 0.40 * smoothstep(0.72, 1.0, r));
+    o = over(o, mix(c, theme.overlay0, 0.60 * u.dim), cover((1.0 - r) * R));
+    vec2 g = abs(p - vec2(-0.42, -0.48)) / max(0.80 * u.glow * (1.0 - u.dim), 1e-3);
+    return over(o, gloss, u.glow * cover((1.0 - sqrt(g.x) - sqrt(g.y)) * R * 0.36));
 }
