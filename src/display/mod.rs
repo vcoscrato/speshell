@@ -41,6 +41,7 @@ pub const PANEL: panels::Panel = panels::Panel {
     shown,
 };
 
+/// Opening reads the displays and the backlights again, for changes no event tells of.
 fn shown(shown: bool) {
     if shown {
         backlight::refresh();
@@ -94,6 +95,5 @@ pub fn start() {
             on_warm => |k| night::warm(k.round() as u32), on_keep_warmth => |k| night::keep_warmth(k.round() as u32),
         );
     });
-    // Opening reads the displays and the backlights again, for changes no event tells of.
     publish_bar();
 }

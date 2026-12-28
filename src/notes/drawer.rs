@@ -177,6 +177,9 @@ pub(super) fn shown() -> bool {
 }
 
 pub(crate) fn open(screen: &str, name: &str) {
+    if crate::lock::engaged() {
+        return;
+    }
     bar::panels::close();
     crate::launcher::close();
     super::ensure_loaded();

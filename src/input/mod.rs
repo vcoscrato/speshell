@@ -157,8 +157,8 @@ fn handle_touchpad_ipc(args: &str) -> Option<String> {
 fn handle_keyboard_ipc(args: &str) -> Option<String> {
     let mut parts = args.split_whitespace();
     Some(match parts.next().unwrap_or("") {
-        "status" if !compositor::available() => "unavailable".into(),
-        "status" => with(|s| {
+        "" | "status" if !compositor::available() => "unavailable".into(),
+        "" | "status" => with(|s| {
             let list: Vec<String> =
                 s.devices.layouts.iter().enumerate().map(|(i, (c, n))| format!("{}{c} ({n})", if i == s.devices.active_index { "*" } else { "" })).collect();
             if list.is_empty() { "none".into() } else { list.join(", ") }
@@ -213,12 +213,12 @@ pub fn start() {
     let disabled = !instance.is_empty() && std::fs::read_to_string(off_path).is_ok_and(|t| t.trim() == instance);
     with(|s| (s.instance, s.touchpad_disabled) = (instance, disabled));
     compositor::on_reloaded(|| {
-        if with(|s| s.touchpad_disabled) {
-            let _ = slint::spawn_local(async {
-                read_devices().await;
+        let _ = slint::spawn_local(async {
+            read_devices().await;
+            if with(|s| s.touchpad_disabled) {
                 switch_touchpads(false).await;
-            });
-        }
+            }
+        });
     });
     compositor::on_devices_changed(|| with(|s| s.refresh_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(50), refresh_devices)));
     std::thread::spawn(|| {

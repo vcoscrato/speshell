@@ -238,11 +238,11 @@ fn command(args: &str) -> Option<String> {
     let (verb, rest) = args.trim().split_once(' ').unwrap_or((args.trim(), ""));
     let rest = rest.trim();
     let adapter = adapter();
-    if verb != "status" && adapter.is_none() {
+    if !matches!(verb, "" | "status") && adapter.is_none() {
         return Some("error: no bluetooth adapter here".into());
     }
     match verb {
-        "status" => {
+        "" | "status" => {
             let (devices, on) = (devices(adapter.as_ref()), |f: fn(&Adapter) -> bool| adapter.as_ref().is_some_and(f));
             return Some(format!(
                 "adapter={}, powered={}, discovering={}, devices={}, connected={}",

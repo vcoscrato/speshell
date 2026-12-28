@@ -16,7 +16,7 @@ use crate::core::{ipc, windows};
 fn command(args: &str) -> Option<String> {
     let words: Vec<&str> = args.split_whitespace().collect();
     match words.as_slice() {
-        ["status"] => {
+        [] | ["status"] => {
             let airplane = if !radio::available() {
                 "none"
             } else if radio::airplane() {

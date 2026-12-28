@@ -777,7 +777,7 @@ pub fn set_dnd(on: bool) {
 
 fn command(args: &str) -> Option<String> {
     let mut words = args.split_whitespace();
-    match (words.next().unwrap_or(""), words.next()) {
+    match (words.next().unwrap_or("list"), words.next()) {
         ("clear", _) => clear_history(),
         ("list", _) => {
             return Some(with(|s| s.history.iter().map(|n| format!("{}\t{}\t{}", n.key, n.text.app, n.text.summary)).collect::<Vec<_>>().join("\n")));

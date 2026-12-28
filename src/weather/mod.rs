@@ -461,7 +461,7 @@ fn is_stale(s: &mut State) -> bool {
 fn handle_ipc(args: &str) -> Option<String> {
     let (cmd, rest) = args.split_once(' ').map_or((args, ""), |(c, r)| (c, r.trim()));
     Some(match cmd {
-        "status" => with(|s| {
+        "" | "status" => with(|s| {
             if !s.enabled {
                 "disabled".into()
             } else if let Some((_, r)) = &s.forecast {

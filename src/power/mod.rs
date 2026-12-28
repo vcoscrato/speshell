@@ -296,7 +296,7 @@ pub const MODE: ipc::Command = ipc::Command::new("mode", "[maximum | balanced | 
 .early();
 pub const COMMAND: ipc::Command = ipc::Command::new("power", "[status | lock | sleep | hibernate | logout | restart | poweroff]", |args| {
     Some(match args {
-        "status" => {
+        "" | "status" => {
             let p = with(|p| format!("phase={:?}, profiles={:?}, version={}", p.phase, p.performance, env!("SPESHELL_VERSION")));
             format!("mode=({}), {p}, logind=({}), idle=({})", describe_mode(), session::describe(), idle::describe())
         }

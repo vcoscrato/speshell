@@ -44,6 +44,12 @@ pub fn follow() {
     monitors::refresh_soon();
 }
 
+/// The user arranged the displays, which the lid leaves so until it moves or the config is read again.
+pub fn arranged() {
+    RESET.set(false);
+    follow();
+}
+
 async fn sync_lid() {
     if monitors::holds_lid() {
         return;

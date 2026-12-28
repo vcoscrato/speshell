@@ -34,7 +34,7 @@ pub enum Selection {
 type Watcher = Rc<dyn Fn(Selection)>;
 
 thread_local! {
-    static HELD: RefCell<Formats> = const { RefCell::new(Vec::new()) };
+    static HELD: RefCell<Arc<Formats>> = RefCell::default();
     static LOCAL: RefCell<Option<String>> = const { RefCell::new(None) };
     static WATCHER: RefCell<Option<Watcher>> = const { RefCell::new(None) };
 }
@@ -56,7 +56,7 @@ pub fn text() -> Option<String> {
 
 /// Takes the clipboard for the shell.
 pub fn set(formats: Formats) -> bool {
-    HELD.set(formats);
+    HELD.set(Arc::new(formats));
     if let Some(text) = text() {
         super::host().copied(&text);
     }
@@ -65,22 +65,23 @@ pub fn set(formats: Formats) -> bool {
 
 /// Holds `formats` for a paste, which the page's apps read at once.
 pub fn lend(formats: Formats, _primary: bool) -> Option<(Arc<Formats>, async_channel::Receiver<()>)> {
-    HELD.set(formats.clone());
+    let loan = Arc::new(formats);
+    HELD.set(loan.clone());
     let (read, reads) = async_channel::bounded(1);
     read.try_send(()).ok()?;
-    Some((Arc::new(formats), reads))
+    Some((loan, reads))
 }
 
 pub fn take_back(loan: &Arc<Formats>) {
-    if HELD.with_borrow(|held| held == &**loan) {
-        HELD.set(Vec::new());
+    if HELD.with_borrow(|held| Arc::ptr_eq(held, loan)) {
+        HELD.take();
     }
 }
 
 /// What an app copied.
 pub fn copied(text: &str) {
     let formats: Formats = vec![(TEXT[0].into(), text.as_bytes().into())];
-    HELD.set(formats.clone());
+    HELD.set(Arc::new(formats.clone()));
     if let Some(watcher) = WATCHER.with_borrow(Clone::clone) {
         let names = formats.iter().map(|(mime, _)| mime.clone()).collect();
         watcher(Selection::Theirs(Rc::new(Offer(formats, names))));

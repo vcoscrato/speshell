@@ -291,7 +291,7 @@ fn anchor(stage: bool) -> Anchor {
 }
 
 pub fn open(screen: &str) {
-    if let Some(l) = launcher() {
+    if let Some(l) = launcher().filter(|_| !crate::lock::engaged()) {
         crate::bar::panels::close();
         crate::notes::close();
         l.show(screen);

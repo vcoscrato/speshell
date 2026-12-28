@@ -544,7 +544,7 @@ fn publish() {
     super::backlight::publish();
     let holds = holds_lid();
     if HELD.replace(holds) && !holds {
-        crate::power::lid::follow();
+        crate::power::lid::arranged();
     }
 }
 
