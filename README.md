@@ -197,5 +197,4 @@ online. It needs Rust's `wasm32-unknown-unknown` target and
 ## License
 
 Copyright © 2026 Victor Coscrato. Speshell is free software under the
-[GNU GPL version 3 only](LICENSE), without warranty. The lettering of Relâmpago,
-Sugar and Christmas uses fonts under the [SIL Open Font License](src/components/fonts/OFL.txt).
+[GNU GPL version 3 only](LICENSE), without warranty.

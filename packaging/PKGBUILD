@@ -102,7 +102,7 @@ package_speshell-git() {
   install -d "$pkgdir/usr/share/doc/speshell"
   sed -E "s@\\]\\((shell/|benchmarks/|\\.github/)@]($url/blob/main/\\1@g" README.md \
     > "$pkgdir/usr/share/doc/speshell/README.md"
-  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE src/components/fonts/OFL.txt
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE
   ln -s "../../licenses/$pkgname/LICENSE" "$pkgdir/usr/share/doc/speshell/LICENSE"
 
   install -Dm644 packaging/speshell.service "$pkgdir/usr/lib/systemd/user/speshell.service"
