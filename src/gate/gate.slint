@@ -29,8 +29,10 @@ export component GatePassword inherits VerticalLayout {
     in property <bool> message-is-error;
     in property <bool> caps-lock;
     in property <bool> enabled: root.phase != GatePhase.unlocking;
+    // Let in, the field keeps the look it had while the password was checked, for it to fade out as it is.
+    property <bool> checking: root.phase == GatePhase.checking || root.phase == GatePhase.unlocking;
     property <bool> hidden: root.phase != GatePhase.prompt || !root.prompt-visible;
-    property <string> hint: root.phase == GatePhase.checking ? root.checking-text
+    property <string> hint: root.checking ? root.checking-text
         : root.phase == GatePhase.prompt ? (root.prompt != "" ? root.prompt : "Answer")
         : root.placeholder;
     callback accepted();
@@ -39,9 +41,24 @@ export component GatePassword inherits VerticalLayout {
         input.focus();
         input.set-selection-offsets(2147483647, 2147483647);
     }
-    spacing: Theme.spacing-small; forward-focus: input;
+    // The message's room stays while the next answer is checked: most often another message follows.
+    property <string> told: root.message;
+    property <bool> told-is-error: root.message-is-error;
+    property <bool> telling: root.message != "";
+    property <float> room: root.telling ? 1 : 0;
+    animate room { duration: Theme.anim; easing: ease-in-out; }
+    function tell() {
+        if root.message != "" {
+            root.told = root.message;
+            root.told-is-error = root.message-is-error;
+            root.telling = true;
+        } else if !root.checking { root.telling = false; }
+    }
+    changed message => { root.tell(); }
+    changed checking => { root.tell(); }
+    forward-focus: input;
     Rectangle {
-        height: 58px; border-radius: self.height / 2; background: Theme.card; opacity: root.enabled ? 1 : Theme.disabled-opacity;
+        height: 58px; border-radius: self.height / 2; background: Theme.card;
         TouchArea {
             enabled: root.enabled; mouse-cursor: MouseCursor.text;
             clicked => { input.focus(); }
@@ -78,13 +95,20 @@ export component GatePassword inherits VerticalLayout {
             }
             IconButton {
                 icon: "chevron-right"; label: "Continue"; primary: true; size: 42px; icon-size: 20px; focusable: false;
-                enabled: root.enabled; busy: root.phase == GatePhase.checking || root.phase == GatePhase.unlocking;
-                clicked => { root.accepted(); }
+                busy: root.checking;
+                clicked => {
+                    if root.enabled { root.accepted(); }
+                }
             }
         }
     }
-    if root.message != "": Label {
-        text: root.message; wrap: word-wrap; horizontal-alignment: center; color: root.message-is-error ? Theme.error : Theme.subtext;
+    Rectangle {
+        height: (said.preferred-height + Theme.spacing-small) * root.room;
+        said := Label {
+            y: Theme.spacing-small; width: 100%; height: self.preferred-height; text: root.told; wrap: word-wrap; horizontal-alignment: center;
+            color: root.told-is-error ? Theme.error : Theme.subtext; opacity: root.message != "" ? root.room : 0;
+            animate opacity { duration: Theme.anim; }
+        }
     }
 }
 
@@ -121,18 +145,45 @@ export global Gate {
     callback power(SessionAction);
 }
 
+// The wallpaper alone, as the lock leaves it, to clear from over the desktop once that is back.
+export component VeilWindow inherits Window {
+    in property <image> wallpaper;
+    in property <color> ground;
+    in property <duration> fade;
+    in property <bool> lifted;
+    property <float> held: -1;
+    // Stops as far as it cleared.
+    public function hold() { root.held = ground.opacity; }
+    background: transparent;
+    ground := Rectangle {
+        width: 100%; height: 100%; background: root.ground; opacity: root.held >= 0 ? root.held : root.lifted ? 0 : 1;
+        animate opacity { duration: root.fade; easing: ease-in-out; }
+        Image { width: 100%; height: 100%; source: root.wallpaper; image-fit: cover; }
+    }
+}
+
 // One screen of the lock or login gate: the wallpaper, and on the active output the clock over a
-// card with the date and the password.
+// card with the date and the password. It comes in over what the screen showed.
 export component GateWindow inherits Window {
     in property <string> output;
     in property <bool> gate;
     in property <image> wallpaper;
+    // What the screen showed before, let go of once the gate is in.
+    in-out property <image> before;
+    property <image> nothing;
+    in property <bool> drawn;
+    in property <bool> has-wallpaper;
+    out property <float> covering: root.drawn && root.has-wallpaper ? 0 : 1;
+    animate covering { duration: root.fade; easing: ease-in-out; }
+    changed covering => {
+        if root.covering == 0 { root.before = root.nothing; }
+    }
     in property <bool> has-face;
     property <length> face-size: round(min(400px, root.height * 0.42) / 1px) * 1px;
     in-out property <string> draft;
     in property <bool> resting;
     property <GateState> s: Gate.state;
-    property <duration> fade: Theme.anim * 1.5;
+    property <duration> fade: Theme.anim * 1.25;
     property <bool> login: root.s.role == GateRole.login;
     property <bool> interactive: root.gate && root.s.phase != GatePhase.unlocking;
     public function take-keys() {
@@ -192,7 +243,7 @@ export component GateWindow inherits Window {
                 animate opacity { duration: root.fade; }
                 ClockDial {
                     width: root.face-size; height: self.width; hour-turn: root.s.hour-turn; minute-turn: root.s.minute-turn;
-                    has-face: root.has-face; fade: clock.opacity; drop-shadow-color: #00000059; drop-shadow-blur: 44px;
+                    has-face: root.has-face; fade: clock.opacity * (1 - root.covering); drop-shadow-color: #00000059; drop-shadow-blur: 44px;
                     drop-shadow-offset-y: 14px;
                 }
             }
@@ -253,5 +304,9 @@ export component GateWindow inherits Window {
                 }
             }
         }
+    }
+    if root.covering > 0: Rectangle {
+        width: 100%; height: 100%; background: Theme.crust; opacity: root.covering;
+        Image { width: 100%; height: 100%; source: root.before; }
     }
 }

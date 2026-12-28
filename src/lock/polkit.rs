@@ -31,6 +31,8 @@ const HELPER_SOCKET: &str = "/run/polkit/agent-helper.socket";
 const HELPERS: [&str; 2] = ["/usr/lib/polkit-1/polkit-agent-helper-1", "/usr/libexec/polkit-agent-helper-1"];
 /// How long the helper may take to read a line.
 const WRITE_LIMIT: Duration = Duration::from_secs(5);
+/// How long the prompt takes to fade out: `Theme.anim`.
+const LEAVE: Duration = Duration::from_millis(200);
 
 #[derive(Debug, zbus::DBusError)]
 #[zbus(prefix = "org.freedesktop.PolicyKit1.Error")]
@@ -188,10 +190,10 @@ fn take(request: Request) {
 
 fn next() {
     if crate::lock::engaged() {
-        return close_window();
+        return leave_window();
     }
     loop {
-        let Some(request) = with(|a| a.queue.pop_front()) else { return close_window() };
+        let Some(request) = with(|a| a.queue.pop_front()) else { return leave_window() };
         let me = unsafe { libc::getuid() };
         let mut identities: Vec<(u32, String, String)> =
             request.uids.iter().filter_map(|&uid| pam::user_by_uid(uid).map(|(name, full)| (uid, name, full))).collect();
@@ -516,12 +518,27 @@ fn open_window() {
     window.invoke_take_keys();
 }
 
+/// Fades the prompt out, giving the keyboard and the pointer back at once.
+fn leave_window() {
+    if crate::themes::fx::host::frame_rate().is_none() {
+        return close_window();
+    }
+    let Some(window) = with(|a| a.window.take()) else { return };
+    window.set_leaving(true);
+    platform::update_spec(window.window(), |s| (s.keyboard, s.input) = (KeyboardInteractivity::None, false));
+    slint::Timer::single_shot(LEAVE, move || release(&window));
+}
+
 fn close_window() {
     if let Some(window) = with(|a| a.window.take()) {
-        let _ = window.hide();
-        windows::remove(window.window());
-        platform::release(window.window());
+        release(&window);
     }
+}
+
+fn release(window: &PolkitWindow) {
+    let _ = window.hide();
+    windows::remove(window.window());
+    platform::release(window.window());
 }
 
 fn publish() {

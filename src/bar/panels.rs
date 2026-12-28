@@ -252,8 +252,6 @@ fn present(window: &PanelWindow, comes: Option<String>) {
     place(window);
     let Some(screen) = comes else { return };
     platform::update_spec(window.window(), |s| s.output = (!screen.is_empty()).then_some(screen));
-    // Hyprland can drop the second of two sizes a surface asks for in a row.
-    platform::remake(window.window());
     window.set_entered(false);
     let _ = window.get_fade();
     let _ = window.show();

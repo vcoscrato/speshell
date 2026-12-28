@@ -62,12 +62,14 @@ pub fn update_spec(window: &Window, change: impl FnOnce(&mut LayerSpec)) {
     }
 }
 
-/// A window here takes any size at once, so it keeps its surface.
 pub fn instantiate(window: &Window) {
     WindowInner::from_pub(window).ensure_tree_instantiated();
 }
 
-pub fn remake(_: &Window) {}
+/// The page can't read its screens back, so the lock comes in without what they showed.
+pub async fn capture(_: Duration) -> Vec<(String, crate::core::pictures::Pixels)> {
+    Vec::new()
+}
 
 pub fn keep_focus(window: &Window, home: impl Fn() + 'static) {
     if let Some(a) = adapter_of(window) {

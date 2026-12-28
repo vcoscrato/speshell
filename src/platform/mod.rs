@@ -1,6 +1,7 @@
 //! Slint on Wayland layer shell, drawn with GL or on the CPU when EGL can't start.
 
 mod activation;
+mod capture;
 pub mod clipboard;
 mod cursor;
 mod event_loop;
@@ -17,6 +18,7 @@ mod seat;
 mod spec;
 mod wallpaper;
 
+pub use capture::capture;
 pub use event_loop::{
     activation_token, caps_lock, gamma_supported, init, lock_session, lock_supported, on_exit, outputs, scale_of, screen_size, set_dim, set_night_light,
     set_wallpaper, settled, unlock_session,
@@ -55,7 +57,10 @@ use smithay_client_toolkit::{
     output::{OutputHandler, OutputState},
     reexports::{
         protocols::wp::idle_inhibit::zv1::client::{zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1},
-        protocols_wlr::gamma_control::v1::client::zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1,
+        protocols_wlr::{
+            gamma_control::v1::client::zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1,
+            screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
+        },
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -129,14 +134,6 @@ pub fn instantiate(window: &Window) {
     WindowInner::from_pub(window).ensure_tree_instantiated();
 }
 
-/// Gives a window that shows a new surface, as when it changes too much at once for the one it has.
-pub fn remake(window: &Window) {
-    if let Some(a) = adapter_of(window) {
-        a.remake.set(true);
-        mark_sync();
-    }
-}
-
 /// Has `home` give the focus to a part of a window that lasts when what had it is gone, as a
 /// dismissed row is: the window's keys would reach nothing.
 pub fn keep_focus(window: &Window, home: impl Fn() + 'static) {
@@ -174,8 +171,6 @@ pub struct LayerWindow {
     visible: Cell<bool>,
     kind: WindowKind,
     spec_dirty: Cell<bool>,
-    /// To be mapped again, on a new surface.
-    remake: Cell<bool>,
     /// Focuses what lasts in the window.
     home: RefCell<Option<Box<dyn Fn()>>>,
     preferred: Cell<(f32, f32)>,
@@ -205,7 +200,6 @@ impl LayerWindow {
             visible: Cell::new(false),
             kind,
             spec_dirty: Cell::new(false),
-            remake: Cell::new(false),
             home: RefCell::default(),
             preferred: Cell::new((0.0, 0.0)),
             frame_hooks: RefCell::new(Vec::new()),
@@ -412,6 +406,10 @@ struct Mapped {
     scale: f64,
     /// The logical size, once the compositor configured one.
     size: Option<(u32, u32)>,
+    /// The sizes the window took since by itself, which the compositor has yet to answer.
+    asked: Vec<(u32, u32)>,
+    /// Whether a size the window took waits for the frame it goes along with.
+    resized: bool,
     frame_pending: bool,
 }
 
@@ -452,12 +450,37 @@ impl Surf {
         scale_surface(scaler.as_ref(), role.wl_surface(), (*w, *h), *scale);
     }
 
+    /// Takes the window's changed spec to the compositor. A new size goes along with the first
+    /// frame that has it: the compositor moves and resizes a surface at once, so in between it
+    /// would show the old picture in the new place.
+    fn respec(&mut self, spec: &LayerSpec, compositor: &CompositorState) {
+        self.adapter.spec_dirty.set(false);
+        let asked = self.adapter.surface_size();
+        let Some(Mapped { role: Role::Layer(layer), size, .. }) = &self.mapped else { return };
+        apply_spec(layer, spec, asked, compositor);
+        // A side of 0 is the compositor's to give.
+        let next = size.map(|(w, h)| (if asked.0 == 0 { w } else { asked.0 }, if asked.1 == 0 { h } else { asked.1 }));
+        if next == *size {
+            return layer.commit();
+        }
+        if let Some(m) = &mut self.mapped {
+            (m.size, m.resized) = (next, true);
+            m.asked.extend(next);
+        }
+        self.fit();
+        self.adapter.request_redraw();
+    }
+
     /// Takes a configure's logical size; its GL target comes with the next frame, at the
     /// physical size.
     fn configure(&mut self, size: (u32, u32)) {
-        if let Some(m) = &mut self.mapped
-            && m.size.replace(size) != Some(size)
-        {
+        let Some(m) = &mut self.mapped else { return };
+        // The answer to a size the window took, which it may have left again by now.
+        if let Some(i) = m.asked.iter().position(|asked| *asked == size) {
+            m.asked.drain(..=i);
+            return;
+        }
+        if m.size.replace(size) != Some(size) {
             self.fit();
         }
         self.adapter.request_redraw();
@@ -520,14 +543,43 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<WpFractionalScaleV1, Shell> fo
     }
 }
 
+/// How long the shade over the windows takes to come and go.
+const DIM_FADE: Duration = Duration::from_millis(200);
+
 struct Dim {
     layer: LayerSurface,
     viewport: WpViewport,
     buffer: Option<WlBuffer>,
-    rgba: [f32; 4],
+    /// The color it goes from and to, and since when.
+    from: [f32; 4],
+    to: [f32; 4],
+    since: Instant,
+    /// Whether it goes once it is clear. The pointer passes through it from the start.
+    leaving: bool,
     size: (u32, u32),
     output: Option<String>,
     hole: Option<(i32, i32, i32, i32)>,
+}
+
+impl Dim {
+    /// How far it is on its way, from 0 to 1.
+    fn progress(&self) -> f32 {
+        if self.from == self.to || crate::themes::fx::host::frame_rate().is_none() {
+            return 1.0;
+        }
+        (self.since.elapsed().as_secs_f32() / DIM_FADE.as_secs_f32()).min(1.0)
+    }
+
+    fn color(&self) -> [f32; 4] {
+        let left = (1.0 - self.progress()).powi(2);
+        std::array::from_fn(|i| self.to[i] + (self.from[i] - self.to[i]) * left)
+    }
+
+    fn turn(&mut self, to: [f32; 4]) {
+        if to != self.to {
+            (self.from, self.to, self.since) = (self.color(), to, Instant::now());
+        }
+    }
 }
 
 impl Drop for Dim {
@@ -560,6 +612,7 @@ noop!(
     ZwpIdleInhibitManagerV1,
     ZwpIdleInhibitorV1,
     ZwlrGammaControlManagerV1,
+    ZwlrScreencopyManagerV1,
     ZwpInputMethodManagerV2
 );
 
@@ -576,6 +629,7 @@ pub struct Shell {
     viewporter: Option<WpViewporter>,
     fractional: Option<WpFractionalScaleManagerV1>,
     lock: lock::SessionLock,
+    captures: capture::Captures,
     idle: idle::Idle,
     gamma: gamma::Gamma,
     activation: Option<smithay_client_toolkit::activation::ActivationState>,
@@ -633,6 +687,7 @@ impl Shell {
             viewporter: globals.bind(&qh, 1..=1, Noop).ok(),
             fractional: globals.bind(&qh, 1..=1, Noop).ok(),
             lock: lock::SessionLock::new(globals, &qh),
+            captures: capture::Captures::new(globals, &qh),
             idle: idle::Idle::new(globals, &qh),
             gamma: gamma::Gamma::new(globals, &qh),
             activation: smithay_client_toolkit::activation::ActivationState::bind(globals, &qh).ok(),
@@ -669,7 +724,7 @@ impl Shell {
         let scaler = scaler(self.viewporter.as_ref(), self.fractional.as_ref(), &surface, &self.qh);
         let role = role(self, surface);
         let s = &mut self.surfaces[i];
-        s.mapped = Some(Mapped { scaler, role, pool: None, output: name, scale, size: None, frame_pending: false });
+        s.mapped = Some(Mapped { scaler, role, pool: None, output: name, scale, size: None, asked: Vec::new(), resized: false, frame_pending: false });
         s.adapter.spec_dirty.set(false);
     }
 
@@ -729,9 +784,8 @@ impl Shell {
             };
             // Each borrow of the spec ends before `unmap_surf`, whose events can reach
             // handlers that update it.
-            let remake = adapter.remake.take();
             let moved = self.surfaces[i].mapped.as_ref().is_some_and(|m| m.output != spec.borrow().output);
-            if want && (moved || remake) {
+            if want && moved {
                 self.unmap_surf(i);
                 unmapped = true;
             }
@@ -747,12 +801,8 @@ impl Shell {
             } else if !want && self.surfaces[i].mapped.is_some() {
                 self.unmap_surf(i);
                 unmapped = true;
-            } else if adapter.spec_dirty.get()
-                && let Some(layer) = self.surfaces[i].layer()
-            {
-                adapter.spec_dirty.set(false);
-                apply_spec(layer, &spec.borrow(), adapter.surface_size(), &self.compositor);
-                layer.commit();
+            } else if adapter.spec_dirty.get() {
+                self.surfaces[i].respec(&spec.borrow(), &self.compositor);
             }
         }
         let count = self.surfaces.len();
@@ -767,8 +817,25 @@ impl Shell {
     pub fn render(&mut self) {
         let qh = self.qh.clone();
         for s in &mut self.surfaces {
+            // What is about to be drawn may want another size, which Slint would tell a frame late.
+            if let WindowKind::Layer(spec) = &s.adapter.clone().kind
+                && s.mapped.as_ref().is_some_and(|m| m.size.is_some() && !m.frame_pending)
+                && s.adapter.needs_redraw.get()
+                && s.adapter.stale.get()
+            {
+                let window = WindowInner::from_pub(&s.adapter.window);
+                window.ensure_tree_instantiated();
+                window.update_window_properties();
+                if s.adapter.spec_dirty.get() && s.adapter.visible.get() {
+                    // One for another output first moves there.
+                    if s.mapped.as_ref().is_some_and(|m| m.output != spec.borrow().output) {
+                        continue;
+                    }
+                    s.respec(&spec.borrow(), &self.compositor);
+                }
+            }
             let Some(m) = &mut s.mapped else { continue };
-            if m.size.is_none() || m.frame_pending || !s.adapter.needs_redraw.get() {
+            if m.size.is_none() || (m.frame_pending && !m.resized) || !s.adapter.needs_redraw.get() {
                 continue;
             }
             let PhysicalSize { width: w, height: h } = s.adapter.size.get();
@@ -778,6 +845,7 @@ impl Shell {
             let hooked = s.adapter.frame_hooks.try_borrow_mut().is_ok_and(|mut hooks| hooks.iter_mut().fold(false, |any, h| h() | any));
             s.adapter.hook_animating.set(hooked);
             s.adapter.needs_redraw.set(false);
+            m.resized = false;
             if !s.adapter.visible.get() {
                 continue;
             }
@@ -856,8 +924,8 @@ impl Shell {
     pub fn set_dim(&mut self, dim: Option<listeners::Dim>) {
         match (dim, &mut self.dim) {
             (Some((rgba, output, hole)), Some(dim)) if dim.output == output => {
-                dim.rgba = rgba;
-                dim.hole = hole;
+                dim.turn(rgba);
+                (dim.hole, dim.leaving) = (hole, false);
                 self.paint_dim();
             }
             (Some((rgba, output, hole)), _) => {
@@ -869,9 +937,15 @@ impl Shell {
                 let layer = self.full_screen(Layer::Overlay, "speshell-dim", on.as_ref());
                 let viewport = viewporter.get_viewport(layer.wl_surface(), &self.qh, Noop);
                 layer.commit();
-                self.dim = Some(Dim { layer, viewport, buffer: None, rgba, size: (0, 0), output, hole });
+                self.dim =
+                    Some(Dim { layer, viewport, buffer: None, from: [0.0; 4], to: rgba, since: Instant::now(), leaving: false, size: (0, 0), output, hole });
             }
-            (None, _) => self.dim = None,
+            (None, Some(dim)) => {
+                dim.turn([0.0; 4]);
+                dim.leaving = true;
+                self.paint_dim();
+            }
+            (None, None) => {}
         }
     }
 
@@ -886,14 +960,16 @@ impl Shell {
     }
 
     fn paint_dim(&mut self) {
+        self.dim.take_if(|dim| dim.leaving && (dim.progress() >= 1.0 || dim.buffer.is_none()));
         let (Some(dim), Some(spb)) = (&mut self.dim, &self.single_pixel) else { return };
         if dim.size.0 == 0 || dim.size.1 == 0 {
             return;
         }
+        let rgba = dim.color();
         let c = |v: f32| (v.clamp(0.0, 1.0) as f64 * u32::MAX as f64) as u32;
-        let buffer = spb.create_u32_rgba_buffer(c(dim.rgba[0]), c(dim.rgba[1]), c(dim.rgba[2]), c(dim.rgba[3]), &self.qh, Noop);
+        let buffer = spb.create_u32_rgba_buffer(c(rgba[0]), c(rgba[1]), c(rgba[2]), c(rgba[3]), &self.qh, Noop);
         let surface = dim.layer.wl_surface();
-        let input = dim.hole.and_then(|(x, y, w, h)| {
+        let input = if dim.leaving { Some((0, 0, dim.size.0 as i32, dim.size.1 as i32)) } else { dim.hole }.and_then(|(x, y, w, h)| {
             let region = region(&self.compositor, &[(0, 0, dim.size.0 as i32, dim.size.1 as i32)])?;
             region.subtract(x, y, w, h);
             Some(region)
@@ -902,6 +978,9 @@ impl Shell {
         surface.attach(Some(&buffer), 0, 0);
         dim.viewport.set_destination(dim.size.0 as i32, dim.size.1 as i32);
         surface.damage_buffer(0, 0, 1, 1);
+        if dim.progress() < 1.0 {
+            surface.frame(&self.qh, FrameCallbackData(surface.clone()));
+        }
         dim.layer.commit();
         if let Some(old) = dim.buffer.replace(buffer) {
             old.destroy();
@@ -975,6 +1054,8 @@ impl CompositorHandler for Shell {
                 m.frame_pending = false;
             }
             s.adapter.needs_redraw.set(true);
+        } else if self.dim.as_ref().is_some_and(|d| d.layer.wl_surface() == surface) {
+            self.paint_dim();
         }
     }
     fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: &wl_output::WlOutput) {}

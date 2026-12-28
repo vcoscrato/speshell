@@ -81,6 +81,8 @@ impl Shell {
     pub(super) fn lock(&mut self) {
         let Some(manager) = &self.lock.manager else { return listeners::emit_lock(&LockEvent::Finished { was_locked: false }) };
         mark_sync();
+        // No frame comes to a shade on its way out while the session is locked.
+        self.dim.take_if(|dim| dim.leaving);
         match &mut self.lock.phase {
             Phase::Unlocked => self.lock.phase = Phase::Locking { lock: manager.lock(&self.qh, LockData), pending_unlock: false },
             Phase::Locking { pending_unlock, .. } => *pending_unlock = false,

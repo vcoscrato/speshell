@@ -23,6 +23,9 @@ export global Polkit {
 
 export component PolkitWindow inherits Window {
     in-out property <string> draft;
+    // Answered or taken back, and only fading away.
+    in property <bool> leaving;
+    property <bool> started;
     public function take-keys() {
         password.focus-field();
     }
@@ -31,13 +34,19 @@ export component PolkitWindow inherits Window {
             Polkit.submit(root.draft);
         }
     }
-    background: Theme.crust.with-alpha(0.6); default-font-family: Theme.font-family; forward-focus: password;
+    background: transparent; default-font-family: Theme.font-family; forward-focus: password;
+    Timer { interval: 16ms; running: !root.started; triggered => { root.started = true; } }
+    Rectangle {
+        width: 100%; height: 100%; background: Theme.crust.with-alpha(0.6); opacity: root.started && !root.leaving ? 1 : 0;
+        animate opacity { duration: Theme.anim; }
+    }
     VerticalLayout {
         alignment: center;
         Shaker {
             count: Polkit.failures;
             Surface {
-                width: 420px; height: layout.preferred-height; radius: 32px;
+                width: 420px; height: layout.preferred-height; radius: 32px; opacity: root.leaving ? 0 : 1;
+                animate opacity { duration: Theme.anim; }
                 FocusScope {
                     focus-on-click: false;
                     key-pressed(event) => {

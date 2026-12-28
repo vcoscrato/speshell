@@ -171,18 +171,40 @@ pub fn readable_on(fill: Color, first: Color, second: Color) -> Color {
     if contrast(fill, first) >= contrast(fill, second) { first } else { second }
 }
 
-pub fn apply(theme: &crate::Theme, p: &Palette) {
-    let reads = |color| readable(color, p.base, p.text);
-    crate::slint_set!(theme,
-        set_bg => p.base, set_mantle => p.mantle, set_crust => p.crust, set_card => p.surface0,
-        set_card_hover => p.surface1, set_surface2 => p.surface2, set_overlay => p.overlay0, set_text => p.text,
-        set_subtext => p.subtext0, set_subtext_bright => p.subtext1,
-        set_card_subtext => readable(p.subtext0, p.surface0, p.text), set_accent => p.accent,
-        set_highlight => p.highlight, set_mark => p.mark, set_sun => p.sun(), set_cloud => p.cloud(), set_text_on_accent => p.on_accent(), set_success => reads(p.green), set_warning => reads(p.yellow),
-        set_error => reads(p.red), set_control_fill => alpha(p.surface2, 0.4),
-        set_track_fill => alpha(p.surface2, 0.5), set_hairline => p.surface2,
-        set_shadow => if p.is_light() { alpha(p.text, 0.36) } else { alpha(Color::from_rgb_u8(0, 0, 0), 0.45) }, set_dim => alpha(p.crust, 0.30),
-    );
+/// Names the Theme global's colors once: what each is in a palette, and its setter.
+macro_rules! roles {
+    ($p:ident, $reads:ident; $($set:ident => $color:expr),+ $(,)?) => {
+        const ROLES: usize = [$(stringify!($set)),+].len();
+
+        /// What a palette gives each of the Theme global's colors.
+        pub fn roles($p: &Palette) -> Roles {
+            let $reads = |color| readable(color, $p.base, $p.text);
+            [$($color),+]
+        }
+
+        pub fn apply(theme: &crate::Theme, roles: &Roles) {
+            let mut roles = roles.iter();
+            $(theme.$set(*roles.next().expect("a color for each role"));)+
+        }
+    };
+}
+
+pub type Roles = [Color; ROLES];
+
+roles! { p, reads;
+    set_bg => p.base, set_mantle => p.mantle, set_crust => p.crust, set_card => p.surface0,
+    set_card_hover => p.surface1, set_surface2 => p.surface2, set_overlay => p.overlay0, set_text => p.text,
+    set_subtext => p.subtext0, set_subtext_bright => p.subtext1,
+    set_card_subtext => readable(p.subtext0, p.surface0, p.text), set_accent => p.accent,
+    set_highlight => p.highlight, set_mark => p.mark, set_sun => p.sun(), set_cloud => p.cloud(), set_text_on_accent => p.on_accent(),
+    set_success => reads(p.green), set_warning => reads(p.yellow), set_error => reads(p.red),
+    set_control_fill => alpha(p.surface2, 0.4), set_track_fill => alpha(p.surface2, 0.5), set_hairline => p.surface2,
+    set_shadow => if p.is_light() { alpha(p.text, 0.36) } else { alpha(Color::from_rgb_u8(0, 0, 0), 0.45) }, set_dim => alpha(p.crust, 0.30),
+}
+
+/// The colors `t` of the way from some to others.
+pub fn blend(from: &Roles, to: &Roles, t: f32) -> Roles {
+    std::array::from_fn(|i| to[i].mix(&from[i], t))
 }
 
 /// Export named colors, tints, Material roles and base16 for matugen.

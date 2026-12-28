@@ -16,7 +16,7 @@ use std::{
     cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::core::{Listeners, ipc::Command, launch, paths, settings, watch, windows};
@@ -306,7 +306,7 @@ fn wear(library: &Library, instant: bool, again: bool) {
     }
     let (palette, font, has_light) = (theme.palette(version), theme.font.clone(), theme.has_light());
     let effects = theme.fx().filter(|_| effects_can_draw());
-    wear_palette(&palette, &font);
+    wear_palette(&palette, &font, instant);
     skies::wear(library, &id, version, &palette);
     let mark = emblem(&id);
     windows::publish("theme.emblem", move |w| w.global::<crate::Theme>().set_emblem(mark.clone()));
@@ -326,12 +326,39 @@ fn wear(library: &Library, instant: bool, again: bool) {
     prewarm();
 }
 
-fn wear_palette(p: &palette::Palette, font: &str) {
-    let (shown, font) = (*p, slint::SharedString::from(font));
-    windows::publish("theme", move |w| {
-        let theme = w.global::<crate::Theme>();
-        palette::apply(&theme, &shown);
-        theme.set_lettering(font.clone());
+/// How long the colors take to turn into another theme's.
+const BLEND: Duration = Duration::from_millis(400);
+
+thread_local! {
+    /// The colors the windows have, and what turns them into the next.
+    static SHOWN: Cell<Option<palette::Roles>> = const { Cell::new(None) };
+    static BLENDING: slint::Timer = slint::Timer::default();
+}
+
+fn show_colors(roles: palette::Roles) {
+    SHOWN.set(Some(roles));
+    windows::publish("theme", move |w| palette::apply(&w.global::<crate::Theme>(), &roles));
+}
+
+/// Gives the windows a theme's colors, over `BLEND` when they show another's.
+fn wear_palette(p: &palette::Palette, font: &str, instant: bool) {
+    let font = slint::SharedString::from(font);
+    windows::publish("theme.lettering", move |w| w.global::<crate::Theme>().set_lettering(font.clone()));
+    let to = palette::roles(p);
+    let from = SHOWN.get().filter(|_| !instant && fx::host::frame_rate().is_some());
+    BLENDING.with(|timer| {
+        let Some(from) = from.filter(|from| *from != to) else {
+            timer.stop();
+            return show_colors(to);
+        };
+        let since = Instant::now();
+        timer.start(slint::TimerMode::Repeated, Duration::from_millis(8), move || {
+            let t = (since.elapsed().as_secs_f32() / BLEND.as_secs_f32()).min(1.0);
+            show_colors(palette::blend(&from, &to, t * t * (3.0 - 2.0 * t)));
+            if t >= 1.0 {
+                BLENDING.with(slint::Timer::stop);
+            }
+        });
     });
 }
 
@@ -389,7 +416,7 @@ pub fn shuffle(id: &str) -> Result<(), String> {
 
 /// Wears a theme given whole (used by the greeter).
 pub fn put_on(active: Active) {
-    wear_palette(&active.palette, &active.font);
+    wear_palette(&active.palette, &active.font, true);
     let switched = ACTIVE.with(|a| a.borrow().is_some());
     set_active(active);
     if switched {

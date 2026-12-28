@@ -11,7 +11,7 @@ export struct NotificationItem {
 
 export struct Toast {
     item: NotificationItem, actions: [Action], clickable: bool, timed: bool, running: bool, remaining: float, duration: duration,
-    epoch: int,
+    epoch: int, leaving: bool,
 }
 
 export struct NotificationsState { dnd: bool, count: int, unseen: bool }
@@ -180,12 +180,16 @@ component ToastCard {
         : root.toast.remaining;
     init => { root.since = animation-tick(); }
     changed epoch => { root.since = animation-tick(); }
-    height: card.height + 10px;
+    // Over, it fades, and then the others take its place.
+    property <float> room: root.toast.leaving ? 0 : 1;
+    animate room { delay: Theme.anim / 2; duration: Theme.anim; easing: ease-in-out; }
+    property <bool> stands: root.started && !root.toast.leaving;
+    height: (card.height + 10px) * root.room;
     Timer { interval: 30ms; running: !root.started; triggered => { root.started = true; } }
     card := Surface {
         x: 0; y: root.from-bottom ? 10px : 0; width: parent.width; height: layout.preferred-height; radius: Theme.card-radius;
         fill: touch.has-hover && root.toast.clickable ? Theme.bg.mix(Theme.card, 0.6) : Theme.bg;
-        opacity: root.started ? 1 : 0; transform-scale: root.started ? 1 : 0.96;
+        opacity: root.stands ? 1 : 0; transform-scale: root.stands ? 1 : 0.96;
         animate opacity { duration: Theme.anim; easing: ease-out; }
         animate transform-scale { duration: Theme.anim; easing: ease-out-back; }
         if root.toast.timed: Rectangle {

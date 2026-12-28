@@ -151,7 +151,10 @@ export component LauncherWindow inherits Window {
     property <length> room: root.stage ? 0px : Shadow.room;
     width: root.stage ? root.stage-width : root.panel-width + root.room * 2;
     height: root.stage ? root.stage-height : root.panel-height + root.room * 2;
-    if root.stage: Rectangle { background: root.dimmed && !root.capture ? Theme.dim : transparent; }
+    if root.stage: Rectangle {
+        visible: !root.capture; background: Theme.dim; opacity: root.dimmed ? 1 : 0;
+        animate opacity { duration: Theme.anim; easing: ease-out; }
+    }
     if root.stage: TouchArea { clicked => { root.dismiss(); } }
     Rectangle {
         property <float> settled: root.panel-hidden ? 0 : 1;

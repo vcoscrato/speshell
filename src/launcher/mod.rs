@@ -319,6 +319,13 @@ pub fn close() {
     }
 }
 
+/// Closes where nobody sees it, without the transition.
+pub fn close_unseen() {
+    if let Some(l) = launcher().filter(|l| l.window.window().is_visible()) {
+        l.hide_immediately();
+    }
+}
+
 pub fn toggle(screen: &str) {
     let Some(l) = launcher() else { return };
     let elsewhere = !screen.is_empty() && l.screen.borrow().as_deref() != Some(screen);

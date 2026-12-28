@@ -24,6 +24,8 @@ use server::{Incoming, Picture, Reason};
 
 const HISTORY: usize = 50;
 const NOTICE: Duration = Duration::from_secs(8);
+/// How long a toast takes to fade and the others to close up: the delay and the time of `ToastCard.room`.
+const LEAVE: Duration = Duration::from_millis(300);
 const PICTURE: u32 = 64;
 const PICTURES_KEPT: usize = 256;
 
@@ -76,6 +78,8 @@ struct Shown {
     /// How long it shows and when it goes; None stays until it's closed.
     timed: Option<(Duration, Instant)>,
     epoch: i32,
+    /// Over, and only fading away.
+    leaving: bool,
 }
 
 #[derive(Default)]
@@ -99,6 +103,11 @@ impl State {
     /// The time the toasts go by.
     fn now(&self) -> Instant {
         self.held.unwrap_or_else(Instant::now)
+    }
+
+    /// The toasts that aren't over.
+    fn standing(&self) -> impl Iterator<Item = &Shown> {
+        self.toasts.iter().filter(|t| !t.leaving)
     }
 }
 
@@ -240,6 +249,7 @@ fn toast_row(state: &State, t: &Shown) -> Toast {
         remaining: remaining.clamp(0.0, 1.0),
         duration: t.timed.map_or(0, |(d, _)| d.as_millis() as i64),
         epoch: t.epoch,
+        leaving: t.leaving,
     }
 }
 
@@ -402,7 +412,7 @@ pub fn shows_toast(critical: bool) -> bool {
 fn push_toast(note: Note, duration: Option<Duration>) {
     let (index, row) = with(|s| {
         s.serial += 1;
-        let toast = Shown { serial: s.serial, note, timed: duration.map(|d| (d, s.now() + d)), epoch: 0 };
+        let toast = Shown { serial: s.serial, note, timed: duration.map(|d| (d, s.now() + d)), epoch: 0, leaving: false };
         let row = toast_row(s, &toast);
         s.toasts.push(toast);
         (row_of(s.toasts.len() - 1, s.toasts.len()), row)
@@ -410,7 +420,7 @@ fn push_toast(note: Note, duration: Option<Duration>) {
     TOAST_MODEL.with(|m| m.insert(index, row));
     let max = settings::get().notifications.max_visible;
     if max > 0 {
-        let evicted: Vec<u64> = with(|s| s.toasts.iter().take(s.toasts.len().saturating_sub(max as usize)).map(|t| t.serial).collect());
+        let evicted: Vec<u64> = with(|s| s.standing().take(s.standing().count().saturating_sub(max as usize)).map(|t| t.serial).collect());
         for serial in evicted {
             leave(serial, Some(Reason::Expired));
         }
@@ -419,49 +429,67 @@ fn push_toast(note: Note, duration: Option<Duration>) {
     schedule();
 }
 
+/// Ends a toast, which fades away before its row goes.
 fn leave(serial: u64, reason: Option<Reason>) {
-    let Some((id, index, empty)) = with(|s| {
-        let len = s.toasts.len();
-        let i = s.toasts.iter().position(|t| t.serial == serial)?;
-        let gone = s.toasts.remove(i).note;
-        let id = gone.id;
+    let Some((id, index, row)) = with(|s| {
+        let i = s.toasts.iter().position(|t| t.serial == serial && !t.leaving)?;
+        let toast = &mut s.toasts[i];
+        toast.leaving = true;
+        toast.epoch += 1;
         // Its button or its cross was clicked.
         if matches!(reason, None | Some(Reason::Dismissed))
-            && let Some(n) = s.history.iter_mut().find(|n| n.key == gone.key)
+            && let Some(n) = s.history.iter_mut().find(|n| n.key == toast.note.key)
         {
             n.unseen = false;
         }
-        let empty = s.toasts.is_empty();
-        if empty {
+        let row = toast_row(s, &s.toasts[i]);
+        if s.standing().next().is_none() {
             s.held = None;
         }
-        Some((id, row_of(i, len), empty))
+        Some((s.toasts[i].note.id, row_of(i, s.toasts.len()), row))
     }) else {
         return;
     };
-    TOAST_MODEL.with(|m| m.remove(index));
+    TOAST_MODEL.with(|m| m.set_row_data(index, row));
     if let Some(reason) = reason
         && id != 0
     {
         server::closed(id, reason);
     }
-    if empty {
-        toasts::hide();
+    if crate::themes::fx::host::frame_rate().is_some() {
+        slint::Timer::single_shot(LEAVE, move || remove(serial));
+    } else {
+        remove(serial);
     }
     publish_state();
     schedule();
 }
 
+fn remove(serial: u64) {
+    let Some((index, empty)) = with(|s| {
+        let i = s.toasts.iter().position(|t| t.serial == serial)?;
+        let index = row_of(i, s.toasts.len());
+        s.toasts.remove(i);
+        Some((index, s.toasts.is_empty()))
+    }) else {
+        return;
+    };
+    TOAST_MODEL.with(|m| m.remove(index));
+    if empty {
+        toasts::hide();
+    }
+}
+
 fn has_toasts() -> bool {
-    with(|s| !s.toasts.is_empty())
+    with(|s| s.standing().next().is_some())
 }
 
 fn live(key: &str) -> Option<u64> {
-    with(|s| s.toasts.iter().find(|t| t.note.key == key).map(|t| t.serial))
+    with(|s| s.standing().find(|t| t.note.key == key).map(|t| t.serial))
 }
 
 fn schedule() {
-    let next = with(|s| if s.held.is_some() { None } else { s.toasts.iter().filter_map(|t| t.timed).map(|(_, ends)| ends).min() });
+    let next = with(|s| if s.held.is_some() { None } else { s.standing().filter_map(|t| t.timed).map(|(_, ends)| ends).min() });
     EXPIRY.with(|timer| match next {
         Some(at) => timer.start(slint::TimerMode::SingleShot, at.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)), expire_due),
         None => timer.stop(),
@@ -470,7 +498,7 @@ fn schedule() {
 
 fn expire_due() {
     let now = Instant::now() + Duration::from_millis(5);
-    let due: Vec<u64> = with(|s| s.toasts.iter().filter(|t| t.timed.is_some_and(|(_, ends)| ends <= now)).map(|t| t.serial).collect());
+    let due: Vec<u64> = with(|s| s.standing().filter(|t| t.timed.is_some_and(|(_, ends)| ends <= now)).map(|t| t.serial).collect());
     for serial in due {
         leave(serial, Some(Reason::Expired));
     }
@@ -479,7 +507,7 @@ fn expire_due() {
 
 fn hold(on: bool) {
     let changed = with(|s| {
-        if s.held.is_some() == on || (on && s.toasts.is_empty()) {
+        if s.held.is_some() == on || (on && s.standing().next().is_none()) {
             return false;
         }
         match s.held.take() {
@@ -526,7 +554,7 @@ fn receive(n: Incoming) {
     let duration = timeout_for(n.timeout, n.urgency);
     let replaced = with(|s| {
         let timed = duration.map(|d| (d, s.now() + d));
-        let Some(t) = s.toasts.iter_mut().find(|t| t.note.id == n.id) else { return false };
+        let Some(t) = s.toasts.iter_mut().find(|t| t.note.id == n.id && !t.leaving) else { return false };
         note.picture = t.note.picture.clone();
         (t.note, t.timed) = (note.clone(), timed);
         true

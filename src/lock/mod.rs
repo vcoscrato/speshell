@@ -22,6 +22,9 @@ use crate::power::session;
 
 const SERVICE: &str = "login";
 
+/// How long the lock waits for what the screens show, which it comes in over: about a frame, unless they are off.
+const LOOK_WAIT: Duration = Duration::from_millis(100);
+
 /// How long sleep the shell asks for waits for the compositor to confirm the lock.
 const SLEEP_WAIT: Duration = Duration::from_secs(5);
 
@@ -52,6 +55,8 @@ struct State {
     phase: Phase,
     conversation: Option<Conversation>,
     serial: u64,
+    /// Counts the locks asked for.
+    turn: u64,
     message: String,
     message_is_error: bool,
     failures: i32,
@@ -114,7 +119,7 @@ fn marker_says_locked() -> bool {
 pub fn lock() {
     match phase() {
         Phase::Opening { confirmed } => {
-            set_phase(if confirmed { Phase::Locked } else { Phase::Locking });
+            with(|s| (s.conversation, s.phase) = (None, if confirmed { Phase::Locked } else { Phase::Locking }));
             gate::stay();
             return publish();
         }
@@ -129,16 +134,23 @@ pub fn lock() {
     if !platform::lock_supported() {
         return crate::notifications::notice("lock", "Could not lock the screen", "The compositor has no session lock.", true, false);
     }
-    crate::bar::panels::close();
-    crate::launcher::close();
-    crate::notes::close();
-    polkit::pause();
-    with(|s| {
+    let turn = with(|s| {
         s.message.clear();
-        (s.message_is_error, s.conversation, s.retries) = (false, None, 0);
+        (s.message_is_error, s.conversation, s.retries, s.phase) = (false, None, 0, Phase::Locking);
+        s.turn += 1;
+        s.turn
     });
     write_marker(true);
-    begin();
+    gate::prepare();
+    let _ = slint::spawn_local(async move {
+        let before = platform::capture(LOOK_WAIT).await;
+        // Unlocked meanwhile, there is nothing to lock.
+        if with(|s| s.turn == turn && s.phase == Phase::Locking) {
+            platform::lock_session();
+            gate::show_over(before);
+            publish();
+        }
+    });
 }
 
 fn begin() {
@@ -240,6 +252,11 @@ fn on_lock_event(event: &LockEvent) {
                 crate::notifications::dismiss_notice("lock");
             }
             eprintln!("speshell: session locked");
+            // Closed only now, unseen: sooner, they would be gone from the screen before the lock covers it.
+            polkit::pause();
+            crate::bar::panels::close();
+            crate::launcher::close_unseen();
+            crate::notes::close();
             session::set_locked_hint(true);
             settle(Ok(()));
             release_sleep_if_held();
@@ -298,8 +315,9 @@ fn open() {
         _ => return,
     };
     with(|s| {
+        // The check stays until the gate is gone, for the field to keep its look as it fades.
         s.message.clear();
-        (s.conversation, s.message_is_error, s.phase) = (None, false, Phase::Opening { confirmed });
+        (s.message_is_error, s.phase) = (false, Phase::Opening { confirmed });
         s.retry.stop();
     });
     if !confirmed {
@@ -383,7 +401,7 @@ fn cancel() {
 }
 
 fn heard(serial: u64, event: pam::Event) {
-    if !with(|s| s.conversation.as_ref().is_some_and(|c| c.serial == serial)) {
+    if !with(|s| matches!(s.phase, Phase::Locking | Phase::Locked | Phase::Lost) && s.conversation.as_ref().is_some_and(|c| c.serial == serial)) {
         return;
     }
     match event {
@@ -421,7 +439,7 @@ fn heard(serial: u64, event: pam::Event) {
 
 fn auth_phase(s: &State) -> GatePhase {
     match (&s.phase, &s.conversation) {
-        (Phase::Opening { .. } | Phase::Releasing, _) => GatePhase::Unlocking,
+        (Phase::Opening { .. } | Phase::Releasing, Some(_)) => GatePhase::Unlocking,
         (_, Some(c)) if c.asking.is_some() => GatePhase::Prompt,
         (_, Some(_)) => GatePhase::Checking,
         _ => GatePhase::Idle,

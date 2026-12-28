@@ -213,6 +213,8 @@ struct State {
     ap: Option<(String, Follow)>,
     /// The access points in range, while the panel shows them or a scan runs.
     around: Option<Follow>,
+    /// Whether they were read, which happens once ahead of the panel, for it to open with them.
+    looked: bool,
 }
 
 thread_local! {
@@ -479,13 +481,16 @@ fn follow_ap(actives: &[Active]) {
 }
 
 fn follow_around(ready: bool) {
-    let wanted = with(|s| (ready && (s.panel || s.scanning)) != s.around.is_some());
+    let wanted = with(|s| (ready && (s.panel || s.scanning || !s.looked)) != s.around.is_some());
     if !wanted {
         return;
     }
     let follow = with(|s| s.around.is_none()).then(|| {
         nm().follow(vec![Part::Under(DEVICES, DEVICE), Part::Under(DEVICES, WIRELESS), Part::Under(AP_DIR, AP)], |_| {
-            with(|s| s.look_around(false));
+            with(|s| {
+                s.look_around(false);
+                s.looked = true;
+            });
             update();
         })
     });
@@ -508,7 +513,7 @@ fn update() {
         if !ready {
             s.nearby.clear();
             s.scan_error.clear();
-            s.scanned = false;
+            (s.scanned, s.looked) = (false, false);
         }
         let link = (connected, wired);
         (std::mem::replace(&mut s.link, link.clone()) != link, s.panel)
