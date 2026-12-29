@@ -430,7 +430,7 @@ fn tell_item<B: serde::Serialize + zbus::zvariant::DynamicType + 'static>(key: &
     });
 }
 
-fn open_item_menu(key: &str, screen: &str, x: f32) {
+fn open_item_menu(key: &str, screen: &str, x: Option<f32>) {
     if crate::lock::engaged() {
         return;
     }
@@ -444,7 +444,7 @@ fn open_item_menu(key: &str, screen: &str, x: f32) {
     match of_item(key, menu) {
         Some(Some((menu, title))) => {
             tray_menu::open(menu, title);
-            panels::open_at(PanelName::TrayMenu, screen, Some(x));
+            panels::open_at(PanelName::TrayMenu, screen, x);
         }
         // The app draws it, where the panels would cover it.
         Some(None) => {
@@ -455,14 +455,17 @@ fn open_item_menu(key: &str, screen: &str, x: f32) {
     }
 }
 
-fn activate_item(key: &str, screen: &str, x: f32) {
+fn activate_item(key: &str, screen: &str, x: Option<f32>) {
     let of = |i: &mut Item| (i.at.clone(), i.item_is_menu || i.no_activate, i.has_menu(), [strip_status_icon_suffix(&i.id).to_string(), i.title.clone()]);
     let Some((Address { owner, path, iface }, only_menu, has_menu, names)) = of_item(key, of) else { return };
     if only_menu && has_menu {
         return open_item_menu(key, screen, x);
     }
     let from_dashboard = panels::dashboard_on(screen);
+    // Its menu, should it come to that, has the keyboard if the panels have it now.
+    let x = x.filter(|_| !(from_dashboard && panels::holds()));
     panels::close();
+    let left = panels::state();
     let (key, screen) = (key.to_string(), screen.to_string());
     let _ = slint::spawn_local(async move {
         let Ok(conn) = bus::session().await else { return };
@@ -475,7 +478,12 @@ fn activate_item(key: &str, screen: &str, x: f32) {
             if !shown {
                 compositor::focus_app(&names).await;
             }
-        } else if has_menu && !panels::is_open() && crate::launcher::placed().is_none() && crate::notes::placed().is_none() && !crate::lock::engaged() {
+        } else if of_item(&key, |i| i.has_menu() && i.at.owner == owner) == Some(true)
+            && panels::state() == left
+            && crate::launcher::placed().is_none()
+            && crate::notes::placed().is_none()
+            && !crate::lock::engaged()
+        {
             if from_dashboard {
                 panels::open_dashboard(PanelName::None, &screen);
             }
@@ -582,11 +590,6 @@ async fn run_service() -> zbus::Result<()> {
 
 fn handle_ipc(args: &str) -> Option<String> {
     let mut p = args.split_whitespace();
-    let centered = || {
-        let screen = compositor::focused_output();
-        let x = crate::bar::rect(&screen).2 / 2.0;
-        (screen, x)
-    };
     Some(match (p.next().unwrap_or("list"), p.next()) {
         ("list", _) => with(|h| {
             h.items
@@ -596,14 +599,12 @@ fn handle_ipc(args: &str) -> Option<String> {
                 .join("\n")
         }),
         ("activate", Some(k)) => {
-            let (s, x) = centered();
-            activate_item(k, &s, x);
+            activate_item(k, &compositor::focused_output(), None);
             "ok".into()
         }
         ("menu", Some(_)) if crate::lock::engaged() => crate::lock::REFUSAL.into(),
         ("menu", Some(k)) => {
-            let (s, x) = centered();
-            open_item_menu(k, &s, x);
+            open_item_menu(k, &compositor::focused_output(), None);
             "ok".into()
         }
         ("secondary", Some(k)) => {
@@ -642,9 +643,9 @@ pub fn start() {
     windows::publish("tray.actions", move |w| {
         crate::slint_set!(w.global::<crate::Tray>(),
             set_items => ModelRc::from(items.clone()), set_menu_entries => ModelRc::from(menu.clone()),
-            on_activate => |k, s, x| activate_item(&k, &s, x),
+            on_activate => |k, s, x| activate_item(&k, &s, Some(x)),
             on_secondary_activate => |k| tell_item(&k, "SecondaryActivate", (0i32, 0i32)),
-            on_open_menu => |k, s, x| open_item_menu(&k, &s, x),
+            on_open_menu => |k, s, x| open_item_menu(&k, &s, Some(x)),
             on_scroll => |k, d, o| tell_item(&k, "Scroll", (d, o.to_string())),
             on_menu_click => tray_menu::click, on_menu_back => || { tray_menu::back(); },
         );

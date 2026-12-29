@@ -1019,7 +1019,13 @@ fn apply_spec(layer: &LayerSurface, spec: &LayerSpec, size: (u32, u32), composit
     layer.set_size(size.0, size.1);
     let (margin, (top, right, bottom, left)) = (spec.margin, spec.room);
     // The compositor counts the margin in the zone, so what the rim takes off one goes to the other.
-    let rim = if spec.anchor.contains(Anchor::TOP) { top } else { bottom };
+    let rim = if spec.anchor.contains(Anchor::TOP | Anchor::BOTTOM) {
+        left
+    } else if spec.anchor.contains(Anchor::TOP) {
+        top
+    } else {
+        bottom
+    };
     layer.set_exclusive_zone(if spec.exclusive_zone > 0 { spec.exclusive_zone + rim } else { spec.exclusive_zone });
     layer.set_margin(margin.0 - top, margin.1 - right, margin.2 - bottom, margin.3 - left);
     layer.set_keyboard_interactivity(spec.keyboard);

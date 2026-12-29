@@ -85,7 +85,22 @@ fn publish() {
     PLAYER.set(PATH, IFACE, "PlaybackStatus", if playing { "Playing" } else { "Paused" });
 }
 
-fn skip(by: usize) {
+pub fn playing() -> bool {
+    with(|s| s.since.is_some())
+}
+
+pub fn toggle() {
+    with(|s| {
+        (s.at, s.since) = (s.now(), if s.since.is_some() { None } else { Some(Instant::now()) });
+        match s.since {
+            Some(_) => s.ticker.start(slint::TimerMode::Repeated, Duration::from_millis(200), tick),
+            None => s.ticker.stop(),
+        }
+    });
+    publish();
+}
+
+pub fn skip(by: usize) {
     with(|s| {
         s.song = (s.song + by) % SONGS.len();
         s.go(0);
@@ -106,16 +121,7 @@ fn seek(to: i64) {
 
 fn called(call: Call) {
     match call.method().as_str() {
-        "PlayPause" => {
-            with(|s| {
-                (s.at, s.since) = (s.now(), if s.since.is_some() { None } else { Some(Instant::now()) });
-                match s.since {
-                    Some(_) => s.ticker.start(slint::TimerMode::Repeated, Duration::from_millis(200), tick),
-                    None => s.ticker.stop(),
-                }
-            });
-            publish();
-        }
+        "PlayPause" => toggle(),
         "Next" => skip(1),
         "Previous" => skip(SONGS.len() - 1),
         "SetPosition" => {

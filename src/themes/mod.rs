@@ -125,7 +125,7 @@ pub fn on_worn(f: impl Fn() + 'static) {
     WORN.with(|l| l.push(f));
 }
 
-/// The color over the desktop behind the launcher and the dashboard, premultiplied.
+/// The color over the desktop behind the launcher, premultiplied.
 pub fn backdrop() -> [f32; 4] {
     let c = palette::alpha(active().palette.crust, 0.30);
     let a = c.alpha() as f32 / 255.0;

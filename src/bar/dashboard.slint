@@ -1,236 +1,190 @@
-// The dashboard: the bar's widgets in a strip, the clock, and a card with the sound, the connections, what plays
-// and the notifications, where any other panel opens as a page.
-import { Theme, Versions } from "../components/theme.slint";
-import { Surface, SurfaceShadow, Label, LabelRole, Icon, FocusRing, Keys, ScrollHandle, Separator } from "../components/base.slint";
-import { IconButton, LevelRow, Pressable } from "../components/controls.slint";
-import { Audio } from "../audio/audio.slint";
+// The dashboard: the clock, with the workspaces and the tray on its sky and the bar's buttons under it, which stay where
+// they are, and below them whatever a button opens, as large as it is under the bar. Before that it is the month and what
+// plays.
+import { Theme } from "../components/theme.slint";
+import { Surface, SurfaceShadow, Label, Keys, ScrollHandle } from "../components/base.slint";
+import { IconButton } from "../components/controls.slint";
 import { Media, NowPlayingRow } from "../audio/media.slint";
-import { Clock, ClockPanel } from "../clock/clock.slint";
+import { Calendar, Clock, ClockSky } from "../clock/clock.slint";
 import { Timers } from "../clock/timer.slint";
+import { Workspaces } from "../core/compositor.slint";
 import { Display } from "../display/display.slint";
-import { Bluetooth } from "../network/bluetooth.slint";
 import { Network, VpnPromptKind } from "../network/network.slint";
-import { NotificationsPanel } from "../notifications/notifications.slint";
-import { Power } from "../power/power.slint";
+import { Activity } from "../tools/tools.slint";
 import { Weather } from "../weather/weather.slint";
 import { PanelBody } from "body.slint";
 import { PanelName, Panels } from "open.slint";
 import { Tray } from "tray.slint";
-import { Bar, EmblemButton, Groups, ShortForms } from "widgets.slint";
+import { ActivityChips, Bar, Capsule, EmblemButton, Groups, TrayButtons, WeatherButton, WorkspaceButtons } from "widgets.slint";
 
-// Its cards on this screen, worked out in panels.rs: they never move with what they hold.
-export struct DashboardLayout {
-    // Whether the clock has a card of its own.
-    wide: bool,
-    // The strip's.
-    rows: int,
-    width: length,
-    height: length,
-    clock-width: length,
-    control-width: length,
-    strip-height: length,
-    gap: length,
-    // The room for the shadow beside them, and above and below, as far as the screen goes.
-    beside: length,
-    around: length,
-}
-
-// The Overview's button and the bar's widgets, less those the cards under it have.
-component Strip inherits Surface {
-    in property <int> rows;
-    property <bool> stacked: root.rows > 1;
-    // What its widgets take, in the forms they are in.
-    out property <length> holds: max(root.across(overview.width + left.width, right.width), root.edge * 2 + below.width);
+// The bar's buttons, for the system.
+component Strip inherits Rectangle {
     property <length> edge: 9px;
-    property <length> room: root.width - root.edge * 2;
-    // From one row to the next.
-    property <length> pitch: Bar.size + Theme.spacing-tiny;
-    pure function across(before: length, after: length) -> length {
-        root.edge * 2 + (root.stacked ? max(before, after) : before + after + (before > 0px && after > 0px ? Theme.spacing-medium : 0px))
+    // The least it can do with.
+    out property <length> least: root.edge * 2 + overview.width + Theme.spacing-medium + right.width;
+    height: root.edge * 2 + Bar.size;
+    overview := EmblemButton {
+        x: root.edge; y: root.edge; width: Bar.size; label: "Overview"; open: Bar.open-panel == PanelName.none; clicked => { Panels.back(); }
     }
-    // Both sides as they would be without the chips' short forms, then with those alone.
-    property <length> before: overview.width + left.width + (Bar.compact-chips ? short.chips : 0px) + (Bar.compact ? short.folded : 0px);
-    property <length> after: right.width + (Bar.compact ? short.others + 1px : 0px);
-    property <bool> chips-crowded: root.stacked ? root.before > root.room : root.across(root.before, root.after) > root.width;
-    property <bool> crowded: root.across(root.before - (root.chips-crowded ? short.chips : 0px), root.after) > root.width;
-    changed chips-crowded => { Bar.compact-chips = root.chips-crowded; }
-    changed crowded => { Bar.compact = root.crowded; }
-    short := ShortForms { weather: Bar.widgets.weather; activity: Bar.widgets.activity; }
-    overview := Rectangle {
-        x: root.edge; y: root.edge; width: Bar.size + Bar.division; height: Bar.size;
-        EmblemButton { x: 0; width: Bar.size; label: "Overview"; open: Bar.open-panel == PanelName.none; clicked => { Panels.back(); } }
-        Separator { x: parent.width - (Bar.division + self.width) / 2; height: Theme.icon-medium; }
+    right := Groups { x: root.width - root.edge - self.width; y: root.edge; groups: Bar.widgets.right; }
+}
+
+// The workspaces, what is at work and the tray, at the foot of the sky.
+component SkyRow inherits Rectangle {
+    property <length> gap: Theme.spacing-small;
+    // The sky shows through.
+    property <brush> ground: Theme.bg.with-alpha(0.85);
+    property <length> around: Theme.spacing-micro * 2;
+    property <bool> has-tray: Bar.widgets.tray && Tray.items.length > 0;
+    // Beside the workspaces, the tray takes no less than an app and the way to the others.
+    out property <length> least: spaces.preferred-width + root.beside-chips + (root.has-tray ? root.gap + Bar.size * 2 + Bar.spacing : 0px);
+    // What is at work and the room before it.
+    property <length> beside-chips: chips.preferred-width > 0px ? root.gap + chips.preferred-width : 0px;
+    height: Bar.size;
+    spaces := HorizontalLayout {
+        x: 0; width: self.preferred-width;
+        if Bar.widgets.workspaces && Workspaces.list(Bar.monitor).length > 0: Capsule {
+            background: root.ground;
+            WorkspaceButtons { size: parent.inner; }
+        }
     }
-    // Outgrown, the left side ends where the right one begins.
-    Rectangle {
-        x: overview.x + overview.width; y: root.edge; height: Bar.size; clip: true;
-        width: min(left.width, root.room - overview.width - (root.stacked ? 0px : right.width + Theme.spacing-medium));
-        left := Groups { x: 0; y: 0; groups: Bar.widgets.left; }
+    chips := HorizontalLayout {
+        x: tray.x - (root.has-tray ? root.gap : 0px) - self.width; width: self.preferred-width;
+        if Bar.widgets.activity && Timers.chips.length + Activity.chips.length > 0: ActivityChips { background: root.ground; events: false; }
     }
-    Rectangle {
-        x: root.width - root.edge - self.width; y: root.edge + (root.stacked ? root.pitch : 0px);
-        width: min(right.width, root.room); height: Bar.size; clip: true;
-        right := Groups { x: parent.width - self.width; y: 0; groups: Bar.widgets.right; }
-    }
-    Rectangle {
-        x: root.width - root.edge - self.width; y: root.edge + root.pitch * 2; visible: root.rows > 2;
-        width: min(below.width, root.room); height: Bar.size; clip: true;
-        below := Groups { x: parent.width - self.width; y: 0; groups: Bar.widgets.after; }
+    tray := HorizontalLayout {
+        x: root.width - self.width; width: self.preferred-width;
+        if root.has-tray: Capsule {
+            background: root.ground;
+            TrayButtons {
+                size: parent.inner;
+                room: root.width - spaces.width - root.beside-chips - root.gap - root.around;
+            }
+        }
     }
 }
 
-// Opens the page of a connection, and says how it is.
-component ConnectionButton inherits Pressable {
-    in property <string> icon;
-    in property <string> text;
-    in property <bool> on;
-    // Whether its text can be cut short.
-    in property <bool> yields;
-    min-height: 36px; max-height: self.min-height; min-width: root.yields ? 0px : content.preferred-width;
-    preferred-width: content.preferred-width; horizontal-stretch: 1;
-    accessible-role: button; accessible-label: root.text;
-    Rectangle {
-        border-radius: Theme.border-radius; background: root.pressed ? Theme.pressed-fill : root.hovered ? Theme.card-hover : Theme.card;
-        animate background { duration: Theme.anim-fast; }
-    }
-    content := HorizontalLayout {
-        padding-left: Theme.spacing-small; padding-right: 6px; spacing: 6px;
-        Icon { cross-axis-self-alignment: center; name: root.icon; tint: root.on ? Theme.highlight : Theme.subtext; }
-        Label { text: root.text; font-weight: 600; min-width: 0px; horizontal-stretch: 1; }
-        Icon { cross-axis-self-alignment: center; name: "chevron-right"; size: Theme.icon-small; tint: Theme.subtext; }
-    }
-    FocusRing { shown: root.focused; }
+// The shadows are under all of them. A click in one isn't beside them.
+component Card inherits Surface {
+    casts: false;
+    TouchArea { }
+    @children
 }
 
-// On, it looks as the connections do, and leaves the accent to playback.
-component Switch inherits IconButton {
-    size: 36px; tint: self.checked ? Theme.highlight : Theme.text;
-    checked-fill: self.pressed ? Theme.pressed-fill : self.hovered ? Theme.card-hover : Theme.card;
-}
-
-component Overview inherits VerticalLayout {
-    // Without a clock beside it.
-    in property <bool> alone;
-    // Whether Keep awake is offered, as on the bar.
-    property <bool> awake: Power.battery.on-battery || Power.state.keep-awake;
-    property <float> volume: Audio.state.output.volume;
-    property <float> level: root.volume;
-    changed volume => { root.level = self.volume; }
-    VerticalLayout {
-        padding: Theme.spacing-large; padding-bottom: 0px; spacing: Theme.spacing-medium;
-        if root.alone: HorizontalLayout {
-            padding-left: Theme.spacing-tiny; spacing: Theme.spacing-medium;
-            Label { role: LabelRole.display; text: Clock.state.time; horizontal-stretch: 0; }
-            Label { text: Clock.state.long-date; color: Theme.subtext; min-width: 0px; horizontal-stretch: 1; }
-            IconButton {
-                cross-axis-self-alignment: center; icon: "calendar"; label: "Calendar"; tooltip-below: true;
-                clicked => { Panels.toggle(PanelName.clock, Bar.monitor, 0px); }
-            }
-        }
-        HorizontalLayout {
-            spacing: Theme.spacing-tiny;
-            LevelRow {
-                icon: Audio.output-icon; icon-label: Audio.state.output.muted ? "Unmute speaker" : "Mute speaker";
-                label: "Speaker volume"; value <=> root.level; step: Audio.state.step;
-                enabled: Audio.state.available && Audio.state.output.present;
-                value-text: Audio.state.output.muted ? "Muted" : round(root.level) + "%";
-                fill: Audio.state.output.muted ? Theme.overlay : Theme.accent;
-                changed(percent) => { Audio.set-volume(true, percent); }
-                icon-clicked => { Audio.toggle-mute(true); }
-            }
-            IconButton { icon: "chevron-right"; label: "Speakers"; clicked => { Panels.toggle(PanelName.audio, Bar.monitor, 0px); } }
-        }
-        HorizontalLayout {
-            spacing: Theme.spacing-small;
-            ConnectionButton {
-                icon: Network.state.icon; text: Network.status; yields: true;
-                on: !Network.state.airplane && (Network.state.wired != "" || Network.state.connected != "");
-                clicked => { Panels.toggle(PanelName.network, Bar.monitor, 0px); }
-            }
-            if Bluetooth.state.available: ConnectionButton {
-                icon: Bluetooth.state.enabled ? "bluetooth" : "bluetooth-off"; text: "Bluetooth"; on: Bluetooth.state.enabled;
-                clicked => { Panels.toggle(PanelName.bluetooth, Bar.monitor, 0px); }
-            }
-            if Display.night-available || Versions.available || root.awake: HorizontalLayout {
-                spacing: Theme.spacing-tiny;
-                if Display.night-available: Switch {
-                    icon: "night-light"; label: "Night light"; checked: Display.night-on; clicked => { Display.toggle-night(); }
-                }
-                if Versions.available: Switch {
-                    icon: "light-dark"; label: "Dark theme"; checked: !Versions.light; clicked => { Versions.switch(); }
-                }
-                if root.awake: Switch {
-                    icon: "awake"; label: "Keep awake"; checked: Power.state.keep-awake; clicked => { Power.toggle-keep-awake(); }
-                }
-            }
-        }
-        if Media.state.available: NowPlayingRow { }
+// One with more in it than fits scrolls.
+component ScrollCard inherits Card {
+    in property <length> content-height;
+    in-out property <length> content-y <=> view.content-y;
+    view := Flickable {
+        mouse-drag-pan-enabled: false; content-height: max(self.height, root.content-height);
+        @children
     }
-    Rectangle {
-        vertical-stretch: 1;
-        NotificationsPanel { y: 0; width: parent.width; height: min(self.preferred-height, parent.height); list-room: parent.height; }
+    ScrollHandle {
+        x: parent.width - self.width - Theme.spacing-micro; height: view.height;
+        content-y <=> view.content-y; viewport-height: view.height; content-height: view.content-height;
     }
 }
 
 export component Dashboard inherits Rectangle {
-    in property <DashboardLayout> layout;
-    // The panel that shows as a page, none for the Overview.
+    // The panel under the buttons, none for what it opens with.
     in property <PanelName> page;
-    // Opacity of its parents, for the clock's face.
-    in property <float> fade: 1;
-    // The Overview is back, and the keyboard with it.
+    in property <bool> pinned;
+    // The least width it can do with.
+    out property <length> least: max(strip.least, on-sky.least + root.sky-edge * 2);
+    callback pin();
+    // It is back at what it opens with, and so is the keyboard.
     callback returned();
-    property <length> cards-y: root.layout.strip-height + root.layout.gap;
-    property <length> cards-height: root.layout.height - root.cards-y;
-    // A page has a field open, or a menu on its way, whose focus goes with it.
+    property <length> gap: Theme.spacing-small;
+    // From the sky's sides to what is on it.
+    property <length> sky-edge: Theme.spacing-small;
+    // The head goes by the screen's height and the text's size alone, so nothing that comes under it or in its strip moves it.
+    property <length> head-height: max(clamp(root.height * 0.235, 148px, 250px), sky.under-time + (date.height + max(date.height, Bar.size)) / 2 + Theme.spacing-tiny + Bar.size + root.sky-edge + strip.height);
+    property <length> zone-y: root.head-height + root.gap;
+    property <length> zone-height: root.height - root.zone-y;
+    // Looking through the days, it keeps the height it had, and what is under it its place.
+    property <length> looked-through;
+    property <length> calendar-height: min(max(calendar.preferred-height, root.looked-through), root.zone-height);
+    property <length> looked-at: calendar.preferred-height;
+    property <bool> away: Clock.state.away;
+    function keep() { root.looked-through = root.away ? max(root.looked-through, root.looked-at) : root.looked-at; }
+    changed looked-at => { root.keep(); }
+    changed month-room => { root.looked-through = root.looked-at; }
+    changed away => { root.keep(); }
+    // What plays has its place under the month before it comes.
+    property <length> month-room: root.zone-height - root.gap - row.min-height;
+    property <bool> plays: Media.state.available && root.calendar-height <= root.month-room;
+    // A panel has a field open, or a menu on its way, whose focus goes with it.
     property <bool> asking: root.page == PanelName.weather ? Weather.editing-location
         : root.page == PanelName.network ? Network.state.password-for != "" || Network.vpn-prompt.kind != VpnPromptKind.none
         : root.page == PanelName.tray-menu && Tray.menu.loading;
-    // How far the page goes on past the card while it asks, at its end, whether to keep a display's change.
-    property <length> question: root.page == PanelName.display && Display.seconds-left >= 0 ? max(0px, panel.preferred-height - view.height) : 0px;
+    // How far the panel goes on past the screen while it asks, at its end, whether to keep a display's change.
+    property <length> question: root.page == PanelName.display && Display.seconds-left >= 0 ? max(0px, panel.preferred-height - body.height) : 0px;
     function tend-page() {
-        // A new timer has its name field take the keyboard. Else the next Tab goes into the page.
+        // A new timer has its name field take the keyboard. Else a Tab goes on into the panel.
         if root.page != PanelName.timer || Timers.state.open-set { entry.focus(); }
     }
     changed asking => {
         if !root.asking && root.page != PanelName.none { root.tend-page(); }
     }
     changed question => {
-        if root.question > 0px { view.content-y = -root.question; }
+        if root.question > 0px { body.content-y = -root.question; }
     }
     changed page => {
-        view.content-y = 0px;
+        body.content-y = 0px;
         if root.page == PanelName.none { root.returned(); } else { root.tend-page(); }
     }
-    // Opened, it shows no focus until a key is used.
-    init => { Keys.used = false; }
-    min-width: 0px; preferred-width: strip.holds; horizontal-stretch: 1;
-    // Under every card, so that none falls on the one beside it.
-    SurfaceShadow { x: 0; y: 0; width: root.layout.width; height: root.layout.strip-height; }
-    if root.layout.wide: SurfaceShadow { x: 0; y: root.cards-y; width: root.layout.clock-width; height: root.cards-height; }
-    SurfaceShadow { x: root.layout.width - self.width; y: root.cards-y; width: root.layout.control-width; height: root.cards-height; }
-    strip := Strip {
-        x: 0; y: 0; width: root.layout.width; height: root.layout.strip-height; casts: false; rows: root.layout.rows;
+    init => {
+        // Opened, it shows no focus until a key is used.
+        Keys.used = false;
+        // Its sky has only room for the times.
+        Bar.compact-chips = true;
+        Bar.folds = true;
+        self.keep();
+        if root.page != PanelName.none && !root.asking { root.tend-page(); }
     }
-    if root.layout.wide: Surface {
-        x: 0; y: root.cards-y; width: root.layout.clock-width; height: root.cards-height; casts: false;
-        VerticalLayout { alignment: start; ClockPanel { fade: root.fade; room: root.cards-height; } }
-    }
-    Surface {
-        x: root.layout.width - self.width; y: root.cards-y; width: root.layout.control-width; height: root.cards-height; casts: false;
-        // Hidden behind a page rather than gone, it is found as it was left.
-        Overview { visible: root.page == PanelName.none; alone: !root.layout.wide; }
-        Rectangle {
-            visible: root.page != PanelName.none;
-            entry := FocusScope { width: 0px; height: 0px; enabled: root.page != PanelName.none; focus-on-tab-navigation: false; }
-            view := Flickable {
-                width: 100%; height: 100%; mouse-drag-pan-enabled: false; content-height: max(self.height, panel.preferred-height);
-                panel := PanelBody { width: root.layout.control-width; name: root.page; page: true; fade: root.fade; room: view.height; }
+    // Under every card, so that none falls on the one above it.
+    SurfaceShadow { y: 0; height: root.head-height; }
+    SurfaceShadow { y: root.zone-y; height: root.page == PanelName.none ? root.calendar-height : body.height; }
+    if root.page == PanelName.none && root.plays: SurfaceShadow { y: root.zone-y + playing.y; height: playing.height; }
+
+    Card {
+        y: 0; height: root.head-height;
+        sky := ClockSky {
+            y: 0; height: parent.height - strip.height; foot: self.height - on-sky.y;
+            date := Label { x: 21px; y: sky.under-time; width: self.preferred-width; height: self.preferred-height; text: Clock.state.date; color: sky.ink; }
+            if Bar.widgets.weather && Bar.show-weather: WeatherButton {
+                // Under the date, what it shows in line with the time, or beside it on a low sky.
+                property <bool> beside: date.y + date.height + Theme.spacing-tiny * 2 + self.height > on-sky.y;
+                x: self.beside ? date.x + date.width + Theme.spacing-tiny : date.x - Theme.spacing-small;
+                y: self.beside ? date.y + (date.height - self.height) / 2 : date.y + date.height + Theme.spacing-tiny;
+                width: self.preferred-width; ink: sky.ink; cloud: sky.ink; fill: sky.ink.with-alpha(self.open ? 0.2 : 0.14);
             }
-            ScrollHandle {
-                x: parent.width - self.width - Theme.spacing-micro; height: view.height;
-                content-y <=> view.content-y; viewport-height: view.height; content-height: view.content-height;
+            on-sky := SkyRow { x: root.sky-edge; y: parent.height - self.height - root.sky-edge; width: parent.width - root.sky-edge * 2; }
+            IconButton {
+                x: parent.width - self.width - 9px; y: 9px; size: Bar.size; icon: "pin"; tint: sky.ink; checked: root.pinned;
+                checked-fill: sky.ink.with-alpha(0.2); hover-fill: sky.ink.with-alpha(0.14); tooltip-below: true;
+                label: root.pinned ? "Unpin" : "Keep beside the windows"; clicked => { root.pin(); }
             }
         }
+        strip := Strip { y: parent.height - self.height; }
+    }
+
+    // Hidden behind a panel rather than gone, it is found as it was left.
+    Rectangle {
+        y: root.zone-y; height: root.zone-height; visible: root.page == PanelName.none;
+        ScrollCard {
+            y: 0; height: root.calendar-height; content-height: calendar.preferred-height;
+            calendar := Calendar { y: 0; width: parent.width; height: self.preferred-height; room: root.month-room; }
+        }
+        playing := Card {
+            y: root.calendar-height + root.gap; height: row.min-height; visible: root.plays;
+            row := NowPlayingRow { width: 100%; clicked => { Panels.toggle(PanelName.media, Bar.monitor, 0px); } }
+        }
+    }
+    // The next Tab from here goes into the panel. In the card, the focus would scroll to it.
+    entry := FocusScope { width: 0px; height: 0px; enabled: root.page != PanelName.none; focus-on-tab-navigation: false; }
+    body := ScrollCard {
+        y: root.zone-y; height: min(panel.preferred-height, root.zone-height); content-height: panel.preferred-height; visible: root.page != PanelName.none;
+        panel := PanelBody { width: body.width; name: root.page; room: root.zone-height; }
     }
 }

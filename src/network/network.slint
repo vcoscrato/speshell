@@ -37,6 +37,9 @@ export global Network {
     in property <VpnPrompt> vpn-prompt;
     in property <[string]> vpn-choices;
     in property <TailscaleState> tailscale;
+    // How many rows are over the networks nearby. One that asks for a login is as high as three.
+    out property <int> rows: root.vpns.length + (root.state.wired != "" ? 1 : 0) + (root.state.connected != "" || root.state.connecting != "" ? 1 : 0)
+        + (root.tailscale.visible ? 1 : 0) + (root.vpn-prompt.kind != VpnPromptKind.none || root.tailscale.needs-login ? 2 : 0);
     callback set-wifi-enabled(bool);
     callback scan-wifi();
     callback disconnect-wifi();

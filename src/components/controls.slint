@@ -526,38 +526,3 @@ export component Slider {
         }
     }
 }
-
-export component LevelRow {
-    in property <string> icon;
-    in property <string> icon-label;
-    in property <string> value-text;
-    in-out property <float> value;
-    in property <float> minimum: 0;
-    in property <float> maximum: 100;
-    in property <float> step: 1;
-    in property <bool> enabled: true;
-    in property <color> fill: Theme.accent;
-    in property <string> label;
-    callback changed(float);
-    callback icon-clicked();
-    min-height: Theme.control-height; max-height: self.min-height; min-width: layout.min-width;
-    preferred-width: layout.preferred-width; horizontal-stretch: 1;
-    layout := HorizontalLayout {
-        spacing: Theme.spacing-small;
-        if root.icon-label != "": IconButton { icon: root.icon; label: root.icon-label; clicked => { root.icon-clicked(); } }
-        if root.icon-label == "" && root.icon != "": Rectangle {
-            width: Theme.control-height;
-            Icon { name: root.icon; tint: Theme.subtext-bright; }
-        }
-        Slider {
-            value <=> root.value;
-            minimum: root.minimum; maximum: root.maximum; step: root.step; enabled: root.enabled; fill: root.fill; label: root.label;
-            changed(v) => { root.changed(v); }
-        }
-        Label {
-            min-width: muted.preferred-width; horizontal-stretch: 0; horizontal-alignment: right; text: root.value-text;
-            color: Theme.subtext;
-        }
-    }
-    muted := Label { visible: false; text: "Muted"; }
-}

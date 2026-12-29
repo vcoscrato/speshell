@@ -42,10 +42,12 @@ export struct BarWidgets {
     after: [[string]],
     right: [[string]],
     clock-centered: bool,
-    // The ones here that have a short form.
+    // Whether these are at any of them, for the ones with a short form and for the dashboard, where they have their own place.
     clock: bool,
     weather: bool,
     activity: bool,
+    workspaces: bool,
+    tray: bool,
     // Activity is left of the center.
     activity-first: bool,
 }
@@ -58,7 +60,9 @@ export global Bar {
     // Short forms, while the bar is crowded.
     in-out property <bool> compact;
     in-out property <bool> compact-chips;
-    out property <bool> fold-timers: root.compact && Timers.chips.length > 1;
+    // One timer for all of them.
+    in-out property <bool> folds: root.compact;
+    out property <bool> fold-timers: root.folds && Timers.chips.length > 1;
     out property <length> size: min(30px, root.state.height - Theme.spacing-micro * 2);
     out property <length> spacing: root.state.spacing;
     // From one group to the next, with the divider in the middle.
@@ -95,11 +99,22 @@ component Mark {
     }
 }
 
-component WorkspaceButtons inherits HorizontalLayout {
+// Several buttons on a ground of their own, which are a little smaller for it.
+export component Capsule inherits Rectangle {
+    out property <length> inner: Bar.size - Theme.spacing-micro * 2;
+    border-radius: min(10px, Bar.size / 3); background: Theme.card;
+    HorizontalLayout {
+        padding: Theme.spacing-micro; spacing: Theme.spacing-micro;
+        @children
+    }
+}
+
+export component WorkspaceButtons inherits HorizontalLayout {
+    in property <length> size: Bar.size;
     spacing: Bar.spacing;
     for ws in Workspaces.list(Bar.monitor): Rectangle {
-        width: max(Bar.size, name.preferred-width + Theme.spacing-small * 2); horizontal-stretch: 0;
-        border-radius: min(10px, Bar.size / 3);
+        width: max(root.size, name.preferred-width + Theme.spacing-small * 2); horizontal-stretch: 0;
+        border-radius: min(10px, root.size / 3);
         background: ws.active ? Theme.accent : ws-touch.has-hover ? Theme.card : Theme.card.with-alpha(0);
         animate background { duration: Theme.anim-fast; }
         name := Text {
@@ -120,6 +135,33 @@ component WorkspaceButtons inherits HorizontalLayout {
     }
 }
 
+// The apps in the tray, and a way on to those there is no room for.
+export component TrayButtons inherits HorizontalLayout {
+    in property <length> size: Bar.size;
+    in property <length> room: 100000px;
+    property <length> pitch: root.size + root.spacing;
+    property <int> count: Tray.items.length;
+    property <int> fits: max(1, floor((root.room + root.spacing) / root.pitch));
+    property <bool> crowded: root.count > root.fits;
+    property <int> shown: root.crowded ? max(1, root.fits - 1) : root.count;
+    // The first that shows. The last ones come together, as many as before.
+    property <int> turned-to;
+    property <int> first: min(root.turned-to, root.count - root.shown);
+    spacing: Bar.spacing;
+    if root.count > 0: Rectangle {
+        width: root.shown * root.pitch - root.spacing;
+        for item[i] in Tray.items: TrayIcon {
+            x: (i - root.first) * root.pitch; visible: i >= root.first && i < root.first + root.shown;
+            item: item; monitor: Bar.monitor; size: root.size;
+            menu-open: Bar.open-panel == PanelName.tray-menu && Tray.menu.item-key == item.key;
+        }
+    }
+    if root.crowded: BarButton {
+        size: root.size; icon: "chevron-right"; label: "More apps";
+        clicked => { root.turned-to = root.first + root.shown < root.count ? root.first + root.shown : 0; }
+    }
+}
+
 export component ClockButton inherits PanelButton {
     panel: PanelName.clock; preferred-width: content.preferred-width; label: Bar.compact ? Clock.state.long-date : "";
     content := HorizontalLayout {
@@ -132,7 +174,8 @@ export component ClockButton inherits PanelButton {
     }
 }
 
-component WeatherButton inherits PanelButton {
+export component WeatherButton inherits PanelButton {
+    in property <color> cloud: Theme.cloud;
     property <string> summary: Weather.state.phase != WeatherPhase.ready ? "" : root.joined(root.joined(Weather.state.condition, Weather.state.current-temp), Weather.state.place)
         + "\nHumidity " + Weather.state.humidity + " · Wind " + Weather.state.wind;
     pure function joined(a: string, b: string) -> string {
@@ -143,42 +186,39 @@ component WeatherButton inherits PanelButton {
     content := HorizontalLayout {
         alignment: center; spacing: Theme.spacing-small;
         padding-left: Bar.compact || Weather.state.current-temp == "" ? 0px : Theme.spacing-small; padding-right: self.padding-left;
-        WeatherGlyph { cross-axis-self-alignment: center; sky: Weather.state.sky; size: Bar.weather-size; }
+        WeatherGlyph { cross-axis-self-alignment: center; sky: Weather.state.sky; size: Bar.weather-size; cloud: root.cloud; }
         if !Bar.compact && Weather.state.current-temp != "": Text {
-            text: Weather.state.current-temp; font-size: Theme.font-body; font-weight: 600; color: Theme.text; vertical-alignment: center;
+            text: Weather.state.current-temp; font-size: Theme.font-body; font-weight: 600; color: root.ink; vertical-alignment: center;
         }
     }
 }
 
 // The next event, timers, and the tools at work.
-export component ActivityChips inherits Rectangle {
+export component ActivityChips inherits Capsule {
     // Only what has to show without the bar.
     in property <bool> alone;
-    property <length> chip-size: Bar.size - Theme.spacing-micro * 2;
-    border-radius: min(10px, Bar.size / 3); background: Theme.card;
-    HorizontalLayout {
-        padding: Theme.spacing-micro; spacing: Theme.spacing-micro;
-        if Agenda.state.soon != "": BarButton {
-            size: root.chip-size; compact: Bar.compact-chips; panel-button: false; tone: Theme.highlight;
-            icon: Agenda.state.soon-call ? "video" : "calendar"; detail: Agenda.state.soon + "  "; text: Agenda.state.soon-when; label: Agenda.state.soon-tip;
-            open: !Agenda.state.soon-call && Bar.open-panel == PanelName.clock;
-            clicked => {
-                // The panel moves to the clock's button, where there is one.
-                if Agenda.state.soon-call { Agenda.join-soon(); } else { Panels.toggle(PanelName.clock, Bar.monitor, self.center-x); }
-            }
+    // Whether the next event is one of them. Beside the agenda it is not.
+    in property <bool> events: true;
+    if root.events && Agenda.state.soon != "": BarButton {
+        size: root.inner; compact: Bar.compact-chips; panel-button: false; tone: Theme.highlight;
+        icon: Agenda.state.soon-call ? "video" : "calendar"; detail: Agenda.state.soon + "  "; text: Agenda.state.soon-when; label: Agenda.state.soon-tip;
+        open: !Agenda.state.soon-call && Bar.open-panel == PanelName.clock;
+        clicked => {
+            // The panel moves to the clock's button, where there is one.
+            if Agenda.state.soon-call { Agenda.join-soon(); } else { Panels.toggle(PanelName.clock, Bar.monitor, self.center-x); }
         }
-        for timer in (root.alone ? [] : Bar.fold-timers ? [Timers.state.next-chip] : Timers.chips): TimerChip {
-            chip: timer; monitor: Bar.monitor; size: root.chip-size; compact: Bar.compact-chips;
-            more: Bar.fold-timers ? Timers.chips.length - 1 : 0;
-            open: Bar.open-panel == PanelName.timer && (Bar.fold-timers || Timers.state.open-key == timer.key);
-            positioned(x) => { Panels.align(PanelName.timer, Bar.monitor, x); }
-        }
-        for chip in (root.alone ? Activity.lasting : Activity.chips): BarButton {
-            size: root.chip-size; compact: Bar.compact-chips; panel-button: false;
-            icon: chip.icon; busy: chip.busy; tone: Theme.tint(chip.tone, Theme.highlight); detail: chip.label + "  "; text: chip.elapsed; label: chip.tooltip;
-            clicked => { Activity.act(chip.kind, false); }
-            right-clicked => { Activity.act(chip.kind, true); }
-        }
+    }
+    for timer in (root.alone ? [] : Bar.fold-timers ? [Timers.state.next-chip] : Timers.chips): TimerChip {
+        chip: timer; monitor: Bar.monitor; size: root.inner; compact: Bar.compact-chips;
+        more: Bar.fold-timers ? Timers.chips.length - 1 : 0;
+        open: Bar.open-panel == PanelName.timer && (Bar.fold-timers || Timers.state.open-key == timer.key);
+        positioned(x) => { Panels.align(PanelName.timer, Bar.monitor, x); }
+    }
+    for chip in (root.alone ? Activity.lasting : Activity.chips): BarButton {
+        size: root.inner; compact: Bar.compact-chips; panel-button: false;
+        icon: chip.icon; busy: chip.busy; tone: Theme.tint(chip.tone, Theme.highlight); detail: chip.label + "  "; text: chip.elapsed; label: chip.tooltip;
+        clicked => { Activity.act(chip.kind, false); }
+        right-clicked => { Activity.act(chip.kind, true); }
     }
 }
 
@@ -202,13 +242,7 @@ component Widget inherits Rectangle {
         if root.name == "clock": ClockButton { }
         if root.name == "weather" && Bar.show-weather: WeatherButton { }
         if root.name == "activity" && Bar.chip-count > 0: ActivityChips { }
-        if root.name == "tray": HorizontalLayout {
-            spacing: Bar.spacing;
-            for item in Tray.items: TrayIcon {
-                item: item; monitor: Bar.monitor; size: Bar.size;
-                menu-open: Bar.open-panel == PanelName.tray-menu && Tray.menu.item-key == item.key;
-            }
-        }
+        if root.name == "tray": TrayButtons { }
         if root.name == "keyboard" && Input.layouts.length > 1: PanelButton {
             panel: PanelName.keyboard; panel-button: false; text: Input.active-code; label: "Keyboard: " + Input.active-name;
             scrolled(dir) => { Input.step-layout(-dir); }

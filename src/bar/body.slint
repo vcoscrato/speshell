@@ -4,8 +4,8 @@ import { ClockPanel } from "../clock/clock.slint";
 import { TimerPanel } from "../clock/timer.slint";
 import { DisplayPanel } from "../display/display.slint";
 import { KeyboardPanel } from "../input/input.slint";
-import { BluetoothPanel } from "../network/bluetooth.slint";
-import { NetworkPanel } from "../network/network.slint";
+import { Bluetooth, BluetoothPanel } from "../network/bluetooth.slint";
+import { Network, NetworkPanel } from "../network/network.slint";
 import { NotificationsPanel } from "../notifications/notifications.slint";
 import { PowerPanel, BatteryPanel } from "../power/power.slint";
 import { WeatherPanel } from "../weather/weather.slint";
@@ -13,15 +13,16 @@ import { Theme } from "../components/theme.slint";
 import { PanelName } from "open.slint";
 import { TrayMenuPanel } from "tray.slint";
 
-// A panel, in the dropdown or as a page of the dashboard.
+// A panel, in the dropdown or in the dashboard.
 export component PanelBody inherits VerticalLayout {
     in property <PanelName> name;
-    // A page scrolls as a whole, so its lists don't.
-    in property <bool> page;
-    // The opacity of its parents, and the height there is, for the clock.
+    // The opacity of its parents, and the height there is, for the paintings.
     in property <float> fade: 1;
     in property <length> room;
-    pure function list(most: length) -> length { root.page ? 100000px : most }
+    // The height for a list of at most `most`, with `around` for what else its panel has.
+    pure function list(most: length, around: length) -> length {
+        return max(100px, min(most, root.room - around * max(1, Theme.text-scale)));
+    }
     alignment: start;
     if root.name == PanelName.clock: ClockPanel { fade: root.fade; room: root.room; }
     if root.name == PanelName.timer: TimerPanel { }
@@ -30,11 +31,11 @@ export component PanelBody inherits VerticalLayout {
     if root.name == PanelName.audio: AudioPanel { output: true; }
     if root.name == PanelName.microphone: AudioPanel { output: false; }
     if root.name == PanelName.media: MediaPanel { }
-    if root.name == PanelName.notifications: NotificationsPanel { list-room: root.list(480px * max(1, Theme.text-scale)); }
-    if root.name == PanelName.network: NetworkPanel { list-room: root.list(330px); }
-    if root.name == PanelName.bluetooth: BluetoothPanel { list-room: root.list(330px); }
-    if root.name == PanelName.weather: WeatherPanel { }
+    if root.name == PanelName.notifications: NotificationsPanel { list-room: root.list(480px * max(1, Theme.text-scale), 80px); }
+    if root.name == PanelName.network: NetworkPanel { list-room: root.list(330px, 150px + Network.rows * 58px); }
+    if root.name == PanelName.bluetooth: BluetoothPanel { list-room: root.list(330px, 110px + Bluetooth.connected.length * 58px); }
+    if root.name == PanelName.weather: WeatherPanel { room: root.room; }
     if root.name == PanelName.keyboard: KeyboardPanel { }
-    if root.name == PanelName.tray-menu: TrayMenuPanel { list-room: root.list(520px); }
+    if root.name == PanelName.tray-menu: TrayMenuPanel { list-room: root.list(520px, 60px); }
     if root.name == PanelName.display: DisplayPanel { }
 }

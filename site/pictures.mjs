@@ -16,8 +16,8 @@ const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css', wasm:
 const TAKES = {
   welcome: { part: 'launcher', x: 180 },
   launcher: { x: 180 },
-  dashboard: { x: 0, width: 944, side: 944 },
-  clipboard: { x: 180 },
+  dashboard: { x: 0, side: 800 },
+  clipboard: { x: 90, side: 900 },
   notes: { x: 360 },
   calendar: { x: 180 },
   weather: { x: 180 },
@@ -65,8 +65,8 @@ async function run(expression) {
   return result.value;
 }
 
-async function capture(name, { part = name, x, width = WIDTH, side = SIDE, after = 1800 }) {
-  await call('Emulation.setDeviceMetricsOverride', { width, height: side, deviceScaleFactor: 1080 / side, mobile: false });
+async function capture(name, { part = name, x, side = SIDE, after = 1800 }) {
+  await call('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: side, deviceScaleFactor: 1080 / side, mobile: false });
   await call('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
   const deadline = Date.now() + 30000;
   while (!(await run('document.documentElement.classList.contains("ready")'))) {

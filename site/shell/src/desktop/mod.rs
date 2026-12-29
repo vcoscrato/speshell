@@ -9,6 +9,7 @@ mod network;
 mod player;
 mod power;
 mod sound;
+mod tray;
 
 use std::{fs, io::Write, process::Run, time::Duration};
 
@@ -45,6 +46,7 @@ pub fn start(site: &str) {
     bluetooth::start();
     network::start();
     player::start();
+    tray::start();
     sound::start();
     hyprland::start();
     dictation::start();

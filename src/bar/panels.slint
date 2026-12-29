@@ -1,19 +1,23 @@
 import { Theme } from "../components/theme.slint";
 import { Surface, Shadow } from "../components/base.slint";
 import { PanelBody } from "body.slint";
-import { Dashboard, DashboardLayout } from "dashboard.slint";
+import { Dashboard } from "dashboard.slint";
 import { PanelName } from "open.slint";
 
 export component PanelWindow inherits Window {
-    // The dropdown's, or the dashboard's page.
+    // The dropdown's, or the one in the dashboard.
     in property <PanelName> panel;
     in property <bool> dashboard;
-    in property <DashboardLayout> dashboard-layout;
-    // What the dashboard's strip holds, to lay it out by.
-    out property <length> strip-holds: cards.preferred-width;
-    // Read from Rust as it opens, for the fade to begin at 0.
-    out property <float> fade: root.entered ? 1 : 0;
-    animate fade { duration: Theme.anim-fast; }
+    in property <bool> pinned;
+    // The dashboard's width, and the room between it and the screen's edges.
+    in property <length> dashboard-width;
+    in property <length> dashboard-margin;
+    // The least width it can do with.
+    out property <length> dashboard-least;
+    // How much of the dashboard is in from the screen's edge. Read from Rust before it opens, to begin at 0.
+    out property <float> reveal: root.dashboard && root.entered ? 1 : 0;
+    animate reveal { duration: !root.dashboard ? 0ms : root.entered ? Theme.anim : Theme.anim-exit; easing: ease-out; }
+    out property <duration> leaves-in: Theme.anim-exit;
     in property <bool> from-bottom;
     // The height from the bar to the screen's other edge.
     in property <length> room: 1000px;
@@ -21,23 +25,28 @@ export component PanelWindow inherits Window {
     out property <length> want-width: content.preferred-width;
     callback dismiss();
     callback resized();
+    callback pin();
+    callback left-alone();
     changed want-width => { root.resized(); }
+    changed dashboard-least => { root.resized(); }
     public function focus-panel() { focus.focus(); }
     background: transparent; default-font-family: Theme.font-family;
-    preferred-width: root.dashboard ? root.dashboard-layout.width + root.dashboard-layout.beside * 2 : content.preferred-width + Shadow.room * 2;
-    preferred-height: root.dashboard ? root.dashboard-layout.height + root.dashboard-layout.around * 2 : content.preferred-height + Shadow.room * 2;
+    preferred-width: content.preferred-width + Shadow.room * 2;
+    preferred-height: content.preferred-height + Shadow.room * 2;
     focus := FocusScope {
         key-pressed(event) => {
             if (event.text == Key.Escape) { root.dismiss(); return accept; }
             reject
         }
-        cards := HorizontalLayout {
-            x: root.dashboard-layout.beside; y: root.dashboard-layout.around; width: root.dashboard-layout.width;
-            height: root.dashboard-layout.height; opacity: root.fade;
-            if root.dashboard: Dashboard {
-                layout: root.dashboard-layout; page: root.panel; fade: root.fade;
-                returned => { focus.focus(); }
-            }
+        // Beside the dashboard's cards.
+        if root.dashboard: TouchArea { clicked => { root.left-alone(); } }
+        if root.dashboard: Dashboard {
+            x: root.dashboard-margin - (1 - root.reveal) * (root.dashboard-width + root.dashboard-margin * 2); y: root.dashboard-margin;
+            width: root.dashboard-width; height: root.height - root.dashboard-margin * 2; page: root.panel; pinned: root.pinned;
+            init => { root.dashboard-least = self.least; }
+            changed least => { root.dashboard-least = self.least; }
+            pin => { root.pin(); }
+            returned => { focus.focus(); }
         }
         surface := Surface {
             visible: !root.dashboard;

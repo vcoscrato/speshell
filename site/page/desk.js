@@ -46,14 +46,16 @@ function report() {
 /** The card floats on the left, without reaching the middle, where the launcher opens. One more window floats in the corner; several share the room, newest first. One that was dragged stays where it was put. */
 function layout() {
   const style = getComputedStyle(stage);
-  const [top, bottom] = ['--reserved-top', '--reserved-bottom'].map((name) => parseFloat(style.getPropertyValue(name)) || 0);
-  const [y, w, h] = [top + GAP, stage.clientWidth, stage.clientHeight - top - bottom - 2 * GAP];
-  const edge = Math.max(16, Math.min(40, w * 0.024));
-  const card = Math.max(296, Math.min(372, (w - 640) / 2 - edge - 20));
-  const x = Math.round(edge + card + 24);
+  const [top, right, bottom, left] = ['top', 'right', 'bottom', 'left'].map((side) => parseFloat(style.getPropertyValue('--reserved-' + side)) || 0);
+  const [y, w, h] = [top + GAP, stage.clientWidth - right, stage.clientHeight - top - bottom - 2 * GAP];
+  const edge = left + Math.max(16, Math.min(40, (w - left) * 0.024));
+  const card = Math.max(296, Math.min(372, (w - left - 640) / 2 - edge + left - 20));
+  // Where two don't fit side by side, they are one over the other.
+  const beside = Math.round(edge + card + 24);
+  const x = w - beside < 320 ? edge : beside;
   for (const { el, at } of windows.filter((o) => o.at)) {
     const within = (v, low, high) => Math.max(low, Math.min(high, v)) + 'px';
-    el.style.left = within(at[0], 80 - el.offsetWidth, w - 80);
+    el.style.left = within(at[0], left + 80 - el.offsetWidth, w - 80);
     el.style.top = within(at[1], top, top + h - 40);
   }
   const place = ({ el }, sides) => Object.entries(sides).forEach(([side, length]) => (el.style[side] = length + 'px'));
@@ -64,8 +66,8 @@ function layout() {
     if (!first.at) place(first, { left: edge, top: y + Math.max(0, (h - first.el.offsetHeight) / 2) });
     const others = rest.filter((o) => !o.at);
     if (others.length === 1) {
-      const [width, height] = others[0].alone.map((size, n) => Math.min(size, [w - x - edge, h][n]));
-      return place(others[0], { left: w - edge - width, top: Math.max(y, y + h + GAP - edge - height), width, height });
+      const [width, height] = others[0].alone.map((size, n) => Math.min(size, [w - x - edge + left, h][n]));
+      return place(others[0], { left: w - edge + left - width, top: Math.max(y, y + h + GAP - edge + left - height), width, height });
     }
     const whole = others.reduce((sum, o) => sum + o.share, 0);
     let at = y;

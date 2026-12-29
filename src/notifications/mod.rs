@@ -346,7 +346,7 @@ fn rebuild_toasts() {
 
 /// Whether the list is there to read, so that what comes is no news.
 fn in_sight() -> bool {
-    panels::in_sight(PanelName::Notifications)
+    panels::showing() == PanelName::Notifications
 }
 
 /// Takes the bell's dot away once the list is in sight.

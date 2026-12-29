@@ -188,6 +188,7 @@ fn driver(call: Call) {
             Some(owner) => call.reply(&owner),
             None => call.refuse("org.freedesktop.DBus.Error.NameHasNoOwner", "Nobody has that name."),
         },
+        "GetConnectionUnixProcessID" => call.refuse("org.freedesktop.DBus.Error.UnixProcessIdUnknown", "There are no processes here."),
         "RequestName" => {
             let Some((name, _)) = call.args::<(String, u32)>() else { return call.unknown() };
             with(|b| b.clients[call.client].names.push(name));
@@ -239,9 +240,18 @@ pub fn paths<'a>(list: impl IntoIterator<Item = &'a String>) -> Vec<OwnedObjectP
     list.into_iter().map(|p| path(p)).collect()
 }
 
+/// Whether anyone has a name.
+pub fn has(name: &str) -> bool {
+    with(|b| b.owner(name)).is_some()
+}
+
 /// Calls a method of the shell, as an app does.
 pub fn call(name: &str, path: &'static str, method: &'static str, body: &(impl Serialize + DynamicType)) {
-    let message = || Message::method_call(path, method)?.interface(name)?.destination(name)?.sender(APPS)?.build(body);
+    call_from(APPS, name, path, method, body);
+}
+
+fn call_from(from: &str, name: &str, path: &'static str, method: &'static str, body: &(impl Serialize + DynamicType)) {
+    let message = || Message::method_call(path, method)?.interface(name)?.destination(name)?.sender(from)?.build(body);
     with(|b| {
         if let Some(client) = b.clients.iter().find(|c| c.names.iter().any(|n| n == name))
             && let Ok(message) = message()
@@ -265,6 +275,11 @@ impl Service {
 
     fn owner(self) -> String {
         with(|b| b.owner(self.name)).unwrap_or_default()
+    }
+
+    /// Calls a method of the shell, which then knows who asked.
+    pub fn call(self, name: &str, path: &'static str, method: &'static str, body: &(impl Serialize + DynamicType)) {
+        call_from(&self.owner(), name, path, method, body);
     }
 
     pub fn signal(self, path: &str, iface: &str, name: &str, body: &(impl Serialize + DynamicType)) {

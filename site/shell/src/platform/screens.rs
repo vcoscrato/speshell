@@ -70,6 +70,7 @@ pub struct Screen {
     dim: RefCell<Option<Element>>,
     night: HtmlElement,
     _listeners: Vec<Closure<dyn FnMut(KeyboardEvent)>>,
+    _press: Closure<dyn FnMut(PointerEvent)>,
 }
 
 thread_local! {
@@ -163,6 +164,17 @@ pub fn screen(element: HtmlElement, width: i32, height: i32, scale: f64) {
     for (kind, listener) in ["keydown", "keyup"].into_iter().zip(&listeners) {
         let _ = element.add_event_listener_with_callback(kind, listener.as_ref().unchecked_ref());
     }
+    // Pressed, one of the page's windows has the keyboard, unless one of the shell's keeps it.
+    let press = Closure::<dyn FnMut(PointerEvent)>::new(|event: PointerEvent| {
+        let own = event.target().and_then(|t| t.dyn_into::<Element>().ok()).is_some_and(|t| t.class_name().starts_with("speshell-"));
+        if let Some(screen) = the().filter(|_| !own) {
+            let held = screen.focus.borrow().as_ref().is_some_and(|held| held.wants_keyboard().1);
+            if !held {
+                give_keyboard(&screen, None);
+            }
+        }
+    });
+    let _ = element.add_event_listener_with_callback("pointerdown", press.as_ref().unchecked_ref());
     SCREEN.set(Some(Rc::new(Screen {
         element,
         wallpaper,
@@ -173,6 +185,7 @@ pub fn screen(element: HtmlElement, width: i32, height: i32, scale: f64) {
         dim: RefCell::default(),
         night,
         _listeners: listeners,
+        _press: press,
     })));
     CHANGED.set(true);
     mark_sync();
@@ -249,6 +262,7 @@ pub(super) fn set_dim(dim: Option<Dim>) {
 /// A window's canvas on a screen, and the part of it that takes the pointer.
 pub(super) struct Mapped {
     pub screen: Rc<Screen>,
+    layer: Cell<Layer>,
     canvas: HtmlCanvasElement,
     pub picture: CanvasRenderingContext2d,
     pub hit: HtmlElement,
@@ -294,7 +308,7 @@ impl LayerWindow {
         let options = web_sys::AddEventListenerOptions::new();
         options.set_passive(false);
         let _ = hit.add_event_listener_with_callback_and_add_event_listener_options("wheel", wheel.as_ref().unchecked_ref(), &options);
-        self.mapped.replace(Some(Mapped { screen, canvas, picture, hit, _pointer: pointer.into(), _wheel: wheel }));
+        self.mapped.replace(Some(Mapped { screen, layer: Cell::new(layer), canvas, picture, hit, _pointer: pointer.into(), _wheel: wheel }));
         self.request_draw();
     }
 
@@ -330,8 +344,17 @@ impl LayerWindow {
             return self.fit(&picture, (sw, sh), scale);
         };
         let spec = spec.borrow().clone();
+        if m.layer.replace(spec.layer) != spec.layer {
+            let depth = depth(spec.layer).to_string();
+            [m.canvas.unchecked_ref(), &m.hit].into_iter().for_each(|part: &HtmlElement| style(part, &[("z-index", &depth)]));
+        }
         let (rt, rr, rb, rl) = spec.room;
-        let [top, right, bottom, left] = if spec.exclusive_zone == 0 { m.screen.reserved.get() } else { [0; 4] };
+        // One with a zone of its own at a side is between the bars.
+        let [top, right, bottom, left] = match (spec.exclusive_zone, m.screen.reserved.get()) {
+            (0, all) => all,
+            (1.., [top, _, bottom, _]) if edge(&spec) % 2 == 1 => [top, 0, bottom, 0],
+            _ => [0; 4],
+        };
         let (pw, ph) = self.preferred.get();
         let margin = (spec.margin.0 - rt, spec.margin.1 - rr, spec.margin.2 - rb, spec.margin.3 - rl);
         // Along each axis: where the space starts, its length, the margins, what is asked for, and the ends held.
@@ -475,6 +498,17 @@ pub(super) fn focus() {
     give_keyboard(&screen, next);
 }
 
+/// The edge a window keeps its zone at: top, right, bottom or left.
+fn edge(spec: &super::LayerSpec) -> usize {
+    let held = |edge| spec.anchor.contains(edge);
+    match (held(Anchor::TOP), held(Anchor::BOTTOM)) {
+        (true, true) if held(Anchor::LEFT) => 3,
+        (true, true) => 1,
+        (true, false) => 0,
+        _ => 2,
+    }
+}
+
 /// Has the screen's page element take the room its bars reserve; true where that changed.
 pub(super) fn reserve() -> bool {
     let Some(screen) = the() else { return false };
@@ -483,14 +517,16 @@ pub(super) fn reserve() -> bool {
         let WindowKind::Layer(spec) = &a.kind else { continue };
         let spec = spec.borrow();
         if a.mapped.borrow().is_some() && spec.exclusive_zone > 0 {
-            let edge = if spec.anchor.contains(Anchor::TOP) { 0 } else { 2 };
-            let margin = if edge == 0 { spec.margin.0 } else { spec.margin.2 };
+            let edge = edge(&spec);
+            let margin = [spec.margin.0, spec.margin.1, spec.margin.2, spec.margin.3][edge];
             reserved[edge] = reserved[edge].max(spec.exclusive_zone + margin);
         }
     }
     let changed = screen.reserved.replace(reserved) != reserved;
     if changed {
-        style(&screen.element, &[("--reserved-top", &format!("{}px", reserved[0])), ("--reserved-bottom", &format!("{}px", reserved[2]))]);
+        for (name, room) in ["--reserved-top", "--reserved-right", "--reserved-bottom", "--reserved-left"].into_iter().zip(reserved) {
+            style(&screen.element, &[(name, &format!("{room}px"))]);
+        }
     }
     changed
 }

@@ -316,6 +316,9 @@ export component BarButton inherits Rectangle {
     in property <string> icon;
     in property <bool> busy;
     in property <color> tone: transparent;
+    // What it is written in without a tone, on the bar or on a painting.
+    in property <color> ink: Theme.text;
+    in property <color> fill: Theme.card;
     in property <string> text;
     in property <string> detail;
     in property <bool> compact;
@@ -334,16 +337,16 @@ export component BarButton inherits Rectangle {
     min-width: root.size; horizontal-stretch: 0;
     preferred-width: root.shown-text == "" ? root.size : max(root.size, content.preferred-width + root.horizontal-padding * 2);
     height: root.size; border-radius: min(10px, root.size / 3);
-    background: !root.bare && (root.open || touch.has-hover) ? Theme.card : Theme.card.with-alpha(0);
+    background: !root.bare && (root.open || touch.has-hover) ? root.fill : root.fill.with-alpha(0);
     animate background { duration: Theme.anim-fast; }
     content := HorizontalLayout {
         alignment: center; spacing: Theme.spacing-small;
         if root.icon != "": Icon {
             y: (parent.height - self.height) / 2; name: root.icon; busy: root.busy; size: root.icon-size;
-            tint: root.tone.alpha > 0 ? root.tone : Theme.text;
+            tint: root.tone.alpha > 0 ? root.tone : root.ink;
         }
         if root.shown-text != "": Text {
-            vertical-alignment: center; text: root.shown-text; font-size: root.font-size; font-weight: 600; color: Theme.text;
+            vertical-alignment: center; text: root.shown-text; font-size: root.font-size; font-weight: 600; color: root.ink;
         }
     }
     @children

@@ -61,6 +61,8 @@ struct ClockPart {
     /// The theme's face, drawn over the dropdown's dial.
     face: Option<(Rc<RefCell<fx::host::ClockFace>>, fx::host::HostHandle)>,
     minute: slint::Timer,
+    /// The date at the last tick.
+    today: Cell<NaiveDate>,
 }
 
 thread_local! {
@@ -123,6 +125,17 @@ impl ClockPart {
         self.publish();
     }
 
+    /// Shows the time now. One left open at today is at the new day after midnight.
+    fn tick(&self) {
+        let today = Local::now().date_naive();
+        let was = self.today.replace(today);
+        if self.chosen.get() == was && self.month.get() == months_on(was, 0) {
+            self.choose(Some(today));
+        } else {
+            self.publish();
+        }
+    }
+
     fn back_to_today(&self) {
         self.choose(Some(Local::now().date_naive()));
     }
@@ -134,14 +147,14 @@ fn arm(part: &Rc<ClockPart>) {
     part.minute.start(slint::TimerMode::SingleShot, until_next_minute(&Local::now()), move || {
         if let Some(part) = weak.upgrade() {
             agenda::tick();
-            part.publish();
+            part.tick();
             arm(&part);
         }
     });
 }
 
 fn attach_face(window: &PanelWindow) -> (Rc<RefCell<fx::host::ClockFace>>, fx::host::HostHandle) {
-    let (face, handle) = fx::host::attach_dial(window, |w| w.get_panel() == PanelName::Clock || (w.get_dashboard() && w.get_dashboard_layout().wide));
+    let (face, handle) = fx::host::attach_dial(window, |w| w.get_dashboard() || w.get_panel() == PanelName::Clock);
     window.global::<crate::Fx>().on_dial(face.borrow().effect.reporter(window));
     (face, handle)
 }
@@ -178,6 +191,7 @@ pub fn start() {
         has_calendar: Cell::new(has_calendar(&settings::get())),
         face: themes::effects_can_draw().then(|| attach_face(&window)),
         minute: slint::Timer::default(),
+        today: Cell::new(today),
     });
     windows::publish("clock.lists", move |w| {
         crate::slint_set!(w.global::<crate::Clock>(),
@@ -206,7 +220,7 @@ pub fn start() {
     });
     crate::power::session::on_resume(|| {
         if let Some(part) = clock() {
-            part.publish();
+            part.tick();
             arm(&part);
         }
     });

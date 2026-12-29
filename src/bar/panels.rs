@@ -1,39 +1,26 @@
 //! The window the panels show in, laid out in one of two ways. The dropdown from the bar holds one
 //! panel, hung under the button that opened it, or over it on a bottom bar; opening another swaps
-//! it in place. The dashboard (dashboard.slint) is a set of cards in the middle of the screen: the
-//! panels of its Overview, the bar's widgets, and any other panel as a page. A part declares its
-//! panel as a `Panel`, listed in `PANELS` and drawn in PanelBody. A panel asked for on the screen
-//! where the dashboard is open shows in it. A click outside or Escape closes either.
+//! it in place. The dashboard (dashboard.slint) slides in from the left edge of the screen: the clock
+//! with the workspaces, the tray and the bar's buttons, and under them the calendar or whichever
+//! panel was asked for. A part declares its panel as a `Panel`, listed in `PANELS` and drawn in
+//! PanelBody. A panel asked for on the screen where the dashboard is open shows in it. A click
+//! outside or Escape closes either, but a dashboard that is pinned, which the windows make room for,
+//! stays until it is asked to go.
 
 use std::cell::{Cell, RefCell};
 
 use slint::ComponentHandle;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
-use crate::core::{compositor, ipc, settings, windows};
+use crate::core::{compositor, files, ipc, paths, settings, windows};
 use crate::platform::{self, LayerSpec, with_spec};
-use crate::{DashboardLayout, PanelName, PanelWindow};
+use crate::{PanelName, PanelWindow};
 
-/// The room kept between the dropdown and the bar, and the screen's sides.
+/// The room kept between the dropdown or the dashboard and the bar, and the screen's sides.
 const MARGIN: i32 = 8;
 
-/// The dashboard's cards: the clock's width, the other's at text scale 1, the space between them
-/// and at least beside and around them, the strip's height with one row and what each more adds,
-/// and the most height of the cards under it at text scale 1.
-const CLOCK_WIDTH: f32 = 440.0;
-const CONTROL_WIDTH: f32 = 440.0;
-const GAP: f32 = 14.0;
-const SIDES: f32 = 48.0;
-const NARROW_SIDES: f32 = 32.0;
-const AROUND: i32 = 32;
-const STRIP: f32 = 48.0;
-const STRIP_ROW: f32 = 34.0;
-/// The most rows the strip has.
-const ROWS: usize = 3;
-const COLUMN: f32 = 720.0;
-
-/// The panels in the dashboard's Overview. The notifications have a page too. The clock is there where it is wide, else a page.
-const OVERVIEW: [PanelName; 3] = [PanelName::Clock, PanelName::Notifications, PanelName::Media];
+/// The dashboard's width at text scale 1.
+const WIDTH: f32 = 440.0;
 
 /// A panel, as the part it belongs to declares it.
 pub struct Panel {
@@ -47,7 +34,7 @@ pub struct Panel {
     pub words: &'static str,
     /// Whether it can be asked for by name.
     pub available: fn() -> bool,
-    /// Told when it shows (true), again as it moves to another screen, and when it goes (false).
+    /// Told when it shows (true), again as it moves to another screen or comes back on its way out, and when it goes (false).
     pub shown: fn(bool),
 }
 
@@ -70,38 +57,49 @@ const PANELS: &[Panel] = &[
 ];
 
 #[derive(Clone, PartialEq)]
-struct Open {
+pub(super) struct Open {
     screen: String,
-    /// The dropdown's panel or the dashboard's page, None on its Overview.
+    /// None for what the dashboard opens with.
     panel: PanelName,
     dashboard: bool,
-    /// Whether the dashboard has the clock in a card of its own.
-    wide: bool,
 }
 
 impl Open {
+    /// The dashboard has the clock beside any panel.
     fn shows(&self, name: PanelName) -> bool {
-        self.panel == name || (self.dashboard && OVERVIEW.contains(&name) && (name != PanelName::Clock || self.wide))
+        self.panel == name || self.dashboard && name == PanelName::Clock
     }
 }
-
-/// What the dashboard was last laid out for: the screen's size, the text's scale, the room around it and the bar's widgets.
-type Fitted = (i32, i32, f32, i32, settings::BarWidgets);
 
 thread_local! {
     static WINDOW: RefCell<Option<PanelWindow>> = const { RefCell::new(None) };
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
     /// Bar-local button center. Without a visible button, use the middle of the bar.
     static CENTER: Cell<Option<f32>> = const { Cell::new(None) };
-    static FITTED: Cell<Option<Fitted>> = const { Cell::new(None) };
+    /// The dashboard on its way out, still drawn as it was.
+    static LEAVING: RefCell<Option<Open>> = const { RefCell::new(None) };
+    /// The dashboard stays, and windows make room for it.
+    static PINNED: Cell<bool> = const { Cell::new(false) };
+    /// A panel asked for by a key has the keyboard in a pinned dashboard too, until a click on a window.
+    static HOLDS: Cell<bool> = const { Cell::new(false) };
+    /// A pinned dashboard takes no keyboard at first: compositors give theirs to a surface as it comes.
+    static YIELDS: Cell<bool> = const { Cell::new(false) };
+    /// What is behind a window that a click closes is there for the panels, not for the launcher or the notes.
+    static DIMS: Cell<bool> = const { Cell::new(false) };
+    static SETTLING: slint::Timer = slint::Timer::default();
+    static LEFT: slint::Timer = slint::Timer::default();
 }
+
+/// How long the compositor takes at most to see that the dashboard is there, or pinned.
+const SETTLED: std::time::Duration = std::time::Duration::from_millis(120);
 
 /// The panels' window, for a part that draws into it (the clock's face).
 pub fn window() -> Option<PanelWindow> {
     WINDOW.with(|w| w.borrow().as_ref().map(|w| w.clone_strong()))
 }
 
-fn state() -> Option<Open> {
+/// What shows now, to tell whether it still does later.
+pub(super) fn state() -> Option<Open> {
     OPEN.with(|o| o.borrow().clone())
 }
 
@@ -119,22 +117,22 @@ pub fn dashboard_open() -> bool {
     OPEN.with(|o| o.borrow().as_ref().is_some_and(|o| o.dashboard))
 }
 
-/// The dropdown's panel or the dashboard's page.
+/// Whether the dashboard is open among the windows, which it leaves the screen and the keyboard to.
+fn pinned() -> bool {
+    PINNED.get() && dashboard_open()
+}
+
+/// Whether a pinned dashboard has the keyboard, for a panel that a key asked for.
+pub(super) fn holds() -> bool {
+    pinned() && HOLDS.get()
+}
+
+/// The panel asked for, None for what the dashboard opens with.
 pub fn showing() -> PanelName {
     state().map_or(PanelName::None, |o| o.panel)
 }
 
-/// Whether a panel is there to see, in the dashboard's Overview too. Behind a page it counts as well.
-pub fn visible(name: PanelName) -> bool {
-    OPEN.with(|o| o.borrow().as_ref().is_some_and(|o| o.shows(name)))
-}
-
-/// Whether a panel can be seen now, which one behind a page can't.
-pub fn in_sight(name: PanelName) -> bool {
-    OPEN.with(|o| o.borrow().as_ref().is_some_and(|o| o.panel == name || (o.panel == PanelName::None && o.shows(name))))
-}
-
-/// Whether it is the dropdown's panel or the dashboard's page on a screen, the focused one for "".
+/// Whether it is the panel asked for on a screen, the focused one for "".
 pub fn showing_on(name: PanelName, screen: &str) -> bool {
     OPEN.with(|o| o.borrow().as_ref().is_some_and(|o| o.panel == name && o.screen == resolve(screen)))
 }
@@ -144,22 +142,29 @@ pub fn dashboard_on(screen: &str) -> bool {
     OPEN.with(|o| o.borrow().as_ref().is_some_and(|o| o.dashboard && o.screen == resolve(screen)))
 }
 
-/// Goes over to `next`, and then tells the panels that went and those that came.
-fn turn(window: &PanelWindow, next: Option<Open>) {
-    let was = OPEN.with(|o| o.replace(next.clone()));
-    let (panel, screen, dashboard) = next.as_ref().map_or_else(Default::default, |o| (o.panel, o.screen.clone(), o.dashboard));
-    let on = slint::SharedString::from(&screen);
+/// Tells the buttons which of them is open, and where.
+fn mark(panel: PanelName, screen: &str) {
+    let on = slint::SharedString::from(screen);
     windows::publish("panels", move |w| {
         crate::slint_set!(w.global::<crate::Panels>(), set_open => panel, set_screen => on.clone());
     });
+}
+
+/// Goes over to `next`, and then tells the panels that went and those that came.
+fn turn(window: &PanelWindow, next: Option<Open>) {
+    let left = LEAVING.take();
+    let returned = left.is_some();
+    let was = OPEN.with(|o| o.replace(next.clone())).or(left);
+    let (panel, screen, dashboard) = next.as_ref().map_or_else(Default::default, |o| (o.panel, o.screen.clone(), o.dashboard));
+    mark(panel, &screen);
     window.set_panel(panel);
     window.set_dashboard(dashboard);
     let shows = |open: &Option<Open>, panel: &Panel| open.as_ref().is_some_and(|o| o.shows(panel.name));
-    let moved = was.as_ref().is_some_and(|was| was.screen != screen);
+    let anew = returned || was.as_ref().is_some_and(|was| was.screen != screen);
     for went in PANELS.iter().filter(|p| shows(&was, p) && !shows(&next, p)) {
         (went.shown)(false);
     }
-    for came in PANELS.iter().filter(|p| shows(&next, p) && (moved || !shows(&was, p))) {
+    for came in PANELS.iter().filter(|p| shows(&next, p) && (anew || !shows(&was, p))) {
         (came.shown)(true);
     }
     // The dashboard has what it shows.
@@ -180,9 +185,8 @@ fn toggle(name: PanelName, screen: &str, x: Option<f32>) {
     open_at(name, &screen, x);
 }
 
-/// Opens a panel on a screen, the focused one for "": as the dashboard's page where that is open,
-/// else as the dropdown. Clicks supply a bar-local center immediately. For shortcuts, the
-/// highlighted button reports its center after layout, including newly created timer chips.
+/// Opens a panel on a screen, the focused one for "": in the dashboard where that is open, else as
+/// the dropdown. A click brings its button's center on the bar. After a shortcut the button reports it, once a new timer's chip is laid out too.
 pub fn open_at(name: PanelName, screen: &str, x: Option<f32>) {
     let Some(window) = window() else { return };
     if crate::lock::engaged() {
@@ -192,19 +196,19 @@ pub fn open_at(name: PanelName, screen: &str, x: Option<f32>) {
     crate::notes::close();
     let screen = resolve(screen);
     if dashboard_on(&screen) {
-        return show_page(&window, name);
+        return show_page(&window, name, x.is_none());
     }
     super::tooltip::hide_for(window.window());
     let was = state();
     CENTER.set(x);
-    turn(&window, Some(Open { screen: screen.clone(), panel: name, dashboard: false, wide: false }));
+    turn(&window, Some(Open { screen: screen.clone(), panel: name, dashboard: false }));
     window.invoke_focus_panel();
     // Swapped on the same screen, the new panel shows at once; else the dropdown comes in.
     present(&window, was.is_none_or(|w| w.dashboard || w.screen != screen).then_some(screen));
 }
 
-/// Opens the dashboard on a screen, at a page or its Overview (None). On another screen it goes from there.
-pub fn open_dashboard(page: PanelName, screen: &str) {
+/// Opens the dashboard on a screen, at a panel or as it is without one (None). On another screen it goes from there.
+pub fn open_dashboard(panel: PanelName, screen: &str) {
     let Some(window) = window() else { return };
     if crate::lock::engaged() {
         return;
@@ -212,37 +216,66 @@ pub fn open_dashboard(page: PanelName, screen: &str) {
     crate::launcher::close();
     crate::notes::close();
     if dashboard_on(screen) {
-        return show_page(&window, page);
+        return show_page(&window, panel, true);
     }
     super::tooltip::hide_for(window.window());
-    window.set_panel(PanelName::None);
-    if dashboard_open() {
-        // Its cards go now, to come fresh on the other screen. To the panels it stays open, so a new timer isn't given up.
-        window.set_dashboard(false);
-        platform::instantiate(window.window());
-    }
-    window.global::<crate::Bar>().set_monitor(screen.into());
-    FITTED.set(None);
-    fit(&window, screen);
-    let panel = page_for(&window, page);
-    let wide = window.get_dashboard_layout().wide;
+    let bar = window.global::<crate::Bar>();
+    bar.set_monitor(screen.into());
+    bar.set_widgets(super::dashboard_widgets());
     window.invoke_focus_panel();
-    turn(&window, Some(Open { screen: screen.into(), panel, dashboard: true, wide }));
+    // Its view on another screen, or on its way out, isn't the one that comes. Back on its way out it goes on from there,
+    // else it begins outside.
+    let returns = LEAVING.with(|l| l.borrow().as_ref().is_some_and(|l| l.screen == screen));
+    window.set_panel(PanelName::None);
+    window.set_dashboard(false);
+    platform::instantiate(window.window());
+    if !returns {
+        let _ = window.get_reveal();
+    }
+    let panel = page_for(panel);
+    HOLDS.set(panel != PanelName::None);
+    turn(&window, Some(Open { screen: screen.into(), panel, dashboard: true }));
+    // It says how wide it has to be before it takes its place.
+    platform::instantiate(window.window());
+    yield_keyboard();
     present(&window, Some(screen.into()));
 }
 
-/// The page a panel is in the dashboard: None for what plays, and for a clock with a card of its own.
-fn page_for(window: &PanelWindow, name: PanelName) -> PanelName {
-    let on_cards = name == PanelName::Media || (name == PanelName::Clock && window.get_dashboard_layout().wide);
-    if on_cards { PanelName::None } else { name }
+/// The clock is there without a panel.
+fn page_for(name: PanelName) -> PanelName {
+    if name == PanelName::Clock { PanelName::None } else { name }
 }
 
-fn show_page(window: &PanelWindow, name: PanelName) {
-    let panel = page_for(window, name);
-    let cards = window.get_dashboard_layout();
-    if let Some(open) = state().filter(|o| o.panel != panel || o.wide != cards.wide) {
-        super::tooltip::hide_below(window.window(), cards.around + cards.strip_height);
-        turn(window, Some(Open { panel, wide: cards.wide, ..open }));
+fn show_page(window: &PanelWindow, name: PanelName, asked: bool) {
+    let panel = page_for(name);
+    if let Some(open) = state().filter(|o| o.panel != panel) {
+        super::tooltip::hide_for(window.window());
+        turn(window, Some(Open { panel, ..open }));
+    }
+    // The next panel, from a button that a key pressed, has the keyboard as the last one did.
+    hold(window, panel != PanelName::None && (asked || HOLDS.get()));
+}
+
+/// Leaves the keyboard to the windows as a pinned dashboard comes. A click in it takes it.
+fn yield_keyboard() {
+    YIELDS.set(true);
+    let settled = || {
+        YIELDS.set(false);
+        if let Some(window) = window().filter(|_| dashboard_open()) {
+            place(&window);
+        }
+    };
+    SETTLING.with(|timer| timer.start(slint::TimerMode::SingleShot, SETTLED, settled));
+}
+
+/// Has a pinned dashboard take the keyboard from the windows, or give it back.
+fn hold(window: &PanelWindow, holds: bool) {
+    if HOLDS.replace(holds) != holds && pinned() {
+        if !holds {
+            yield_keyboard();
+        }
+        place(window);
+        dim();
     }
 }
 
@@ -252,31 +285,37 @@ fn present(window: &PanelWindow, comes: Option<String>) {
     place(window);
     let Some(screen) = comes else { return };
     platform::update_spec(window.window(), |s| s.output = (!screen.is_empty()).then_some(screen));
-    window.set_entered(false);
-    let _ = window.get_fade();
     let _ = window.show();
     window.set_entered(true);
     dim();
 }
 
-/// From a page to the Overview; a dropdown closes.
+/// From a panel in the dashboard to what it opened with; a dropdown closes.
 pub fn back() {
     match window() {
-        Some(window) if dashboard_open() => show_page(&window, PanelName::None),
+        Some(window) if dashboard_open() => show_page(&window, PanelName::None, false),
         _ => close(),
     }
 }
 
-/// Escape: out of a submenu and of a page first.
+/// Escape: out of a submenu and of a panel in the dashboard first.
 fn dismiss() {
     let Some(open) = state().filter(|o| o.dashboard) else { return close() };
     if open.panel == PanelName::TrayMenu && super::tray_menu::back() {
         return;
     }
-    if open.panel == PanelName::None { close() } else { back() }
+    match window() {
+        // Pinned it stays, and the windows have the keyboard again.
+        Some(window) if open.panel == PanelName::None && pinned() => {
+            yield_keyboard();
+            place(&window);
+        }
+        _ if open.panel == PanelName::None => close(),
+        _ => back(),
+    }
 }
 
-/// The mouse's Back button: as Escape, but it leaves the Overview and the dropdowns open.
+/// The mouse's Back button: as Escape, but it leaves the dashboard and the dropdowns open.
 fn turn_back() {
     if dashboard_open() && showing() != PanelName::None {
         dismiss();
@@ -294,16 +333,26 @@ fn align(name: PanelName, screen: &str, x: f32) {
     }
 }
 
-/// What is behind the window and closes it on a click outside: dimmed for the dashboard, and
-/// clear for the dropdown, with a hole for the bar, so a click on another button swaps the panel.
+/// What is behind the window and closes it on a click outside, with a hole for the bar, so a click on
+/// another button swaps the panel. It is clear: the windows stay readable. A pinned dashboard leaves
+/// them the clicks too.
 pub(super) fn dim() {
-    let Some(Open { screen, dashboard, .. }) = state() else { return };
-    let hole = (!dashboard && super::enabled()).then(|| {
+    let Some(Open { screen, .. }) = state() else { return };
+    if pinned() && !HOLDS.get() {
+        return undim();
+    }
+    let hole = super::enabled().then(|| {
         let (x, y, width, height) = super::rect(&screen);
         (x as i32, y as i32, width as i32, height as i32)
     });
-    let color = if dashboard { crate::themes::backdrop() } else { [0.0; 4] };
-    platform::set_dim(Some((color, (!screen.is_empty()).then_some(screen), hole)));
+    DIMS.set(true);
+    platform::set_dim(Some(([0.0; 4], (!screen.is_empty()).then_some(screen), hole)));
+}
+
+fn undim() {
+    if DIMS.take() {
+        platform::set_dim(None);
+    }
 }
 
 /// The dropdown's left edge: centred on its button, kept on the screen; at the left on a
@@ -319,21 +368,34 @@ fn left(window: &PanelWindow) -> i32 {
 }
 
 /// Hangs the dropdown from the bar: under it, or over it on a bottom bar, its left edge
-/// where left() puts it. The dashboard goes in the middle of the screen, as large as its cards.
+/// where left() puts it. The dashboard has the left edge of the screen, as far as other panels leave it.
 fn place(window: &PanelWindow) {
+    let room = window.global::<crate::Shadow>().get_room() as i32;
     if dashboard_open() {
-        fit(window, &screen());
-        let cards = window.get_dashboard_layout();
+        let most = (platform::screen_size(Some(&screen())).0 - MARGIN * 2) as f32;
+        let width = (WIDTH * window.global::<crate::Theme>().get_text_scale().max(1.0)).max(window.get_dashboard_least()).min(most).ceil();
+        window.set_dashboard_width(width);
+        window.set_dashboard_margin(MARGIN as f32);
+        let keyboard = match (pinned() && !HOLDS.get(), YIELDS.get()) {
+            (false, _) => KeyboardInteractivity::Exclusive,
+            (true, true) => KeyboardInteractivity::None,
+            (true, false) => KeyboardInteractivity::OnDemand,
+        };
+        let pinned = pinned();
         return platform::update_spec(window.window(), |s| {
-            (s.anchor, s.margin) = (Anchor::empty(), (0, 0, 0, 0));
-            s.size = (cards.width as u32, cards.height as u32);
-            let (beside, around) = (cards.beside as i32, cards.around as i32);
-            s.room = (around, beside, around, beside);
+            s.anchor = Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT;
+            s.margin = (MARGIN, 0, MARGIN, MARGIN);
+            s.size = (width as u32, 0);
+            s.room = (MARGIN, room, MARGIN, MARGIN);
+            // Any compositor keeps its windows from the zone, which has the same room on both sides.
+            s.exclusive_zone = if pinned { width as i32 + MARGIN } else { 0 };
+            s.layer = if keyboard == KeyboardInteractivity::Exclusive { Layer::Overlay } else { Layer::Top };
+            s.keyboard = keyboard;
+            s.input = true;
         });
     }
     let left = left(window);
     let (top, reach) = (super::at_top(), super::reach() + MARGIN);
-    let room = window.global::<crate::Shadow>().get_room() as i32;
     window.set_from_bottom(!top);
     window.set_room((platform::screen_size(Some(&screen())).1 - reach - MARGIN) as f32);
     platform::update_spec(window.window(), |s| {
@@ -341,80 +403,21 @@ fn place(window: &PanelWindow) {
         s.margin = if top { (reach, 0, 0, left) } else { (0, 0, reach, left) };
         s.size = (0, 0);
         s.room = (room, room, room, room);
+        // Placed from the screen's edge, by the bar's place.
+        s.exclusive_zone = -1;
+        s.layer = Layer::Overlay;
+        s.keyboard = KeyboardInteractivity::Exclusive;
+        s.input = true;
     });
-}
-
-/// Lays the dashboard out for a screen and the text's size, and for nothing else, so that nothing
-/// in it moves by itself: its strip has more rows where one has no room for its short forms now.
-fn fit(window: &PanelWindow, screen: &str) {
-    let (width, height) = platform::screen_size(Some(screen));
-    let scale = window.global::<crate::Theme>().get_text_scale().max(1.0);
-    let around = AROUND.max(super::reach() + MARGIN);
-    let fitted = Some((width, height, scale, around, settings::get().bar.widgets.clone()));
-    if FITTED.replace(fitted.clone()) == fitted {
-        return;
-    }
-    // Even, as the compositor centers the window.
-    let even = |length: f32| (length / 2.0).floor() * 2.0;
-    let control = even(CONTROL_WIDTH * scale);
-    let wide = CLOCK_WIDTH + GAP + control + SIDES <= width as f32;
-    let lay = |rows: usize| {
-        let strip = STRIP + STRIP_ROW * (rows - 1) as f32;
-        let column = even((height as f32 - 2.0 * around as f32 - strip - GAP).min(COLUMN * scale));
-        let control = if wide { control } else { even(control.min(width as f32 - NARROW_SIDES)) };
-        let size = (if wide { CLOCK_WIDTH + GAP + control } else { control }, strip + GAP + column);
-        // Hyprland cuts a window down to its screen, and would move the cards in it.
-        let room = |screen: i32, length: f32| ((screen as f32 - length) / 2.0).floor().clamp(0.0, window.global::<crate::Shadow>().get_room());
-        window.set_dashboard_layout(DashboardLayout {
-            wide,
-            rows: rows as i32,
-            width: size.0,
-            height: size.1,
-            clock_width: CLOCK_WIDTH,
-            control_width: control,
-            strip_height: strip,
-            gap: GAP,
-            beside: room(width, size.0),
-            around: room(height, size.1),
-        });
-        // The first of its forms that fits, or the shortest, which it follows from here on. Of several
-        // rows, one can need the short form alone.
-        let bar = window.global::<crate::Bar>();
-        bar.set_widgets(super::strip_widgets(rows));
-        let holds = |(chips, all): (bool, bool)| {
-            bar.set_compact_chips(chips);
-            bar.set_compact(all);
-            platform::instantiate(window.window());
-            window.get_strip_holds()
-        };
-        let forms = [(false, false), (true, false), (false, true), (true, true)].into_iter().filter(|&form| rows > 1 || form != (false, true));
-        let mut shortest = (f32::MAX, (false, false));
-        for form in forms {
-            let length = holds(form);
-            if length <= size.0 {
-                return true;
-            }
-            if length < shortest.0 {
-                // Measured, it can have taken a shorter one by itself.
-                shortest = (length, (bar.get_compact_chips(), bar.get_compact()));
-            }
-        }
-        holds(shortest.1);
-        false
-    };
-    window.set_dashboard(true);
-    // A narrow one always has two at least.
-    let _ = (if wide { 1 } else { 2 }..=ROWS).any(lay);
 }
 
 /// The bar moved, or the screens or the text's size changed: the window takes its place again.
 pub fn follow() {
     let Some(window) = window().filter(|_| is_open()) else { return };
-    place(&window);
     if dashboard_open() {
-        // Wide now, it has the clock beside the page.
-        show_page(&window, showing());
+        window.global::<crate::Bar>().set_widgets(super::dashboard_widgets());
     }
+    place(&window);
     dim();
 }
 
@@ -423,12 +426,11 @@ pub fn placed() -> Option<(String, (f32, f32))> {
     let window = window()?;
     let Open { screen, dashboard, .. } = state()?;
     let room = window.global::<crate::Shadow>().get_room();
-    let (width, height) = platform::screen_size(Some(&screen));
     if dashboard {
-        let cards = window.get_dashboard_layout();
-        let middle = |screen: i32, length: f32, room: f32| (screen as f32 - length) / 2.0 - room;
-        return Some((screen, (middle(width, cards.width, cards.beside), middle(height, cards.height, cards.around))));
+        // From the corner of the screen, off the bar.
+        return Some((screen, (0.0, if super::at_top() { super::keeps() as f32 } else { 0.0 })));
     }
+    let height = platform::screen_size(Some(&screen)).1;
     let reach = (super::reach() + MARGIN) as f32;
     let top = if super::at_top() {
         reach - room
@@ -465,7 +467,8 @@ fn command(args: &str) -> Option<String> {
         "open" | "toggle" if id.is_empty() => return None,
         "open" => asked(id).map(|name| {
             let screen = compositor::focused_output();
-            if !showing_on(name, &screen) {
+            // One that shows among the windows has the keyboard now.
+            if !showing_on(name, &screen) || pinned() {
                 open_at(name, &screen, None);
             }
             String::new()
@@ -476,7 +479,7 @@ fn command(args: &str) -> Option<String> {
         }),
         id => asked(id).map(|name| {
             toggle(name, "", None);
-            if visible(name) { "open" } else { "closed" }.into()
+            if state().is_some_and(|o| o.shows(name)) { "open" } else { "closed" }.into()
         }),
     };
     Some(done.unwrap_or_else(|why| why))
@@ -487,16 +490,23 @@ pub const COMMAND: ipc::Command = ipc::Command::new("panel", "[list | open NAME 
 /// Opens the dashboard on the focused screen, coming from another; closes it where it is open.
 fn toggle_dashboard() {
     let screen = compositor::focused_output();
-    if state().is_some_and(|o| o.dashboard && o.screen == screen) { close() } else { open_dashboard(PanelName::None, &screen) }
+    if dashboard_on(&screen) { leave() } else { open_dashboard(PanelName::None, &screen) }
 }
 
 fn dashboard_command(args: &str) -> Option<String> {
     let (verb, page) = args.split_once(' ').map_or((args, ""), |(v, n)| (v, n.trim()));
     match (verb, page) {
-        ("close", "") if dashboard_open() => close(),
+        ("close", "") if dashboard_open() => leave(),
         ("close", "") => {}
-        ("open", "") | ("" | "toggle", "") if crate::lock::engaged() => return Some(crate::lock::REFUSAL.into()),
+        ("open" | "pin", "") | ("" | "toggle", "") if crate::lock::engaged() => return Some(crate::lock::REFUSAL.into()),
         ("open", "") => open_dashboard(PanelName::None, &compositor::focused_output()),
+        ("pin", "") => {
+            let screen = compositor::focused_output();
+            if !dashboard_on(&screen) {
+                open_dashboard(showing(), &screen);
+            }
+            pin();
+        }
         ("open", page) => match asked(page) {
             Ok(page) => open_dashboard(page, &compositor::focused_output()),
             Err(why) => return Some(why),
@@ -507,43 +517,107 @@ fn dashboard_command(args: &str) -> Option<String> {
     Some(String::new())
 }
 
-pub const DASHBOARD: ipc::Command = ipc::Command::new("dashboard", "[open [PANEL] | toggle | close]", dashboard_command).public("toggle");
+pub const DASHBOARD: ipc::Command = ipc::Command::new("dashboard", "[open [PANEL] | toggle | close | pin]", dashboard_command).public("toggle");
 
-/// Closes the window, whatever it shows.
+/// A click beside the panel or the dashboard.
+fn left_alone() {
+    match window() {
+        Some(window) if pinned() => hold(&window, false),
+        _ => close(),
+    }
+}
+
+fn pin_path() -> std::path::PathBuf {
+    paths::data_dir().join("dashboard.json")
+}
+
+fn was_pinned() -> bool {
+    let saved = std::fs::read_to_string(pin_path()).ok().and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    saved.is_some_and(|saved| saved["pinned"] == true)
+}
+
+/// Pins the dashboard beside the windows, or lets it go over them again. It opens as it was left.
+fn pin() {
+    // Over the windows, it takes the place of these.
+    crate::launcher::close();
+    crate::notes::close();
+    PINNED.set(!PINNED.get());
+    HOLDS.set(false);
+    let path = pin_path();
+    if let Err(e) = files::write_atomic(&path, serde_json::json!({ "pinned": PINNED.get() }).to_string()) {
+        eprintln!("speshell: {}: {e}", path.display());
+    }
+    if let Some(window) = window() {
+        window.set_pinned(PINNED.get());
+    }
+    yield_keyboard();
+    follow();
+}
+
+/// Closes what is over the windows, as something else begins. A pinned dashboard isn't, and only its panel goes.
 pub fn close() {
+    if pinned() { back() } else { leave() }
+}
+
+/// Closes the window, whatever it shows. The dashboard slides out as it was.
+fn leave() {
     let Some(window) = window().filter(|_| is_open()) else { return };
     super::tooltip::hide_for(window.window());
-    turn(&window, None);
+    undim();
+    if !dashboard_open() {
+        turn(&window, None);
+        return gone(&window);
+    }
+    LEAVING.set(OPEN.take());
+    mark(PanelName::None, "");
+    super::activity::follow();
+    // The windows have the screen and the keyboard back at once. Should it come back, a change of layer puts it over the new dim.
+    platform::update_spec(window.window(), |s| {
+        s.layer = Layer::Top;
+        s.exclusive_zone = 0;
+        s.keyboard = KeyboardInteractivity::None;
+        s.input = false;
+    });
+    window.set_entered(false);
+    let left = std::time::Duration::from_millis(window.get_leaves_in().max(0) as u64);
+    let done = move || {
+        // It may have come back since.
+        if LEAVING.with(|l| l.borrow().is_some()) {
+            turn(&window, None);
+            gone(&window);
+        }
+    };
+    LEFT.with(|timer| timer.start(slint::TimerMode::SingleShot, left, done));
+}
+
+fn gone(window: &PanelWindow) {
     let _ = window.hide();
-    // A hidden window has no frame to let go of the cards in. One of their buttons may be what
-    // closes them, so not yet.
+    // A hidden window has no frame to let go of the panel in. One of its buttons may be what
+    // closes it, so not yet.
+    let window = window.clone_strong();
     slint::Timer::single_shot(std::time::Duration::ZERO, move || platform::instantiate(window.window()));
-    platform::set_dim(None);
 }
 
 pub fn start() {
-    let window = with_spec(
-        LayerSpec {
-            namespace: "speshell-panel".into(),
-            layer: Layer::Overlay,
-            anchor: Anchor::TOP | Anchor::LEFT,
-            // Placed from the screen's edge, by the bar's place.
-            exclusive_zone: -1,
-            keyboard: KeyboardInteractivity::Exclusive,
-            ..Default::default()
-        },
-        || PanelWindow::new().expect("panel window"),
-    );
+    let window =
+        with_spec(LayerSpec { namespace: "speshell-panel".into(), layer: Layer::Overlay, anchor: Anchor::TOP | Anchor::LEFT, ..Default::default() }, || {
+            PanelWindow::new().expect("panel window")
+        });
     window.on_dismiss(dismiss);
     window.on_resized({
         let window = window.as_weak();
         move || {
-            // Only the dropdown is as large as what it shows.
-            if let Some(w) = window.upgrade().filter(|_| is_open() && !dashboard_open()) {
+            if let Some(w) = window.upgrade().filter(|_| is_open()) {
                 place(&w);
             }
         }
     });
+    window.on_pin(pin);
+    window.on_left_alone(left_alone);
+    PINNED.set(was_pinned());
+    window.set_pinned(PINNED.get());
+    // Its strip's, closer than the bar's to have them in one row.
+    window.global::<crate::Bar>().set_state(crate::BarState { spacing: 2.0, ..window.global::<crate::Bar>().get_state() });
     platform::keep_focus(window.window(), {
         let window = window.as_weak();
         move || {
@@ -560,13 +634,12 @@ pub fn start() {
         );
     });
     settings::on_change(|_| follow());
-    crate::themes::on_change(dim);
-    platform::on_dim_clicked(close);
+    platform::on_dim_clicked(left_alone);
     platform::on_back(turn_back);
     // Its screen went, and its surface with it.
     platform::on_closed(|closed| {
         if self::window().is_some_and(|w| std::ptr::eq(w.window(), closed)) {
-            close();
+            leave();
         }
     });
 }

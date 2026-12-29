@@ -36,118 +36,153 @@ export global Clock {
     callback open-calendar();
 }
 
+// The sky with the dial on it, and the time in its corner.
+export component ClockSky inherits Rectangle {
+    // The opacity of its parents, for the dial's face.
+    in property <float> fade: 1;
+    // The height at its foot that the dial keeps off.
+    in property <length> foot;
+    property <Sky> sky: Skies.of(Skies.worn, "clock");
+    // What is written on it is in this, at its left.
+    out property <color> ink: root.sky.shown ? root.sky.ink : Theme.text;
+    // Where the time ends.
+    out property <length> under-time: time.y + time.height;
+    background: Theme.card; clip: true;
+    if root.sky.shown: Image { width: 100%; height: 100%; source: root.sky.picture; image-fit: cover; }
+    if root.sky.shown: SkyShade { ink: root.sky.ink; }
+    ClockDial {
+        x: (parent.width - self.width) / 2;
+        y: min((parent.height - self.height) / 3, parent.height - root.foot - self.height);
+        width: max(0px, parent.height - max(min(64px, parent.height * 0.3), root.foot + Theme.spacing-small)); height: self.width; hour-turn: Clock.state.hour-turn;
+        minute-turn: Clock.state.minute-turn; has-face: Clock.state.has-face; fade: root.fade; drop-shadow-color: #00000047;
+        drop-shadow-blur: 26px; drop-shadow-offset-y: 8px;
+    }
+    // Where the weather has its own.
+    time := Label {
+        visible: root.height > 0px; x: 21px; y: 14px; width: self.preferred-width; height: self.preferred-height; role: LabelRole.display;
+        text: Clock.state.time; font-size: Theme.lettered(26px); color: root.ink;
+    }
+    @children
+}
+
+// The month, and what's on the day chosen in it.
+export component Calendar inherits VerticalLayout {
+    // The height there is for it and the sky, and the sky's of that. The month's goes by no day's events, so the days stay
+    // where they are.
+    in property <length> room;
+    in property <length> sky;
+    // The time is beside the month's name.
+    in property <bool> timed;
+    // The tallest its weeks get.
+    in property <length> tallest: 40px;
+    // Its height with one appointment, or none where there is no calendar, and with a few.
+    out property <length> least: root.month-height + root.agenda(1);
+    out property <length> usual: root.month-height + root.agenda(3);
+    property <ClockState> s: Clock.state;
+    property <length> around: heading.preferred-height + weekdays.preferred-height + root.padding-top + root.padding-bottom;
+    property <length> cell-height: clamp((root.room - root.around - root.agenda(1)) / max(1, root.s.weeks), Theme.font-body * 2, root.tallest);
+    property <length> month-height: root.around + root.cell-height * root.s.weeks;
+    property <length> trouble: Agenda.state.trouble == "" ? 0px : Theme.line-caption + Theme.spacing-tiny;
+    property <length> agenda-room: root.room - root.sky - root.month-height - Theme.spacing-medium - Theme.spacing-tiny;
+    pure function agenda(events: int) -> length {
+        Agenda.state.available
+            ? Theme.spacing-medium + Theme.spacing-tiny * 2 + Theme.line-title + events * max(48px, Theme.line-title + Theme.line-caption + Theme.spacing-medium) + root.trouble
+            : 0px
+    }
+    min-width: 0px; padding: 22px; padding-top: 8px; padding-bottom: 16px;
+    heading := HorizontalLayout {
+        padding-left: Theme.spacing-tiny; padding-bottom: 10px; spacing: Theme.spacing-tiny;
+        Label { role: LabelRole.heading; text: root.s.month; horizontal-stretch: 0; }
+        Label { role: LabelRole.title; text: " " + root.s.year; color: Theme.subtext; horizontal-stretch: 0; }
+        Rectangle {
+            horizontal-stretch: 1;
+            // Without the sky, the time is here.
+            if root.timed: Label {
+                x: parent.width - self.width - Theme.spacing-small; width: min(self.preferred-width, parent.width); role: LabelRole.heading;
+                text: root.s.time;
+            }
+        }
+        if root.s.away: Button { text: "Today"; icon: "back"; clicked => { Clock.today(); } }
+        // With events, it is beside them.
+        if root.s.has-calendar && !Agenda.state.available: IconButton { icon: "calendar"; label: "Open calendar"; clicked => { Clock.open-calendar(); } }
+        IconButton { icon: "chevron-left"; label: "Previous month"; tooltip-below: true; clicked => { Clock.shift(-1); } }
+        IconButton { icon: "chevron-right"; label: "Next month"; tooltip-below: true; clicked => { Clock.shift(1); } }
+    }
+    weekdays := HorizontalLayout {
+        padding-bottom: 6px;
+        for day[i] in ["S", "M", "T", "W", "T", "F", "S"]: Label {
+            role: LabelRole.caption; horizontal-stretch: 1; preferred-width: 0px; horizontal-alignment: center; text: day; font-weight: 700;
+            color: i == root.s.today-weekday ? Theme.highlight : Theme.subtext;
+        }
+    }
+    month := Rectangle {
+        property <length> column: self.width / 7;
+        height: root.cell-height * root.s.weeks;
+        TouchArea {
+            scroll-event(event) => {
+                if (event.delta-y > 0) { Clock.shift(-1); return accept; }
+                if (event.delta-y < 0) { Clock.shift(1); return accept; }
+                reject
+            }
+        }
+        keys := FocusScope {
+            enabled: Agenda.state.available; focus-on-click: false;
+            key-pressed(event) => {
+                if event.text == Key.LeftArrow { Clock.step(-1); return accept; }
+                if event.text == Key.RightArrow { Clock.step(1); return accept; }
+                if event.text == Key.UpArrow { Clock.step(-7); return accept; }
+                if event.text == Key.DownArrow { Clock.step(7); return accept; }
+                reject
+            }
+        }
+        if root.s.today-week >= 0: Rectangle {
+            y: root.s.today-week * root.cell-height; height: root.cell-height; border-radius: 15px; background: Theme.card;
+        }
+        // Nothing draws the dial then, so this says that it is gone.
+        if root.timed: Rectangle { width: 1px; height: 1px; opacity: Fx.dial(0px, 0px, 0px, 0); }
+        for d[i] in Clock.days: Rectangle {
+            x: mod(i, 7) * month.column; y: floor(i / 7) * root.cell-height; width: month.column; height: root.cell-height;
+            visible: d.number > 0;
+            Rectangle {
+                width: root.cell-height - 7px; height: self.width; border-radius: self.width / 2;
+                background: d.today ? Theme.accent : pick.has-hover ? Theme.card-hover : transparent;
+                border-width: d.chosen && !d.today ? Theme.outline-width : 0px; border-color: Theme.highlight;
+            }
+            if d.busy: Rectangle {
+                y: parent.height - min(11px, (parent.height - round(13 * Theme.text-scale) * 1px) / 2); width: 4px; height: 4px; border-radius: 2px;
+                background: d.today ? Theme.text-on-accent : Theme.highlight;
+            }
+            pick := TouchArea { enabled: Agenda.state.available; mouse-cursor: self.enabled ? pointer : default; clicked => { Clock.choose(d.number); } }
+            Label {
+                horizontal-alignment: center; text: d.number; font-size: round(13 * Theme.text-scale) * 1px;
+                font-weight: d.today ? 700 : floor(i / 7) == root.s.today-week ? 600 : 500;
+                color: d.today ? Theme.text-on-accent : d.weekend ? Theme.subtext : Theme.text;
+            }
+        }
+        FocusRing { shown: keys.has-focus; border-radius: 15px; }
+    }
+    if Agenda.state.available: HorizontalLayout {
+        padding: Theme.spacing-tiny; padding-top: Theme.spacing-medium; padding-bottom: 0px;
+        DayAgenda {
+            has-calendar: root.s.has-calendar; opened => { Clock.open-calendar(); }
+            room: root.agenda-room;
+        }
+    }
+}
+
 export component ClockPanel inherits VerticalLayout {
     // The opacity of the panel's parents, for the dial's face.
     in property <float> fade: 1;
     // The height there is for it.
     in property <length> room;
-    property <ClockState> s: Clock.state;
-    property <Sky> sky: Skies.of(Skies.worn, "clock");
-    property <length> cell-height: clamp(root.month-room / max(1, root.s.weeks), Theme.font-body * 2,
-        max(root.room < 420px ? 32px : 40px, Theme.font-body * (root.room < 640px ? 2.5 : 3)));
-    // What the rest leaves the month: its heading, and an entire appointment.
-    property <length> month-room: root.room - heading.preferred-height - weekdays.preferred-height - 24px - (Agenda.state.available ? root.agenda : 0px);
-    property <length> agenda: Theme.spacing-medium + Theme.spacing-tiny * 2 + Theme.line-title
-        + (Agenda.rows.length == 0 ? Theme.line-caption : max(48px, Theme.line-title + Theme.line-caption + Theme.spacing-medium))
-        + (Agenda.state.trouble == "" ? 0px : Theme.line-caption + Theme.spacing-tiny);
-    // Reserve a dial if possible, but keep an entire appointment reachable first.
-    property <length> sky-room: root.room - under.preferred-height;
+    // The sky has what the month leaves it over a few appointments, or over one where that is too little for a dial, and
+    // none without room for either.
+    property <length> sky-room: clamp(root.room - calendar.usual, min(110px, root.room - calendar.least), 286px);
+    property <length> sky-height: root.sky-room < 88px ? 0px : root.sky-room;
     min-width: 0px; preferred-width: 440px;
-    Rectangle {
-        height: root.sky-room < 88px ? 0px : min(root.sky-room, 286px); background: Theme.card; clip: true;
-        if root.sky.shown: Image { width: 100%; height: 100%; source: root.sky.picture; image-fit: cover; }
-        if root.sky.shown: SkyShade { ink: root.sky.ink; }
-        ClockDial {
-            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 3;
-            width: max(0px, parent.height - min(64px, parent.height * 0.3)); height: self.width; hour-turn: root.s.hour-turn;
-            minute-turn: root.s.minute-turn; has-face: root.s.has-face; fade: root.fade; drop-shadow-color: #00000047;
-            drop-shadow-blur: 26px; drop-shadow-offset-y: 8px;
-        }
-        // Where the weather has its own.
-        if root.sky-room >= 88px: Label {
-            x: 21px; y: 14px; width: self.preferred-width; height: self.preferred-height; role: LabelRole.display; text: root.s.time;
-            font-size: Theme.lettered(26px); color: root.sky.shown ? root.sky.ink : Theme.text;
-        }
-    }
-    under := VerticalLayout {
-        padding: 22px; padding-top: 8px; padding-bottom: 16px;
-        heading := HorizontalLayout {
-            padding-left: Theme.spacing-tiny; padding-bottom: 10px; spacing: Theme.spacing-tiny;
-            Label { role: LabelRole.heading; text: root.s.month; horizontal-stretch: 0; }
-            Label { role: LabelRole.title; text: " " + root.s.year; color: Theme.subtext; horizontal-stretch: 0; }
-            Rectangle {
-                horizontal-stretch: 1;
-                // Without the dial, the time is here.
-                if root.sky-room < 88px: Label {
-                    x: parent.width - self.width - Theme.spacing-small; width: min(self.preferred-width, parent.width); role: LabelRole.heading;
-                    text: root.s.time;
-                }
-            }
-            if root.s.away: Button { text: "Today"; icon: "back"; clicked => { Clock.today(); } }
-            // With events, it is beside them.
-            if root.s.has-calendar && !Agenda.state.available: IconButton { icon: "calendar"; label: "Open calendar"; clicked => { Clock.open-calendar(); } }
-            IconButton { icon: "chevron-left"; label: "Previous month"; clicked => { Clock.shift(-1); } }
-            IconButton { icon: "chevron-right"; label: "Next month"; clicked => { Clock.shift(1); } }
-        }
-        weekdays := HorizontalLayout {
-            padding-bottom: 6px;
-            for day[i] in ["S", "M", "T", "W", "T", "F", "S"]: Label {
-                role: LabelRole.caption; horizontal-stretch: 1; preferred-width: 0px; horizontal-alignment: center; text: day; font-weight: 700;
-                color: i == root.s.today-weekday ? Theme.highlight : Theme.subtext;
-            }
-        }
-        month := Rectangle {
-            property <length> column: self.width / 7;
-            height: root.cell-height * root.s.weeks;
-            TouchArea {
-                scroll-event(event) => {
-                    if (event.delta-y > 0) { Clock.shift(-1); return accept; }
-                    if (event.delta-y < 0) { Clock.shift(1); return accept; }
-                    reject
-                }
-            }
-            keys := FocusScope {
-                enabled: Agenda.state.available; focus-on-click: false;
-                key-pressed(event) => {
-                    if event.text == Key.LeftArrow { Clock.step(-1); return accept; }
-                    if event.text == Key.RightArrow { Clock.step(1); return accept; }
-                    if event.text == Key.UpArrow { Clock.step(-7); return accept; }
-                    if event.text == Key.DownArrow { Clock.step(7); return accept; }
-                    reject
-                }
-            }
-            if root.s.today-week >= 0: Rectangle {
-                y: root.s.today-week * root.cell-height; height: root.cell-height; border-radius: 15px; background: Theme.card;
-            }
-            // Without room for the dial nothing draws it, so this says that it is gone.
-            if root.sky-room < 88px: Rectangle { width: 1px; height: 1px; opacity: Fx.dial(0px, 0px, 0px, 0); }
-            for d[i] in Clock.days: Rectangle {
-                x: mod(i, 7) * month.column; y: floor(i / 7) * root.cell-height; width: month.column; height: root.cell-height;
-                visible: d.number > 0;
-                Rectangle {
-                    width: root.cell-height - 7px; height: self.width; border-radius: self.width / 2;
-                    background: d.today ? Theme.accent : pick.has-hover ? Theme.card-hover : transparent;
-                    border-width: d.chosen && !d.today ? Theme.outline-width : 0px; border-color: Theme.highlight;
-                }
-                if d.busy: Rectangle {
-                    y: parent.height - min(11px, (parent.height - round(13 * Theme.text-scale) * 1px) / 2); width: 4px; height: 4px; border-radius: 2px;
-                    background: d.today ? Theme.text-on-accent : Theme.highlight;
-                }
-                pick := TouchArea { enabled: Agenda.state.available; mouse-cursor: self.enabled ? pointer : default; clicked => { Clock.choose(d.number); } }
-                Label {
-                    horizontal-alignment: center; text: d.number; font-size: round(13 * Theme.text-scale) * 1px;
-                    font-weight: d.today ? 700 : floor(i / 7) == root.s.today-week ? 600 : 500;
-                    color: d.today ? Theme.text-on-accent : d.weekend ? Theme.subtext : Theme.text;
-                }
-            }
-            FocusRing { shown: keys.has-focus; border-radius: 15px; }
-        }
-        if Agenda.state.available: HorizontalLayout {
-            padding: Theme.spacing-tiny; padding-top: Theme.spacing-medium; padding-bottom: 0px;
-            DayAgenda {
-                has-calendar: root.s.has-calendar; opened => { Clock.open-calendar(); }
-                room: root.room - 160px - heading.preferred-height - weekdays.preferred-height - month.height - 36px;
-            }
-        }
+    ClockSky { height: root.sky-height; fade: root.fade; }
+    calendar := Calendar {
+        room: root.room; sky: root.sky-height; timed: root.sky-height == 0px;
+        tallest: max(root.room < 420px ? 32px : 40px, Theme.font-body * (root.room < 640px ? 2.5 : 3));
     }
 }

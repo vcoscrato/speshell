@@ -10,8 +10,8 @@ set_bar() {
     mv "$config.new" "$config"
 }
 
-# What a capture shows: "bare" for nothing of Speshell, else "overview" or "page" for the dashboard, by the gap between
-# the speaker and its slider, where a page has its title, and "other" without its backdrop.
+# What a capture shows: "bare" for nothing of Speshell, else "overview" or "page" for the dashboard, by the row of the
+# weekdays, whose letters are apart, and "other" without the dashboard.
 showing() {
     grim /out/showing.png
     python -c '
@@ -19,16 +19,17 @@ from PIL import Image
 with Image.open("/out/showing.png") as image:
     image = image.convert("RGB")
 flat = lambda *box: all(low == high for low, high in image.crop(box).getextrema())
-plain = (36, 36, 36)
-if image.getpixel((100, 500)) != plain:
-    print("overview" if flat(1011, 222, 1016, 258) else "page")
+letters = [58, 115, 171, 230, 287, 342, 398]
+weekdays = lambda y: all(not flat(x - 9, y, x + 9, y + 14) for x in letters) and all(flat(x + 14, y, x + 40, y + 14) for x in letters[:-1])
+if image.getpixel((228, 30)) != (36, 36, 36):
+    print("overview" if any(weekdays(y) for y in range(300, 326)) else "page")
 else:
     print("bare" if flat(300, 0, 1920, 1070) else "other")
 '
 }
 
 same() { [[ $(sha256sum < "$1") == $(sha256sum < "$2") ]]; }
-typed() { cat /out/typed.txt; }
+typed() { tail -n 1 /out/typed.txt; }
 
 for _ in 1 2; do
     set_bar enabled false
@@ -99,7 +100,7 @@ if shell dashboard open nothing 2> /dev/null; then exit 1; fi
 # The strip's first button goes back to the Overview.
 shell dashboard open network
 wait_for_reply page showing
-python /click.py 537 173
+python /click.py 33 234
 wait_for_reply overview showing
 shell dashboard close
 
@@ -178,7 +179,7 @@ kill "$player"
 wait_for_reply 'paused: Test Tone' shell msg media
 expect ok msg media toggle
 
-# The bar comes and changes its width behind the backdrop, which stays.
+# The bar comes and changes its width, and the dashboard stays.
 set_bar enabled true
 wait_for_reply 1040 tiled_height
 [[ $(showing) == overview ]]
@@ -188,7 +189,9 @@ sleep 0.5
 set_bar width 100
 shell dashboard close
 
-# Narrow, the clock is a page. Wide, it has its own card.
+# On a small screen it keeps to it.
+set_bar enabled false
+wait_for_reply 1080 tiled_height
 swaymsg -q output HEADLESS-1 mode 740x600
 sleep 0.5
 shell dashboard open clock
@@ -196,6 +199,43 @@ sleep 0.5
 [[ $(shell msg snap panel /out/dashboard-narrow.png) == *" saved"* ]]
 swaymsg -q output HEADLESS-1 mode 1920x1080
 wait_for_reply overview showing
-shell dashboard close
+
+# Pinned, the windows make room for it and keep the keyboard, and a click among them leaves it there.
+tiled_left() { swaymsg -t get_tree | jq -r '.. | objects | select(.app_id == "popup") | .rect.x'; }
+shell dashboard pin
+wait_for_reply 456 tiled_left
+python /click.py 1200 700
+keys 'beside' -k Return
+wait_for_reply beside typed
+wait_for_reply overview showing
+# A panel that is asked for has the keyboard until then.
+shell dashboard open network
+wait_for_reply page showing
+keys -k Escape
+wait_for_reply overview showing
+keys 'still' -k Return
+wait_for_reply still typed
+# A click in it takes the keyboard, and Escape gives it back.
+python /click.py 230 80
+keys -k Escape
+sleep 0.5
+keys 'again' -k Return
+wait_for_reply again typed
+wait_for_reply overview showing
+shell launcher open
+sleep 0.5
+keys -k Escape
+wait_for_reply overview showing
+shell dashboard
+wait_for_reply 0 tiled_left
+wait_for_reply bare showing
+shell dashboard
+wait_for_reply 456 tiled_left
+shell dashboard pin
+wait_for_reply 0 tiled_left
+keys -k Escape
+wait_for_reply bare showing
+set_bar enabled true
+wait_for_reply 1040 tiled_height
 shell theme set cosmos
 expect cosmos theme get

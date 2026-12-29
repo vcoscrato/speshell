@@ -91,12 +91,7 @@ pub fn hide() {
 
 /// The tooltip goes if it names something in `window`, as that window goes.
 pub fn hide_for(window: &slint::Window) {
-    hide_below(window, f32::NEG_INFINITY);
-}
-
-/// Keep tooltips for the strip that stays in place when the dashboard changes pages.
-pub(super) fn hide_below(window: &slint::Window, top: f32) {
-    if OWNER.get().is_some_and(|(owner, _, y)| owner == address(window) && y >= top) {
+    if OWNER.get().is_some_and(|(owner, ..)| owner == address(window)) {
         hide();
     }
 }

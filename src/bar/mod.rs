@@ -61,11 +61,25 @@ fn names(groups: &[Vec<BarWidget>]) -> ModelRc<Names> {
     ModelRc::from(&*groups)
 }
 
+/// Which of those that are asked for one at a time [Bar] has, in any part.
+fn anywhere() -> BarWidgets {
+    let widgets = &settings::get().bar.widgets;
+    let placed = |widget| [&widgets.left, &widgets.center, &widgets.right].iter().any(|groups| has(groups, widget));
+    BarWidgets {
+        clock: placed(BarWidget::Clock),
+        weather: placed(BarWidget::Weather),
+        activity: placed(BarWidget::Activity),
+        workspaces: placed(BarWidget::Workspaces),
+        tray: placed(BarWidget::Tray),
+        ..Default::default()
+    }
+}
+
 /// The widgets as [Bar] places them, those of the center split around a clock there.
 fn widgets() -> BarWidgets {
-    let placed = &settings::get().bar.widgets;
+    let widgets = &settings::get().bar.widgets;
     let mut before = Vec::new();
-    let mut after = placed.center.clone();
+    let mut after = widgets.center.clone();
     let clock = after.iter().enumerate().find_map(|(g, group)| Some((g, group.iter().position(|w| *w == BarWidget::Clock)?)));
     if let Some((group, at)) = clock {
         before = after.drain(..group).collect();
@@ -73,42 +87,26 @@ fn widgets() -> BarWidgets {
         after[0].pop();
         before.push(std::mem::replace(&mut after[0], rest));
     }
-    let anywhere = |widget| [&placed.left, &placed.center, &placed.right].iter().any(|groups| has(groups, widget));
     BarWidgets {
         clock_centered: clock.is_some(),
-        clock: anywhere(BarWidget::Clock),
-        weather: anywhere(BarWidget::Weather),
-        activity: anywhere(BarWidget::Activity),
-        activity_first: has(&placed.left, BarWidget::Activity) || has(&before, BarWidget::Activity),
-        left: names(&placed.left),
+        activity_first: has(&widgets.left, BarWidget::Activity) || has(&before, BarWidget::Activity),
+        left: names(&widgets.left),
         before: names(&before),
         after: names(&after),
-        right: names(&placed.right),
+        right: names(&widgets.right),
+        ..anywhere()
     }
 }
 
-/// The same widgets for the dashboard's strip in `rows`: those of the center after the left ones, in the first, and
-/// the right ones beside them, under them, or in two rows of their own. The launcher has no place in it, and the
-/// clock and what plays are on the cards.
-fn strip_widgets(rows: usize) -> BarWidgets {
-    let placed = &settings::get().bar.widgets;
-    let kept = |groups: &[Vec<BarWidget>]| -> Vec<Vec<BarWidget>> {
-        let elsewhere = [BarWidget::Launcher, BarWidget::Clock, BarWidget::Media];
-        let groups = groups.iter().map(|group| group.iter().copied().filter(|w| !elsewhere.contains(w)).collect::<Vec<_>>());
-        groups.filter(|group| !group.is_empty()).collect()
-    };
-    let left = [kept(&placed.left), kept(&placed.center)].concat();
-    let mut right = kept(&placed.right);
-    let below = if rows > 2 { right.split_off(right.len().div_ceil(2)) } else { Vec::new() };
-    let anywhere = |widget| has(&left, widget) || has(&placed.right, widget);
-    BarWidgets {
-        weather: anywhere(BarWidget::Weather),
-        activity: anywhere(BarWidget::Activity),
-        left: names(&left),
-        after: names(&below),
-        right: names(&right),
-        ..Default::default()
-    }
+/// The widgets of [Bar] for the dashboard: the buttons in its strip. Of the others, the launcher has no place in it and
+/// the rest is on its cards.
+fn dashboard_widgets() -> BarWidgets {
+    use BarWidget::{Activity, Clock, Launcher, Media, Tray, Weather, Workspaces};
+    let widgets = &settings::get().bar.widgets;
+    let button = |w: &BarWidget| !matches!(w, Launcher | Workspaces | Clock | Weather | Media | Activity | Tray);
+    let groups = [&widgets.left, &widgets.center, &widgets.right].into_iter().flatten();
+    let buttons = groups.map(|group| group.iter().copied().filter(button).collect::<Vec<_>>()).filter(|group| !group.is_empty());
+    BarWidgets { right: names(&buttons.collect::<Vec<_>>()), ..anywhere() }
 }
 
 /// Whether there is a bar.

@@ -46,13 +46,14 @@ component Stroke inherits Path { viewbox-width: 24; viewbox-height: 24; stroke-l
 component Fill inherits Path { viewbox-width: 24; viewbox-height: 24; }
 
 component Cloud inherits Fill {
-    commands: "M7 20A4.6 4.6 0 0 1 6.6 10.8A6.2 6.2 0 0 1 18.4 12A4.1 4.1 0 0 1 18 20Z"; fill: Theme.cloud;
+    commands: "M7 20A4.6 4.6 0 0 1 6.6 10.8A6.2 6.2 0 0 1 18.4 12A4.1 4.1 0 0 1 18 20Z";
 }
 
 // The weather, in the theme's colors.
 export component WeatherGlyph inherits Rectangle {
     in property <WeatherSky> sky;
     in property <length> size: 24px;
+    in property <color> cloud: Theme.cloud;
     property <bool> partly: root.sky == WeatherSky.partly;
     property <bool> partly-night: root.sky == WeatherSky.partly-night;
     property <bool> falling: root.sky == WeatherSky.rain || root.sky == WeatherSky.snow || root.sky == WeatherSky.storm || root.sky == WeatherSky.fog;
@@ -64,8 +65,8 @@ export component WeatherGlyph inherits Rectangle {
     if root.sky == WeatherSky.night: Fill { commands: "M19 14.5A8 8 0 1 1 10.5 4A6.5 6.5 0 0 0 19 14.5Z"; fill: Theme.sun; }
     if root.partly: Fill { commands: "M11 8A5 5 0 1 1 21 8A5 5 0 1 1 11 8Z"; fill: Theme.sun; }
     if root.partly-night: Fill { commands: "M22 9.4A5.6 5.6 0 1 1 15 2.2A4.6 4.6 0 0 0 22 9.4Z"; fill: Theme.sun; }
-    if root.partly || root.partly-night || root.sky == WeatherSky.cloudy: Cloud { }
-    if root.falling: Cloud { y: -root.size / 6; }
+    if root.partly || root.partly-night || root.sky == WeatherSky.cloudy: Cloud { fill: root.cloud; }
+    if root.falling: Cloud { y: -root.size / 6; fill: root.cloud; }
     if root.sky == WeatherSky.rain: Stroke { commands: "M8 18.5L7 21.5M12.5 18.5L11.5 21.5M17 18.5L16 21.5"; stroke: Theme.mark; }
     if root.sky == WeatherSky.snow: Stroke { commands: "M7.5 19V19.1M12 21.5V21.6M16.5 19V19.1"; stroke: Theme.mark; stroke-width: root.size / 24 * 2.8; }
     if root.sky == WeatherSky.fog: Stroke { commands: "M5 18.8H15M18.5 18.8H19M8 22H18.5"; stroke: Theme.mark; }
@@ -100,16 +101,18 @@ component Falling inherits Rectangle {
 }
 
 export component WeatherPanel inherits VerticalLayout {
+    // The height there is for it. On a small screen the painting gives of its own.
+    in property <length> room: 1000px;
     property <WeatherState> s: Weather.state;
     property <bool> ready: root.s.phase == WeatherPhase.ready;
     property <Sky> sky: Skies.of(Skies.worn, "weather");
     property <color> ink: root.sky.shown ? root.sky.ink : Theme.text;
     // The whole week, or its first days.
     property <bool> week;
-    property <int> days: root.week ? Weather.days.length : min(4, Weather.days.length);
+    property <int> few: root.room < 494px * max(1, Theme.text-scale) ? 3 : 4;
     min-width: 0px; preferred-width: max(440px, 440px * Theme.text-scale);
     head := Rectangle {
-        height: root.ready ? 246px : 148px; clip: true; background: Theme.card;
+        height: root.ready ? clamp(root.room - 318px * max(1, Theme.text-scale), min(246px, 176px * max(1, Theme.text-scale)), 246px) : 148px; clip: true; background: Theme.card;
         m-day := Label { visible: false; text: "Today"; font-weight: 700; }
         m-temp := Label { visible: false; text: "-28°"; font-weight: 700; }
         if root.sky.shown: Image { width: 100%; height: 100%; source: root.sky.picture; image-fit: cover; }
@@ -200,7 +203,7 @@ export component WeatherPanel inherits VerticalLayout {
             VerticalLayout {
                 padding: 6px; padding-left: 12px; padding-right: 12px;
                 for day[i] in Weather.days: day-row := HorizontalLayout {
-                    visible: i < root.days; height: self.visible ? max(36px, Theme.line-title + 4px) : 0px; spacing: 10px;
+                    visible: root.week || i < root.few; height: self.visible ? max(36px, Theme.line-title + 4px) : 0px; spacing: 10px;
                     Label { width: m-day.preferred-width; text: day.name; font-weight: day.today ? 700 : 500; }
                     WeatherGlyph { cross-axis-self-alignment: center; sky: day.sky; }
                     Label { width: m-temp.preferred-width; horizontal-alignment: right; text: day.low; color: Theme.subtext; }
@@ -217,7 +220,7 @@ export component WeatherPanel inherits VerticalLayout {
                     }
                     Label { width: m-temp.preferred-width; horizontal-alignment: right; text: day.high; font-weight: 700; }
                 }
-                if Weather.days.length > 4: HorizontalLayout {
+                if Weather.days.length > root.few: HorizontalLayout {
                     alignment: center;
                     Button {
                         kind: ButtonKind.flat; compact: true; fill: Theme.card-hover; text: root.week ? "Fewer days" : "All week";
