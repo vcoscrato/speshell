@@ -16,6 +16,7 @@ use slint::{ComponentHandle, ModelRc, SharedString};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer};
 
 use crate::core::{
+    behind,
     settings::{self, BarOutline, BarPosition, BarWidget},
     windows,
 };
@@ -124,6 +125,12 @@ pub fn width() -> i32 {
     place().width
 }
 
+/// Where it is on a screen, for clicks to reach it through what is behind the others.
+pub fn hole(screen: &str) -> Option<platform::Rect> {
+    let (x, y, width, height) = rect(screen);
+    enabled().then_some((x as i32, y as i32, width as i32, height as i32))
+}
+
 /// How much of the screen it keeps from the windows.
 pub fn keeps() -> i32 {
     reach() + place().gap
@@ -221,7 +228,7 @@ fn make_bar(monitor: &str) -> BarWindow {
         move || {
             if let Some(bar) = bar.upgrade() {
                 fit(&bar, &place());
-                panels::dim();
+                behind::show();
             }
         }
     });

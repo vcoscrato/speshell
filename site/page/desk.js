@@ -13,6 +13,8 @@ let running = false;
 let using = false;
 /** Whether the shell waits for words. */
 let taken = false;
+/** The workspace whose windows leave room at the left. */
+let kept = { space: 0, room: 0 };
 const listeners = { file: [], theme: [], use: [] };
 
 export const on = (what, f) => listeners[what].push(f);
@@ -46,14 +48,11 @@ function report() {
 /** The card floats on the left, without reaching the middle, where the launcher opens. One more window floats in the corner; several share the room, newest first. One that was dragged stays where it was put. */
 function layout() {
   const style = getComputedStyle(stage);
-  const [top, right, bottom, left] = ['top', 'right', 'bottom', 'left'].map((side) => parseFloat(style.getPropertyValue('--reserved-' + side)) || 0);
+  const [top, right, bottom, reserved] = ['top', 'right', 'bottom', 'left'].map((side) => parseFloat(style.getPropertyValue('--reserved-' + side)) || 0);
   const [y, w, h] = [top + GAP, stage.clientWidth - right, stage.clientHeight - top - bottom - 2 * GAP];
-  const edge = left + Math.max(16, Math.min(40, (w - left) * 0.024));
-  const card = Math.max(296, Math.min(372, (w - left - 640) / 2 - edge + left - 20));
-  // Where two don't fit side by side, they are one over the other.
-  const beside = Math.round(edge + card + 24);
-  const x = w - beside < 320 ? edge : beside;
-  for (const { el, at } of windows.filter((o) => o.at)) {
+  const from = (space) => reserved + (space === kept.space ? kept.room : 0);
+  for (const { el, at, space } of windows.filter((o) => o.at)) {
+    const left = from(space);
     const within = (v, low, high) => Math.max(low, Math.min(high, v)) + 'px';
     el.style.left = within(at[0], left + 80 - el.offsetWidth, w - 80);
     el.style.top = within(at[1], top, top + h - 40);
@@ -62,6 +61,12 @@ function layout() {
   spaces.forEach((_, i) => {
     const [first, ...rest] = here(i + 1).sort((a, b) => a.made - b.made);
     if (!first) return;
+    const left = from(i + 1);
+    const edge = left + Math.max(16, Math.min(40, (w - left) * 0.024));
+    const card = Math.max(296, Math.min(372, (w - left - 640) / 2 - edge + left - 20));
+    // Where two don't fit side by side, they are one over the other.
+    const beside = Math.round(edge + card + 24);
+    const x = w - beside < 320 ? edge : beside;
     place(first, { width: card });
     if (!first.at) place(first, { left: edge, top: y + Math.max(0, (h - first.el.offsetHeight) / 2) });
     const others = rest.filter((o) => !o.at);
@@ -210,6 +215,10 @@ const host = {
     focus(window);
   },
   workspace: go,
+  room(space, room) {
+    kept = { space, room };
+    layout();
+  },
   paste: (text) => here().find((w) => w.api?.insert)?.api.insert(text),
   worn(theme, version, colors) {
     root.dataset.theme = theme;

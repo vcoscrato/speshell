@@ -346,6 +346,7 @@ fn finish_unlock() {
     crate::notifications::dismiss_notice("lock");
     publish();
     eprintln!("speshell: session unlocked");
+    crate::bar::panels::follow_workspace();
     polkit::resume();
 }
 

@@ -5,8 +5,11 @@ use slint::Window;
 
 use crate::core::Listeners;
 
-/// The shade over the windows: its color, premultiplied, its output, and what it leaves bright.
-pub type Dim = ([f32; 4], Option<String>, Option<(i32, i32, i32, i32)>);
+/// A part of a screen: x, y, width and height.
+pub type Rect = (i32, i32, i32, i32);
+
+/// The shade over the windows: its color, premultiplied, its output, and where clicks go through it.
+pub type Shade = ([f32; 4], Option<String>, Vec<Rect>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LockEvent {
@@ -28,6 +31,8 @@ macro_rules! events {
 events! {
     OUTPUT_LISTENERS() => on_outputs_changed, emit_outputs_changed;
     DIM_LISTENERS() => on_dim_clicked, emit_dim_clicked;
+    // The button is up again: a change of keyboard in the middle of a click can have the compositor end it.
+    CLICK_LISTENERS(window: &Window) => on_clicked, emit_clicked;
     BACK_LISTENERS() => on_back, emit_back;
     CLOSED_LISTENERS(window: &Window) => on_closed, emit_closed;
     LOCK_LISTENERS(event: &LockEvent) => on_lock, emit_lock;

@@ -447,6 +447,22 @@ sleep 1
 [[ $(slept) == 'ab 0' ]] || fail "an abandoned sleep ran: $(slept)"
 keys 'abcdef' -k Return
 wait_for 'the unlock' state_is unlocked
+
+# After a crash while locked it starts locked, and a pinned dashboard comes with the unlock.
+dashboard_shows() { swaymsg -t get_workspaces | jq -e 'any(.[]; .rect.width < 1000)' >/dev/null; }
+shell dashboard pin >/dev/null
+wait_for 'the pinned dashboard' dashboard_shows
+shell lock >/dev/null
+wait_for 'the lock' state_is locked
+kill -KILL "$shell_pid"
+wait "$shell_pid" 2>/dev/null || true
+start_shell crashed
+wait_for 'the lock again' state_is locked
+if dashboard_shows; then fail 'the dashboard came while locked'; fi
+keys 'abcdef' -k Return
+wait_for 'the unlock' state_is unlocked
+wait_for 'the dashboard' dashboard_shows
+shell dashboard pin >/dev/null
 shell msg quit >/dev/null
 wait "$shell_pid" || true
 

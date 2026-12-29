@@ -267,7 +267,7 @@ async fn follow() -> zbus::Result<()> {
     let owners = bus::signals(&conn, |r| bus::owners(r)?.arg0ns(PREFIX.trim_end_matches('.'))).await?;
     with(|s| {
         s.conn = Some(conn);
-        s.panel = panels::showing() == PanelName::Media;
+        s.panel = panels::shows(PanelName::Media);
     });
     changed();
     let mut signals = changes.or(seeks).or(owners);

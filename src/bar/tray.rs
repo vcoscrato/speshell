@@ -465,7 +465,7 @@ fn activate_item(key: &str, screen: &str, x: Option<f32>) {
     // Its menu, should it come to that, has the keyboard if the panels have it now.
     let x = x.filter(|_| !(from_dashboard && panels::holds()));
     panels::close();
-    let left = panels::state();
+    let (left, notes) = (panels::state(), crate::notes::placed());
     let (key, screen) = (key.to_string(), screen.to_string());
     let _ = slint::spawn_local(async move {
         let Ok(conn) = bus::session().await else { return };
@@ -481,7 +481,7 @@ fn activate_item(key: &str, screen: &str, x: Option<f32>) {
         } else if of_item(&key, |i| i.has_menu() && i.at.owner == owner) == Some(true)
             && panels::state() == left
             && crate::launcher::placed().is_none()
-            && crate::notes::placed().is_none()
+            && crate::notes::placed() == notes
             && !crate::lock::engaged()
         {
             if from_dashboard {

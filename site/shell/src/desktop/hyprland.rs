@@ -73,6 +73,8 @@ fn answer(asked: &str) -> String {
             };
             Value::from_iter(desk.windows.iter().enumerate().map(client)).to_string()
         }),
+        "j/workspacerules" => "[]".into(),
+        "j/getoption general:gaps_out" => json!({ "css": "0 0 0 0" }).to_string(),
         "j/devices" => json!({ "mice": [], "keyboards": [{ "main": true, "layout": "us", "active_keymap": "English (US)" }] }).to_string(),
         "/dispatch hl.dsp.exit()" => {
             still_here();
@@ -86,6 +88,9 @@ fn answer(asked: &str) -> String {
                 host().focus(&window);
             } else if let Some(key) = within("key = \"", "\"") {
                 super::press(&key);
+            } else if asked.contains("speshell_room") {
+                let room = within("left = ", " ").and_then(|left| left.parse().ok()).unwrap_or(0);
+                host().room(within("r[", "-").and_then(|id| id.parse().ok()).unwrap_or(0), room);
             } else if asked.starts_with("/eval hl.monitor(") {
                 if !as_it_is(asked) {
                     return "error: This screen is a page in your browser.".into();

@@ -1,4 +1,5 @@
 //! Shared shell services and event-loop helpers.
+pub mod behind;
 pub mod bus;
 pub mod cli;
 pub mod compositor;

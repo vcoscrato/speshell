@@ -6,7 +6,7 @@ mod drawer;
 mod markdown;
 mod tex;
 
-pub(crate) use drawer::{close, open, placed};
+pub(crate) use drawer::{close, follow, open, placed, shown};
 use std::{cell::RefCell, collections::BTreeSet, fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 
 use slint::SharedString;

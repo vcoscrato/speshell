@@ -98,6 +98,8 @@ export component NotesWindow inherits Window {
     property <float> reveal: 0;
     animate reveal { duration: root.entered ? Theme.anim : Theme.anim-exit; easing: ease-out; }
     callback dismiss();
+    // As dismiss, along with the dashboard.
+    callback escape();
     callback exited();
     callback select(string);
     callback create();
@@ -267,7 +269,7 @@ export component NotesWindow inherits Window {
             let back = e.modifiers.shift || e.text == Key.Backtab;
             if e.text == Key.Escape {
                 if root.searching || root.mode == Mode.menu { root.resume-view(); }
-                else { root.dismiss(); }
+                else { root.escape(); }
                 return accept;
             }
             if ctrl && key == "w" { root.dismiss(); return accept; }

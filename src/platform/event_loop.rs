@@ -6,7 +6,9 @@ use std::{
     time::Duration,
 };
 
+use async_signal::{Signal, Signals};
 use calloop_wayland_source::WaylandSource;
+use futures_lite::StreamExt;
 use slint::Window;
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use wayland_client::{
@@ -19,7 +21,7 @@ use crate::themes::wallpaper::Source;
 
 use super::{
     Shell, SlintPlatform, gl,
-    listeners::{Dim, emit_caps_lock, emit_outputs_changed},
+    listeners::{Shade, emit_caps_lock, emit_outputs_changed},
     proxy::Proxy,
     sync_pending,
 };
@@ -62,7 +64,7 @@ fn asked() -> bool {
     ASKED.with_borrow(|asked| !asked.is_empty())
 }
 
-pub fn set_dim(dim: Option<Dim>) {
+pub fn set_dim(dim: Option<Shade>) {
     ask(Some("dim"), move |shell| shell.set_dim(dim));
 }
 pub fn set_wallpaper(paint: Option<Source>) {
@@ -158,6 +160,13 @@ pub fn init() {
     LOCK_SUPPORTED.set(shell.lock.supported());
     GAMMA_SUPPORTED.set(shell.gamma.supported());
     LOOP.set(Some(EventLoop { inner, shell, proxy }));
+    // systemd stops it so: it ends as it does when asked to quit.
+    if let Ok(mut signals) = Signals::new([Signal::Term]) {
+        let _ = slint::spawn_local(async move {
+            signals.next().await;
+            let _ = slint::quit_event_loop();
+        });
+    }
 }
 
 pub(super) fn run() -> ! {

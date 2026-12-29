@@ -16,7 +16,7 @@ use web_sys::{CanvasRenderingContext2d, Document, Element, HtmlCanvasElement, Ht
 use super::{
     LayerWindow, WindowKind, adapters, clipboard,
     events::set_caps_lock,
-    listeners::{Dim, emit_dim_clicked, emit_wallpaper_shown},
+    listeners::{Shade, emit_dim_clicked, emit_clicked, emit_wallpaper_shown},
     mark_sync, resize, wake,
 };
 use crate::{core::pictures, themes::wallpaper::Source};
@@ -34,6 +34,9 @@ extern "C" {
     pub fn focus(this: &Host, window: &str);
     #[wasm_bindgen(method)]
     pub fn workspace(this: &Host, id: i32);
+    /// The one workspace whose windows leave room at the left, 0 for none.
+    #[wasm_bindgen(method)]
+    pub fn room(this: &Host, workspace: i32, room: i32);
     /// Text for the app that has the keyboard.
     #[wasm_bindgen(method)]
     pub fn paste(this: &Host, text: &str);
@@ -235,9 +238,9 @@ pub(super) fn set_night_light(kelvin: Option<u32>) {
     style(&screen.night, &[("background", &color)]);
 }
 
-pub(super) fn set_dim(dim: Option<Dim>) {
+pub(super) fn set_dim(dim: Option<Shade>) {
     let Some(screen) = the() else { return };
-    let Some(([r, g, b, a], _, hole)) = dim else {
+    let Some(([r, g, b, a], _, holes)) = dim else {
         return screen.dim.take().iter().for_each(Element::remove);
     };
     let made = screen.dim.borrow().clone();
@@ -252,10 +255,11 @@ pub(super) fn set_dim(dim: Option<Dim>) {
     // Slint's is premultiplied.
     let part = |c: f32| if a > 0.0 { c / a * 255.0 } else { 0.0 };
     let color = format!("rgb({} {} {} / {a})", part(r), part(g), part(b));
-    let clip = hole.map_or("none".into(), |(x, y, w, h)| {
+    let holes = holes.iter().map(|(x, y, w, h)| {
         let (right, bottom) = (x + w, y + h);
-        format!("polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, {x}px {y}px, {right}px {y}px, {right}px {bottom}px, {x}px {bottom}px, {x}px {y}px)")
+        format!(", {x}px {y}px, {right}px {y}px, {right}px {bottom}px, {x}px {bottom}px, {x}px {y}px, 0 0")
     });
+    let clip = format!("polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0{})", holes.collect::<String>());
     style(&shade, &[("background", &color), ("clip-path", &clip)]);
 }
 
@@ -427,6 +431,7 @@ impl LayerWindow {
             }
             "pointerup" => {
                 send(WindowEvent::PointerReleased { position, button });
+                emit_clicked(&self.window);
                 if touch {
                     send(WindowEvent::PointerExited);
                 }

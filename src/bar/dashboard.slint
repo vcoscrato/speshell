@@ -4,7 +4,7 @@
 import { Theme } from "../components/theme.slint";
 import { Surface, SurfaceShadow, Label, Keys, ScrollHandle } from "../components/base.slint";
 import { IconButton } from "../components/controls.slint";
-import { Media, NowPlayingRow } from "../audio/media.slint";
+import { Media, MediaPanel } from "../audio/media.slint";
 import { Calendar, Clock, ClockSky } from "../clock/clock.slint";
 import { Timers } from "../clock/timer.slint";
 import { Workspaces } from "../core/compositor.slint";
@@ -111,7 +111,7 @@ export component Dashboard inherits Rectangle {
     changed month-room => { root.looked-through = root.looked-at; }
     changed away => { root.keep(); }
     // What plays has its place under the month before it comes.
-    property <length> month-room: root.zone-height - root.gap - row.min-height;
+    property <length> month-room: root.zone-height - root.gap - player.side;
     property <bool> plays: Media.state.available && root.calendar-height <= root.month-room;
     // A panel has a field open, or a menu on its way, whose focus goes with it.
     property <bool> asking: root.page == PanelName.weather ? Weather.editing-location
@@ -163,7 +163,7 @@ export component Dashboard inherits Rectangle {
             IconButton {
                 x: parent.width - self.width - 9px; y: 9px; size: Bar.size; icon: "pin"; tint: sky.ink; checked: root.pinned;
                 checked-fill: sky.ink.with-alpha(0.2); hover-fill: sky.ink.with-alpha(0.14); tooltip-below: true;
-                label: root.pinned ? "Unpin" : "Keep beside the windows"; clicked => { root.pin(); }
+                label: root.pinned ? "Unpin" : Workspaces.list(Bar.monitor).length > 0 ? "Keep on this workspace" : "Keep beside the windows"; clicked => { root.pin(); }
             }
         }
         strip := Strip { y: parent.height - self.height; }
@@ -177,8 +177,8 @@ export component Dashboard inherits Rectangle {
             calendar := Calendar { y: 0; width: parent.width; height: self.preferred-height; room: root.month-room; }
         }
         playing := Card {
-            y: root.calendar-height + root.gap; height: row.min-height; visible: root.plays;
-            row := NowPlayingRow { width: 100%; clicked => { Panels.toggle(PanelName.media, Bar.monitor, 0px); } }
+            y: root.calendar-height + root.gap; height: player.side; visible: root.plays;
+            player := MediaPanel { width: 100%; }
         }
     }
     // The next Tab from here goes into the panel. In the card, the focus would scroll to it.

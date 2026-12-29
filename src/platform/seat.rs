@@ -221,7 +221,11 @@ impl PointerHandler for Shell {
                     WindowEvent::PointerScrolled { position, delta_x: delta(horizontal), delta_y: delta(vertical) }
                 }
             };
+            let clicked = matches!(slint_event, WindowEvent::PointerReleased { .. });
             window.window.dispatch_event(slint_event);
+            if clicked {
+                listeners::emit_clicked(&window.window);
+            }
         }
         self.apply_cursor();
     }

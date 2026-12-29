@@ -41,7 +41,7 @@ from the Power panel or with `speshell relaunch`. Other compositors with layer-s
 - **Super+Space** opens the launcher. Type to find anything. `=` calculates, `?` searches the web and `!` lists shortcuts.
 - **Super+A** slides the dashboard in from the left: the clock, workspaces, tray, your bar's buttons, the calendar and
   what's playing. The buttons open and scroll as they do on the bar, and the bell has a dot when something is new.
-  Escape or the mouse's Back button goes back. It can also be pinned beside your windows.
+  Escape or the mouse's Back button goes back. It can also be pinned to a workspace, beside its windows.
 - **Super+N** opens your notes, kept as text files in `~/.local/share/speshell/notes`.
 - **Super+D** dictates. Press again to review, and again to type it. The launcher finds your last five
   under "dictation" until you log out, even those you discarded.

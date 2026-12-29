@@ -15,7 +15,7 @@ use std::{
 use slint::{ComponentHandle, ModelRc, SharedString};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
-use crate::core::{Task, compositor, icon_theme, launch, paths, settings, windows};
+use crate::core::{Task, behind, compositor, icon_theme, launch, paths, settings, windows};
 use crate::platform::{self, LayerSpec, with_spec};
 use crate::themes::{self, fx};
 use crate::tools::{Tool, UNMAPPED};
@@ -228,7 +228,7 @@ impl Launcher {
         }
         let _ = window.show();
         if !stage {
-            platform::set_dim(Some((themes::backdrop(), screen, None)));
+            behind::put("launcher", Some(themes::backdrop()), screen, None);
         }
         self.publish();
     }
@@ -256,7 +256,7 @@ impl Launcher {
         } else {
             let _ = window.hide();
         }
-        platform::set_dim(None);
+        behind::remove("launcher");
         self.search.borrow_mut().close();
         self.preview.borrow_mut().clear(self);
         self.publish();

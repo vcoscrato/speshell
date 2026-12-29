@@ -9,6 +9,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    io::{Read, Write},
     os::unix::net::{SocketAddr, UnixStream},
     path::PathBuf,
     process::Stdio,
@@ -69,6 +70,27 @@ async fn json<T: DeserializeOwned>(what: &str) -> Option<T> {
 struct WorkspaceRef {
     id: i32,
     name: String,
+}
+
+impl WorkspaceRef {
+    /// What tells it from the others: a number stays as a workspace is renamed.
+    fn key(&self) -> String {
+        if self.id > 0 { self.id.to_string() } else { self.name.clone() }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawWorkspaceRule {
+    workspace_string: String,
+    #[serde(default)]
+    enabled: bool,
+    gaps_out: Option<[i32; 4]>,
+}
+
+#[derive(Deserialize)]
+struct RawGaps {
+    css: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -180,6 +202,12 @@ thread_local! {
     static MODELS: RefCell<HashMap<String, Rc<VecModel<Workspace>>>> = RefCell::new(HashMap::new());
     static FOCUSED: RefCell<String> = const { RefCell::new(String::new()) };
     static WORKSPACES_SYNC: Coalesce = Coalesce::default();
+    /// The workspace in front on each screen, by its key.
+    static FRONT: RefCell<HashMap<String, String>> = RefCell::default();
+    static FRONT_LISTENERS: Listeners = const { Listeners::new() };
+    /// The workspace that keeps room at its left, and how much.
+    static ROOM: RefCell<Option<(String, i32)>> = const { RefCell::new(None) };
+    static ROOM_SYNC: Coalesce = Coalesce::default();
     static OUTPUT_LISTENERS: Listeners = const { Listeners::new() };
     static RELOAD_LISTENERS: Listeners = const { Listeners::new() };
     static FOCUS_LISTENERS: Listeners = const { Listeners::new() };
@@ -201,6 +229,11 @@ pub fn on_reloaded(f: impl Fn() + 'static) {
 /// Another screen took the focus.
 pub fn on_focus_changed(f: impl Fn() + 'static) {
     FOCUS_LISTENERS.with(|l| l.add(Rc::new(f)));
+}
+
+/// Another workspace came to the front of a screen.
+pub fn on_front_changed(f: impl Fn() + 'static) {
+    FRONT_LISTENERS.with(|l| l.add(Rc::new(f)));
 }
 
 /// The keyboard layout or the input devices changed.
@@ -262,6 +295,64 @@ async fn read_workspaces() {
         crate::components::sync_rows(&model(&monitor), list);
     }
     focus_from(&monitors);
+    let front = fronts(&monitors);
+    if FRONT.replace(front.clone()) != front {
+        FRONT_LISTENERS.with(Listeners::notify);
+    }
+}
+
+/// The workspace in front on a screen, where a scratchpad is before the one it covers. It is "" where the compositor
+/// doesn't tell them apart, and None until it has.
+pub fn front(screen: &str) -> Option<String> {
+    if available() { FRONT.with_borrow(|front| front.get(screen).cloned()) } else { Some(String::new()) }
+}
+
+fn fronts(monitors: &[RawMonitor]) -> HashMap<String, String> {
+    let front = |m: &RawMonitor| if m.special_workspace.name.is_empty() { m.active_workspace.key() } else { m.special_workspace.key() };
+    monitors.iter().filter_map(|m| Some((m.name.clone()?, front(m)))).filter(|(_, front)| !front.is_empty()).collect()
+}
+
+/// Has the windows of a workspace leave room at the left of its screen, those of no other. None has them take it back.
+pub fn keep_room(room: Option<(String, i32)>) {
+    if available() && ROOM.replace(room.clone()) != room {
+        apply_room();
+    }
+}
+
+fn apply_room() {
+    ROOM_SYNC.with(|c| {
+        c.run(async || {
+            if let Err(e) = configure(&room_rule().await).await {
+                eprintln!("speshell: {NAME}: {e}");
+            }
+        })
+    });
+}
+
+/// The config's Lua holds on to the rule, for this shell to take it back, or the next after a crash. One that is tried out
+/// beside it has its own.
+fn no_room() -> String {
+    let name = lua_quote(&format!("speshell_room {}", super::ipc::socket_path().display()));
+    format!("local name = {name} if _G[name] then _G[name]:set_enabled(false) end _G[name] = nil")
+}
+
+/// A rule of its own beside the user's for that workspace, which it goes by for the other sides.
+async fn room_rule() -> String {
+    let Some((workspace, room)) = ROOM.with_borrow(Clone::clone) else { return no_room() };
+    let (rules, gaps) = futures_lite::future::zip(json::<Vec<RawWorkspaceRule>>("workspacerules"), json::<RawGaps>("getoption general:gaps_out")).await;
+    let own = rules.unwrap_or_default().into_iter().filter(|r| r.enabled && r.workspace_string == workspace).filter_map(|r| r.gaps_out).next_back();
+    let sides = || gaps?.css.split(' ').map(|side| side.parse().ok()).collect::<Option<Vec<i32>>>()?.try_into().ok();
+    let [top, right, bottom, left] = own.or_else(sides).unwrap_or_default();
+    let of = match workspace.parse::<i32>() {
+        Ok(id) => format!("r[{id}-{id}]"),
+        Err(_) => format!("n[s:{workspace}] n[e:{workspace}]"),
+    };
+    format!(
+        "{} _G[name] = hl.workspace_rule({{ workspace = {}, gaps_out = {{ top = {top}, right = {right}, bottom = {bottom}, left = {} }} }})",
+        no_room(),
+        lua_quote(&of),
+        left + room
+    )
 }
 
 fn focus_from(monitors: &[RawMonitor]) {
@@ -279,14 +370,18 @@ fn on_event(line: &[u8]) {
             workspaces_changed();
         }
         "workspace" | "workspacev2" | "createworkspace" | "createworkspacev2" | "destroyworkspace" | "destroyworkspacev2" | "openwindow" | "closewindow"
-        | "movewindow" | "movewindowv2" | "moveworkspace" | "moveworkspacev2" | "renameworkspace" => workspaces_changed(),
+        | "movewindow" | "movewindowv2" | "moveworkspace" | "moveworkspacev2" | "renameworkspace" | "activespecial" => workspaces_changed(),
         "windowtitle" | "windowtitlev2" if WORKSPACES_SHOWN.get() => workspaces_changed(),
         "activelayout" => DEVICE_LISTENERS.with(Listeners::notify),
         "configreloaded" => {
             DEVICE_LISTENERS.with(Listeners::notify);
+            apply_room();
             RELOAD_LISTENERS.with(Listeners::notify);
         }
-        "monitoradded" | "monitoraddedv2" | "monitorremoved" | "monitorremovedv2" => OUTPUT_LISTENERS.with(Listeners::notify),
+        "monitoradded" | "monitoraddedv2" | "monitorremoved" | "monitorremovedv2" => {
+            workspaces_changed();
+            OUTPUT_LISTENERS.with(Listeners::notify);
+        }
         _ => {}
     }
 }
@@ -547,6 +642,15 @@ pub fn start() {
         return;
     }
     TRACKS_WORKSPACES.set(true);
+    // No loop runs a request by then.
+    crate::platform::on_exit(|| {
+        if let Some(mut stream) = socket(".socket.sock").and_then(|path| UnixStream::connect(path).ok()) {
+            // It answers only one that waits.
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+            let _ = stream.write_all(format!("/eval {}", no_room()).as_bytes()).and_then(|()| stream.read(&mut [0; 64]));
+        }
+    });
+    apply_room();
     listen();
 }
 

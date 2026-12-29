@@ -4,15 +4,15 @@
 //! with the workspaces, the tray and the bar's buttons, and under them the calendar or whichever
 //! panel was asked for. A part declares its panel as a `Panel`, listed in `PANELS` and drawn in
 //! PanelBody. A panel asked for on the screen where the dashboard is open shows in it. A click
-//! outside or Escape closes either, but a dashboard that is pinned, which the windows make room for,
-//! stays until it is asked to go.
+//! outside or Escape closes either. Pinned to a workspace, the dashboard comes and goes with it, and the
+//! windows there make room for it.
 
 use std::cell::{Cell, RefCell};
 
 use slint::ComponentHandle;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
-use crate::core::{compositor, files, ipc, paths, settings, windows};
+use crate::core::{behind, compositor, files, ipc, paths, settings, windows};
 use crate::platform::{self, LayerSpec, with_spec};
 use crate::{PanelName, PanelWindow};
 
@@ -65,9 +65,9 @@ pub(super) struct Open {
 }
 
 impl Open {
-    /// The dashboard has the clock beside any panel.
+    /// The dashboard has the clock beside any panel, and what plays until one is asked for.
     fn shows(&self, name: PanelName) -> bool {
-        self.panel == name || self.dashboard && name == PanelName::Clock
+        self.panel == name || self.dashboard && (name == PanelName::Clock || name == PanelName::Media && self.panel == PanelName::None)
     }
 }
 
@@ -78,14 +78,16 @@ thread_local! {
     static CENTER: Cell<Option<f32>> = const { Cell::new(None) };
     /// The dashboard on its way out, still drawn as it was.
     static LEAVING: RefCell<Option<Open>> = const { RefCell::new(None) };
-    /// The dashboard stays, and windows make room for it.
-    static PINNED: Cell<bool> = const { Cell::new(false) };
+    /// The workspace that has the dashboard beside its windows, "" for all where the compositor doesn't tell them apart.
+    static PIN: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The pinned dashboard was asked to go, until its workspace is left.
+    static PUT_AWAY: Cell<bool> = const { Cell::new(false) };
+    /// How wide it was there last. On another screen it can be wider.
+    static PINNED_WIDTH: Cell<Option<f32>> = const { Cell::new(None) };
     /// A panel asked for by a key has the keyboard in a pinned dashboard too, until a click on a window.
     static HOLDS: Cell<bool> = const { Cell::new(false) };
     /// A pinned dashboard takes no keyboard at first: compositors give theirs to a surface as it comes.
     static YIELDS: Cell<bool> = const { Cell::new(false) };
-    /// What is behind a window that a click closes is there for the panels, not for the launcher or the notes.
-    static DIMS: Cell<bool> = const { Cell::new(false) };
     static SETTLING: slint::Timer = slint::Timer::default();
     static LEFT: slint::Timer = slint::Timer::default();
 }
@@ -117,14 +119,24 @@ pub fn dashboard_open() -> bool {
     OPEN.with(|o| o.borrow().as_ref().is_some_and(|o| o.dashboard))
 }
 
+/// Whether the workspace in front on a screen is the one the dashboard is pinned to.
+fn pinned_on(screen: &str) -> bool {
+    PIN.with_borrow(|pin| pin.is_some() && *pin == compositor::front(screen))
+}
+
 /// Whether the dashboard is open among the windows, which it leaves the screen and the keyboard to.
 fn pinned() -> bool {
-    PINNED.get() && dashboard_open()
+    state().is_some_and(|o| o.dashboard && pinned_on(&o.screen))
 }
 
 /// Whether a pinned dashboard has the keyboard, for a panel that a key asked for.
 pub(super) fn holds() -> bool {
     pinned() && HOLDS.get()
+}
+
+/// Whether a panel's part is in view, asked for or not.
+pub fn shows(name: PanelName) -> bool {
+    state().is_some_and(|o| o.shows(name))
 }
 
 /// The panel asked for, None for what the dashboard opens with.
@@ -193,11 +205,11 @@ pub fn open_at(name: PanelName, screen: &str, x: Option<f32>) {
         return;
     }
     crate::launcher::close();
-    crate::notes::close();
     let screen = resolve(screen);
     if dashboard_on(&screen) {
         return show_page(&window, name, x.is_none());
     }
+    crate::notes::close();
     super::tooltip::hide_for(window.window());
     let was = state();
     CENTER.set(x);
@@ -214,9 +226,17 @@ pub fn open_dashboard(panel: PanelName, screen: &str) {
         return;
     }
     crate::launcher::close();
-    crate::notes::close();
     if dashboard_on(screen) {
-        return show_page(&window, panel, true);
+        show_page(&window, panel, true);
+    } else {
+        bring_dashboard(&window, panel, &resolve(screen));
+        come_forward();
+    }
+}
+
+fn bring_dashboard(window: &PanelWindow, panel: PanelName, screen: &str) {
+    if pinned_on(screen) {
+        PUT_AWAY.set(false);
     }
     super::tooltip::hide_for(window.window());
     let bar = window.global::<crate::Bar>();
@@ -234,11 +254,52 @@ pub fn open_dashboard(panel: PanelName, screen: &str) {
     }
     let panel = page_for(panel);
     HOLDS.set(panel != PanelName::None);
-    turn(&window, Some(Open { screen: screen.into(), panel, dashboard: true }));
+    turn(window, Some(Open { screen: screen.into(), panel, dashboard: true }));
+    window.set_pinned(pinned());
     // It says how wide it has to be before it takes its place.
     platform::instantiate(window.window());
     yield_keyboard();
-    present(&window, Some(screen.into()));
+    present(window, Some(screen.into()));
+    crate::notes::follow();
+}
+
+/// Other workspaces or screens came to the front, or the lock went: the pinned dashboard goes with its own, or comes with it.
+pub fn follow_workspace() {
+    let Some(window) = window() else { return };
+    let focused = compositor::focused_output();
+    let screen = platform::outputs().into_iter().filter(|screen| pinned_on(screen)).min_by_key(|screen| *screen != focused);
+    if screen.is_none() {
+        PUT_AWAY.set(false);
+    }
+    keep_room(&window);
+    if dashboard_open() {
+        let was = window.get_pinned();
+        if was && !pinned() {
+            leave();
+        } else if !was && pinned() {
+            PUT_AWAY.set(false);
+            window.set_pinned(true);
+            HOLDS.set(false);
+            yield_keyboard();
+            follow();
+        }
+    } else if let Some(screen) = screen.filter(|_| !is_open() && !PUT_AWAY.get() && !crate::lock::engaged()) {
+        bring_dashboard(&window, PanelName::None, &screen);
+    }
+}
+
+/// Has the windows of the workspace it is pinned to leave it its place, in front or not, so that none moves as it comes.
+fn keep_room(window: &PanelWindow) {
+    let workspace = PIN.with_borrow(Clone::clone).filter(|workspace| !workspace.is_empty() && !PUT_AWAY.get());
+    if pinned() {
+        PINNED_WIDTH.set(Some(window.get_dashboard_width()));
+    }
+    let width = PINNED_WIDTH.get().unwrap_or_else(|| usual_width(window)) as i32;
+    compositor::keep_room(workspace.map(|workspace| (workspace, width + MARGIN * 2)));
+}
+
+fn usual_width(window: &PanelWindow) -> f32 {
+    WIDTH * window.global::<crate::Theme>().get_text_scale().max(1.0)
 }
 
 /// The clock is there without a panel.
@@ -254,6 +315,21 @@ fn show_page(window: &PanelWindow, name: PanelName, asked: bool) {
     }
     // The next panel, from a button that a key pressed, has the keyboard as the last one did.
     hold(window, panel != PanelName::None && (asked || HOLDS.get()));
+    if asked || panel != PanelName::None {
+        come_forward();
+    }
+}
+
+/// Clicked or asked for again, the dashboard has the keyboard, and the notes no longer.
+fn come_forward() {
+    // Notes on another screen go: a click outside closes both, on the one screen.
+    if crate::notes::placed().is_some_and(|(on, _)| on != screen()) {
+        crate::notes::close();
+    }
+    if behind::raise("panels") {
+        follow();
+        crate::notes::follow();
+    }
 }
 
 /// Leaves the keyboard to the windows as a pinned dashboard comes. A click in it takes it.
@@ -271,12 +347,14 @@ fn yield_keyboard() {
 /// Has a pinned dashboard take the keyboard from the windows, or give it back.
 fn hold(window: &PanelWindow, holds: bool) {
     if HOLDS.replace(holds) != holds && pinned() {
-        if !holds {
-            yield_keyboard();
-        }
-        place(window);
-        dim();
+        if holds { place(window) } else { let_go(window) }
     }
+}
+
+/// The windows have the keyboard again beside a pinned dashboard.
+fn let_go(window: &PanelWindow) {
+    yield_keyboard();
+    place(window);
 }
 
 /// Puts the window in its place, and has it come in where it is to on a screen it wasn't on, or
@@ -287,7 +365,6 @@ fn present(window: &PanelWindow, comes: Option<String>) {
     platform::update_spec(window.window(), |s| s.output = (!screen.is_empty()).then_some(screen));
     let _ = window.show();
     window.set_entered(true);
-    dim();
 }
 
 /// From a panel in the dashboard to what it opened with; a dropdown closes.
@@ -298,20 +375,20 @@ pub fn back() {
     }
 }
 
-/// Escape: out of a submenu and of a panel in the dashboard first.
+/// Escape: out of a submenu and of a panel in the dashboard first. Then the notes go too.
 fn dismiss() {
     let Some(open) = state().filter(|o| o.dashboard) else { return close() };
     if open.panel == PanelName::TrayMenu && super::tray_menu::back() {
         return;
     }
+    if open.panel != PanelName::None {
+        return back();
+    }
+    crate::notes::close();
     match window() {
         // Pinned it stays, and the windows have the keyboard again.
-        Some(window) if open.panel == PanelName::None && pinned() => {
-            yield_keyboard();
-            place(&window);
-        }
-        _ if open.panel == PanelName::None => close(),
-        _ => back(),
+        Some(window) if pinned() => let_go(&window),
+        _ => close(),
     }
 }
 
@@ -333,26 +410,16 @@ fn align(name: PanelName, screen: &str, x: f32) {
     }
 }
 
-/// What is behind the window and closes it on a click outside, with a hole for the bar, so a click on
-/// another button swaps the panel. It is clear: the windows stay readable. A pinned dashboard leaves
-/// them the clicks too.
-pub(super) fn dim() {
+/// What is behind the window and closes it on a click outside, but on the bar, where another button swaps the panel. It is
+/// clear: the windows stay readable. A pinned dashboard leaves them the clicks too.
+fn dim() {
     let Some(Open { screen, .. }) = state() else { return };
-    if pinned() && !HOLDS.get() {
-        return undim();
-    }
-    let hole = super::enabled().then(|| {
-        let (x, y, width, height) = super::rect(&screen);
-        (x as i32, y as i32, width as i32, height as i32)
-    });
-    DIMS.set(true);
-    platform::set_dim(Some(([0.0; 4], (!screen.is_empty()).then_some(screen), hole)));
-}
-
-fn undim() {
-    if DIMS.take() {
-        platform::set_dim(None);
-    }
+    let shade = (!pinned() || HOLDS.get()).then_some([0.0; 4]);
+    // All of the dashboard's side: what is behind it for the notes may have come after it. A dropdown is alone.
+    let top = if super::at_top() { super::keeps() } else { 0 };
+    let height = platform::screen_size(Some(&screen)).1 - super::keeps();
+    let width = window().filter(|_| dashboard_open()).map_or(0, |window| window.get_dashboard_width() as i32);
+    behind::put("panels", shade, (!screen.is_empty()).then_some(screen), Some((MARGIN, top + MARGIN, width, height - MARGIN * 2)));
 }
 
 /// The dropdown's left edge: centred on its button, kept on the screen; at the left on a
@@ -373,27 +440,33 @@ fn place(window: &PanelWindow) {
     let room = window.global::<crate::Shadow>().get_room() as i32;
     if dashboard_open() {
         let most = (platform::screen_size(Some(&screen())).0 - MARGIN * 2) as f32;
-        let width = (WIDTH * window.global::<crate::Theme>().get_text_scale().max(1.0)).max(window.get_dashboard_least()).min(most).ceil();
+        let width = usual_width(window).max(window.get_dashboard_least()).min(most).ceil();
         window.set_dashboard_width(width);
         window.set_dashboard_margin(MARGIN as f32);
-        let keyboard = match (pinned() && !HOLDS.get(), YIELDS.get()) {
-            (false, _) => KeyboardInteractivity::Exclusive,
-            (true, true) => KeyboardInteractivity::None,
-            (true, false) => KeyboardInteractivity::OnDemand,
+        dim();
+        let among_windows = pinned() && !HOLDS.get();
+        let keyboard = if among_windows && !crate::notes::shown() {
+            if YIELDS.get() { KeyboardInteractivity::None } else { KeyboardInteractivity::OnDemand }
+        } else if behind::is_last("panels") {
+            KeyboardInteractivity::Exclusive
+        } else {
+            KeyboardInteractivity::None
         };
-        let pinned = pinned();
+        keep_room(window);
+        let everywhere = pinned() && PIN.with_borrow(|pin| pin.as_deref() == Some(""));
         return platform::update_spec(window.window(), |s| {
             s.anchor = Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT;
             s.margin = (MARGIN, 0, MARGIN, MARGIN);
             s.size = (width as u32, 0);
             s.room = (MARGIN, room, MARGIN, MARGIN);
-            // Any compositor keeps its windows from the zone, which has the same room on both sides.
-            s.exclusive_zone = if pinned { width as i32 + MARGIN } else { 0 };
-            s.layer = if keyboard == KeyboardInteractivity::Exclusive { Layer::Overlay } else { Layer::Top };
+            // Any compositor keeps the windows of every workspace from the zone, which has the same room on both sides.
+            s.exclusive_zone = if everywhere { width as i32 + MARGIN } else { 0 };
+            s.layer = if among_windows { Layer::Top } else { Layer::Overlay };
             s.keyboard = keyboard;
             s.input = true;
         });
     }
+    dim();
     let left = left(window);
     let (top, reach) = (super::at_top(), super::reach() + MARGIN);
     window.set_from_bottom(!top);
@@ -418,7 +491,6 @@ pub fn follow() {
         window.global::<crate::Bar>().set_widgets(super::dashboard_widgets());
     }
     place(&window);
-    dim();
 }
 
 /// Where the window is: its screen, and its top-left there, off the bar and the shadow's room.
@@ -479,7 +551,7 @@ fn command(args: &str) -> Option<String> {
         }),
         id => asked(id).map(|name| {
             toggle(name, "", None);
-            if state().is_some_and(|o| o.shows(name)) { "open" } else { "closed" }.into()
+            if shows(name) { "open" } else { "closed" }.into()
         }),
     };
     Some(done.unwrap_or_else(|why| why))
@@ -490,13 +562,13 @@ pub const COMMAND: ipc::Command = ipc::Command::new("panel", "[list | open NAME 
 /// Opens the dashboard on the focused screen, coming from another; closes it where it is open.
 fn toggle_dashboard() {
     let screen = compositor::focused_output();
-    if dashboard_on(&screen) { leave() } else { open_dashboard(PanelName::None, &screen) }
+    if dashboard_on(&screen) { put_away() } else { open_dashboard(PanelName::None, &screen) }
 }
 
 fn dashboard_command(args: &str) -> Option<String> {
     let (verb, page) = args.split_once(' ').map_or((args, ""), |(v, n)| (v, n.trim()));
     match (verb, page) {
-        ("close", "") if dashboard_open() => leave(),
+        ("close", "") if dashboard_open() => put_away(),
         ("close", "") => {}
         ("open" | "pin", "") | ("" | "toggle", "") if crate::lock::engaged() => return Some(crate::lock::REFUSAL.into()),
         ("open", "") => open_dashboard(PanelName::None, &compositor::focused_output()),
@@ -520,9 +592,12 @@ fn dashboard_command(args: &str) -> Option<String> {
 pub const DASHBOARD: ipc::Command = ipc::Command::new("dashboard", "[open [PANEL] | toggle | close | pin]", dashboard_command).public("toggle");
 
 /// A click beside the panel or the dashboard.
-fn left_alone() {
+pub fn left_alone() {
     match window() {
-        Some(window) if pinned() => hold(&window, false),
+        Some(window) if pinned() => {
+            HOLDS.set(false);
+            let_go(&window);
+        }
         _ => close(),
     }
 }
@@ -531,27 +606,39 @@ fn pin_path() -> std::path::PathBuf {
     paths::data_dir().join("dashboard.json")
 }
 
-fn was_pinned() -> bool {
-    let saved = std::fs::read_to_string(pin_path()).ok().and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
-    saved.is_some_and(|saved| saved["pinned"] == true)
+fn saved_pin() -> Option<String> {
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(pin_path()).ok()?).ok()?;
+    saved["workspace"].as_str().map(str::to_string)
 }
 
-/// Pins the dashboard beside the windows, or lets it go over them again. It opens as it was left.
+/// Pins the dashboard to the workspace it is on, away from any other, or lets it go over the windows again.
 fn pin() {
-    // Over the windows, it takes the place of these.
+    let Some(front) = compositor::front(&screen()) else { return };
     crate::launcher::close();
-    crate::notes::close();
-    PINNED.set(!PINNED.get());
+    PIN.set((!pinned()).then_some(front));
+    PUT_AWAY.set(false);
     HOLDS.set(false);
     let path = pin_path();
-    if let Err(e) = files::write_atomic(&path, serde_json::json!({ "pinned": PINNED.get() }).to_string()) {
+    if let Err(e) = files::write_atomic(&path, serde_json::json!({ "workspace": PIN.with_borrow(Clone::clone) }).to_string()) {
         eprintln!("speshell: {}: {e}", path.display());
     }
     if let Some(window) = window() {
-        window.set_pinned(PINNED.get());
+        window.set_pinned(pinned());
     }
     yield_keyboard();
     follow();
+    if !pinned() {
+        come_forward();
+    }
+}
+
+/// Closes the dashboard as its key does. Pinned, it is back the next time its workspace comes to the front.
+fn put_away() {
+    if let Some(window) = window().filter(|_| pinned()) {
+        PUT_AWAY.set(true);
+        keep_room(&window);
+    }
+    leave();
 }
 
 /// Closes what is over the windows, as something else begins. A pinned dashboard isn't, and only its panel goes.
@@ -563,7 +650,7 @@ pub fn close() {
 fn leave() {
     let Some(window) = window().filter(|_| is_open()) else { return };
     super::tooltip::hide_for(window.window());
-    undim();
+    behind::remove("panels");
     if !dashboard_open() {
         turn(&window, None);
         return gone(&window);
@@ -571,6 +658,7 @@ fn leave() {
     LEAVING.set(OPEN.take());
     mark(PanelName::None, "");
     super::activity::follow();
+    crate::notes::follow();
     // The windows have the screen and the keyboard back at once. Should it come back, a change of layer puts it over the new dim.
     platform::update_spec(window.window(), |s| {
         s.layer = Layer::Top;
@@ -595,7 +683,11 @@ fn gone(window: &PanelWindow) {
     // A hidden window has no frame to let go of the panel in. One of its buttons may be what
     // closes it, so not yet.
     let window = window.clone_strong();
-    slint::Timer::single_shot(std::time::Duration::ZERO, move || platform::instantiate(window.window()));
+    slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+        platform::instantiate(window.window());
+        // It may have been on another screen than where it is pinned.
+        follow_workspace();
+    });
 }
 
 pub fn start() {
@@ -613,9 +705,12 @@ pub fn start() {
         }
     });
     window.on_pin(pin);
-    window.on_left_alone(left_alone);
-    PINNED.set(was_pinned());
-    window.set_pinned(PINNED.get());
+    // It is outside of the notes too.
+    window.on_left_alone(|| {
+        crate::notes::close();
+        left_alone();
+    });
+    PIN.set(saved_pin());
     // Its strip's, closer than the bar's to have them in one row.
     window.global::<crate::Bar>().set_state(crate::BarState { spacing: 2.0, ..window.global::<crate::Bar>().get_state() });
     platform::keep_focus(window.window(), {
@@ -636,6 +731,16 @@ pub fn start() {
     settings::on_change(|_| follow());
     platform::on_dim_clicked(left_alone);
     platform::on_back(turn_back);
+    compositor::on_front_changed(follow_workspace);
+    platform::on_outputs_changed(follow_workspace);
+    // With a config that was put right only now, the screens have been there for long.
+    slint::Timer::single_shot(std::time::Duration::ZERO, follow_workspace);
+    platform::on_clicked(|clicked| {
+        let beside_notes = crate::notes::placed().is_some_and(|(on, _)| on == screen());
+        if beside_notes && self::window().is_some_and(|w| std::ptr::eq(w.window(), clicked)) {
+            come_forward();
+        }
+    });
     // Its screen went, and its surface with it.
     platform::on_closed(|closed| {
         if self::window().is_some_and(|w| std::ptr::eq(w.window(), closed)) {

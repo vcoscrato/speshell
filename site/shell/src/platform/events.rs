@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use slint::Window;
 
 use super::{
-    listeners::{Dim, emit_caps_lock},
+    listeners::{Shade, emit_caps_lock},
     screens, wake,
 };
 use crate::themes::wallpaper::Source;
@@ -39,7 +39,7 @@ pub(super) fn asked() -> bool {
 /// The page gives an app the keyboard as soon as it is asked.
 pub async fn settled() {}
 
-pub fn set_dim(dim: Option<Dim>) {
+pub fn set_dim(dim: Option<Shade>) {
     ask(Some("dim"), move || screens::set_dim(dim));
 }
 

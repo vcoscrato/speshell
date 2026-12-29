@@ -26,7 +26,9 @@ pub use event_loop::{
 pub use idle::{
     IdleWatchId, idle_inhibit_supported, idle_inhibited, idle_inhibitor_active, idle_notify_supported, set_idle_inhibited, unwatch_idle, watch_idle,
 };
-pub use listeners::{LockEvent, on_back, on_caps_lock, on_closed, on_dim_clicked, on_gamma_failed, on_lock, on_outputs_changed, on_wallpaper_shown};
+pub use listeners::{
+    LockEvent, Rect, Shade, on_back, on_caps_lock, on_clicked, on_closed, on_dim_clicked, on_gamma_failed, on_lock, on_outputs_changed, on_wallpaper_shown,
+};
 pub use spec::{LayerSpec, with_lock, with_spec};
 use spec::{WindowKind, next_kind};
 use wallpaper::{Painted, Still};
@@ -558,7 +560,7 @@ struct Dim {
     leaving: bool,
     size: (u32, u32),
     output: Option<String>,
-    hole: Option<(i32, i32, i32, i32)>,
+    holes: Vec<Rect>,
 }
 
 impl Dim {
@@ -921,14 +923,14 @@ impl Shell {
         self.surfaces.iter().any(|s| s.mapped.is_some() && (s.adapter.window.has_active_animations() || s.adapter.hook_animating.get()))
     }
 
-    pub fn set_dim(&mut self, dim: Option<listeners::Dim>) {
+    pub fn set_dim(&mut self, dim: Option<Shade>) {
         match (dim, &mut self.dim) {
-            (Some((rgba, output, hole)), Some(dim)) if dim.output == output => {
+            (Some((rgba, output, holes)), Some(dim)) if dim.output == output => {
                 dim.turn(rgba);
-                (dim.hole, dim.leaving) = (hole, false);
+                (dim.holes, dim.leaving) = (holes, false);
                 self.paint_dim();
             }
-            (Some((rgba, output, hole)), _) => {
+            (Some((rgba, output, holes)), _) => {
                 let (Some(_), Some(viewporter)) = (&self.single_pixel, &self.viewporter) else { return };
                 let Some(on) = output_wanted(&self.output_state, output.as_deref()) else {
                     self.dim = None;
@@ -938,7 +940,7 @@ impl Shell {
                 let viewport = viewporter.get_viewport(layer.wl_surface(), &self.qh, Noop);
                 layer.commit();
                 self.dim =
-                    Some(Dim { layer, viewport, buffer: None, from: [0.0; 4], to: rgba, since: Instant::now(), leaving: false, size: (0, 0), output, hole });
+                    Some(Dim { layer, viewport, buffer: None, from: [0.0; 4], to: rgba, since: Instant::now(), leaving: false, size: (0, 0), output, holes });
             }
             (None, Some(dim)) => {
                 dim.turn([0.0; 4]);
@@ -969,11 +971,13 @@ impl Shell {
         let c = |v: f32| (v.clamp(0.0, 1.0) as f64 * u32::MAX as f64) as u32;
         let buffer = spb.create_u32_rgba_buffer(c(rgba[0]), c(rgba[1]), c(rgba[2]), c(rgba[3]), &self.qh, Noop);
         let surface = dim.layer.wl_surface();
-        let input = if dim.leaving { Some((0, 0, dim.size.0 as i32, dim.size.1 as i32)) } else { dim.hole }.and_then(|(x, y, w, h)| {
-            let region = region(&self.compositor, &[(0, 0, dim.size.0 as i32, dim.size.1 as i32)])?;
-            region.subtract(x, y, w, h);
-            Some(region)
-        });
+        let whole = (0, 0, dim.size.0 as i32, dim.size.1 as i32);
+        let input = region(&self.compositor, &[whole]);
+        if let Some(input) = &input {
+            for (x, y, w, h) in if dim.leaving { std::slice::from_ref(&whole) } else { &dim.holes } {
+                input.subtract(*x, *y, *w, *h);
+            }
+        }
         surface.set_input_region(input.as_ref().map(Region::wl_region));
         surface.attach(Some(&buffer), 0, 0);
         dim.viewport.set_destination(dim.size.0 as i32, dim.size.1 as i32);

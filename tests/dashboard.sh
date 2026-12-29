@@ -119,13 +119,36 @@ shell launcher open
 sleep 0.5
 keys -k Escape
 wait_for_reply bare showing
+
+# The notes are open beside it: the last to come or to be clicked has the keyboard, and Escape closes both.
+notes_text() { shell notes get; }
+shell notes open
+shell notes create Beside
 shell dashboard open
 shell notes open
 sleep 0.5
-shell dashboard open
+keys 'both'
+wait_for_reply both notes_text
 wait_for_reply overview showing
+python /click.py 230 80
+keys 'lost'
+python /click.py 1700 500
+keys ' ways'
+wait_for_reply 'both ways' notes_text
 keys -k Escape
 wait_for_reply bare showing
+shell notes open
+shell dashboard open
+sleep 0.5
+keys -k Escape
+wait_for_reply bare showing
+# Under its cards is outside too, also when the click takes the keyboard from the notes.
+shell dashboard open
+shell notes open
+sleep 0.5
+python /click.py 230 1040
+wait_for_reply bare showing
+shell notes delete Beside
 
 for _ in {1..10}; do shell dashboard; done
 wait_for_reply bare showing

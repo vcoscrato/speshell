@@ -48,11 +48,6 @@ component PlayButton inherits IconButton {
     clicked => { Media.toggle(); }
 }
 
-component NextButton inherits IconButton {
-    icon: "media-next"; label: "Next track"; tint: Theme.text;
-    clicked => { Media.next(); }
-}
-
 // One hit target, including the playback indicator. The full transport lives in the panel.
 export component NowPlayingButton inherits BarButton {
     property <MediaState> s: Media.state;
@@ -88,70 +83,50 @@ component Transport inherits HorizontalLayout {
     property <MediaState> s: Media.state;
     alignment: center; cross-axis-alignment: center; spacing: Theme.spacing-medium;
     IconButton {
-        size: 40px; icon-size: 22px; tint: Theme.text;
+        size: 34px; icon-size: 20px; tint: Theme.text;
         icon: "media-previous"; label: "Previous track"; enabled: root.s.can-previous;
         clicked => { Media.previous(); }
     }
-    PlayButton { primary: true; size: 46px; icon-size: 22px; enabled: root.s.can-toggle; }
-    NextButton { size: 40px; icon-size: 22px; enabled: root.s.can-next; }
+    PlayButton { primary: true; size: 40px; icon-size: 20px; enabled: root.s.can-toggle; }
+    IconButton {
+        size: 34px; icon-size: 20px; tint: Theme.text;
+        icon: "media-next"; label: "Next track"; enabled: root.s.can-next;
+        clicked => { Media.next(); }
+    }
 }
 
+// What plays, as large whatever it is.
 export component MediaPanel inherits HorizontalLayout {
     property <MediaState> s: Media.state;
     property <float> aspect: Media.cover.width / max(1, Media.cover.height);
-    property <length> side: max(216px, content.preferred-height);
+    out property <length> side: 82px + Theme.line-title + Theme.line-caption * 2;
     if !root.s.available: VerticalLayout {
         width: Theme.panel-width; padding: Theme.spacing-large;
         EmptyState { icon: "media"; title: "Nothing playing"; detail: "Music and videos you play show up here."; }
     }
-    // The cover fills its end of the panel; a video's is wider. In the dashboard's column it gives of its sides.
+    // The cover fills its end of the panel; a video's is wider.
     if root.s.available && Media.cover.width > 0: Rectangle {
-        min-width: 132px; preferred-width: 216px * clamp(root.aspect, 1, 1.35); max-width: self.preferred-width; height: root.side; clip: true;
+        width: root.side * clamp(root.aspect, 1, 1.35); height: root.side; clip: true;
         Image { width: 100%; height: 100%; source: Media.cover; image-fit: cover; }
     }
     if root.s.available && Media.cover.width == 0: Rectangle {
-        width: 132px; height: root.side; background: Theme.card;
-        Icon { name: "media"; size: 52px; tint: Theme.highlight; }
+        width: root.side; height: root.side; background: Theme.card;
+        Icon { name: "media"; size: 48px; tint: Theme.highlight; }
     }
-    content := VerticalLayout {
-        visible: root.s.available; horizontal-stretch: 1;
-        min-width: root.s.available ? 224px : 0px; preferred-width: root.s.available ? 284px * max(1, Theme.text-scale) : 0px;
-        padding: root.s.available ? Theme.spacing-large : 0px; padding-left: root.s.available ? 20px : 0px;
-        alignment: space-between; spacing: Theme.spacing-small;
-        if root.s.available: VerticalLayout {
-            spacing: Theme.spacing-micro;
-            Label { role: LabelRole.heading; text: root.s.title != "" ? root.s.title : "Unknown track"; wrap: word-wrap; max-lines: 2; }
-            if root.s.detail != "": Label { text: root.s.detail; color: Theme.subtext; wrap: word-wrap; max-lines: 2; }
-        }
-        if root.s.available && root.s.length > 0: playback := VerticalLayout {
-            property <float> shown: Media.position;
-            TrackPosition { value <=> playback.shown; }
-            HorizontalLayout {
-                Label { role: LabelRole.caption; text: Media.clock(playback.shown); horizontal-stretch: 1; }
-                Label { role: LabelRole.caption; text: Media.clock(root.s.length); horizontal-stretch: 0; }
-            }
-        }
-        if root.s.available: Transport { }
-    }
-}
-
-// What plays in a line, for the dashboard. A click asks for the rest.
-export component NowPlayingRow inherits Pressable {
-    property <MediaState> s: Media.state;
-    property <length> art-side: 38px;
-    accessible-role: button; accessible-label: "Now playing";
-    min-height: max(root.art-side, Theme.line-title + Theme.line-caption) + 18px; max-height: self.min-height;
-    Rectangle { background: Theme.card.with-alpha(root.hovered ? 1 : 0); animate background { duration: Theme.anim-fast; } }
-    HorizontalLayout {
-        padding-left: 10px; padding-right: Theme.spacing-medium; spacing: Theme.spacing-medium; cross-axis-alignment: center;
-        CoverArt { side: root.art-side; radius: 10px; }
+    if root.s.available: VerticalLayout {
+        horizontal-stretch: 1; min-width: 200px; preferred-width: 284px * max(1, Theme.text-scale);
+        padding: Theme.spacing-medium; padding-left: Theme.spacing-large; padding-right: Theme.spacing-large; alignment: space-between;
         VerticalLayout {
-            horizontal-stretch: 1;
             Label { role: LabelRole.title; text: root.s.title != "" ? root.s.title : "Unknown track"; min-width: 0px; }
             if root.s.detail != "": Label { role: LabelRole.caption; text: root.s.detail; min-width: 0px; }
         }
-        if root.s.can-toggle: PlayButton { tint: Theme.text; hover-fill: Theme.card-hover; }
-        if root.s.can-next: NextButton { hover-fill: Theme.card-hover; }
+        if root.s.length > 0: playback := HorizontalLayout {
+            property <float> shown: Media.position;
+            spacing: Theme.spacing-small; cross-axis-alignment: center;
+            Label { role: LabelRole.caption; text: Media.clock(playback.shown); horizontal-stretch: 0; }
+            TrackPosition { value <=> playback.shown; horizontal-stretch: 1; }
+            Label { role: LabelRole.caption; text: Media.clock(root.s.length); horizontal-stretch: 0; }
+        }
+        Transport { }
     }
-    FocusRing { shown: root.focused; border-radius: Theme.surface-radius; }
 }

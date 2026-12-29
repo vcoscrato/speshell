@@ -11,7 +11,7 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 
 use crate::{
     NoteMatch, NotePosition, NotesWindow, bar,
-    core::{compositor, launch, settings, windows},
+    core::{behind, compositor, launch, settings, windows},
     platform,
 };
 
@@ -42,6 +42,10 @@ fn make() -> NotesWindow {
     crate::slint_set!(w,
         set_tabs => ModelRc::from(TABS.with(Rc::clone)),
         on_dismiss => close,
+        on_escape => || {
+            close();
+            bar::panels::left_alone();
+        },
         on_exited => || {
             if let Some(w) = window().filter(|w| !w.get_entered()) { let _ = w.hide(); }
         },
@@ -155,16 +159,17 @@ fn place(w: &NotesWindow) {
     w.set_screen_x((sw - GAP - width - room) as f32);
     w.set_screen_y((top - room) as f32);
     let output = (!screen.is_empty()).then_some(screen);
+    // Catch outside clicks without darkening the application behind the editor.
+    behind::put("notes", Some([0.0; 4]), output.clone(), Some((sw - width - GAP, top, width, sh - top - bottom)));
+    let keyboard = if behind::is_last("notes") { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None };
     platform::update_spec(w.window(), |s| {
-        s.output = output.clone();
+        s.output = output;
         s.size = (width as u32, 0);
         s.margin = (top, GAP, bottom, 0);
         s.room = (room, room, room, room);
-        s.keyboard = KeyboardInteractivity::Exclusive;
+        s.keyboard = keyboard;
         s.input = true;
     });
-    // Catch outside clicks without darkening the application behind the editor.
-    platform::set_dim(Some(([0.; 4], output, Some((sw - width - GAP, top, width, sh - top - bottom)))));
 }
 
 pub(crate) fn placed() -> Option<(String, (f32, f32))> {
@@ -172,7 +177,7 @@ pub(crate) fn placed() -> Option<(String, (f32, f32))> {
     Some((w.get_screen().to_string(), (w.get_screen_x(), w.get_screen_y())))
 }
 
-pub(super) fn shown() -> bool {
+pub(crate) fn shown() -> bool {
     window().is_some_and(|w| w.get_entered())
 }
 
@@ -180,7 +185,9 @@ pub(crate) fn open(screen: &str, name: &str) {
     if crate::lock::engaged() {
         return;
     }
-    bar::panels::close();
+    if !bar::panels::dashboard_on(screen) {
+        bar::panels::close();
+    }
     crate::launcher::close();
     super::ensure_loaded();
     if !name.is_empty() {
@@ -195,6 +202,23 @@ pub(crate) fn open(screen: &str, name: &str) {
     place(&w);
     let _ = w.show();
     w.invoke_enter();
+    bar::panels::follow();
+    come_forward();
+}
+
+/// Clicked or asked for again, they have the keyboard, and the dashboard no longer.
+fn come_forward() {
+    if behind::raise("notes") {
+        follow();
+        bar::panels::follow();
+    }
+}
+
+/// The bar, the dashboard or the screens changed: it takes its place again.
+pub(crate) fn follow() {
+    if let Some(w) = window().filter(|w| w.get_entered()) {
+        place(&w);
+    }
 }
 
 pub(crate) fn close() {
@@ -203,29 +227,30 @@ pub(crate) fn close() {
         crate::notifications::toast("Note not saved", "Your edits are still in Notes. Reopen it to retry or copy the text.", &[], None);
     }
     bar::tooltip::hide_for(w.window());
-    platform::set_dim(None);
+    behind::remove("notes");
     // Give the keyboard back immediately, even while sliding out.
     platform::update_spec(w.window(), |s| {
         s.keyboard = KeyboardInteractivity::None;
         s.input = false;
     });
     w.invoke_leave();
+    bar::panels::follow();
 }
 
 pub(super) fn start() {
     platform::on_dim_clicked(close);
+    platform::on_clicked(|clicked| {
+        if window().is_some_and(|w| std::ptr::eq(w.window(), clicked)) {
+            come_forward();
+        }
+    });
     platform::on_closed(|closed| {
         if window().is_some_and(|w| std::ptr::eq(w.window(), closed)) {
             close();
         }
     });
-    let reposition = || {
-        if let Some(w) = window().filter(|w| w.get_entered()) {
-            place(&w);
-        }
-    };
-    platform::on_outputs_changed(reposition);
-    settings::on_change(move |_| reposition());
+    platform::on_outputs_changed(follow);
+    settings::on_change(|_| follow());
 }
 
 #[cfg(test)]

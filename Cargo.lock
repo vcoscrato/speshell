@@ -4668,6 +4668,7 @@ dependencies = [
  "async-native-tls",
  "async-net",
  "async-process",
+ "async-signal",
  "async-tungstenite",
  "blocking",
  "calloop 0.14.5",
