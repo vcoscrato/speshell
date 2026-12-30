@@ -49,6 +49,7 @@ async-net = "2"
 async-native-tls = "0.6"
 async-tungstenite = "0.35"
 data-encoding = "2"
+rxing = { version = "0.9", default-features = false, features = ["decoders", "multi_barcode_readers", "qrcode", "oned", "encoding_rs"] }
 
 [build-dependencies]
 slint-build = "=1.19.1"

@@ -94,7 +94,7 @@ pub fn gpu() -> Rc<Gpu> {
 
 /// A texture, and the framebuffer that draws into it when it is a layer.
 pub struct Texture {
-    id: glow::Texture,
+    pub(crate) id: glow::Texture,
     fbo: Option<glow::Framebuffer>,
     pub width: u32,
     pub height: u32,
@@ -274,7 +274,7 @@ impl Gpu {
         self.ring.borrow_mut().send(&self.gl, target, index, words);
     }
 
-    /// Deletes what effects dropped since the last frame.
+    /// Deletes what was dropped since the last frame.
     pub fn collect(&self) {
         for g in self.garbage.borrow_mut().drain(..) {
             unsafe {
@@ -324,7 +324,7 @@ impl Gpu {
         self.framed(self.texture(width.max(1), height.max(1), glow::RGBA32F, glow::FLOAT, None))
     }
 
-    fn texture(&self, width: u32, height: u32, internal: u32, ty: u32, pixels: Option<&[u8]>) -> Texture {
+    pub(crate) fn texture(&self, width: u32, height: u32, internal: u32, ty: u32, pixels: Option<&[u8]>) -> Texture {
         let (gl, data) = (&self.gl, glow::PixelUnpackData::Slice(pixels));
         unsafe {
             let id = gl.create_texture().expect("texture");

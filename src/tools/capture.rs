@@ -1,21 +1,25 @@
-//! Capture orchestration. Selection and recording have separate lifetimes.
-//! A recorder can outlive the UI, and a relaunched shell can pick it up by PID.
+//! What each tool does with what is picked.
 
 use std::{
     fs::{self, File},
     io,
-    os::unix::process::{CommandExt, ExitStatusExt},
     path::PathBuf,
     process::{Command, Stdio},
     rc::Rc,
-    time::SystemTime,
 };
 
-use super::{Tool, basename, preview, selection_color, toast_open};
-use crate::core::{self, compositor, files, launch, paths, settings};
-use crate::{clipboard, notifications, themes};
+use futures_lite::AsyncWriteExt;
 
-fn program(name: &str) -> Command {
+use super::{
+    Tool, basename, preview,
+    recorder::{self, Take},
+    select::{self, Picked},
+    toast_open,
+};
+use crate::core::{self, files, launch, paths, settings};
+use crate::{clipboard, notifications};
+
+pub(super) fn program(name: &str) -> Command {
     let mut cmd = Command::new(name);
     if let Some(env) = launch::start_env() {
         cmd.env_clear().envs(env.iter().cloned());
@@ -23,7 +27,7 @@ fn program(name: &str) -> Command {
     cmd
 }
 
-fn lock(name: &str) -> io::Result<Option<File>> {
+pub(super) fn lock(name: &str) -> io::Result<Option<File>> {
     let file = File::create(paths::own_runtime_dir().join(name))?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
@@ -32,33 +36,8 @@ fn lock(name: &str) -> io::Result<Option<File>> {
     }
 }
 
-async fn select(color: bool) -> io::Result<Option<String>> {
-    let Some(_lock) = lock("select.lock")? else { return Ok(None) };
-    let mut cmd = if color { program("hyprpicker") } else { program("slurp") };
-    if color {
-        cmd.args(["-f", "hex"]);
-    } else {
-        let palette = &themes::active().palette;
-        let accent = palette.accent;
-        cmd.args([
-            "-b",
-            &selection_color(palette.crust, 0.45),
-            "-c",
-            &selection_color(accent, 1.0),
-            "-s",
-            &selection_color(accent, 0.12),
-            "-B",
-            &selection_color(accent, 0.20),
-            "-w",
-            "2",
-        ]);
-    }
-    let output = core::with_pdeathsig(cmd).output().await?;
-    let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    Ok((output.status.success() && !value.is_empty()).then_some(value))
-}
-
-async fn destination(kind: &str, folder: &str, stem: &str, extension: &str) -> io::Result<PathBuf> {
+/// A folder of ours in the user's own of that kind.
+pub(super) async fn folder(kind: &str, name: &str) -> io::Result<PathBuf> {
     let dir = core::command("xdg-user-dir")
         .arg(kind.to_uppercase())
         .output()
@@ -68,8 +47,13 @@ async fn destination(kind: &str, folder: &str, stem: &str, extension: &str) -> i
         .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
         .filter(|p| p.is_absolute() && *p != paths::home())
         .unwrap_or_else(|| paths::home().join(kind))
-        .join(folder);
+        .join(name);
     fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+pub(super) async fn destination(kind: &str, name: &str, stem: &str, extension: &str) -> io::Result<PathBuf> {
+    let dir = folder(kind, name).await?;
     let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S_%3f");
     Ok(dir.join(format!("{stem}_{stamp}.{extension}")))
 }
@@ -78,127 +62,136 @@ fn copy(text: &str) -> io::Result<()> {
     if clipboard::copy_text(text) { Ok(()) } else { Err(io::Error::other("Could not copy to the clipboard.")) }
 }
 
-async fn screenshot(mut grim: Command) -> io::Result<()> {
+pub(super) fn png(picture: &image::RgbaImage) -> io::Result<Vec<u8>> {
+    let mut png = io::Cursor::new(Vec::new());
+    image::DynamicImage::from(picture.clone()).into_rgb8().write_to(&mut png, image::ImageFormat::Png).map_err(io::Error::other)?;
+    Ok(png.into_inner())
+}
+
+async fn screenshot(picked: Picked) -> io::Result<()> {
     let file = destination("Pictures", "Screenshots", "Screenshot", "png").await?;
-    grim.arg("-");
-    let output = core::with_pdeathsig(grim).output().await?;
-    if !output.status.success() || output.stdout.is_empty() {
-        return Err(io::Error::other("Could not capture the screen."));
-    }
     let path = file.display().to_string();
-    let png = blocking::unblock(move || files::write_new(&file, &output.stdout).map(|()| output.stdout)).await?;
+    let png = blocking::unblock(move || {
+        let png = png(&picked.crop())?;
+        files::write_new(&file, &png).map(|()| png)
+    })
+    .await?;
     crate::audio::cues::screenshot();
     let title = if clipboard::copy_image(&png) { "Screenshot copied" } else { "Screenshot saved without copying" };
     let saved = format!("Saved as {}", basename(&path));
-    if launch::has_command("swappy") {
-        notifications::toast(
-            title,
-            &saved,
-            &[("edit", "Annotate")],
-            Some(Rc::new(move |act| {
-                if act == "edit" {
-                    launch::run("swappy", &["swappy".into(), "-f".into(), path.clone(), "-o".into(), path.clone()], None);
-                }
-            })),
-        );
-    } else {
-        toast_open(title, &saved, &path);
-    }
+    notifications::toast(
+        title,
+        &saved,
+        &[("edit", "Draw on it")],
+        Some(Rc::new(move |act| {
+            if act == "edit" {
+                let path = PathBuf::from(&path);
+                let _ = slint::spawn_local(async move {
+                    if let Err(e) = super::annotate::open(path).await {
+                        notifications::toast("Could not open the screenshot", &e.to_string(), &[], None);
+                    }
+                });
+            }
+        })),
+    );
     Ok(())
 }
 
-async fn recognize(mut grim: Command, ocr: bool) -> io::Result<()> {
-    grim.args(["-t", "png", "-"]);
-    let mut capture = core::with_pdeathsig(grim).stdout(Stdio::piped()).kill_on_drop(true).spawn()?;
-    let pipe = capture.stdout.take().unwrap().into_stdio().await?;
-    let mut reader = if ocr { program("tesseract") } else { program("zbarimg") };
-    if ocr {
-        let languages = &settings::get().tools.ocr_languages;
-        reader.args(["stdin", "stdout", "-l", if languages.is_empty() { "eng" } else { languages }, "--psm", "6"]);
-    } else {
-        reader.args(["-q", "--raw", "-1", "-"]);
-    }
-    let output = core::with_pdeathsig(reader).stdin(pipe).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?.output().await?;
-    let cap_status = capture.status().await?;
-    let reader_err = !output.status.success() && (ocr || output.status.code() != Some(4));
-    // Report the reader's error if it exited early and gave grim SIGPIPE (or if grim succeeded).
-    if reader_err && (cap_status.success() || cap_status.signal() == Some(libc::SIGPIPE)) {
+async fn read_text(picked: Picked) -> io::Result<()> {
+    let picture = blocking::unblock(move || png(&picked.crop())).await?;
+    let mut reader = program("tesseract");
+    let languages = &settings::get().tools.ocr_languages;
+    reader.args(["stdin", "stdout", "-l", if languages.is_empty() { "eng" } else { languages }, "--psm", "6"]);
+    let mut reader = core::with_pdeathsig(reader).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let mut pipe = reader.stdin.take().expect("a pipe");
+    let _ = pipe.write_all(&picture).await;
+    drop(pipe);
+    let output = reader.output().await?;
+    if !output.status.success() {
         let err = preview(&String::from_utf8_lossy(&output.stderr));
         return Err(io::Error::other(if err.is_empty() { "Could not read the selection.".into() } else { err }));
-    }
-    if !cap_status.success() {
-        return Err(io::Error::other("Could not capture the selection."));
     }
     let value = String::from_utf8_lossy(&output.stdout).replace('\u{c}', "");
     let text = value.trim_end_matches(['\r', '\n']);
     if text.is_empty() {
-        let (title, body) =
-            if ocr { ("No text found", "Try a larger area or sharper text.") } else { ("No code found", "Drag around the whole QR code or barcode.") };
-        notifications::toast(title, body, &[], None);
+        notifications::toast("No text found", "Try a larger area or sharper text.", &[], None);
     } else {
         copy(text)?;
-        if !ocr && (text.starts_with("http://") || text.starts_with("https://")) {
-            toast_open("Link copied", &preview(text), text);
-        } else {
-            notifications::toast(if ocr { "Text copied" } else { "Code copied" }, &preview(text), &[], None);
-        }
+        notifications::toast("Text copied", &preview(text), &[], None);
     }
     Ok(())
 }
 
-async fn record(mut cmd: Command) -> io::Result<()> {
-    let Some(_lock) = lock("record.lock")? else { return Ok(()) };
-    if super::read_running_recorder_pid().is_some() {
+/// The QR codes and barcodes in a picture; slow, for a thread.
+fn codes(picture: &image::RgbaImage) -> Vec<String> {
+    let (w, h) = picture.dimensions();
+    let luma = image::DynamicImage::from(picture.clone()).into_luma8().into_raw();
+    let found = rxing::helpers::detect_multiple_in_luma(luma, w, h).unwrap_or_default();
+    let mut codes: Vec<String> = found.iter().map(|code| code.getText().to_string()).collect();
+    codes.sort();
+    codes.dedup();
+    codes
+}
+
+/// Reads the one code on the screens at once; an area is only asked for when there are more, or none is found.
+async fn read_code() -> io::Result<()> {
+    let screens = select::screens().await?;
+    let mut found = blocking::unblock(move || screens.iter().flat_map(|s| codes(&s.crop())).collect::<Vec<_>>()).await;
+    if found.len() != 1 {
+        let Some(picked) = select::pick(Tool::Qr).await? else { return Ok(()) };
+        found = blocking::unblock(move || codes(&picked.crop())).await;
+    }
+    let Some(text) = found.first() else {
+        notifications::toast("No code found", "Drag around the whole QR code or barcode.", &[], None);
         return Ok(());
+    };
+    copy(text)?;
+    if text.starts_with("http://") || text.starts_with("https://") {
+        toast_open("Link copied", &preview(text), text);
+    } else {
+        notifications::toast("Code copied", &preview(text), &[], None);
     }
-    let dir = paths::own_runtime_dir();
-    let target = destination("Videos", "Recordings", "Recording", "mp4").await?;
-    let log = File::create(dir.join("record.log"))?;
-    cmd.arg("--audio").arg("-f").arg(&target);
-    // SAFETY: setsid is async-signal-safe and detaches the recorder from the shell's terminal.
-    unsafe {
-        cmd.pre_exec(|| if libc::setsid() == -1 { Err(io::Error::last_os_error()) } else { Ok(()) });
+    Ok(())
+}
+
+fn focused() -> io::Result<String> {
+    select::focused().ok_or_else(|| io::Error::other("There is no screen."))
+}
+
+/// Starts to keep the last seconds of the screen in use, then saves them each time.
+async fn clip() -> io::Result<()> {
+    if Take::Clips.since().is_some() {
+        return recorder::save_clip().await;
     }
-    let mut recorder = core::adopt(cmd).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).spawn()?;
-    let pid = recorder.id();
-    let pid_file = dir.join("record.pid");
-    let file = dir.join("record.file");
-    if let Err(e) = files::write_atomic(&file, target.as_os_str().as_encoded_bytes()).and_then(|()| files::write_atomic(&pid_file, pid.to_string())) {
-        let _ = recorder.kill();
-        return Err(e);
-    }
-    super::track_recording(pid as libc::pid_t, SystemTime::now(), Some(target.display().to_string()), Some(recorder));
+    recorder::start(Take::Clips, &focused()?).await?;
+    let about = format!("Clip again to save the last {} seconds.", recorder::KEPT);
+    notifications::toast("Clips are on", &about, &[], None);
     Ok(())
 }
 
 pub(super) async fn run(tool: Tool, screen: bool) -> io::Result<()> {
-    if tool == Tool::Color {
-        if let Some(value) = select(true).await?
-            && value.len() == 7
-            && value.starts_with('#')
-            && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
-        {
+    if tool == Tool::Qr {
+        return read_code().await;
+    }
+    if tool == Tool::Clip {
+        return clip().await;
+    }
+    if tool == Tool::Record && screen {
+        return recorder::start(Take::Recording, &focused()?).await;
+    }
+    let picked = if screen { Some(select::screen().await?) } else { select::pick(tool).await? };
+    let Some(picked) = picked else { return Ok(()) };
+    match tool {
+        Tool::Record => recorder::start(Take::Recording, &picked.geometry()).await,
+        Tool::Screenshot => screenshot(picked).await,
+        Tool::Ocr => read_text(picked).await,
+        Tool::Color => {
+            let [r, g, b] = picked.color();
+            let value = format!("#{r:02x}{g:02x}{b:02x}");
             copy(&value)?;
             notifications::toast("Color copied", &value, &[], None);
+            Ok(())
         }
-        return Ok(());
-    }
-    let mut cmd = program(if tool == Tool::Record { "wf-recorder" } else { "grim" });
-    if screen {
-        let output = compositor::focused_output();
-        if !output.is_empty() {
-            cmd.args(["-o", &output]);
-        }
-    } else if let Some(region) = select(false).await? {
-        cmd.args(["-g", &region]);
-    } else {
-        return Ok(());
-    }
-    match tool {
-        Tool::Record => record(cmd).await,
-        Tool::Screenshot => screenshot(cmd).await,
-        Tool::Ocr => recognize(cmd, true).await,
-        Tool::Qr => recognize(cmd, false).await,
-        Tool::Color | Tool::Dictate => Ok(()),
+        Tool::Qr | Tool::Clip | Tool::Dictate => Ok(()),
     }
 }

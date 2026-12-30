@@ -3,7 +3,7 @@ import { Label, LabelRole, ProgressBar, ScrollView, Surface, Shadow } from "../c
 import { Button, ButtonKind, IconButton } from "../components/controls.slint";
 import { PanelTitle } from "../components/layout.slint";
 
-export enum ActivityKind { recording, sharing, dictation }
+export enum ActivityKind { recording, clips, sharing, dictation }
 
 // A chip beside the clock while a tool works or a screen is shared.
 export struct ActivityChipData { kind: ActivityKind, label: string, elapsed: string, icon: string, tone: Tone, busy: bool, tooltip: string }

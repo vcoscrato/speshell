@@ -104,7 +104,7 @@ thread_local! {
     static SCREENS: RefCell<Vec<Screen>> = const { RefCell::new(Vec::new()) };
     static PICTURES: RefCell<Vec<Picture>> = const { RefCell::new(Vec::new()) };
     /// What the outputs showed, for the screens about to cover them.
-    static BEFORE: RefCell<Vec<(String, pictures::Pixels)>> = const { RefCell::new(Vec::new()) };
+    static BEFORE: RefCell<Vec<platform::Shot>> = const { RefCell::new(Vec::new()) };
     /// What clears from over the desktop.
     static LIFTING: RefCell<Vec<Veil>> = const { RefCell::new(Vec::new()) };
     static GENERATION: Cell<u64> = const { Cell::new(0) };
@@ -196,10 +196,11 @@ pub fn prepare() {
 }
 
 /// Covers every output, coming in over what each showed.
-pub fn show_over(before: Vec<(String, pictures::Pixels)>) {
+pub fn show_over(before: Vec<platform::Shot>) {
     BEFORE.set(before);
     show();
     BEFORE.take();
+    platform::sweep();
 }
 
 /// Covers every output, newly attached ones too, until `release_all`.
@@ -410,8 +411,8 @@ fn make(output: &str) -> Screen {
     windows::add(format!("{prefix}:{output}"), windows::Win::Gate(window.clone_strong()));
     let face = themes::effects_can_draw().then(|| attach_face(&window));
     window.set_has_face(face.is_some() && themes::active().effects.is_some());
-    if let Some((_, before)) = BEFORE.with_borrow_mut(|b| b.iter().position(|(name, _)| name == output).map(|i| b.swap_remove(i))) {
-        window.set_before(Image::from_rgba8(before));
+    if let Some(before) = BEFORE.with_borrow_mut(|b| b.iter().position(|shot| shot.output == output).map(|i| b.swap_remove(i))) {
+        window.set_before(Image::from_rgba8(before.pixels().clone()));
     }
     come_in(&window);
     show_wallpaper(output, &window);

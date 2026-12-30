@@ -1,0 +1,119 @@
+import { Theme } from "../components/theme.slint";
+import { Icon, Label } from "../components/base.slint";
+
+export struct SelectArea { x: length, y: length, width: length, height: length }
+
+// A still of a screen to pick from: an area, by dragging or with a click on a window, or one pixel for its color.
+export component SelectWindow inherits Window {
+    in property <image> still;
+    in property <bool> pixel;
+    // What it is picked for.
+    in property <string> tool;
+    in property <string> glyph;
+    // The color under the pointer, and the window there.
+    in property <color> under;
+    in property <string> hex;
+    in property <SelectArea> window-under;
+    in property <bool> active;
+    callback pointed(length, length);
+    callback picked(SelectArea);
+    callback cancelled();
+
+    property <float> density: root.still.width / max(1, root.width / 1px);
+    property <length> from-x;
+    property <length> from-y;
+    // Until the button is up and the area taken: `pressed` ends before that.
+    property <bool> held;
+    property <bool> dragging: root.held && !root.pixel && (abs(touch.mouse-x - root.from-x) > 3px || abs(touch.mouse-y - root.from-y) > 3px);
+    property <length> to-x: clamp(touch.mouse-x, 0px, root.width);
+    property <length> to-y: clamp(touch.mouse-y, 0px, root.height);
+    // To whole pixels of the screen.
+    pure function snap(at: length) -> length { round(at / 1px * root.density) / root.density * 1px }
+    property <SelectArea> area: root.dragging
+        ? { x: root.snap(min(root.from-x, root.to-x)), y: root.snap(min(root.from-y, root.to-y)), width: root.snap(abs(root.to-x - root.from-x)), height: root.snap(abs(root.to-y - root.from-y)) }
+        : root.window-under;
+    property <bool> shows: root.active && !root.pixel && root.area.width > 0px;
+    // The screen is dim until something is picked from it; a window that a click would take, less so.
+    property <color> shade: #000000.with-alpha(root.pixel ? 0 : 0.45);
+    property <length> right: min(root.width, root.area.x + root.area.width + 2px);
+    property <length> bottom: min(root.height, root.area.y + root.area.height + 2px);
+    background: black; default-font-family: Theme.font-family;
+    forward-focus: keys;
+    // A drag may have been cut short the last time.
+    public function focus-keys() { root.held = false; keys.focus(); }
+
+    Image { width: 100%; height: 100%; source: root.still; image-rendering: root.density == 1 ? pixelated : smooth; }
+    // Around what is picked.
+    Rectangle { y: 0px; width: 100%; height: root.shows ? root.area.y : root.height; background: root.shade; }
+    if root.shows: Rectangle { y: root.area.y + root.area.height; width: 100%; height: root.height - self.y; background: root.shade; }
+    if root.shows: Rectangle { x: 0px; y: root.area.y; width: root.area.x; height: root.area.height; background: root.shade; }
+    if root.shows: Rectangle { x: root.area.x + root.area.width; y: root.area.y; width: root.width - self.x; height: root.area.height; background: root.shade; }
+    if root.shows: Rectangle {
+        x: max(0px, root.area.x - 2px); y: max(0px, root.area.y - 2px); width: root.right - self.x; height: root.bottom - self.y;
+        background: #000000.with-alpha(root.dragging ? 0 : 0.25); border-width: 2px; border-color: Theme.accent; border-radius: root.dragging ? 0px : 2px;
+    }
+    // Says what is going on. It is over the still, so never in the picture.
+    if !root.dragging: Rectangle {
+        y: 56px; width: about.preferred-width; height: 40px; border-radius: 20px; background: Theme.bg;
+        about := HorizontalLayout {
+            padding-left: 14px; padding-right: 18px; spacing: 8px;
+            Icon { y: (parent.height - self.height) / 2; name: root.glyph; tint: Theme.accent; }
+            Label { text: root.tool; font-weight: 600; }
+            Label { text: root.pixel ? "Click a color" : "Drag an area or click a window"; color: Theme.subtext; }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: crosshair;
+        pointer-event(event) => {
+            // The window opens under the pointer, which may never move.
+            if event.kind == PointerEventKind.move || event.kind == PointerEventKind.down { root.pointed(self.mouse-x, self.mouse-y); }
+            if event.button == PointerEventButton.right && event.kind == PointerEventKind.down { root.cancelled(); }
+            if event.button != PointerEventButton.left { return; }
+            if event.kind == PointerEventKind.down {
+                root.from-x = self.mouse-x; root.from-y = self.mouse-y; root.held = true;
+            } else if event.kind == PointerEventKind.up && root.held {
+                root.picked(root.pixel ? { x: root.to-x, y: root.to-y, width: 0px, height: 0px } : root.area);
+                root.held = false;
+            }
+        }
+    }
+    // The pixels under the pointer.
+    if root.active && (root.pixel || root.dragging): loupe := Rectangle {
+        property <int> cells: 15;
+        property <length> cell: 8px;
+        property <int> at-x: clamp(floor(root.to-x / 1px * root.density), 0, root.still.width - 1);
+        property <int> at-y: clamp(floor(root.to-y / 1px * root.density), 0, root.still.height - 1);
+        property <int> clip-x: clamp(self.at-x - 7, 0, root.still.width - self.cells);
+        property <int> clip-y: clamp(self.at-y - 7, 0, root.still.height - self.cells);
+        width: self.cells * self.cell; height: self.width;
+        x: root.to-x + 24px + self.width > root.width ? root.to-x - 24px - self.width : root.to-x + 24px;
+        y: root.to-y + 24px + self.height + 36px > root.height ? root.to-y - 24px - self.height - 36px : root.to-y + 24px;
+        Rectangle {
+            border-radius: 16px; clip: true; border-width: 2px; border-color: Theme.accent; background: Theme.bg;
+            Image {
+                width: 100%; height: 100%; source: root.still; image-rendering: pixelated; image-fit: fill;
+                source-clip-x: loupe.clip-x; source-clip-y: loupe.clip-y; source-clip-width: loupe.cells; source-clip-height: loupe.cells;
+            }
+            Rectangle {
+                x: (loupe.at-x - loupe.clip-x) * loupe.cell - 1px; y: (loupe.at-y - loupe.clip-y) * loupe.cell - 1px;
+                width: loupe.cell + 2px; height: self.width; border-width: 1px; border-color: white;
+                Rectangle { width: parent.width + 2px; height: parent.height + 2px; border-width: 1px; border-color: black; }
+            }
+        }
+        Rectangle {
+            x: 0px; y: parent.height + 6px; width: words.preferred-width; height: 28px; border-radius: 14px; background: Theme.bg;
+            words := HorizontalLayout {
+                padding-left: 10px; padding-right: 12px; spacing: 8px;
+                if root.pixel: Rectangle { width: 14px; Rectangle { y: 7px; height: 14px; border-radius: 7px; background: root.under; border-width: 1px; border-color: Theme.hairline; } }
+                Label { text: root.pixel ? root.hex : round(root.area.width / 1px * root.density) + " × " + round(root.area.height / 1px * root.density); }
+            }
+        }
+    }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.cancelled(); return accept; }
+            if event.text == Key.Return && !root.pixel { root.picked({ x: 0px, y: 0px, width: root.width, height: root.height }); return accept; }
+            reject
+        }
+    }
+}

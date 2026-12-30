@@ -7,6 +7,7 @@ use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
     num::NonZeroU32,
+    os::fd::{FromRawFd, OwnedFd},
     rc::Rc,
 };
 
@@ -218,6 +219,49 @@ pub fn egl() -> Option<Rc<Egl>> {
 pub fn borrow(texture: glow::Texture, size: (u32, u32)) -> slint::BorrowedOpenGLTextureBuilder {
     // SAFETY: the texture is the context's.
     unsafe { slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(texture.0, size.into()) }
+}
+
+/// Memory of the graphics card, for another program to draw into.
+pub struct Export {
+    pub fd: OwnedFd,
+    pub modifier: u64,
+    pub stride: u32,
+    pub offset: u32,
+}
+
+/// A texture's memory as a dmabuf; None where the driver can't, or keeps it in several parts. The context must be current.
+pub fn export(texture: glow::Texture) -> Option<Export> {
+    type Create = extern "system" fn(*mut c_void, *mut c_void, u32, *mut c_void, *const i32) -> *mut c_void;
+    type Destroy = extern "system" fn(*mut c_void, *mut c_void) -> u32;
+    type Query = extern "system" fn(*mut c_void, *mut c_void, *mut i32, *mut i32, *mut u64) -> u32;
+    type Get = extern "system" fn(*mut c_void, *mut c_void, *mut i32, *mut i32, *mut i32) -> u32;
+    const GL_TEXTURE_2D: u32 = 0x30B1;
+    let egl = egl()?;
+    let offered = egl.api.query_string(Some(egl.display), egl::EXTENSIONS).ok()?.to_str().ok()?;
+    if !["EGL_KHR_gl_texture_2D_image", "EGL_MESA_image_dma_buf_export"].iter().all(|e| offered.split(' ').any(|o| o == *e)) {
+        return None;
+    }
+    let find = |name| egl.api.get_proc_address(name);
+    let (display, context) = (egl.display.as_ptr(), egl.context.as_ptr());
+    let (mut parts, mut modifier) = (0, 0);
+    let (mut fd, mut stride, mut offset) = (-1, 0, 0);
+    // SAFETY: the extensions have these functions, with these signatures, and the image is of a texture of the current context.
+    // Only an image in one part is asked for its descriptor, so there is room for what comes.
+    unsafe {
+        let create: Create = std::mem::transmute(find("eglCreateImageKHR")?);
+        let destroy: Destroy = std::mem::transmute(find("eglDestroyImageKHR")?);
+        let query: Query = std::mem::transmute(find("eglExportDMABUFImageQueryMESA")?);
+        let get: Get = std::mem::transmute(find("eglExportDMABUFImageMESA")?);
+        let image = create(display, context, GL_TEXTURE_2D, texture.0.get() as usize as *mut c_void, std::ptr::null());
+        if image.is_null() {
+            return None;
+        }
+        let got = query(display, image, std::ptr::null_mut(), &mut parts, &mut modifier) != 0
+            && parts == 1
+            && get(display, image, &mut fd, &mut stride, &mut offset) != 0;
+        destroy(display, image);
+        (got && fd >= 0).then(|| Export { fd: OwnedFd::from_raw_fd(fd), modifier, stride: stride as u32, offset: offset as u32 })
+    }
 }
 
 /// Makes the context current if it isn't, without a surface.

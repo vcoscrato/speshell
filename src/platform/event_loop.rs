@@ -132,7 +132,8 @@ pub fn screen_size(name: Option<&str>) -> (i32, i32) {
     OUTPUTS.with_borrow(|o| o.iter().find(|o| Some(o.name.as_str()) == name).or(o.first()).map_or((1920, 1080), |o| o.size))
 }
 
-pub(super) fn screen_origin(name: Option<&str>) -> (i32, i32) {
+/// Where an output begins among the others.
+pub fn screen_origin(name: Option<&str>) -> (i32, i32) {
     OUTPUTS.with_borrow(|o| o.iter().find(|o| Some(o.name.as_str()) == name).or(o.first()).map_or((0, 0), |o| o.at))
 }
 

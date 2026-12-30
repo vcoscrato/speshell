@@ -62,11 +62,8 @@ The bar and the dashboard share their buttons and panels. Use either, or both.
 | --- | --- |
 | Open and eject USB drives | `udisks2` |
 | Paste copies and dictations into apps, outside Hyprland | `wtype` |
-| Screenshot | `grim slurp`, and `swappy` to draw on it |
-| Record the screen | `wf-recorder slurp` |
-| Copy text from the screen | `grim slurp tesseract tesseract-data-eng` |
-| Read a QR code | `grim slurp zbar` |
-| Pick a color | `hyprpicker` |
+| Record the screen, or save clips of the last 30 seconds | `gpu-screen-recorder` |
+| Copy text from the screen | `tesseract tesseract-data-eng` |
 
 ## Settings
 

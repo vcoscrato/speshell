@@ -317,7 +317,7 @@ expect cosmos theme get
 wtype -k Shift_L -s 400 ' fire' -s 200 -k Return
 wait_for_reply fire shell theme get
 
-# Tab chooses the full screen. A region capture would block in slurp.
+# Tab chooses the full screen. An area would wait for someone to pick it.
 shell launcher open
 wtype -k Shift_L -s 400 -k Shift_L -s 150 'screen' -s 300
 [[ $(shell msg snap launcher /out/launcher-tools.png) == *" saved"* ]]

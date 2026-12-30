@@ -137,6 +137,11 @@ struct RawClient {
     title: String,
     #[serde(rename = "focusHistoryID")]
     focus_history_id: Option<i64>,
+    at: [f32; 2],
+    size: [f32; 2],
+    monitor: Option<i64>,
+    floating: bool,
+    fullscreen: i64,
 }
 
 #[derive(Default, Deserialize)]
@@ -438,6 +443,33 @@ pub async fn open_windows() -> Vec<Window> {
     }
     let (monitors, clients) = futures_lite::future::zip(json::<Vec<RawMonitor>>("monitors"), json::<Vec<RawClient>>("clients")).await;
     parse_windows(&monitors.unwrap_or_default(), &clients.unwrap_or_default())
+}
+
+/// The windows in sight, by screen, the one in front first: left, top, width and height on it, in points.
+pub async fn window_areas() -> Vec<(String, [f32; 4])> {
+    if !available() {
+        return Vec::new();
+    }
+    let (monitors, clients) = futures_lite::future::zip(json::<Vec<RawMonitor>>("monitors"), json::<Vec<RawClient>>("clients")).await;
+    let monitors = monitors.unwrap_or_default();
+    let mut found: Vec<_> = clients
+        .unwrap_or_default()
+        .iter()
+        .filter(|c| c.mapped != Some(false))
+        .filter_map(|c| {
+            let m = monitors.iter().find(|m| m.id == c.monitor)?;
+            let special = c.workspace.id == m.special_workspace.id && m.special_workspace.id != 0;
+            if !special && c.workspace.id != m.active_workspace.id {
+                return None;
+            }
+            // Over the others: a scratchpad, what fills the screen, what floats, what had the focus last.
+            let depth = (!special, c.fullscreen == 0, !c.floating, c.focus_history_id.unwrap_or(i64::MAX));
+            let area = [c.at[0] - m.x as f32, c.at[1] - m.y as f32, c.size[0], c.size[1]];
+            Some((depth, (m.name.clone()?, area)))
+        })
+        .collect();
+    found.sort_by_key(|(depth, _)| *depth);
+    found.into_iter().map(|(_, area)| area).collect()
 }
 
 /// Presses a key in the focused app, with these modifiers and no other, whatever the hands hold.

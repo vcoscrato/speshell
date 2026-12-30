@@ -56,6 +56,8 @@ windows! {
     Polkit(PolkitWindow),
     Dictation(DictationWindow),
     Tooltip(TooltipWindow),
+    Select(SelectWindow),
+    Annotate(AnnotateWindow),
 }
 
 type Apply = Rc<dyn Fn(&Win)>;

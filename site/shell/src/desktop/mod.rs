@@ -18,22 +18,18 @@ use serde_json::json;
 use crate::{notifications, platform};
 
 /// The programs there are. What the shell only looks for does nothing.
-const PROGRAMS: [(&str, fn(Run)); 15] = [
+const PROGRAMS: [(&str, fn(Run)); 11] = [
     ("/proc/self/exe", dictation::worker),
     ("curl", curl),
     ("nmcli", network::nmcli),
     ("pw-record", dictation::record),
     ("sh", |_| still_here()),
     ("systemd-run", launch),
-    ("grim", drop),
-    ("hyprpicker", drop),
-    ("slurp", drop),
+    ("gpu-screen-recorder", drop),
     ("speshell-system", drop),
     ("terminal", drop),
     ("tesseract", drop),
-    ("wf-recorder", drop),
     ("xdg-open", drop),
-    ("zbarimg", drop),
 ];
 
 pub fn start(site: &str) {

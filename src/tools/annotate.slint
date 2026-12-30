@@ -1,0 +1,94 @@
+import { Theme } from "../components/theme.slint";
+import { Separator, Surface } from "../components/base.slint";
+import { Button, ButtonKind, IconButton, Pressable } from "../components/controls.slint";
+
+export enum MarkKind { pen, arrow, box, hide }
+export struct Mark { commands: string, ink: color, filled: bool }
+
+component Ink inherits Pressable {
+    in property <color> ink;
+    in property <bool> checked;
+    width: 26px; height: 32px; accessible-role: button; accessible-label: "Color"; accessible-checked: root.checked;
+    Rectangle {
+        width: root.checked ? 20px : 16px; height: self.width; border-radius: self.width / 2; background: root.ink;
+        border-width: root.checked ? 2px : 1px; border-color: root.checked ? Theme.text : Theme.hairline;
+    }
+}
+
+component Drawn inherits Path {
+    in property <Mark> mark;
+    width: 100%; height: 100%; commands: root.mark.commands; stroke-line-cap: round; stroke-line-join: round;
+    stroke: root.mark.filled ? transparent : root.mark.ink; fill: root.mark.filled ? root.mark.ink : transparent;
+}
+
+// A screenshot to draw on.
+export component AnnotateWindow inherits Window {
+    in property <image> picture;
+    // Pixels to a point.
+    in property <float> density: 1;
+    in property <[Mark]> marks;
+    in property <Mark> live;
+    // How thick a line is, in pixels of the picture.
+    in property <float> thickness;
+    in-out property <MarkKind> kind: MarkKind.arrow;
+    // Pens, not the theme's own colors: they go over any picture, and a light theme's are dark.
+    out property <[color]> pens: [#f5483b, #fbbf24, #2fbf71, #ffffff];
+    in-out property <color> ink: root.pens[0];
+    callback drawn(MarkKind, color, float, float, float, float);
+    callback lifted();
+    callback undo();
+    callback done();
+    callback cancelled();
+    public function focus-keys() { keys.focus(); }
+
+    property <float> shown: min(1 / root.density, min((root.width - 96px) / 1px / max(1, root.picture.width), (root.height - 200px) / 1px / max(1, root.picture.height)));
+    background: #000000.with-alpha(0.6); default-font-family: Theme.font-family;
+    forward-focus: keys;
+
+    sheet := Rectangle {
+        width: root.picture.width * root.shown * 1px; height: root.picture.height * root.shown * 1px;
+        y: (root.height - self.height - 72px) / 2; clip: true;
+        Image { width: 100%; height: 100%; source: root.picture; }
+        for mark in root.marks: Drawn { mark: mark; viewbox-width: root.picture.width; viewbox-height: root.picture.height; stroke-width: root.thickness * root.shown * 1px; }
+        Drawn { mark: root.live; viewbox-width: root.picture.width; viewbox-height: root.picture.height; stroke-width: root.thickness * root.shown * 1px; }
+        touch := TouchArea {
+            function draw() {
+                root.drawn(root.kind, root.ink, self.pressed-x / 1px / root.shown, self.pressed-y / 1px / root.shown, self.mouse-x / 1px / root.shown, self.mouse-y / 1px / root.shown);
+            }
+            mouse-cursor: crosshair;
+            moved => { self.draw(); }
+            clicked => { root.lifted(); }
+            pointer-event(event) => { if event.kind == PointerEventKind.up { root.lifted(); } }
+        }
+    }
+    Rectangle {
+        x: sheet.x - 1px; y: sheet.y - 1px; width: sheet.width + 2px; height: sheet.height + 2px; border-width: 1px; border-color: Theme.hairline;
+    }
+    Surface {
+        y: sheet.y + sheet.height + 20px; width: tools.preferred-width; height: 52px;
+        TouchArea { }
+        tools := HorizontalLayout {
+            padding: 10px; spacing: 4px;
+            for tool in [
+                { kind: MarkKind.arrow, icon: "draw-arrow", label: "Arrow" },
+                { kind: MarkKind.box, icon: "draw-box", label: "Box" },
+                { kind: MarkKind.pen, icon: "draw-pen", label: "Pen" },
+                { kind: MarkKind.hide, icon: "draw-hide", label: "Hide" },
+            ]: IconButton { icon: tool.icon; label: tool.label; checked: root.kind == tool.kind; clicked => { root.kind = tool.kind; } }
+            Rectangle { width: 8px; }
+            for ink in root.pens: Ink { ink: ink; checked: root.ink == ink; clicked => { root.ink = ink; } }
+            Rectangle { width: 8px; }
+            IconButton { icon: "back"; label: "Undo"; enabled: root.marks.length > 0; clicked => { root.undo(); } }
+            Rectangle { width: 4px; }
+            Button { text: "Done"; kind: ButtonKind.primary; clicked => { root.done(); } }
+        }
+    }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.cancelled(); return accept; }
+            if event.text == Key.Return { root.done(); return accept; }
+            if event.text == "z" && event.modifiers.control { root.undo(); return accept; }
+            reject
+        }
+    }
+}

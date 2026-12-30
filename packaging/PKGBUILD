@@ -47,14 +47,9 @@ optdepends=(
   'matugen: theming other apps from the Speshell palette'
   'openconnect: OpenConnect VPN logins'
   'libsecret: remembering VPN passwords in the keyring'
-  'grim: screenshot, copy text, and scan code tools'
-  'hyprpicker: pick color tool'
-  'slurp: area selection for the screenshot, copy text, record, and scan code tools'
-  'swappy: annotating screenshots'
+  'gpu-screen-recorder: record and clip tools'
   'tesseract: copy text tool (with a tesseract-data package per language)'
-  'wf-recorder: record tool'
   'wtype: pasting copies and dictations into apps, outside Hyprland'
-  'zbar: scan code tool'
 )
 provides=('speshell')
 conflicts=('speshell')

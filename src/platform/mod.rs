@@ -19,11 +19,10 @@ mod seat;
 mod spec;
 mod wallpaper;
 
-pub use capture::capture;
-use event_loop::screen_origin;
+pub use capture::{Shot, capture, sweep};
 pub use event_loop::{
-    activation_token, caps_lock, gamma_supported, init, lock_session, lock_supported, on_exit, outputs, scale_of, screen_size, set_dim, set_night_light,
-    set_wallpaper, settled, unlock_session,
+    activation_token, caps_lock, gamma_supported, init, lock_session, lock_supported, on_exit, outputs, scale_of, screen_origin, screen_size, set_dim,
+    set_night_light, set_wallpaper, settled, unlock_session,
 };
 pub use follow::{Follow, follow_pointer};
 pub use idle::{IdleWatch, idle_inhibit_supported, idle_inhibited, idle_inhibitor_active, idle_notify_supported, set_idle_inhibited, watch_idle};

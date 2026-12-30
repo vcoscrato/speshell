@@ -55,8 +55,8 @@ shell msg awake off > /dev/null
 [[ $(shell msg idle) == *inhibitor=false* ]]
 
 # Only what lasts and can't be seen otherwise brings the pill: not a timer.
-printf '%s\n' '#!/usr/bin/python' 'import signal' 'signal.signal(signal.SIGINT, lambda *_: exit())' 'signal.pause()' > /usr/local/bin/wf-recorder
-chmod +x /usr/local/bin/wf-recorder
+printf '%s\n' '#!/usr/bin/python' 'import signal' 'signal.signal(signal.SIGINT, lambda *_: exit())' 'signal.pause()' > /usr/local/bin/gpu-screen-recorder
+chmod +x /usr/local/bin/gpu-screen-recorder
 pill() {
     grim -g '760,1030 400x50' /out/pill.png
     python -c '

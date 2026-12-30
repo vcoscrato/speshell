@@ -68,10 +68,24 @@ pub fn instantiate(window: &Window) {
     WindowInner::from_pub(window).ensure_tree_instantiated();
 }
 
+/// What an output showed.
+pub struct Shot {
+    pub output: String,
+    pixels: crate::core::pictures::Pixels,
+}
+
+impl Shot {
+    pub fn pixels(&self) -> &crate::core::pictures::Pixels {
+        &self.pixels
+    }
+}
+
 /// The page can't read its screens back, so the lock comes in without what they showed.
-pub async fn capture(_: Duration) -> Vec<(String, crate::core::pictures::Pixels)> {
+pub async fn capture(_: Duration) -> Vec<Shot> {
     Vec::new()
 }
+
+pub fn sweep() {}
 
 pub fn keep_focus(window: &Window, home: impl Fn() + 'static) {
     if let Some(a) = adapter_of(window) {
