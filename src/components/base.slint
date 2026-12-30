@@ -65,6 +65,16 @@ export component Surface inherits Rectangle {
     Rectangle { border-radius: root.radius; border-width: Theme.border-width; border-color: Theme.hairline; }
 }
 
+// The dot on a button that has something new.
+export component Mark {
+    // What is behind the button.
+    in property <color> ground;
+    Rectangle {
+        x: parent.width / 2 + 2px; y: parent.height / 2 - 12px; width: 12px; height: self.width; border-radius: self.width / 2;
+        background: Theme.mark; border-width: 2px; border-color: root.ground;
+    }
+}
+
 export component SurfaceShadow inherits Rectangle {
     // Only a filled shape casts one.
     border-radius: Theme.surface-radius; background: Theme.bg; drop-shadow-color: Theme.shadow; drop-shadow-blur: Shadow.blur;

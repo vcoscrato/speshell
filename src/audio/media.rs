@@ -106,7 +106,7 @@ fn artists(value: Option<&OwnedValue>) -> String {
     }
 }
 
-/// The track of the best player that answers in time (playing, then the last shown, then the
+/// The track of the best player that has one and answers in time (playing, then the last shown, then the
 /// first) and the position in it.
 async fn current(conn: &Connection, last: &str) -> zbus::Result<(Track, i64)> {
     let names: Vec<String> = bus::call(conn, bus::DRIVER, bus::DRIVER_PATH, bus::DRIVER, "ListNames", &()).await?;
@@ -114,7 +114,11 @@ async fn current(conn: &Connection, last: &str) -> zbus::Result<(Track, i64)> {
         let conn = conn.clone();
         slint::spawn_local(async move {
             let all = within(PLAYER_TIMEOUT, bus::properties(&conn, &name, PATH, PLAYER)).await?.ok()?;
-            Some((name, bus::text(&all, "PlaybackStatus").is_some_and(|s| s == "Playing"), all))
+            let metadata: bus::Props = bus::get(&all, "Metadata").unwrap_or_default();
+            let status = bus::text(&all, "PlaybackStatus").unwrap_or_default();
+            // A browser keeps its player when the page with the video is gone.
+            let empty = status == "Stopped" && (bus::text(&metadata, "xesam:title").is_none_or(|t| t.is_empty()) || !bus::get(&all, "CanPlay").unwrap_or(true));
+            (!empty).then_some((name, status == "Playing", all, metadata))
         })
     };
     let asked: Vec<_> = names.into_iter().filter(|n| n.starts_with(PREFIX)).filter_map(|name| ask(name).ok()).collect();
@@ -122,8 +126,9 @@ async fn current(conn: &Connection, last: &str) -> zbus::Result<(Track, i64)> {
     for player in asked {
         players.extend(player.await);
     }
-    let Some((player, playing, all)) = players.into_iter().min_by_key(|(name, playing, _)| (!playing, name != last)) else { return Ok(Default::default()) };
-    let metadata: bus::Props = bus::get(&all, "Metadata").unwrap_or_default();
+    let Some((player, playing, all, metadata)) = players.into_iter().min_by_key(|(name, playing, ..)| (!playing, name != last)) else {
+        return Ok(Default::default());
+    };
     let text = |key| bus::text(&metadata, key).unwrap_or_default();
     let number = |props: &bus::Props, key| props.get(key).and_then(|v| bus::int(v)).unwrap_or(0).max(0);
     let can = |key| bus::get(&all, key).unwrap_or(false);

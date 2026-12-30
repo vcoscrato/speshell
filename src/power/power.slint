@@ -1,6 +1,6 @@
 import { Theme, Tone } from "../components/theme.slint";
-import { Icon, Label, LabelRole, FocusRing, ProgressBar } from "../components/base.slint";
-import { Pressable, ButtonKind, IconButton, ToggleSwitch, SegmentedControl } from "../components/controls.slint";
+import { Icon, Label, LabelRole, Mark, FocusRing, ProgressBar } from "../components/base.slint";
+import { Pressable, IconButton, ToggleSwitch, SegmentedControl } from "../components/controls.slint";
 import { PanelTitle, SectionHeader, SettingRow, DeviceRow, Notice } from "../components/layout.slint";
 
 export struct PeripheralBattery { name: string, icon: string, percent: int }
@@ -170,15 +170,11 @@ export component PowerPanel inherits VerticalLayout {
         title: "Power"; padding-bottom: Theme.spacing-tiny;
         IconButton { icon: "config"; label: "Edit config.ini"; tooltip-below: true; clicked => { Power.open-config(); } }
         IconButton {
-            icon: "relaunch"; label: "Relaunch Speshell " + Power.state.version; busy: Power.state.relaunching; enabled: !Power.state.relaunching;
-            tooltip-below: true;
+            icon: "relaunch"; label: Power.state.updated ? "Relaunch Speshell\nIt was updated" : "Relaunch Speshell " + Power.state.version;
+            busy: Power.state.relaunching; enabled: !Power.state.relaunching; tooltip-below: true;
             clicked => { Power.relaunch(); }
+            if Power.state.updated && !Power.state.relaunching: Mark { ground: parent.hovered ? Theme.card : Theme.bg; }
         }
-    }
-    if Power.state.updated: Notice {
-        icon: "relaunch"; tone: Theme.highlight; heading: "Speshell was updated"; detail: "Relaunch it to use the new version.";
-        actions: [{ id: "relaunch", text: "Relaunch", kind: ButtonKind.primary, disabled: Power.state.relaunching }];
-        action => { Power.relaunch(); }
     }
     HorizontalLayout {
         spacing: 10px;

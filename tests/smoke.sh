@@ -341,6 +341,15 @@ wait_for_reply 'paused: Test Tone' shell msg media
 shell panel close
 expect ok msg media toggle
 wait_for_reply 'playing: Test Tone' shell msg media
+# A browser's player stays, stopped and without a track, when the page is gone.
+music() {
+    busctl --user call org.mpris.MediaPlayer2.Music /org/mpris/MediaPlayer2 org.freedesktop.DBus.Mock UpdateProperties \
+        'sa{sv}' org.mpris.MediaPlayer2.Player 2 PlaybackStatus s "$1" Metadata 'a{sv}' "${@:2}"
+}
+music Stopped 0
+wait_for_reply 'nothing playing' shell msg media
+music Playing 1 xesam:title s 'Test Tone'
+wait_for_reply 'playing: Test Tone' shell msg media
 
 # Browse another theme's wallpapers without committing, then apply both at once.
 other=/root/.config/speshell/themes/fire/valley.jpg

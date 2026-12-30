@@ -223,7 +223,7 @@ fn profiles_heard(news: News) {
     }
 }
 
-/// Says once that an update was installed. The bar's power button keeps a mark until Relaunch.
+/// Says once that an update was installed. The bar's power button keeps a mark until Relaunch, as does the panel's.
 fn follow_updates() {
     let Ok(exe) = std::env::current_exe() else { return };
     with(|p| p.exe = exe.clone());
