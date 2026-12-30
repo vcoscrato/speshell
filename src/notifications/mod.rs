@@ -609,13 +609,24 @@ pub fn notice(id: &str, summary: &str, body: &str, always_show: bool, critical: 
     }
 }
 
-pub fn toast(summary: &str, body: &str, actions: &[(&str, &str)], on_action: Option<OnAction>) {
-    let key = with(|s| {
+/// Shows a toast that the history doesn't keep. Its id is for `dismiss_notice`.
+pub fn toast(summary: &str, body: &str, actions: &[(&str, &str)], on_action: Option<OnAction>) -> String {
+    toast_for(Some(Duration::from_secs(5)), summary, body, actions, on_action)
+}
+
+/// A toast that stays until it is dismissed.
+pub fn lasting_toast(summary: &str, body: &str) -> String {
+    toast_for(None, summary, body, &[], None)
+}
+
+fn toast_for(time: Option<Duration>, summary: &str, body: &str, actions: &[(&str, &str)], on_action: Option<OnAction>) -> String {
+    let id = with(|s| {
         s.serial += 1;
-        format!("internal:toast:{}", s.serial)
+        format!("toast:{}", s.serial)
     });
     let actions = actions.iter().map(|(k, l)| ((*k).into(), (*l).into())).collect();
-    push_toast(Note::internal(key, summary, body, false, actions, on_action), Some(Duration::from_secs(5)));
+    push_toast(Note::internal(format!("internal:{id}"), summary, body, false, actions, on_action), time);
+    id
 }
 
 pub fn dismiss_notice(id: &str) {

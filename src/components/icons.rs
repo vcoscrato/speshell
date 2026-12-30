@@ -94,6 +94,8 @@ const GLYPHS: &[(&str, &str)] = &[
     ("device-watch", "M5 9Q5 5 9 5H15Q19 5 19 9V15Q19 19 15 19H9Q5 19 5 15Z M8 5L9 2H15L16 5 M8 19L9 22H15L16 19 M12 9V12L15 14"),
     ("touchpad", "M2 5H22V20H2Z M2 15H22 M12 15V20 M8 11L12 8L16 11"),
     ("touchpad-off", "M3 2L22 21 M3 6H2V20H16 M11 5H22V15 M2 15H11 M10 15V20"),
+    ("usb-drive", "M7 9H17V19Q17 22 14 22H10Q7 22 7 19Z M9 9V2H15V9 M11 5.5H11.1 M13 5.5H13.1"),
+    ("memory-card", "M9 2H17Q19 2 19 4V20Q19 22 17 22H7Q5 22 5 20V6Z M10 6V9 M13 6V9 M16 6V9"),
     // Tools and notifications
     ("bell", "M4 17Q6 14 6 10V9A6 6 0 0 1 18 9V10Q18 14 20 17Z M9.5 20Q12 23 14.5 20"),
     ("bell-off", "M3 3L21 21 M6 7Q6 14 4 17H16 M9 4Q18 0 18 10L19 14 M9.5 20Q12 23 14.5 20"),
@@ -131,23 +133,27 @@ fn draw(path: &str) -> Image {
     Image::load_from_svg_data(svg.as_bytes()).expect("built-in icon")
 }
 
+/// An outline, and its picture once it was asked for.
+type Glyph = (&'static str, Rc<OnceCell<Image>>);
+
+thread_local! {
+    static ICONS: HashMap<&'static str, Glyph> = {
+        let shared = GLYPHS.iter().flat_map(|&(names, path)| {
+            let image = Rc::new(OnceCell::new());
+            names.split_ascii_whitespace().map(move |name| (name, (path, image.clone())))
+        });
+        shared.collect()
+    };
+    static UNKNOWN: Glyph = (MISSING, Rc::default());
+}
+
+pub fn get(name: &str) -> Image {
+    let drawn = |(path, image): &Glyph| image.get_or_init(|| draw(path)).clone();
+    ICONS.with(|icons| icons.get(name).map(drawn)).unwrap_or_else(|| UNKNOWN.with(drawn))
+}
+
 pub fn start() {
-    let mut icons = HashMap::new();
-    for &(names, path) in GLYPHS {
-        let image = Rc::new(OnceCell::new());
-        for name in names.split_ascii_whitespace() {
-            icons.insert(name, (path, image.clone()));
-        }
-    }
-    let icons = Rc::new(icons);
-    let missing = (MISSING, Rc::new(OnceCell::new()));
-    crate::core::windows::publish("icons", move |w| {
-        let (icons, missing) = (icons.clone(), missing.clone());
-        w.global::<crate::Icons>().on_get(move |name| {
-            let (path, image) = icons.get(name.as_str()).unwrap_or(&missing);
-            image.get_or_init(|| draw(path)).clone()
-        })
-    });
+    crate::core::windows::publish("icons", |w| w.global::<crate::Icons>().on_get(|name| get(&name)));
 }
 
 #[cfg(test)]

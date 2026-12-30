@@ -1,4 +1,5 @@
-//! The sound server, as PulseAudio speaks: a speaker and a microphone, and the headphones' while they are on.
+//! The sound server, as PulseAudio speaks: a speaker and a microphone, the headphones' while they are on, and the
+//! music player, which has sound open.
 use std::{cell::RefCell, ffi::CString, os::unix::net::UnixStream};
 
 use async_io::Async;
@@ -59,6 +60,23 @@ impl Device {
             ..Default::default()
         }
     }
+
+    fn stream(&self) -> pa::SinkInputInfo {
+        let like = pa::SinkInfo::new_dummy(self.index);
+        let mut props = pa::Props::new();
+        props.set(pa::Prop::ApplicationName, self.texts().0);
+        pa::SinkInputInfo {
+            index: self.index,
+            props,
+            cvolume: self.volume,
+            muted: self.muted,
+            has_volume: true,
+            volume_writable: true,
+            sample_spec: like.sample_spec,
+            channel_map: like.channel_map,
+            ..Default::default()
+        }
+    }
 }
 
 /// The speakers, or the microphones, and the one in use.
@@ -67,15 +85,16 @@ struct End {
     default: &'static str,
 }
 
-#[derive(Default)]
 struct Sound {
     ends: [Option<End>; 2],
+    music: Device,
     /// Who hears of changes.
     subscribed: Vec<UnixStream>,
 }
 
 thread_local! {
-    static SOUND: RefCell<Sound> = RefCell::default();
+    static SOUND: RefCell<Sound> =
+        RefCell::new(Sound { ends: [None, None], music: Device::new(5, "Music", "Music", 80), subscribed: Vec::new() });
 }
 
 const HEADPHONES: [(u32, &str, &str, u32); 2] =
@@ -120,6 +139,11 @@ fn change(output: bool, index: Option<u32>, f: impl FnOnce(&mut Device)) {
     tell(if output { Facility::Sink } else { Facility::Source });
 }
 
+fn change_music(f: impl FnOnce(&mut Device)) {
+    SOUND.with_borrow_mut(|s| f(&mut s.music));
+    tell(Facility::SinkInput);
+}
+
 fn pick(output: bool, name: CString) {
     with(output, |end| {
         if let Some(device) = end.devices.iter().find(|d| d.name.as_bytes() == name.as_bytes()) {
@@ -152,6 +176,12 @@ fn answer(mut to: &UnixStream, seq: u32, command: Command) -> Result<(), pa::Pro
             let sources: pa::SourceInfoList = with(false, |end| end.devices.iter().map(Device::source).collect());
             return pa::write_reply_message(&mut to, seq, &sources, V);
         }
+        Command::GetSinkInputInfoList => {
+            let streams: pa::SinkInputInfoList = vec![SOUND.with_borrow(|s| s.music.stream())];
+            return pa::write_reply_message(&mut to, seq, &streams, V);
+        }
+        Command::SetSinkInputMute(p) => change_music(|d| d.muted = p.mute),
+        Command::SetSinkInputVolume(p) => change_music(|d| d.volume = p.volume),
         Command::SetSinkMute(p) => change(true, p.device_index, |d| d.muted = p.mute),
         Command::SetSourceMute(p) => change(false, p.device_index, |d| d.muted = p.mute),
         Command::SetSinkVolume(p) => change(true, p.device_index, |d| d.volume = p.volume),

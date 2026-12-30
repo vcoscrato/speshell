@@ -1,6 +1,6 @@
 import { Theme } from "../components/theme.slint";
 import { Label, LabelRole, ScrollView } from "../components/base.slint";
-import { Button, ButtonKind, IconButton, ToggleSwitch, Field } from "../components/controls.slint";
+import { Button, ButtonKind, IconButton, ToggleSwitch, Field, PromptField } from "../components/controls.slint";
 import { PanelTitle, SectionHeader, DeviceRow, Notice, EmptyState } from "../components/layout.slint";
 
 export struct WifiNetwork { name: string, icon: string, saved: bool, secured: bool, busy: bool }
@@ -56,28 +56,6 @@ export global Network {
     callback tailscale-set-up(bool);
     callback tailscale-open-login();
     callback tailscale-cancel();
-}
-
-component PromptField inherits HorizontalLayout {
-    in property <string> placeholder;
-    in property <bool> password: true;
-    in property <string> button-text: "Connect";
-    in property <bool> auto-focus: true;
-    callback submitted(string);
-    callback cancelled();
-    public function focus-field() { field.focus(); }
-    spacing: Theme.spacing-small;
-    init => {
-        if root.auto-focus {
-            field.focus();
-        }
-    }
-    field := Field {
-        placeholder: root.placeholder; password: root.password;
-        accepted(text) => { root.submitted(text); }
-        cancelled => { root.cancelled(); }
-    }
-    Button { kind: primary; text: root.button-text; clicked => { root.submitted(field.text); } }
 }
 
 component VpnLoginForm inherits VerticalLayout {

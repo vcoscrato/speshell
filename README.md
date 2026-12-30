@@ -46,6 +46,8 @@ The bar and the dashboard share their buttons and panels. Use either, or both.
   beside its windows.
 - In either, scroll on the speaker or the microphone to change its level, and right-click to cycle devices. Right-click
   the keyboard layout to switch to the next one. The bell has a dot when something is new.
+- The speaker's panel also has the volume of each app with sound open.
+- A USB drive or memory card has an icon in the tray while it is plugged in. Click it to open or eject it.
 - **Super+Space** opens the launcher. Type to find anything, down to a line of a note, or what you want done: `mute`,
   `25 min tea`, a speaker to switch to, a meeting to join. `=` calculates, `?` searches the web and `!` lists shortcuts.
 - **Super+N** opens your notes, kept as text files in `~/.local/share/speshell/notes`.
@@ -58,6 +60,7 @@ The bar and the dashboard share their buttons and panels. Use either, or both.
 
 | Tool | Packages |
 | --- | --- |
+| Open and eject USB drives | `udisks2` |
 | Paste copies and dictations into apps, outside Hyprland | `wtype` |
 | Screenshot | `grim slurp`, and `swappy` to draw on it |
 | Record the screen | `wf-recorder slurp` |

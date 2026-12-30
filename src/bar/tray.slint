@@ -1,7 +1,8 @@
 import { Theme } from "../components/theme.slint";
 import { BarTouch, Icon, Label, LabelRole, ScrollView } from "../components/base.slint";
-import { Pressable, IconButton } from "../components/controls.slint";
+import { Pressable, IconButton, PromptField } from "../components/controls.slint";
 import { EmptyState } from "../components/layout.slint";
+import { PanelName, Panels } from "open.slint";
 
 // An inked icon is a shape to draw in the theme's ink.
 export struct TrayItemData { key: string, label: string, icon: image, inked: bool }
@@ -10,7 +11,8 @@ export struct TrayMenuEntry {
     id: int, label: string, separator: bool, enabled: bool, icon: image, inked: bool, selectable: bool, checked: bool, has-submenu: bool,
 }
 
-export struct TrayMenuState { item-key: string, title: string, can-back: bool, loading: bool }
+// `asks` is for a drive's password, in place of a menu, and `note` says how that went.
+export struct TrayMenuState { item-key: string, title: string, can-back: bool, loading: bool, asks: bool, note: string }
 
 export global Tray {
     in property <[TrayItemData]> items;
@@ -22,6 +24,7 @@ export global Tray {
     callback scroll(string, int, string);
     callback menu-click(int);
     callback menu-back();
+    callback menu-answer(string);
 }
 
 export component TrayIcon inherits Rectangle {
@@ -29,6 +32,10 @@ export component TrayIcon inherits Rectangle {
     in property <string> monitor;
     in property <bool> menu-open;
     in property <length> size: Theme.control-height;
+    property <length> center-x: root.absolute-position.x + root.width / 2;
+    // Its menu can open without a click, and the icons move as others come and go.
+    property <length> menu-x: root.menu-open && root.visible ? root.center-x : 0px;
+    changed menu-x => { if root.menu-x > 0px { Panels.align(PanelName.tray-menu, root.monitor, root.menu-x); } }
     width: root.size; height: root.size; border-radius: min(10px, root.size / 3);
     background: root.menu-open || touch.has-hover ? Theme.card : Theme.card.with-alpha(0);
     animate background { duration: Theme.anim-fast; }
@@ -42,9 +49,9 @@ export component TrayIcon inherits Rectangle {
     }
     touch := BarTouch {
         width: 100%; height: 100%; radius: root.border-radius; label: root.item.label;
-        right-clicked => { Tray.open-menu(root.item.key, root.monitor, root.absolute-position.x + root.width / 2); }
+        right-clicked => { Tray.open-menu(root.item.key, root.monitor, root.center-x); }
         middle-clicked => { Tray.secondary-activate(root.item.key); }
-        clicked => { Tray.activate(root.item.key, root.monitor, root.absolute-position.x + root.width / 2); }
+        clicked => { Tray.activate(root.item.key, root.monitor, root.center-x); }
         scrolled(event) => {
             if event.delta-y != 0 {
                 Tray.scroll(root.item.key, event.delta-y > 0 ? 120 : -120, "vertical");
@@ -94,8 +101,19 @@ export component TrayMenuPanel inherits VerticalLayout {
         if root.m.can-back: IconButton { icon: "chevron-left"; label: "Back"; tooltip-below: true; clicked => { Tray.menu-back(); } }
         Label { role: LabelRole.section; min-height: Theme.control-height; text: root.m.title; horizontal-stretch: 1; }
     }
-    if root.m.loading && Tray.menu-entries.length == 0: EmptyState { icon: "tray-fallback"; busy: true; title: "Loading menu"; }
-    if !root.m.loading && Tray.menu-entries.length == 0: EmptyState { icon: "tray-fallback"; title: "Empty menu"; }
+    if root.m.asks: VerticalLayout {
+        property <string> drive: root.m.item-key;
+        changed drive => { password.restart(); }
+        padding: Theme.spacing-small; padding-top: 0px; spacing: Theme.spacing-small;
+        password := PromptField {
+            placeholder: "Password"; button-text: "Unlock";
+            submitted(text) => { self.restart(); Tray.menu-answer(text); }
+            cancelled => { Panels.back(); }
+        }
+        if root.m.note != "": Label { role: LabelRole.caption; text: root.m.note; }
+    }
+    if !root.m.asks && root.m.loading && Tray.menu-entries.length == 0: EmptyState { icon: "tray-fallback"; busy: true; title: "Loading menu"; }
+    if !root.m.asks && !root.m.loading && Tray.menu-entries.length == 0: EmptyState { icon: "tray-fallback"; title: "Empty menu"; }
     if Tray.menu-entries.length > 0: ScrollView {
         max-height: root.list-room; spacing: 0px;
         for entry in Tray.menu-entries: VerticalLayout {

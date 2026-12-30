@@ -6,6 +6,7 @@ import dbus
 import dbus.service
 from dbus.mainloop.glib import DBusGMainLoop
 from dbusmock import DBusMockObject, SpawnedMock
+from dbusmock.mockobject import objects
 from gi.repository import GLib
 from PIL import Image
 
@@ -68,8 +69,41 @@ def tray_with_menu():
     return item
 
 
+def plug(udisks):
+    """Plugs in a USB stick that is mounted right away. Turned off, it is gone."""
+    name = "org.freedesktop.UDisks2"
+    stick, part = f"{udisks.path}/drives/Stick", f"{udisks.path}/block_devices/sda1"
+    size = dbus.UInt64(62_109_253_632)
+    folder = dbus.Array([dbus.ByteArray(b"/out\0")], signature="ay")
+
+    def turn_off(*_):
+        assert not objects[part].props[f"{name}.Filesystem"]["MountPoints"]
+        for path in (part, stick):
+            udisks.object_manager_emit_removed(path)
+            udisks.RemoveObject(path)
+
+    about = {"Model": "Stick", "ConnectionBus": "usb", "CanPowerOff": True, "Size": size}
+    udisks.AddObject(stick, f"{name}.Drive", about, [("PowerOff", "a{sv}", "", turn_off)])
+    block = {"Drive": dbus.ObjectPath(stick), "IdUsage": "filesystem", "IdLabel": "HOLIDAY", "Size": size}
+    udisks.AddObject(part, f"{name}.Block", block, [])
+    objects[part].AddProperty(f"{name}.Filesystem", "MountPoints", folder)
+    unmounted = f"self.UpdateProperties('{name}.Filesystem', {{'MountPoints': dbus.Array([], signature='ay')}})"
+    objects[part].AddMethod(f"{name}.Filesystem", "Unmount", "a{sv}", "", unmounted)
+    for path in (stick, part):
+        udisks.object_manager_emit_added(path)
+
+
+def drives():
+    name = dbus.service.BusName("org.freedesktop.UDisks2", dbus.SystemBus())
+    udisks = DBusMockObject(name, "/org/freedesktop/UDisks2", "org.freedesktop.UDisks2", {}, is_object_manager=True)
+    GLib.timeout_add(500, plug, udisks)
+    return udisks
+
+
 if sys.argv[1:] == ["Menu"]:
     item = tray_with_menu()
+elif sys.argv[1:] == ["Drive"]:
+    udisks = drives()
 elif sys.argv[1:] == ["Player"]:
     music = player()
 elif len(sys.argv) > 1:

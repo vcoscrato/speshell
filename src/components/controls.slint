@@ -93,6 +93,8 @@ export component Button inherits Pressable {
 
 export component IconButton inherits Pressable {
     in property <string> icon;
+    // An app's own icon, in place of a glyph.
+    in property <image> picture;
     in property <string> label;
     in property <length> size: Theme.control-height;
     in property <length> icon-size: Theme.icon-medium;
@@ -116,7 +118,11 @@ export component IconButton inherits Pressable {
             : root.hover-fill.with-alpha(0);
         animate background { duration: Theme.anim-fast; }
     }
-    Icon {
+    if root.picture.width > 0: Image {
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: root.icon-size; height: root.icon-size;
+        source: root.picture; image-fit: contain;
+    }
+    if root.picture.width == 0: Icon {
         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; name: root.icon; busy: root.busy;
         size: root.icon-size; tint: root.tint;
         transform-rotation: root.busy ? 0deg : root.icon-rotation;
@@ -182,6 +188,30 @@ export component Field {
             }
         }
     }
+}
+
+// A field that asks for one thing, with a button to give it.
+export component PromptField inherits HorizontalLayout {
+    in property <string> placeholder;
+    in property <bool> password: true;
+    in property <string> button-text: "Connect";
+    in property <bool> auto-focus: true;
+    callback submitted(string);
+    callback cancelled();
+    public function focus-field() { field.focus(); }
+    public function restart() { field.text = ""; field.focus(); }
+    spacing: Theme.spacing-small;
+    init => {
+        if root.auto-focus {
+            field.focus();
+        }
+    }
+    field := Field {
+        placeholder: root.placeholder; password: root.password;
+        accepted(text) => { root.submitted(text); }
+        cancelled => { root.cancelled(); }
+    }
+    Button { kind: primary; text: root.button-text; clicked => { root.submitted(field.text); } }
 }
 
 export component ToggleSwitch inherits Pressable {
@@ -413,23 +443,26 @@ export component Slider {
     in property <string> label;
     // Shown while something else, such as a key, sets the value: the knob glides there and acts as in hand.
     in property <bool> guided;
+    // One of many, which would be too much with the theme's knob on each.
+    in property <bool> plain;
     out property <bool> dragging: touch.pressed;
     callback changed(float);
     callback released(float);
-    property <length> knob: Theme.icon-medium;
+    property <length> knob: root.plain ? Theme.icon-tiny : Theme.icon-medium;
     property <length> travel: root.width - root.knob;
     property <float> ratio: root.maximum > root.minimum ? clamp((root.value - root.minimum) / (root.maximum - root.minimum), 0, 1) : 0;
     property <length> along: root.ratio * root.travel;
     property <length> was-along;
     property <length> wheel;
     property <bool> held: touch.has-hover || touch.pressed;
-    property <bool> themed: Fx.knobs && Theme.motion;
+    property <bool> themed: Fx.knobs && Theme.motion && !root.plain;
     animate along { duration: root.guided && !touch.pressed ? Theme.anim-fast : 0ms; easing: ease-out; }
     changed along => {
         if root.guided { root.slid(root.along - root.was-along); }
         root.was-along = root.along;
     }
     function slid(by: length) {
+        if root.plain { return; }
         Fx.slide(knob.absolute-position.x + knob.width / 2, knob.absolute-position.y + knob.height / 2, by);
     }
     function set(next: float) {
@@ -451,7 +484,7 @@ export component Slider {
     }
     function let-go() {
         root.released(root.value);
-        Fx.release(knob.absolute-position.x + knob.width / 2, knob.absolute-position.y + knob.height / 2);
+        if !root.plain { Fx.release(knob.absolute-position.x + knob.width / 2, knob.absolute-position.y + knob.height / 2); }
     }
     min-height: Theme.control-height; max-height: self.min-height; min-width: Theme.control-height * 2;
     preferred-width: Theme.panel-width / 2; horizontal-stretch: 1; opacity: root.enabled ? 1 : Theme.disabled-opacity;
@@ -462,7 +495,7 @@ export component Slider {
     accessible-action-decrement => { root.nudge(-1); }
     accessible-action-set-value(text) => { root.set(text.to-float()); }
     Rectangle {
-        y: (parent.height - self.height) / 2; height: Theme.spacing-small; border-radius: self.height / 2;
+        y: (parent.height - self.height) / 2; height: root.plain ? Theme.spacing-tiny : Theme.spacing-small; border-radius: self.height / 2;
         background: Theme.track-fill; clip: true;
         Rectangle {
             x: 0; width: root.knob / 2 + root.along; border-radius: parent.border-radius; background: root.fill;

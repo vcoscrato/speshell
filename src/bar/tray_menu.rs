@@ -11,6 +11,7 @@ use crate::bar::{
     tray::{Picture, picture},
 };
 use crate::core::{Task, bus, icon_theme, windows, within};
+use crate::drives;
 use crate::{TrayMenuEntry, TrayMenuState};
 
 const IFACE: &str = "com.canonical.dbusmenu";
@@ -35,6 +36,9 @@ struct State {
     /// The level shown, last, under those it was opened from: each its id and title. Empty while no menu shows.
     levels: Vec<(i32, String)>,
     loading: bool,
+    /// A drive asks for its password in place of a menu, and how that went.
+    asks: bool,
+    note: String,
     /// Reads the level shown. A new reading takes its place, which ends it.
     fetch: Option<Task>,
     _watch: Option<Task>,
@@ -116,6 +120,8 @@ fn publish(entries: Vec<TrayMenuEntry>) {
         title: m.levels.last().map_or("", |(_, title)| title.as_str()).into(),
         can_back: m.levels.len() > 1,
         loading: m.loading,
+        asks: m.asks,
+        note: m.note.as_str().into(),
     });
     MODEL.with(|model| crate::components::sync_rows(model, entries));
     windows::publish("tray.menu", move |w| w.global::<crate::Tray>().set_menu(menu.clone()));
@@ -189,6 +195,22 @@ pub fn open(menu: Menu, title: String) {
     show_level();
 }
 
+/// Shows the menu of a drive, or its entries as they are now.
+pub fn show_own(item: String, title: String, entries: Vec<TrayMenuEntry>) {
+    with(|m| *m = State { menu: Menu { item, ..Default::default() }, levels: vec![(0, title)], ..Default::default() });
+    publish(entries);
+}
+
+/// Asks for a password in place of the menu that shows.
+pub fn ask(title: &str, note: &str) {
+    with(|m| (m.levels, m.asks, m.note) = (vec![(0, title.into())], true, note.into()));
+    publish(Vec::new());
+}
+
+pub fn asks() -> bool {
+    with(|m| m.asks)
+}
+
 pub fn close() {
     if !with(std::mem::take).levels.is_empty() {
         publish(Vec::new());
@@ -201,7 +223,14 @@ pub fn click(id: i32) {
         with(|m| m.levels.push((id, entry.label.into())));
         return show_level();
     }
-    let Menu { owner, path, .. } = with(|m| m.menu.clone());
+    let Menu { item, owner, path, .. } = with(|m| m.menu.clone());
+    if drives::owns(&item) {
+        drives::choose(&item, id);
+        if !asks() {
+            panels::close();
+        }
+        return;
+    }
     panels::close();
     let _ = slint::spawn_local(async move {
         if let Ok(conn) = bus::session().await {

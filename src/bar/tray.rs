@@ -1,12 +1,12 @@
 //! System tray: `org.kde.StatusNotifierWatcher` server + `StatusNotifierItem` host,
 //! per-item signal subscriptions, ARGB32 pixmap & icon theme resolution, dbusmenu dropdowns,
-//! and hidden-app detection.
+//! and hidden-app detection. The drives (drives/) stand before the apps, with menus of Speshell's own.
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc, time::Duration};
 
 use i_slint_core::graphics::{ImageInner, SharedImageBuffer};
 use image::{RgbaImage, imageops};
-use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use zbus::{
     Connection,
     fdo::RequestNameReply,
@@ -20,6 +20,7 @@ use crate::bar::{
     tray_menu::{self, Menu},
 };
 use crate::core::{Task, bus, compositor, icon_theme, ipc, windows, within};
+use crate::drives;
 use crate::launcher::apps::{self, App};
 use crate::{PanelName, TrayItemData};
 
@@ -196,7 +197,8 @@ fn of_item<T>(key: &str, f: impl FnOnce(&mut Item) -> T) -> Option<T> {
 }
 
 fn sync_model() {
-    let rows: Vec<_> = with(|h| h.items.iter().filter(|i| i.status != "Passive").map(Item::to_row).collect());
+    let mut rows = drives::items();
+    with(|h| rows.extend(h.items.iter().filter(|i| i.status != "Passive").map(Item::to_row)));
     MODEL.with(|m| crate::components::sync_rows(m, rows));
 }
 
@@ -338,10 +340,49 @@ fn unregister_item(key: &str) {
     sync_model();
     // It may name the item.
     super::tooltip::hide();
+    leave(key);
+    announce(key.to_string(), false);
+}
+
+/// Closes an item's menu, if it is the one that shows.
+pub fn leave(key: &str) {
     if tray_menu::current_item_key() == key {
         panels::back();
     }
-    announce(key.to_string(), false);
+}
+
+// ── Drives ────────────────────────────────────────────────────────────────────
+
+/// Shows the drives as they are now, and the menu of the one whose menu is open.
+pub fn drives_changed() {
+    let shown = MODEL.with(|m| m.row_count());
+    sync_model();
+    if MODEL.with(|m| m.row_count()) < shown {
+        super::tooltip::hide();
+    }
+    let open = tray_menu::current_item_key();
+    if drives::owns(&open) {
+        match drives::menu(&open) {
+            Some(_) if tray_menu::asks() => {}
+            Some((title, entries)) => tray_menu::show_own(open, title, entries),
+            None => leave(&open),
+        }
+    }
+}
+
+/// Has an item's menu open, on the screen in use if it isn't yet.
+pub fn open(key: &str) {
+    if tray_menu::current_item_key() == key {
+        return;
+    }
+    open_item_menu(key, &compositor::focused_output(), None);
+}
+
+/// Has a drive's menu, while it shows, ask for its password instead.
+pub fn ask(key: &str, title: &str, note: &str) {
+    if tray_menu::current_item_key() == key {
+        tray_menu::ask(title, note);
+    }
 }
 
 /// Reads and follows the item at `path` of `bus_name`, whose owner is `known_owner` where that is known.
@@ -447,6 +488,13 @@ fn open_item_menu(key: &str, screen: &str, x: Option<f32>) {
     if panels::showing_on(PanelName::TrayMenu, screen) && tray_menu::current_item_key() == key {
         return panels::back();
     }
+    if drives::owns(key) {
+        if let Some((title, entries)) = drives::menu(key) {
+            tray_menu::show_own(key.into(), title, entries);
+            panels::open_at(PanelName::TrayMenu, screen, x);
+        }
+        return;
+    }
     let menu = |i: &mut Item| {
         let menu = Menu { item: key.into(), owner: i.at.owner.clone(), path: i.menu_path.clone(), theme_path: i.icon_theme_path.clone() };
         i.has_menu().then(|| (menu, i.label().to_string()))
@@ -466,6 +514,9 @@ fn open_item_menu(key: &str, screen: &str, x: Option<f32>) {
 }
 
 fn activate_item(key: &str, screen: &str, x: Option<f32>) {
+    if drives::owns(key) {
+        return open_item_menu(key, screen, x);
+    }
     let of = |i: &mut Item| (i.at.clone(), i.item_is_menu || i.no_activate, i.has_menu(), [strip_status_icon_suffix(&i.id).to_string(), i.title.clone()]);
     let Some((Address { owner, path, iface }, only_menu, has_menu, names)) = of_item(key, of) else { return };
     if only_menu && has_menu {
@@ -658,6 +709,7 @@ pub fn start() {
             on_open_menu => |k, s, x| open_item_menu(&k, &s, Some(x)),
             on_scroll => |k, d, o| tell_item(&k, "Scroll", (d, o.to_string())),
             on_menu_click => tray_menu::click, on_menu_back => || { tray_menu::back(); },
+            on_menu_answer => |text| drives::answer(&tray_menu::current_item_key(), text.into()),
         );
     });
     let _ = slint::spawn_local(async {

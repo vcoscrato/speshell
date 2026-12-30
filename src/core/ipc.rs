@@ -110,6 +110,7 @@ pub const COMMANDS: &[Command] = &[
     crate::audio::media::COMMAND,
     crate::bar::tray::COMMAND,
     crate::display::DISPLAY,
+    crate::drives::COMMAND,
     crate::network::COMMAND,
     crate::network::BLUETOOTH,
     crate::weather::COMMAND,

@@ -16,6 +16,7 @@ use futures_lite::{AsyncReadExt, AsyncWriteExt};
 use pulseaudio::protocol::{self as pa, Command, CommandTag, SubscriptionEventFacility, SubscriptionMask, TagStructRead};
 use slint::{ModelRc, VecModel};
 
+use super::apps;
 use crate::bar::panels;
 use crate::core::{Task, ipc, settings, watch, windows};
 use crate::launcher::Ask;
@@ -68,6 +69,30 @@ enum Shape {
     Screen,
 }
 
+/// The loudest of its channels, as the level of them all.
+fn loudest(volume: &pa::ChannelVolume) -> u64 {
+    volume.channels().iter().map(|v| v.as_u32()).max().unwrap_or(0) as u64
+}
+
+pub(super) fn percent(volume: &pa::ChannelVolume) -> i32 {
+    ((loudest(volume) * 100 + NORM / 2) / NORM).min(100) as i32
+}
+
+/// `volume` brought to `percent`, with the balance between its channels.
+pub(super) fn at_percent(volume: &pa::ChannelVolume, percent: i32) -> pa::ChannelVolume {
+    let target = percent.clamp(0, 100) as u64 * NORM / 100;
+    let loudest = loudest(volume);
+    let mut new = pa::ChannelVolume::empty();
+    for channel in volume.channels() {
+        let raw = (channel.as_u32() as u64 * target).checked_div(loudest).unwrap_or(target);
+        new.push(pa::Volume::from_u32_clamped(raw as u32));
+    }
+    if volume.channels().is_empty() {
+        new.push(pa::Volume::from_u32_clamped(target as u32));
+    }
+    new
+}
+
 impl Device {
     fn new(index: u32, name: &CString, description: &Option<CString>, volume: pa::ChannelVolume, muted: bool, props: &pa::Props) -> Self {
         let description = description.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
@@ -97,26 +122,8 @@ impl Device {
         }
     }
 
-    fn loudest(&self) -> u64 {
-        self.volume.channels().iter().map(|v| v.as_u32()).max().unwrap_or(0) as u64
-    }
-
     fn percent(&self) -> i32 {
-        ((self.loudest() * 100 + NORM / 2) / NORM).min(100) as i32
-    }
-
-    fn at_percent(&self, percent: i32) -> pa::ChannelVolume {
-        let target = percent.clamp(0, 100) as u64 * NORM / 100;
-        let loudest = self.loudest();
-        let mut volume = pa::ChannelVolume::empty();
-        for channel in self.volume.channels() {
-            let raw = (channel.as_u32() as u64 * target).checked_div(loudest).unwrap_or(target);
-            volume.push(pa::Volume::from_u32_clamped(raw as u32));
-        }
-        if self.volume.channels().is_empty() {
-            volume.push(pa::Volume::from_u32_clamped(target as u32));
-        }
-        volume
+        percent(&self.volume)
     }
 
     fn candidates(&self) -> impl Iterator<Item = &str> {
@@ -247,7 +254,8 @@ async fn connect() -> Result<Rc<Conn>, String> {
     props.set(pa::Prop::ApplicationName, c"Speshell");
     props.set(pa::Prop::ApplicationId, c"speshell");
     let _: pa::SetClientNameReply = conn.request(Command::SetClientName(props)).await?;
-    conn.call(Command::Subscribe(SubscriptionMask::SINK | SubscriptionMask::SOURCE | SubscriptionMask::SERVER)).await?;
+    let heard = SubscriptionMask::SINK | SubscriptionMask::SOURCE | SubscriptionMask::SERVER | SubscriptionMask::SINK_INPUT;
+    conn.call(Command::Subscribe(heard)).await?;
     Ok(conn)
 }
 
@@ -262,6 +270,7 @@ enum Phase {
 const SERVER: u8 = 1;
 const SINKS: u8 = 2;
 const SOURCES: u8 = 4;
+const STREAMS: u8 = 8;
 /// How many times to retry a sound server that doesn't answer, waiting twice as long each time.
 const RETRIES: u32 = 3;
 
@@ -455,7 +464,15 @@ fn fetch(what: u8) {
                     Err(e) => eprintln!("speshell: sound: sources: {e}"),
                 }
             }
-            publish();
+            if what & STREAMS != 0 {
+                match conn.request::<pa::SinkInputInfoList>(Command::GetSinkInputInfoList).await {
+                    Ok(streams) => apps::read(&streams),
+                    Err(e) => eprintln!("speshell: sound: streams: {e}"),
+                }
+            }
+            if what != STREAMS {
+                publish();
+            }
         }
         with(|s| s.reading = false);
     });
@@ -466,6 +483,7 @@ fn heard(facility: SubscriptionEventFacility) {
         SubscriptionEventFacility::Sink => fetch(SINKS),
         SubscriptionEventFacility::Source => fetch(SOURCES),
         SubscriptionEventFacility::Server => fetch(SERVER),
+        SubscriptionEventFacility::SinkInput => fetch(STREAMS),
         _ => {}
     }
 }
@@ -481,7 +499,7 @@ fn reconnect() {
                     (s.phase, s.failures) = (Phase::Ready(conn), 0);
                     s.retry.stop();
                 });
-                fetch(SERVER | SINKS | SOURCES);
+                fetch(SERVER | SINKS | SOURCES | STREAMS);
             }
             Err(e) => {
                 let failures = with(|s| {
@@ -512,6 +530,7 @@ fn lost(closed: &Rc<Conn>) {
         }
         is_current
     }) {
+        apps::read(&[]);
         publish();
         retry(Duration::from_millis(500));
     }
@@ -519,6 +538,13 @@ fn lost(closed: &Rc<Conn>) {
 
 fn retry(wait: Duration) {
     with(|s| s.retry.start(slint::TimerMode::SingleShot, wait, reconnect));
+}
+
+/// Asks the server for a change, which its events then tell of.
+pub(super) fn ask(command: &Command) {
+    if let Some(conn) = conn() {
+        conn.send(command);
+    }
 }
 
 fn level(kind: Kind) -> Option<(i32, bool)> {
@@ -543,7 +569,7 @@ fn change_device(kind: Kind, quiet: bool, volume: Option<i32>) -> Option<(i32, b
                 let p = percent.clamp(0, 100);
                 // A muted microphone stays so until it's asked for: someone may be listening.
                 let unmute = kind == Kind::Output && p > 0 && d.muted;
-                d.volume = d.at_percent(p);
+                d.volume = at_percent(&d.volume, p);
                 d.muted &= !unmute;
                 Some((d.index, unmute.then_some(false), Some(d.volume)))
             }
@@ -669,8 +695,8 @@ pub const SPEAKERS: panels::Panel = panels::Panel {
     id: "audio",
     title: "Speaker",
     icon: "audio-output",
-    description: "Volume and output devices",
-    words: "sound volume output headphones speakers",
+    description: "Volume, output devices and apps",
+    words: "sound volume output headphones speakers mixer apps",
     available: || true,
     shown: |_| {},
 };
@@ -706,6 +732,8 @@ pub fn start() {
             on_toggle_mute => |o| { change_device(Kind::of(o), true, None); },
             on_step_volume => |o, d| { step_volume(Kind::of(o), d, true); },
             on_pick => |o, n| pick(Kind::of(o), &n), on_cycle => |o| cycle(Kind::of(o)),
+            set_apps => ModelRc::from(apps::list()),
+            on_set_app_volume => |app, p| apps::set_volume(&app, p.round() as i32), on_toggle_app_mute => |app| apps::toggle_mute(&app),
         );
     });
     settings::on_change(|_| publish());

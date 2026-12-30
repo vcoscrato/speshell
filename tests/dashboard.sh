@@ -192,6 +192,20 @@ wait_for_reply page showing
 kill "$menu_app"
 wait_for_reply overview showing
 
+# A USB stick comes, shows its menu, and is unmounted and turned off to leave.
+python /fixtures.py Drive >> /out/services.log 2>&1 &
+udisks=$!
+sticks() { shell msg drives | cut -f 2-; }
+wait_for_reply $'HOLIDAY\tOpen, Eject' sticks
+expect ok msg drives menu HOLIDAY
+wait_for_reply page showing
+cp /out/showing.png /out/drive-menu.png
+expect ok msg drives eject HOLIDAY
+gone() { [[ -z $(sticks) ]] && echo gone; }
+wait_for_reply gone gone
+wait_for_reply overview showing
+kill "$udisks"
+
 # A player with all there is to show.
 expect ok msg media toggle
 python /fixtures.py Player >> /out/services.log 2>&1 &

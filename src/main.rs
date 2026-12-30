@@ -8,6 +8,7 @@ mod clock;
 mod components;
 mod core;
 mod display;
+mod drives;
 mod gate;
 mod greeter;
 mod input;
@@ -79,6 +80,7 @@ fn start_shell() {
         clipboard::start();
         clock::start();
         display::start();
+        drives::start();
         launcher::start();
         network::start();
         notes::start();

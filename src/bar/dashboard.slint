@@ -116,7 +116,7 @@ export component Dashboard inherits Rectangle {
     // A panel has a field open, or a menu on its way, whose focus goes with it.
     property <bool> asking: root.page == PanelName.weather ? Weather.editing-location
         : root.page == PanelName.network ? Network.state.password-for != "" || Network.vpn-prompt.kind != VpnPromptKind.none
-        : root.page == PanelName.tray-menu && Tray.menu.loading;
+        : root.page == PanelName.tray-menu && (Tray.menu.loading || Tray.menu.asks);
     // How far the panel goes on past the screen while it asks, at its end, whether to keep a display's change.
     property <length> question: root.page == PanelName.display && Display.monitors.change == DisplayChange.confirming ? max(0px, panel.preferred-height - body.height) : 0px;
     function tend-page() {
