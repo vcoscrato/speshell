@@ -49,7 +49,6 @@ pub fn start(site: &str) {
     tray::start();
     sound::start();
     hyprland::start();
-    dictation::start();
 }
 
 fn soon(ms: u64, f: impl FnOnce() + 'static) {

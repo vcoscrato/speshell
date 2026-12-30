@@ -13,8 +13,7 @@ use data_encoding::BASE64;
 use futures_lite::{StreamExt, future};
 use serde_json::{Value, json};
 
-use super::audio::Audio;
-use crate::core::within;
+use crate::core::{settings::Tools, within};
 
 const HOST: &str = "generativelanguage.googleapis.com";
 const PATH: &str = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
@@ -22,8 +21,15 @@ const MODEL: &str = "models/gemini-transcribe-live-1";
 const CHUNK: Duration = Duration::from_millis(100);
 /// How long Gemini may take to be ready, or to take what is sent.
 const CONNECT: Duration = Duration::from_secs(10);
-/// How long the last words may take to arrive once the recording ends.
+/// How long Gemini may stay quiet once the recording ends: with words on their way, and with
+/// none, when it says nothing at all.
 const LAST_WORDS: Duration = Duration::from_secs(3);
+const LAST_SOUND: Duration = Duration::from_secs(1);
+/// How often in a row to connect again, and how long to wait before each.
+const TRIES: u32 = 10;
+const PAUSE: Duration = Duration::from_secs(1);
+/// 16-bit mono at 16 kHz.
+const BYTES_PER_SECOND: usize = 32_000;
 
 type Socket = WebSocketStream<async_native_tls::TlsStream<async_net::TcpStream>>;
 
@@ -34,11 +40,46 @@ struct Heard {
     draft: Option<String>,
     /// The whole text, cleaned up and edited, after a pause.
     text: Option<String>,
-    turn_done: bool,
     /// Gemini heard speech start (true) or stop (false).
     speaking: Option<bool>,
+    /// Where in the sound that was, in seconds.
+    at: Option<f32>,
     /// Gemini will end the session soon.
     going_away: bool,
+}
+
+/// A dictation so far. It outlives a connection, as Gemini drops some when it is busy.
+#[derive(Default)]
+struct Dictation {
+    /// The text from the connections before.
+    before: String,
+    /// The final text from this one, and the words after it.
+    text: String,
+    draft: String,
+    speaking: bool,
+    /// The sound for this connection, how much of it was sent, and how much of it the final text covers.
+    sound: Vec<u8>,
+    sent: usize,
+    settled: usize,
+}
+
+impl Dictation {
+    fn settled_text(&self) -> String {
+        [&*self.before, &*self.text].join(" ").trim().into()
+    }
+
+    /// Gets ready for another connection, which hears again what has no final text yet. Tells
+    /// whether the last one brought any.
+    fn resume(&mut self) -> bool {
+        self.before = self.settled_text();
+        self.sound.drain(..self.settled);
+        (self.sent, self.settled) = (0, 0);
+        !std::mem::take(&mut self.text).is_empty()
+    }
+}
+
+async fn connect(key: &str, vocabulary: &str) -> Result<Socket, String> {
+    within(CONNECT, open(key, vocabulary)).await.ok_or("Couldn't reach Gemini: it didn't answer in time.")?
 }
 
 async fn open(key: &str, vocabulary: &str) -> Result<Socket, String> {
@@ -81,12 +122,12 @@ fn heard(message: &Value) -> Heard {
     Heard {
         draft: content.get("interimInputTranscription").map(text_of),
         text: content.get("inputTranscription").map(text_of),
-        turn_done: content["turnComplete"].as_bool() == Some(true) || content["generationComplete"].as_bool() == Some(true),
         speaking: match message["voiceActivity"]["type"].as_str() {
             Some("ACTIVITY_START") => Some(true),
             Some("ACTIVITY_END") => Some(false),
             _ => None,
         },
+        at: message["voiceActivity"]["audioOffset"].as_str().and_then(|at| at.strip_suffix('s')?.parse().ok()),
         going_away: message.get("goAway").is_some(),
     }
 }
@@ -98,12 +139,34 @@ async fn send(socket: &mut Socket, input: Value) -> Result<(), String> {
 }
 
 /// Streams `audio` to Gemini until the recording is `over` and its last words have come.
-pub(super) async fn transcribe(audio: &RefCell<Audio>, over: &Receiver<()>, key: &str, vocabulary: &str) -> Result<String, String> {
-    let mut socket = within(CONNECT, open(key, vocabulary)).await.ok_or("Couldn't reach Gemini: it didn't answer in time.")??;
-    let (mut text, mut draft) = (String::new(), String::new());
-    let outcome = converse(&mut socket, audio, over, &mut text, &mut draft).await;
+pub(super) async fn transcribe(audio: &RefCell<Vec<u8>>, over: &Receiver<()>, tools: &Tools) -> Result<String, String> {
+    let (key, vocabulary) = (tools.dictation_api_key.trim(), &*tools.dictation_vocabulary);
+    if key.is_empty() {
+        return Err("Add a Gemini API key as dictationApiKey in config.ini.".into());
+    }
+    let mut dictation = Dictation::default();
+    let mut socket = connect(key, vocabulary).await?;
+    let mut tries = 0;
+    let outcome = 'dictation: loop {
+        let Err(mut error) = converse(&mut socket, audio, over, &mut dictation).await else { break Ok(()) };
+        eprintln!("speshell: dictation: {error}");
+        if dictation.resume() {
+            tries = 0;
+        }
+        socket = loop {
+            tries += 1;
+            if tries > TRIES {
+                break 'dictation Err(error);
+            }
+            async_io::Timer::after(PAUSE).await;
+            match connect(key, vocabulary).await {
+                Ok(socket) => break socket,
+                Err(e) => error = e,
+            }
+        };
+    };
     let _ = within(LAST_WORDS, socket.close(None)).await;
-    let words = [text, draft].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+    let words = [dictation.settled_text(), dictation.draft].join(" ").trim().to_owned();
     if let Err(error) = outcome {
         if words.is_empty() {
             return Err(error);
@@ -114,24 +177,30 @@ pub(super) async fn transcribe(audio: &RefCell<Audio>, over: &Receiver<()>, key:
     Ok(words)
 }
 
-async fn converse(socket: &mut Socket, audio: &RefCell<Audio>, over: &Receiver<()>, text: &mut String, draft: &mut String) -> Result<(), String> {
-    let (mut speaking, mut ended) = (false, None::<Instant>);
+/// Goes on with the dictation over one connection, to its end or the connection's.
+async fn converse(socket: &mut Socket, audio: &RefCell<Vec<u8>>, over: &Receiver<()>, dictation: &mut Dictation) -> Result<(), String> {
+    // Since when Gemini is quiet, once it has all the sound.
+    let mut quiet = None::<Instant>;
     loop {
         let over = over.is_closed();
-        let pcm = audio.borrow_mut().take_new(over);
-        if !pcm.is_empty() {
-            send(socket, json!({ "audio": { "data": BASE64.encode(&pcm), "mimeType": "audio/pcm;rate=16000" } })).await?;
+        dictation.sound.append(&mut audio.borrow_mut());
+        while dictation.sent < dictation.sound.len() {
+            let end = dictation.sound.len().min(dictation.sent + BYTES_PER_SECOND);
+            let pcm = BASE64.encode(&dictation.sound[dictation.sent..end]);
+            send(socket, json!({ "audio": { "data": pcm, "mimeType": "audio/pcm;rate=16000" } })).await?;
+            dictation.sent = end;
         }
-        if over && ended.is_none() {
+        if over && quiet.is_none() {
             send(socket, json!({ "audioStreamEnd": true })).await?;
-            ended = Some(Instant::now());
-            // A pause already brought the final text, and nothing more will come.
-            if !speaking && draft.is_empty() {
+            quiet = Some(Instant::now());
+        }
+        if let Some(since) = quiet {
+            let patience = if dictation.speaking || !dictation.draft.is_empty() { LAST_WORDS } else { LAST_SOUND };
+            // Too little is left for a word.
+            let heard_all = dictation.sound.len() - dictation.settled < BYTES_PER_SECOND / 5;
+            if heard_all || since.elapsed() >= patience {
                 return Ok(());
             }
-        }
-        if ended.is_some_and(|at| at.elapsed() >= LAST_WORDS) {
-            return Ok(());
         }
         let message = future::or(async { Some(receive(socket).await) }, async {
             async_io::Timer::after(CHUNK).await;
@@ -140,20 +209,22 @@ async fn converse(socket: &mut Socket, audio: &RefCell<Audio>, over: &Receiver<(
         .await;
         let Some(message) = message else { continue };
         let news = heard(&message?);
-        speaking = news.speaking.unwrap_or(speaking);
-        let finals = news.text.is_some();
+        quiet = quiet.map(|_| Instant::now());
+        dictation.speaking = news.speaking.unwrap_or(dictation.speaking);
         if let Some(words) = news.draft {
-            *draft = words;
+            dictation.draft = words;
         }
         if let Some(words) = news.text {
-            (*text, *draft) = (words, String::new());
+            (dictation.text, dictation.draft) = (words, String::new());
         }
-        super::show_words(text, draft);
+        // The final text of what was said comes before word of its end.
+        if let (Some(false), Some(at), true) = (news.speaking, news.at, dictation.draft.is_empty()) {
+            let samples = (at * BYTES_PER_SECOND as f32 / 2.0) as usize;
+            dictation.settled = (samples * 2).clamp(dictation.settled, dictation.sent);
+        }
+        super::show_words(&dictation.settled_text(), &dictation.draft);
         if news.going_away {
-            super::stop();
-        }
-        if ended.is_some() && (news.turn_done || (finals && draft.is_empty())) {
-            return Ok(());
+            return Err("Gemini ended the session.".into());
         }
     }
 }

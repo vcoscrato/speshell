@@ -18,11 +18,10 @@ export global Activity {
 
 export enum DictationPhase { idle, listening, finishing, ready, typing }
 
-export enum SpeechModel { ready, downloading, loading }
-
 export struct DictationState {
     phase: DictationPhase,
-    model: SpeechModel,
+    // The speech model, on its way.
+    downloading: bool,
     download-progress: float,
     // The words so far: those that will stay, and those still being heard.
     settled: string,
@@ -61,9 +60,8 @@ export component DictationWindow inherits Window {
     out property <length> card-height: body.preferred-height;
     callback resized();
     changed card-height => { root.resized(); }
-    property <string> status: Dictation.state.model == SpeechModel.downloading
+    property <string> status: Dictation.state.downloading
         ? "Downloading model · " + round(Dictation.state.download-progress * 100) + "%"
-        : Dictation.state.model == SpeechModel.loading ? "Loading model"
         : Dictation.state.phase == DictationPhase.listening ? "Listening"
         : Dictation.state.phase == DictationPhase.finishing ? "Transcribing"
         : Dictation.state.phase == DictationPhase.typing ? "Typing"
@@ -105,7 +103,7 @@ export component DictationWindow inherits Window {
                 title: "Dictation"; detail: root.status;
                 IconButton { icon: "close"; label: "Discard"; clicked => { Dictation.cancel(); } }
             }
-            if Dictation.state.model == SpeechModel.downloading: ProgressBar { value: Dictation.state.download-progress; }
+            if Dictation.state.downloading: ProgressBar { value: Dictation.state.download-progress; }
             text-box := Rectangle {
                 property <length> line-h: Theme.font-title * 1.45;
                 property <length> max-text-h: self.line-h * 6;
@@ -128,7 +126,7 @@ export component DictationWindow inherits Window {
                         if Dictation.state.settled == "" && Dictation.state.pending == "": Label {
                             text: Dictation.state.phase == DictationPhase.finishing
                                 ? "Recording stopped. Your text will appear here."
-                                : Dictation.state.model != SpeechModel.ready ? "Recording now. You can start speaking."
+                                : Dictation.state.downloading ? "Recording now. You can start speaking."
                                 : "Speak to see your words here.";
                             font-size: Theme.font-title; color: Theme.subtext; wrap: word-wrap;
                         }

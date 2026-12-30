@@ -59,7 +59,7 @@ choice!(PowerMode { Maximum = "maximum", Balanced = "balanced", Saver = "saver" 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DictationModel {
     Gemini,
-    Parakeet,
+    TinyAsr,
 }
 
 impl DictationModel {
@@ -67,8 +67,9 @@ impl DictationModel {
         match text {
             "" => Ok(None),
             "gemini" => Ok(Some(Self::Gemini)),
-            "parakeet" => Ok(Some(Self::Parakeet)),
-            _ => Err("Expected gemini, parakeet or nothing. Whisper is no longer supported.".into()),
+            // Parakeet was the one on this computer before.
+            "tinyasr" | "parakeet" => Ok(Some(Self::TinyAsr)),
+            _ => Err("Expected gemini, tinyasr or nothing.".into()),
         }
     }
 }
@@ -207,7 +208,7 @@ settings_schema! {
         dictation_vocabulary: String => "dictationVocabulary", "", text;
         dictation_model: Option<DictationModel> => "dictationModel", None, DictationModel::read;
         dictation_api_key: String => "dictationApiKey", "", text;
-        dictation_idle_minutes: i64 => "dictationIdleMinutes", 5, integer(0, 1440);
+        dictation_language: String => "dictationLanguage", "en", language;
     },
 }
 
@@ -409,6 +410,15 @@ fn tesseract_languages(text: &str, fallback: &String) -> Result<String, String> 
     Ok(if codes.is_empty() { fallback.into() } else { codes.join("+") })
 }
 
+fn language(text: &str, fallback: &String) -> Result<String, String> {
+    let code = text.split(['-', '_']).next().unwrap_or_default();
+    match text {
+        "" => Ok(fallback.into()),
+        _ if (2..=3).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphabetic()) => Ok(text.into()),
+        _ => Err("Expected one language code, such as en or pt.".into()),
+    }
+}
+
 /// Widgets apart by spaces, their groups by `|`; none may be among those `placed`.
 fn bar_groups(text: &str, placed: &[BarWidget]) -> Result<BarGroups, String> {
     let mut placed = placed.to_vec();
@@ -429,6 +439,9 @@ fn bar_groups(text: &str, placed: &[BarWidget]) -> Result<BarGroups, String> {
     }
     Ok(groups)
 }
+
+/// Settings that are gone, though the files made from an older example have them.
+const RETIRED: [&str; 1] = ["dictationIdleMinutes"];
 
 struct Builder {
     doc: Ini,
@@ -509,7 +522,7 @@ impl Builder {
                 continue;
             }
             // A key with no value sets nothing, so one an older version left behind is no error.
-            for entry in section.entries.iter().filter(|e| !e.used && !e.value.is_empty()) {
+            for entry in section.entries.iter().filter(|e| !e.used && !e.value.is_empty() && !RETIRED.contains(&e.key.as_str())) {
                 self.errors.push(Diagnostic::new(entry.line, "Unknown setting."));
             }
         }

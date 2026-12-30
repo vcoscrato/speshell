@@ -22,7 +22,7 @@ pub(super) struct View {
     spot: Option<(i32, i32)>,
     /// Where the card was when the drag under way began.
     drag: Option<((i32, i32), Follow)>,
-    last_status: Option<(Phase, crate::SpeechModel)>,
+    last_status: Option<(Phase, bool)>,
 }
 
 fn load_spot() -> Option<(i32, i32)> {
@@ -132,7 +132,7 @@ fn sync_window() {
 
 pub(super) fn publish() {
     let (state, text, changed) = with(|s| {
-        let key = (s.shown.phase, s.shown.model);
+        let key = (s.shown.phase, s.shown.downloading);
         (DictationState { can_copy: crate::clipboard::available(), ..s.shown.clone() }, s.text.clone(), s.view.last_status.replace(key) != Some(key))
     });
     // Both at once: Hyprland can leave the card at the size it has between two changes.

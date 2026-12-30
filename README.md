@@ -107,9 +107,10 @@ them silent, or turn off just one, for example `hello = false`.
 
 ## Dictation
 
-Speech is transcribed on your computer, with `onnxruntime-cpu` and a 670 MB download the first time. With a
-[Gemini key](https://aistudio.google.com/apikey) in `dictationApiKey`, Google does it instead, as you speak. The free
-tier is enough for one person, but Google may use what you say to improve its products.
+[TinyASR](https://github.com/dkaraush/tinyasr) transcribes on your computer as you speak, after a download of about
+35 MB. Choose your language with `dictationLanguage` under `[Tools]`: it is English until you do. With a
+[Gemini key](https://aistudio.google.com/apikey) in `dictationApiKey`, Google does it instead and detects the
+language itself. The free tier is enough for one person, but Google may use what you say to improve its products.
 
 Chromium and Electron apps need `--enable-wayland-ime --wayland-text-input-version=3` to be typed into.
 

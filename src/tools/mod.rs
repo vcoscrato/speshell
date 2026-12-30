@@ -82,8 +82,7 @@ impl Tool {
 
     /// What has to be installed for it.
     fn missing(self) -> Vec<&'static str> {
-        let own = if self == Tool::Dictate { dictation::missing_dependency() } else { None };
-        self.spec().requires.iter().copied().filter(|c| !launch::has_command(c)).chain(own).collect()
+        self.spec().requires.iter().copied().filter(|c| !launch::has_command(c)).collect()
     }
 
     const fn spec(self) -> ToolSpec {

@@ -425,7 +425,10 @@ async fn press(mods: &[&str], key: &str) {
     }
     let held = mods.iter().flat_map(|m| ["-M", m]);
     let let_go = mods.iter().flat_map(|m| ["-m", m]);
-    if let Ok(mut wtype) = core::command("wtype").args(held).args(["-k", key]).args(let_go).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+    // It brings a keyboard of its own, and apps miss a key pressed before they know it.
+    if let Ok(mut wtype) =
+        core::command("wtype").args(["-s", "100"]).args(held).args(["-k", key]).args(let_go).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+    {
         core::within(PASTE_TIME, wtype.status()).await;
     }
 }

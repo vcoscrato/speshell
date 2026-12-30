@@ -28,11 +28,7 @@ slint::include_modules!();
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() == 3 && args[1] == "--speech-worker" {
-        if let Err(e) = tools::dictation::worker::run(std::path::Path::new(&args[2])) {
-            eprintln!("speshell: Parakeet: {e}");
-            std::process::exit(1);
-        }
-        return;
+        return tools::dictation::worker::run(&args[2]);
     }
     let greeter = match core::cli::dispatch(&args) {
         core::cli::Mode::Exit(code) => std::process::exit(code),

@@ -3,8 +3,8 @@ use std::cell::RefCell;
 
 use async_channel::Receiver;
 
-use super::audio::Audio;
+use crate::core::settings::Tools;
 
-pub(super) async fn transcribe(_: &RefCell<Audio>, _: &Receiver<()>, _: &str, _: &str) -> Result<String, String> {
+pub(super) async fn transcribe(_: &RefCell<Vec<u8>>, _: &Receiver<()>, _: &Tools) -> Result<String, String> {
     Err("This page can’t reach Gemini. Clear dictationApiKey to dictate.".into())
 }

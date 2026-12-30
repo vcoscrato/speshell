@@ -366,9 +366,8 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_model_is_an_error_and_an_empty_leftover_key_is_not() {
-        let error = parse("[Tools]\ndictationModel = whisper").unwrap_err();
-        assert!(error[0].text().starts_with("line 2: Expected gemini, parakeet or nothing."), "{}", error[0].text());
+    fn what_an_older_version_left_behind_is_no_error() {
+        assert!(parse("[Tools]\ndictationModel = parakeet\ndictationIdleMinutes = 5").is_ok());
         assert!(parse("[Tools]\ndictationLanguages = en").is_err());
         assert!(parse("[Tools]\ndictationLanguages =").is_ok());
     }
