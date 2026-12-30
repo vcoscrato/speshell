@@ -14,7 +14,6 @@ const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css', wasm:
 
 /** Where each part shows, in a square of the screen. */
 const TAKES = {
-  welcome: { part: 'launcher', x: 180 },
   launcher: { x: 180 },
   dashboard: { x: 0, side: 800 },
   clipboard: { x: 90, side: 900 },
@@ -65,7 +64,7 @@ async function run(expression) {
   return result.value;
 }
 
-async function capture(name, { part = name, x, side = SIDE, after = 1800 }) {
+async function capture(name, { x, side = SIDE, after = 1800 }) {
   await call('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: side, deviceScaleFactor: 1080 / side, mobile: false });
   await call('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
   const deadline = Date.now() + 30000;
@@ -76,16 +75,15 @@ async function capture(name, { part = name, x, side = SIDE, after = 1800 }) {
   await sleep(800);
   // The windows, without the page's own.
   await run('document.querySelectorAll(".card").forEach((card) => (card.style.visibility = "hidden"))');
-  await run(`for (let n = ${part === 'yours' ? 2 : 1}; n--;) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown' }))`);
+  await run(`for (let n = ${name === 'yours' ? 2 : 1}; n--;) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown' }))`);
   await sleep(1200);
-  if (part === 'yours') {
+  if (name === 'yours') {
     await run(`document.querySelector('[data-theme-id=water]').click();
       for (const key of ['width', 'margin', 'outline']) document.querySelector(\`[data-key=\${key}]\`).click()`);
   } else {
-    // It is what there is instead of the bar.
-    if (part === 'dashboard') await run('document.querySelector("[data-key=enabled]").click()');
     await sleep(600);
-    await run(`document.querySelector('[data-part=${part}]').click()`);
+    // The dashboard is what there is instead of the bar.
+    await run(`document.querySelector('.stage [${name === 'dashboard' ? 'data-either' : 'data-part'}=${name}]').click()`);
   }
   await sleep(after);
   const { data } = await call('Page.captureScreenshot', { format: 'jpeg', quality: 82, clip: { x, y: 0, width: side, height: side, scale: 1 } });

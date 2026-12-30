@@ -101,7 +101,6 @@ fn capture_panel(window: &LauncherWindow, t: &mut dyn fx::LauncherEffect) -> boo
 fn browse(scope: LauncherScope) {
     let Some(l) = launcher() else { return };
     l.search.borrow_mut().navigate(&l.window, scope, None, "");
-    l.need_capture.set(true);
 }
 
 /// Opens a section on the focused screen, or closes the launcher showing it (or, for Themes
@@ -150,7 +149,6 @@ fn complete_to(l: &Launcher, text: &str) {
     l.window.set_scope(LauncherScope::All);
     l.window.invoke_set_query(text.into());
     l.search.borrow_mut().run(text, &l.window);
-    l.need_capture.set(true);
 }
 
 pub(super) fn icons_ready(decoded: Vec<(String, Option<icon_theme::Decoded>)>) {
@@ -194,7 +192,6 @@ impl Launcher {
                 let windows = compositor::open_windows().await;
                 let Some(l) = launcher() else { return };
                 l.search.borrow_mut().update_windows(windows, &l.window);
-                l.need_capture.set(true);
             }));
         }
         let (width, height) = platform::screen_size(screen.as_deref());
@@ -209,7 +206,7 @@ impl Launcher {
             s.keyboard = KeyboardInteractivity::Exclusive;
             s.input = true;
         });
-        window.invoke_reset();
+        window.invoke_set_query("".into());
         window.set_dimmed(true);
         if let (true, Some(mut p), Some(look)) = (stage, self.transition(), themes::active().look()) {
             let speed = settings::get().appearance.launcher_transition_speed;
@@ -302,14 +299,12 @@ pub fn open(screen: &str) {
 pub(crate) fn clipboard_changed() {
     if let Some(l) = launcher().filter(|l| l.shown.get()) {
         l.search.borrow_mut().refresh_clipboard(&l.window);
-        l.need_capture.set(true);
     }
 }
 
 pub(crate) fn tools_changed() {
     if let Some(l) = launcher().filter(|l| l.shown.get()) {
         l.search.borrow_mut().refresh_tools(&l.window);
-        l.need_capture.set(true);
     }
 }
 
@@ -369,7 +364,7 @@ fn attach_transition(window: &LauncherWindow) -> (Rc<RefCell<Picture>>, fx::host
             l.need_capture.set(false);
         }
         window.set_panel_hidden(t.capturing());
-        if t.closing_finished() {
+        if t.finished() {
             end_transition(window, p);
             let _ = window.hide();
         }
@@ -400,7 +395,6 @@ fn activate(i: i32, secondary: bool) {
         Action::Theme(id) => {
             if secondary {
                 l.search.borrow_mut().navigate(&l.window, LauncherScope::Wallpapers, Some(id), "");
-                l.need_capture.set(true);
                 return;
             } else if let Err(error) = themes::set_theme(&id, false) {
                 crate::notifications::toast("Couldn’t apply theme", &error, &[], None);
@@ -408,7 +402,6 @@ fn activate(i: i32, secondary: bool) {
         }
         Action::ShowTheme(id) => {
             l.search.borrow_mut().show_theme(&l.window, &id);
-            l.need_capture.set(true);
             return;
         }
         Action::App(index) => {
@@ -517,11 +510,7 @@ pub fn start() {
         listing: RefCell::default(),
     });
     crate::slint_set!(window,
-        on_edited => |text| {
-            let Some(l) = launcher() else { return };
-            edited(&l, &text);
-            l.need_capture.set(true);
-        },
+        on_edited => |text| { if let Some(l) = launcher() { edited(&l, &text); } },
         on_panel_changed => || { if let Some(l) = launcher() { l.need_capture.set(true); } },
         on_complete => |i| {
             let Some(l) = launcher() else { return };

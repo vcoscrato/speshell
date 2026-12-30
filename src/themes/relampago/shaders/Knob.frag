@@ -4,22 +4,6 @@
 
 // The emblem's bolt, in its 24 px square.
 const vec2 BOLT[7] = vec2[7](vec2(12.0, 1.0), vec2(21.0, 1.0), vec2(14.0, 9.0), vec2(21.0, 9.0), vec2(5.0, 24.0), vec2(9.0, 14.0), vec2(3.0, 14.0));
-
-float sdBolt(vec2 p) {
-    float d = dot(p - BOLT[0], p - BOLT[0]);
-    float s = 1.0;
-    for (int i = 0, j = 6; i < 7; j = i, i++) {
-        vec2 e = BOLT[j] - BOLT[i], w = p - BOLT[i];
-        vec2 b = w - e * clamp(dot(w, e) / dot(e, e), 0.0, 1.0);
-        d = min(d, dot(b, b));
-        bvec3 c = bvec3(p.y >= BOLT[i].y, p.y < BOLT[j].y, e.x * w.y > e.y * w.x);
-        if (all(c) || all(not(c)))
-            s = -s;
-    }
-    return s * sqrt(d);
-}
-
-
 const vec2 BODY[12] = vec2[12](vec2(-0.86, 0.17), vec2(-0.86, 0.40), vec2(-0.58, 0.45), vec2(-0.36, 0.69), vec2(0.08, 0.70), vec2(0.32, 0.47),
     vec2(0.74, 0.42), vec2(0.86, 0.33), vec2(0.88, 0.17), vec2(0.70, 0.11), vec2(-0.70, 0.11), vec2(-0.80, 0.12));
 const vec2 GLASS[4] = vec2[4](vec2(-0.42, 0.47), vec2(-0.28, 0.625), vec2(0.045, 0.63), vec2(0.20, 0.47));
@@ -34,6 +18,7 @@ const vec2 DECAL[6] = vec2[6](vec2(0.40, 0.36), vec2(-0.02, 0.41), vec2(0.02, 0.
         if (all(c) || all(not(c))) s = -s; \
     } \
     return s * sqrt(d); }
+POLY(sdBolt, BOLT, 7)
 POLY(sdBody, BODY, 12)
 POLY(sdGlass, GLASS, 4)
 POLY(sdDecal, DECAL, 6)

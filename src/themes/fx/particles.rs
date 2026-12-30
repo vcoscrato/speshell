@@ -151,16 +151,14 @@ pub struct Particles<S> {
     pub opacity: f32,
     look: S,
     slots: Vec<Option<Part<S>>>,
-    /// Runs while any live.
-    clock: Option<EffectClock>,
-    template: EffectClock,
-    first_tick: bool,
+    clock: EffectClock,
+    /// None live, so the next one's first step is a whole tick.
+    resting: bool,
 }
 
 impl<S: Shader<Base = Particle> + Copy> Particles<S> {
     pub fn new(look: S, clock: EffectClock) -> Self {
-        let template = EffectClock::new(clock.frame_rate, clock.time_scale);
-        Particles { gravity: 0.0, capacity: 64, opacity: 1.0, look, slots: Vec::new(), clock: None, template, first_tick: false }
+        Particles { gravity: 0.0, capacity: 64, opacity: 1.0, look, slots: Vec::new(), clock, resting: true }
     }
 
     pub fn with_gravity(mut self, gravity: f64) -> Self {
@@ -178,10 +176,7 @@ impl<S: Shader<Base = Particle> + Copy> Particles<S> {
     }
 
     pub fn set_frame_rate(&mut self, fps: u32) {
-        self.template.frame_rate = fps;
-        if let Some(c) = &mut self.clock {
-            c.frame_rate = fps;
-        }
+        self.clock.frame_rate = fps;
     }
 
     pub fn emit(&mut self, kind: f64, p: Spawn) {
@@ -202,18 +197,15 @@ impl<S: Shader<Base = Particle> + Copy> Particles<S> {
             Some(slot) => *slot = part,
             None => self.slots.push(part),
         }
-        if self.clock.is_none() {
-            self.clock = Some(self.template);
-            self.first_tick = true;
-        }
     }
 
     /// Steps by the host's real `dt`, after the step's spawns.
     pub fn advance(&mut self, real_dt: f64) {
-        let Some(clock) = &mut self.clock else { return };
-        let real = if self.first_tick && clock.frame_rate > 0 { real_dt.max(clock.step()) } else { real_dt };
-        self.first_tick = false;
-        let dt = clock.advance(real);
+        if self.live() == 0 {
+            return;
+        }
+        let first = std::mem::take(&mut self.resting) && self.clock.frame_rate > 0;
+        let dt = self.clock.advance(if first { real_dt.max(self.clock.step()) } else { real_dt });
         if dt <= 0.0 {
             return;
         }
@@ -223,9 +215,7 @@ impl<S: Shader<Base = Particle> + Copy> Particles<S> {
                 part.step(dt, self.gravity);
             }
         }
-        if self.live() == 0 {
-            self.clock = None;
-        }
+        self.resting = self.live() == 0;
     }
 
     pub fn render(&self, frame: &Frame) {

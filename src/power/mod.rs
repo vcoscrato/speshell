@@ -34,8 +34,8 @@ enum Phase {
 #[derive(Default)]
 struct Power {
     phase: Phase,
-    battery_mode: Option<Mode>,
-    saving: bool,
+    /// The mode while on battery with `saver_on_battery`, which lasts until the charger is back.
+    battery: Option<Mode>,
     /// Whether there is a performance profile; None without power profiles.
     performance: Option<bool>,
     follow: Option<Follow>,
@@ -56,7 +56,7 @@ fn with<T>(f: impl FnOnce(&mut Power) -> T) -> T {
 const MODES: [Mode; 3] = [Mode::Saver, Mode::Balanced, Mode::Maximum];
 
 fn mode() -> Mode {
-    with(|p| p.saving.then_some(p.battery_mode)).map_or_else(|| settings::get().power.mode, |picked| picked.unwrap_or(Mode::Saver))
+    with(|p| p.battery).unwrap_or_else(|| settings::get().power.mode)
 }
 
 /// None while idling has the displays off, as nobody would see the effects.
@@ -72,8 +72,8 @@ fn effects_rate() -> Option<u32> {
 fn apply() {
     let saving = battery::on_battery() && settings::get().power.saver_on_battery;
     with(|p| {
-        if p.saving != saving {
-            (p.saving, p.battery_mode) = (saving, None);
+        if p.battery.is_some() != saving {
+            p.battery = saving.then_some(Mode::Saver);
         }
     });
     let rate = effects_rate();
@@ -111,7 +111,7 @@ fn publish() {
     let mode = MODES.iter().position(|m| *m == mode()).unwrap_or(0) as i32;
     let state = with(|p| PowerState {
         mode,
-        saving: p.saving,
+        saving: p.battery.is_some(),
         keep_awake: idle::keep_awake(),
         can_hibernate: session::can_hibernate(),
         running: if let Phase::Running(action) = p.phase { action } else { SessionAction::None },
@@ -129,13 +129,8 @@ fn set_phase(phase: Phase) {
 }
 
 fn pick(mode: Mode) {
-    let saving = with(|p| {
-        if p.saving {
-            p.battery_mode = Some(mode);
-        }
-        p.saving
-    });
-    if !saving && let Err(e) = settings::set_property("Power", "mode", mode.name()) {
+    let on_battery = with(|p| p.battery.as_mut().map(|picked| *picked = mode)).is_some();
+    if !on_battery && let Err(e) = settings::set_property("Power", "mode", mode.name()) {
         eprintln!("speshell: [Power] mode: {e}");
     }
     apply();

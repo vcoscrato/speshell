@@ -399,6 +399,17 @@ fn watch_item(conn: Connection, key: String, bus_name: String, Address { owner, 
         if bus_name != owner {
             streams.extend(vanished(bus_name).await);
         }
+        let read = async || within(TIMEOUT, bus::properties(&conn, &owner, &path, iface)).await;
+        let take_in = |props: &HashMap<String, OwnedValue>| {
+            of_item(&key, |i| apply_props(i, props));
+            sync_model();
+        };
+        // It may have gone, or changed, before this listened.
+        match read().await {
+            Some(Ok(all)) => take_in(&all),
+            Some(Err(e)) if bus::no_one(&e) => return unregister_item(&key),
+            _ => {}
+        }
         while let Some(msg) = bus::next_owned(&mut gone, &mut streams).await {
             if bus::new_owner(&msg).is_some() {
                 return unregister_item(&key);
@@ -410,11 +421,10 @@ fn watch_item(conn: Connection, key: String, bus_name: String, Address { owner, 
                 changed
             } else {
                 // The item's own signals (NewIcon, NewStatus, …) say that something changed, not to what.
-                let Some(Ok(all)) = within(TIMEOUT, bus::properties(&conn, &owner, &path, iface)).await else { continue };
+                let Some(Ok(all)) = read().await else { continue };
                 all
             };
-            of_item(&key, |i| apply_props(i, &props));
-            sync_model();
+            take_in(&props);
         }
     })
 }

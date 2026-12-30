@@ -202,7 +202,7 @@ export component ActivityChips inherits Capsule {
     for timer in (root.alone ? [] : Bar.fold-timers ? [Timers.state.next-chip] : Timers.chips): TimerChip {
         chip: timer; monitor: Bar.monitor; size: root.inner; compact: Bar.compact-chips;
         more: Bar.fold-timers ? Timers.chips.length - 1 : 0;
-        open: Bar.open-panel == PanelName.timer && (Bar.fold-timers || Timers.state.open-key == timer.key);
+        open: Bar.open-panel == PanelName.timer && (Bar.fold-timers || Timers.state.open.key == timer.key);
         positioned(x) => { Panels.align(PanelName.timer, Bar.monitor, x); }
     }
     for chip in (root.alone ? Activity.lasting : Activity.chips): BarButton {
@@ -240,13 +240,13 @@ component Widget inherits Rectangle {
             right-clicked => { Input.step-layout(1); }
         }
         if root.name == "audio": PanelButton {
-            panel: PanelName.audio; icon: Audio.output-icon;
+            panel: PanelName.audio; icon: Audio.state.output.icon;
             label: (Audio.state.output.label != "" ? Audio.state.output.label : "Volume") + ": " + Audio.level(Audio.state.output);
             scrolled(direction) => { Audio.step-volume(true, direction); }
             right-clicked => { Audio.cycle(true); }
         }
         if root.name == "microphone": PanelButton {
-            panel: PanelName.microphone; icon: Audio.input-icon;
+            panel: PanelName.microphone; icon: Audio.state.input.icon;
             label: (Audio.state.input.label != "" ? Audio.state.input.label : "Mic") + ": " + Audio.level(Audio.state.input);
             scrolled(direction) => { Audio.step-volume(false, direction); }
             right-clicked => { Audio.cycle(false); }

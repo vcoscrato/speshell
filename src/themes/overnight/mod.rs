@@ -263,10 +263,7 @@ struct OvernightWallpaper {
 
 impl WallpaperBody for OvernightWallpaper {
     fn render(&mut self, frame: &Frame, stage: &WallpaperStage) {
-        let t = (stage.clock.clock / TURN_TIME).min(1.0);
-        if t >= 1.0 {
-            return;
-        }
+        let t = stage.clock.clock / TURN_TIME;
         // The corner lifts slowly, then the page goes over.
         let turn = (t * t * (3.0 - 2.0 * t)).powf(1.15) as f32;
         frame.draw(Page { source: self.outgoing.smooth(), turn }.at(Rect::new(0.0, 0.0, frame.size.0, frame.size.1)));

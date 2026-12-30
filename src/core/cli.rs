@@ -157,7 +157,7 @@ fn ipc_call(target: &str, line: &str) -> Option<String> {
             if !has_display() {
                 return fail("Speshell stopped responding".into());
             }
-            let _ = start(Some(pid));
+            let _ = start(pid);
         }
         _ if config_invalid() => return None,
         Reply::Missing => {}
@@ -226,7 +226,7 @@ fn relaunch() -> i32 {
         Reply::Failed(e) => return err(format!("relaunch: {e}")),
         Reply::Missing => return err("the running Speshell has no relaunch; restart it if it predates an update".into()),
         _ if !has_display() => return err("Speshell is not running or stopped responding, and there is no display to start it on".into()),
-        Reply::Frozen(pid) => Some(pid),
+        Reply::Frozen(pid) => pid,
         Reply::Down => None,
     };
     i32::from(!start(frozen))
@@ -241,12 +241,12 @@ fn runs_as_unit() -> bool {
     state.is_ok_and(|o| o.status.success() && !matches!(String::from_utf8_lossy(&o.stdout).trim(), "" | "inactive"))
 }
 
-fn start(frozen: Option<Option<u32>>) -> bool {
+fn start(frozen: Option<u32>) -> bool {
     if runs_as_unit() {
         let _ = Command::new("systemctl").args(["--user", "reset-failed", "speshell.service"]).stderr(Stdio::null()).status();
         return Command::new("systemctl").args(["--user", "restart", "speshell.service"]).status().is_ok_and(|s| s.success());
     }
-    if let Some(Some(pid)) = frozen {
+    if let Some(pid) = frozen {
         eprintln!("{}: instance {pid} stopped responding; restarting it", name());
         stop(pid as libc::pid_t);
     }

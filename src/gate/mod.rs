@@ -7,7 +7,7 @@
 
 mod secret;
 
-pub use secret::{Secret, append_line, clean_prompt};
+pub use secret::{Secret, Told, clean_prompt};
 
 use std::{
     cell::{Cell, RefCell},
@@ -21,7 +21,7 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 
 use crate::clock;
 use crate::core::{compositor, pictures, windows};
-use crate::platform::{self, IdleWatchId, LayerSpec};
+use crate::platform::{self, IdleWatch, LayerSpec};
 use crate::themes::{self, fx};
 use crate::{Gate, GateRole, GateState, GateWindow, VeilWindow};
 
@@ -37,14 +37,6 @@ const LIFT: Duration = Duration::from_millis(250);
 
 /// How long the gate waits for a wallpaper that is slow to read before it shows without.
 const PATIENCE: Duration = Duration::from_secs(1);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    /// Over the session, on `ext-session-lock-v1` surfaces.
-    Lock,
-    /// The greetd login, on overlay layer surfaces of its private host.
-    Login,
-}
 
 struct Screen {
     output: String,
@@ -103,11 +95,10 @@ struct Timers {
     minute: slint::Timer,
     leave: slint::Timer,
     lift: slint::Timer,
-    rest: Option<IdleWatchId>,
+    rest: Option<IdleWatch>,
 }
 
 thread_local! {
-    static ROLE: Cell<Role> = const { Cell::new(Role::Lock) };
     static STATE: RefCell<GateState> = RefCell::new(GateState { user: -1, session: -1, ..Default::default() });
     static SHOWN: Cell<bool> = const { Cell::new(false) };
     static SCREENS: RefCell<Vec<Screen>> = const { RefCell::new(Vec::new()) };
@@ -135,6 +126,10 @@ pub fn set(change: impl FnOnce(&mut GateState)) {
     });
 }
 
+fn role() -> GateRole {
+    STATE.with_borrow(|s| s.role)
+}
+
 fn screens<T>(f: impl FnOnce(&mut Vec<Screen>) -> T) -> T {
     SCREENS.with(|s| f(&mut s.borrow_mut()))
 }
@@ -158,11 +153,9 @@ fn physical_size(output: &str) -> (u32, u32) {
 
 /// Sets the gate up for `role`: the lock's or the login's surfaces, Caps Lock, and following
 /// outputs, keyboard focus and the theme.
-pub fn start(role: Role) {
-    ROLE.set(role);
-    let shown_role = if role == Role::Login { GateRole::Login } else { GateRole::Lock };
+pub fn start(role: GateRole) {
     set(|s| {
-        s.role = shown_role;
+        s.role = role;
         s.leaving = false;
         s.caps_lock = platform::caps_lock();
     });
@@ -241,14 +234,11 @@ pub fn release_all() {
         }
     }
     pictures(Vec::clear);
-    let watch = timers(|t| {
+    timers(|t| {
         t.minute.stop();
         t.leave.stop();
-        t.rest.take()
+        t.rest = None;
     });
-    if let Some(watch) = watch {
-        platform::unwatch_idle(watch);
-    }
     RESTING.set(false);
     set(|s| s.leaving = false);
 }
@@ -359,7 +349,7 @@ fn drop_screens(gone: impl Fn(&Screen) -> bool) {
 }
 
 fn set_gate(output: &str) {
-    let login = ROLE.get() == Role::Login;
+    let login = role() == GateRole::Login;
     screens(|s| {
         for screen in s.iter() {
             let gate = screen.output == output;
@@ -409,9 +399,9 @@ fn over(output: &str) -> LayerSpec {
 /// A screen for `output`: a session lock surface for the lock, an overlay over the private
 /// host for the login.
 fn make(output: &str) -> Screen {
-    let (prefix, window) = match ROLE.get() {
-        Role::Lock => ("lock", platform::with_lock(output, || GateWindow::new().expect("lock window"))),
-        Role::Login => {
+    let (prefix, window) = match role() {
+        GateRole::Lock => ("lock", platform::with_lock(output, || GateWindow::new().expect("lock window"))),
+        GateRole::Login => {
             ("greeter", platform::with_spec(LayerSpec { namespace: "speshell-greeter".into(), ..over(output) }, || GateWindow::new().expect("login window")))
         }
     };
@@ -425,7 +415,7 @@ fn make(output: &str) -> Screen {
     }
     come_in(&window);
     show_wallpaper(output, &window);
-    let veil = (ROLE.get() == Role::Lock).then(|| Veil::new(output));
+    let veil = (role() == GateRole::Lock).then(|| Veil::new(output));
     Screen { output: output.to_string(), window, face, veil }
 }
 

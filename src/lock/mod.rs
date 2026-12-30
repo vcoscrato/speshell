@@ -15,8 +15,8 @@ use std::{
 use slint::SharedString;
 
 use crate::GatePhase;
-use crate::core::{files, ipc, paths, windows};
-use crate::gate::{self, Secret};
+use crate::core::{files, ipc, paths, windows, within};
+use crate::gate::{self, Secret, Told};
 use crate::platform::{self, LockEvent};
 use crate::power::session;
 
@@ -57,8 +57,7 @@ struct State {
     serial: u64,
     /// Counts the locks asked for.
     turn: u64,
-    message: String,
-    message_is_error: bool,
+    told: Told,
     failures: i32,
     retries: u32,
     retry: slint::Timer,
@@ -119,8 +118,13 @@ fn marker_says_locked() -> bool {
 pub fn lock() {
     match phase() {
         Phase::Opening { confirmed } => {
-            with(|s| (s.conversation, s.phase) = (None, if confirmed { Phase::Locked } else { Phase::Locking }));
+            with(|s| s.conversation = None);
             gate::stay();
+            // Unlocked before the compositor was asked for the lock, it has yet to be asked.
+            if !confirmed {
+                return begin();
+            }
+            set_phase(Phase::Locked);
             return publish();
         }
         Phase::Releasing => return begin(),
@@ -135,8 +139,7 @@ pub fn lock() {
         return crate::notifications::notice("lock", "Could not lock the screen", "The compositor has no session lock.", true, false);
     }
     let turn = with(|s| {
-        s.message.clear();
-        (s.message_is_error, s.conversation, s.retries, s.phase) = (false, None, 0, Phase::Locking);
+        (s.told, s.conversation, s.retries, s.phase) = (Told::default(), None, 0, Phase::Locking);
         s.turn += 1;
         s.turn
     });
@@ -173,12 +176,8 @@ pub async fn locked_for_sleep() -> Result<(), String> {
     }
     let (tell, told) = async_channel::bounded(1);
     with(|s| s.waiters.push(tell));
-    let confirmation = async { told.recv().await.unwrap_or_else(|_| Err("The lock went away, so the system stays awake.".into())) };
-    let timeout = async {
-        async_io::Timer::after(SLEEP_WAIT).await;
-        Err("The screen did not lock in time, so the system stays awake.".to_string())
-    };
-    futures_lite::future::or(confirmation, timeout).await
+    let answer = within(SLEEP_WAIT, told.recv()).await.and_then(Result::ok);
+    answer.unwrap_or_else(|| Err("The screen did not lock in time, so the system stays awake.".into()))
 }
 
 fn settle(result: Result<(), &str>) {
@@ -191,12 +190,8 @@ fn settle(result: Result<(), &str>) {
 /// (`PrepareForSleep(true)`). The hold goes once the lock is confirmed, or when the budget
 /// runs out: it can't keep the system awake.
 pub fn before_sleep(budget: Duration) {
-    if !platform::lock_supported() || !session::holds_sleep() {
-        lock();
-        return session::release_sleep();
-    }
     lock();
-    if confirmed() {
+    if confirmed() || !platform::lock_supported() || !session::holds_sleep() {
         return session::release_sleep();
     }
     with(|s| {
@@ -307,7 +302,9 @@ fn lost(was_locked: bool) {
     publish();
 }
 
-fn open() {
+/// Opens the lock, as its password was right or logind's Unlock for this session came from its
+/// verified owner.
+pub fn open() {
     let confirmed = match phase() {
         Phase::Locking => false,
         Phase::Locked => true,
@@ -316,8 +313,7 @@ fn open() {
     };
     with(|s| {
         // The check stays until the gate is gone, for the field to keep its look as it fades.
-        s.message.clear();
-        (s.message_is_error, s.phase) = (false, Phase::Opening { confirmed });
+        (s.told, s.phase) = (Told::default(), Phase::Opening { confirmed });
         s.retry.stop();
     });
     if !confirmed {
@@ -334,8 +330,7 @@ fn open() {
 
 fn finish_unlock() {
     with(|s| {
-        s.message.clear();
-        (s.phase, s.conversation, s.message_is_error, s.retries) = (Phase::Unlocked, None, false, 0);
+        (s.phase, s.conversation, s.told, s.retries) = (Phase::Unlocked, None, Told::default(), 0);
         s.retry.stop();
     });
     gate::release_all();
@@ -348,11 +343,6 @@ fn finish_unlock() {
     eprintln!("speshell: session unlocked");
     crate::bar::panels::follow_workspace();
     polkit::resume();
-}
-
-/// logind's Unlock for this session, from its verified owner.
-pub fn release_from_logind() {
-    open();
 }
 
 /// Submits an answer. Empty Enter with no check under way starts one without a password, for
@@ -369,8 +359,7 @@ fn submit(output: &str, text: SharedString) {
     let answer = (!text.is_empty()).then(|| Secret::new(&text));
     drop(text);
     with(|s| {
-        s.message.clear();
-        s.message_is_error = false;
+        s.told = Told::default();
         match &mut s.conversation {
             Some(c) => {
                 c.asking = None;
@@ -393,10 +382,7 @@ fn submit(output: &str, text: SharedString) {
 /// whatever it says later is ignored. The session stays locked.
 fn cancel() {
     if with(|s| s.conversation.take()).is_some() {
-        with(|s| {
-            s.message.clear();
-            s.message_is_error = false;
-        });
+        with(|s| s.told = Told::default());
         publish();
     }
 }
@@ -406,10 +392,7 @@ fn heard(serial: u64, event: pam::Event) {
         return;
     }
     match event {
-        pam::Event::Said { text, error } => with(|s| {
-            gate::append_line(&mut s.message, &text);
-            s.message_is_error |= error;
-        }),
+        pam::Event::Said { text, error } => with(|s| s.told.add(&text, error)),
         pam::Event::Asks { prompt, visible } => {
             with(|s| {
                 if let Some(c) = s.conversation.as_mut() {
@@ -421,9 +404,9 @@ fn heard(serial: u64, event: pam::Event) {
         pam::Event::Done(pam::Outcome::Success) => return open(),
         pam::Event::Done(outcome) => {
             with(|s| {
-                (s.conversation, s.failures, s.message_is_error) = (None, s.failures + 1, true);
-                if s.message.is_empty() {
-                    s.message = match outcome {
+                (s.conversation, s.failures, s.told.is_error) = (None, s.failures + 1, true);
+                if s.told.text.is_empty() {
+                    s.told.text = match outcome {
                         pam::Outcome::Failed => "Wrong password",
                         pam::Outcome::MaxTries => "Too many tries. Wait a moment.",
                         _ => "Could not check the password.",
@@ -455,8 +438,8 @@ fn publish() {
             g.phase = phase;
             g.prompt = prompt.into();
             g.prompt_visible = visible;
-            g.message = s.message.as_str().into();
-            g.message_is_error = s.message_is_error;
+            g.message = s.told.text.as_str().into();
+            g.message_is_error = s.told.is_error;
             g.failures = s.failures;
         });
     });
@@ -499,7 +482,7 @@ pub const COMMAND: ipc::Command = ipc::Command::new("lock", "[get | status]", |a
 
 pub fn start() {
     with(|s| s.user = pam::current_user());
-    gate::start(gate::Role::Lock);
+    gate::start(crate::GateRole::Lock);
     windows::publish("lock.actions", |w| {
         if let windows::Win::Gate(w) = w {
             crate::slint_set!(slint::ComponentHandle::global::<crate::Gate>(w),

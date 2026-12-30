@@ -10,6 +10,7 @@ export struct OsdState {
     detail: string,
     value: float,
     maximum: float,
+    muted: bool,
     value-text: string,
 }
 
@@ -43,11 +44,11 @@ export component OsdWindow inherits Window {
                     guided: root.shown;
                     changed(v) => { Osd.set(v); }
                 }
-                if root.s.level && root.s.value-text != "Muted": Label {
+                if root.s.level && !root.s.muted: Label {
                     role: LabelRole.display; font-size: Theme.lettered(18px); text: root.s.value-text; horizontal-alignment: right;
                     min-width: widest.preferred-width;
                 }
-                if root.s.level && root.s.value-text == "Muted": Label { text: "Muted"; font-weight: 600; color: Theme.subtext; }
+                if root.s.level && root.s.muted: Label { text: "Muted"; font-weight: 600; color: Theme.subtext; }
                 if !root.s.level: Chip { cross-axis-self-alignment: center; icon: root.s.icon; lit: true; size: 42px; }
                 if !root.s.level: VerticalLayout {
                     alignment: center; horizontal-stretch: 1;

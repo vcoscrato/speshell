@@ -180,7 +180,7 @@ fn transition<'a>(scene: &str, look: &Look, out: &Path, get: impl Fn(&str) -> Op
                 opened = false;
                 effect.set_active(false);
             }
-            if !effect.closing_finished() {
+            if !effect.finished() {
                 effect.advance(dt);
             }
             if !draw {
@@ -188,11 +188,11 @@ fn transition<'a>(scene: &str, look: &Look, out: &Path, get: impl Fn(&str) -> Op
             }
             let mut base = wall.clone();
             fill_over(&mut base, [0.0, 0.0, 0.0, if opened { 77.0 / 255.0 } else { 0.0 }]);
-            if !effect.closing_finished() && !effect.capturing() {
+            if !effect.finished() && !effect.capturing() {
                 over_at(&mut base, w, &panel, pw, x, y);
             }
             render(&target, &base, |frame| {
-                if !effect.closing_finished() {
+                if !effect.finished() {
                     effect.render(frame);
                 }
             })

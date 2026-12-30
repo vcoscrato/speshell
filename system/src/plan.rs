@@ -312,9 +312,12 @@ impl Plan {
     }
 }
 
+fn is_sudoers(target: &Path) -> bool {
+    target == Path::new("/etc/sudoers") || target.starts_with("/etc/sudoers.d")
+}
+
 pub(crate) fn effective_mode(file: &Placement) -> Result<u32> {
-    let sudoers = file.target == Path::new("/etc/sudoers") || file.target.starts_with("/etc/sudoers.d");
-    Ok(file.mode.unwrap_or(if sudoers {
+    Ok(file.mode.unwrap_or(if is_sudoers(&file.target) {
         0o440
     } else if file.source.metadata()?.mode() & 0o111 != 0 {
         0o755
@@ -325,7 +328,6 @@ pub(crate) fn effective_mode(file: &Placement) -> Result<u32> {
 
 fn root_action(file: &Placement, previous: Option<&Record>) -> Result<Option<(FileAction, bool, bool)>> {
     let target = &file.target;
-    let sudoers = target == Path::new("/etc/sudoers") || target.starts_with("/etc/sudoers.d");
     let mode = effective_mode(file)?;
     let (meta, hidden) = match target.symlink_metadata() {
         Ok(meta) => (Some(meta), false),
@@ -347,7 +349,7 @@ fn root_action(file: &Placement, previous: Option<&Record>) -> Result<Option<(Fi
         (false, None)
     };
     if !same {
-        if sudoers {
+        if is_sudoers(target) {
             ensure!(
                 Command::new("visudo").arg("-cqf").arg(&file.source).status()?.success(),
                 "{}.conf:{}: visudo rejects {}",

@@ -17,10 +17,11 @@ use crate::platform::{self, LayerSpec, with_spec};
 use crate::{Osd, OsdState, OsdWindow};
 
 pub struct Level {
-    pub header: String,
-    pub icon: String,
+    pub header: &'static str,
+    pub icon: &'static str,
     pub value: f32,
     pub maximum: f32,
+    pub muted: bool,
     pub text: String,
 }
 
@@ -74,10 +75,11 @@ fn fill(level: &Level, value: f32) {
     let Some(w) = window() else { return };
     w.global::<Osd>().set_state(OsdState {
         level: true,
-        header: level.header.as_str().into(),
-        icon: level.icon.as_str().into(),
+        header: level.header.into(),
+        icon: level.icon.into(),
         value,
         maximum: level.maximum,
+        muted: level.muted,
         value_text: level.text.as_str().into(),
         ..Default::default()
     });

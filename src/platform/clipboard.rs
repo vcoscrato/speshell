@@ -4,14 +4,14 @@
 use std::{
     cell::RefCell,
     fs::File,
-    io::{ErrorKind, Read, Write},
+    io::Write,
     os::{
-        fd::{AsFd, AsRawFd, OwnedFd},
+        fd::{AsFd, OwnedFd},
         unix::fs::FileTypeExt,
     },
     rc::Rc,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use async_channel::{Receiver, Sender};
@@ -28,6 +28,7 @@ use wayland_protocols::ext::data_control::v1::client::{
 };
 
 use super::{Noop, Shell};
+use crate::core::within;
 
 /// The names plain text goes by, the UTF-8 ones first. Speshell offers its text under all of them.
 pub const TEXT: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING"];
@@ -75,13 +76,12 @@ impl Offer {
 
     /// One format, or None past `max` bytes or when its owner stalls.
     pub async fn read(&self, mime: &str, max: usize) -> Option<Vec<u8>> {
-        let mut pipe = Async::new(File::from(self.request(mime)?)).ok()?;
-        crate::core::within(READ_TOTAL, read_async(&mut pipe, max)).await.flatten()
+        read(self.request(mime)?, READ_IDLE, READ_TOTAL, max).await
     }
 
     /// One format at once, for a paste the shell waits on, so with tight bounds.
     fn read_now(&self, mime: &str) -> Option<Vec<u8>> {
-        read_blocking(self.request(mime)?, PASTE_IDLE, PASTE_TOTAL, PASTE_MAX)
+        async_io::block_on(read(self.request(mime)?, PASTE_IDLE, PASTE_TOTAL, PASTE_MAX))
     }
 
     fn request(&self, mime: &str) -> Option<OwnedFd> {
@@ -429,59 +429,35 @@ fn send(fd: OwnedFd, data: Arc<[u8]>) {
     }
     let Ok(mut pipe) = Async::new(file) else { return };
     let _ = slint::spawn_local(async move {
-        crate::core::within(SEND_TIMEOUT, pipe.write_all(&data)).await;
+        within(SEND_TIMEOUT, pipe.write_all(&data)).await;
     });
-}
-
-async fn read_async(pipe: &mut Async<File>, max: usize) -> Option<Vec<u8>> {
-    let (mut out, mut buf) = (Vec::new(), [0u8; 8192]);
-    loop {
-        match crate::core::within(READ_IDLE, pipe.read(&mut buf)).await? {
-            Ok(0) => return Some(out),
-            Ok(n) if out.len() + n <= max => out.extend_from_slice(&buf[..n]),
-            _ => return None,
-        }
-    }
 }
 
 /// Reads to the end, or None when the writer goes quiet for `idle`, takes over `total` or
 /// sends over `max` bytes.
-fn read_blocking(fd: OwnedFd, idle: Duration, total: Duration, max: usize) -> Option<Vec<u8>> {
-    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
-    if flags < 0 || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } != 0 {
-        return None;
-    }
-    let mut reader = File::from(fd);
-    let end = Instant::now() + total;
+async fn read(fd: OwnedFd, idle: Duration, total: Duration, max: usize) -> Option<Vec<u8>> {
+    let mut pipe = Async::new(File::from(fd)).ok()?;
     let (mut out, mut buf) = (Vec::new(), [0u8; 8192]);
-    loop {
-        let left = end.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return None;
-        }
-        let mut poll = libc::pollfd { fd: reader.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        match unsafe { libc::poll(&mut poll, 1, left.min(idle).as_millis() as i32) } {
-            0 => return None,
-            rc if rc < 0 && std::io::Error::last_os_error().kind() == ErrorKind::Interrupted => continue,
-            rc if rc < 0 => return None,
-            _ => {}
-        }
+    let all = async {
         loop {
-            match reader.read(&mut buf) {
+            match within(idle, pipe.read(&mut buf)).await? {
                 Ok(0) => return Some(out),
                 Ok(n) if out.len() + n <= max => out.extend_from_slice(&buf[..n]),
-                Ok(_) => return None,
-                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                Err(_) => return None,
+                _ => return None,
             }
         }
-    }
+    };
+    within(total, all).await?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
+
+    fn read_now(fd: OwnedFd, idle: Duration, total: Duration, max: usize) -> Option<Vec<u8>> {
+        async_io::block_on(read(fd, idle, total, max))
+    }
 
     fn pipe() -> (OwnedFd, std::io::PipeWriter) {
         let (reader, writer) = std::io::pipe().unwrap();
@@ -489,15 +465,15 @@ mod tests {
     }
 
     #[test]
-    fn a_blocking_read_takes_what_comes_and_gives_up_on_stalls_and_floods() {
+    fn a_read_takes_what_comes_and_gives_up_on_stalls_and_floods() {
         let (r, mut w) = pipe();
         w.write_all(b"hello clipboard").unwrap();
         drop(w);
-        assert_eq!(read_blocking(r, PASTE_IDLE, PASTE_TOTAL, PASTE_MAX).as_deref(), Some(&b"hello clipboard"[..]));
+        assert_eq!(read_now(r, PASTE_IDLE, PASTE_TOTAL, PASTE_MAX).as_deref(), Some(&b"hello clipboard"[..]));
 
         let (r, _w) = pipe();
         let start = Instant::now();
-        assert_eq!(read_blocking(r, Duration::from_millis(80), Duration::from_millis(200), PASTE_MAX), None);
+        assert_eq!(read_now(r, Duration::from_millis(80), Duration::from_millis(200), PASTE_MAX), None);
         assert!(start.elapsed() < Duration::from_millis(160), "{:?}", start.elapsed());
 
         let (r, mut w) = pipe();
@@ -507,13 +483,13 @@ mod tests {
             }
         });
         let start = Instant::now();
-        assert_eq!(read_blocking(r, Duration::from_millis(100), Duration::from_millis(180), PASTE_MAX), None);
+        assert_eq!(read_now(r, Duration::from_millis(100), Duration::from_millis(180), PASTE_MAX), None);
         assert!(start.elapsed() < Duration::from_millis(260), "{:?}", start.elapsed());
         trickle.join().unwrap();
 
         let (r, mut w) = pipe();
         let flood = std::thread::spawn(move || while w.write_all(&[b'x'; 4096]).is_ok() {});
-        assert_eq!(read_blocking(r, PASTE_IDLE, PASTE_TOTAL, 8192), None);
+        assert_eq!(read_now(r, PASTE_IDLE, PASTE_TOTAL, 8192), None);
         flood.join().unwrap();
     }
 }

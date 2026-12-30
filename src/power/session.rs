@@ -182,7 +182,7 @@ fn signal(msg: &Message) {
     let mine = header.path().is_some_and(|p| p.as_str() == session());
     match header.member().map_or("", |m| m.as_str()) {
         "Lock" if mine => crate::lock::lock(),
-        "Unlock" if mine => crate::lock::release_from_logind(),
+        "Unlock" if mine => crate::lock::open(),
         "PrepareForSleep" => match msg.body().deserialize() {
             Ok(true) => {
                 super::idle::about_to_sleep();

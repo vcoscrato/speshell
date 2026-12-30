@@ -21,32 +21,38 @@ fn enabled() -> bool {
     settings::get().night_light.enabled
 }
 
-/// Asks the outputs for [NightLight] as it is now; asking again tries outputs that refused.
-fn apply() {
-    let night = settings::get().night_light.clone();
-    let want = (night.enabled && platform::gamma_supported()).then_some(night.temperature as u32);
+/// Asks the outputs for a temperature, those that refused another one too.
+fn ask(want: Option<u32>) {
     if APPLIED.replace(want) != want {
-        FAILED.with(|f| f.borrow_mut().clear());
+        FAILED.take();
         platform::set_night_light(want);
     }
+}
+
+/// Asks the outputs for [NightLight] as it is now.
+fn apply() {
+    let night = settings::get().night_light.clone();
+    ask((night.enabled && platform::gamma_supported()).then_some(night.temperature as u32));
     publish();
 }
 
-fn set_enabled(on: bool) -> Result<(), String> {
-    let result = settings::set_property("NightLight", "enabled", if on { "true" } else { "false" });
+fn save(key: &str, value: &str) -> Result<(), String> {
+    let result = settings::set_property("NightLight", key, value);
     ERROR.set(result.clone().err().unwrap_or_default());
     publish();
     result
 }
 
+fn set_enabled(on: bool) -> Result<(), String> {
+    save("enabled", if on { "true" } else { "false" })
+}
+
 fn error() -> String {
-    let outputs: Vec<String> = platform::outputs();
-    let failed: Vec<String> = FAILED.with(|f| f.borrow().iter().filter(|n| outputs.contains(n)).cloned().collect());
-    match failed.len() {
-        0 => ERROR.with(|e| e.borrow().clone()),
-        1 => format!("{} kept its colours: another app holds them, or it has none to set", failed[0]),
+    FAILED.with_borrow(|failed| match failed.as_slice() {
+        [] => ERROR.with(|e| e.borrow().clone()),
+        [one] => format!("{one} kept its colours: another app holds them, or it has none to set"),
         _ => format!("{} kept their colours: another app holds them, or they have none to set", failed.join(", ")),
-    }
+    })
 }
 
 fn publish() {
@@ -61,15 +67,11 @@ fn publish() {
 
 /// Warms the outputs while the slider moves; `keep_warmth` saves it.
 pub fn warm(kelvin: u32) {
-    if APPLIED.replace(Some(kelvin)) != Some(kelvin) {
-        platform::set_night_light(Some(kelvin));
-    }
+    ask(Some(kelvin));
 }
 
 pub fn keep_warmth(kelvin: u32) {
-    let result = settings::set_property("NightLight", "temperature", &kelvin.to_string());
-    ERROR.set(result.err().unwrap_or_default());
-    publish();
+    let _ = save("temperature", &kelvin.to_string());
 }
 
 /// The panel's switch.
@@ -95,17 +97,20 @@ pub fn describe() -> String {
 
 pub fn start() {
     platform::on_gamma_failed(|name| {
-        FAILED.with(|f| {
-            let mut f = f.borrow_mut();
-            if !f.iter().any(|n| n == name) {
-                f.push(name.to_string());
+        FAILED.with_borrow_mut(|failed| {
+            if !failed.iter().any(|n| n == name) {
+                failed.push(name.to_string());
             }
         });
         eprintln!("speshell: night light: {name} refused its gamma");
         publish();
     });
-    // A refused output that goes takes its error with it; the list may also come after the refusal.
-    platform::on_outputs_changed(publish);
+    // One that goes takes its error with it.
+    platform::on_outputs_changed(|| {
+        let outputs = platform::outputs();
+        FAILED.with_borrow_mut(|failed| failed.retain(|name| outputs.contains(name)));
+        publish();
+    });
     settings::on_change(|_| apply());
     apply();
 }

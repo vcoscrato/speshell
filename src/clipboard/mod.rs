@@ -7,7 +7,6 @@ use std::{
     fs,
     hash::{DefaultHasher, Hasher},
     io::Cursor,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Stdio,
     rc::Rc,
@@ -237,11 +236,6 @@ fn describe(id: u64, copied: u64, formats: &Formats) -> Option<Entry> {
     Some(entry)
 }
 
-fn ensure_dir() -> std::io::Result<()> {
-    fs::create_dir_all(dir())?;
-    fs::set_permissions(dir(), fs::Permissions::from_mode(0o700))
-}
-
 fn remove_files(entry: &Entry) {
     for n in 0..entry.formats.len() {
         let _ = fs::remove_file(data_path(entry.id, n));
@@ -249,9 +243,7 @@ fn remove_files(entry: &Entry) {
 }
 
 fn save(entries: &[Entry]) {
-    if ensure_dir().is_ok()
-        && let Ok(bytes) = serde_json::to_vec(entries)
-    {
+    if let Ok(bytes) = serde_json::to_vec(entries) {
         let _ = files::write_atomic(&index_path(), bytes);
     }
 }
@@ -280,7 +272,7 @@ fn record(formats: &Formats) {
         h.last_id
     });
     let Some(entry) = describe(id, now(), formats) else { return };
-    let written = ensure_dir().is_ok() && formats.iter().enumerate().all(|(n, (_, data))| files::write_atomic(&data_path(id, n), data).is_ok());
+    let written = formats.iter().enumerate().all(|(n, (_, data))| files::write_atomic(&data_path(id, n), data).is_ok());
     if !written {
         return remove_files(&entry);
     }

@@ -14,6 +14,9 @@ export struct BacklightState {
     keyboard-level: int,
 }
 
+// A change someone made: waiting to be kept, going back, or not able to.
+export enum DisplayChange { none, confirming, reverting, stuck }
+
 export struct MonitorsState {
     shown: bool,
     compositor: string,
@@ -22,8 +25,7 @@ export struct MonitorsState {
     map-height: float,
     layout: int,
     error: string,
-    restoring: bool,
-    can-retry: bool,
+    change: DisplayChange,
     title: string,
     selected-on: bool,
     can-turn-off: bool,
@@ -42,7 +44,7 @@ export global Display {
     in property <string> night-error;
     in property <float> night-kelvin: 4000;
     in-out property <MonitorsState> monitors;
-    in property <int> seconds-left: -1;
+    in property <int> seconds-left;
     out property <bool> multiple: names.length > 1;
     in property <[string]> names;
     in property <[DisplayTile]> tiles;
@@ -226,7 +228,7 @@ export component DisplayPanel inherits VerticalLayout {
     property <float> warmth: 8000 - root.kelvin;
     changed kelvin => { root.warmth = 8000 - self.kelvin; }
     property <bool> open;
-    property <bool> confirming: Display.seconds-left >= 0;
+    property <bool> confirming: root.m.change == DisplayChange.confirming;
     min-width: 0px; preferred-width: Theme.panel-width; padding: Theme.spacing-large; spacing: 14px;
     if Display.multiple: VerticalLayout {
         spacing: Theme.spacing-small;
@@ -318,12 +320,12 @@ export component DisplayPanel inherits VerticalLayout {
             }
         }
     }
-    if root.confirming || root.m.restoring || root.m.can-retry: Notice {
-        icon: "display"; heading: root.confirming ? "Keep this?" : root.m.can-retry ? "It didn't go back" : "Going back…";
+    if root.m.change != DisplayChange.none: Notice {
+        icon: "display"; heading: root.confirming ? "Keep this?" : root.m.change == DisplayChange.stuck ? "It didn't go back" : "Going back…";
         detail: root.confirming ? "Goes back in " + Display.seconds-left + " s" : "";
         progress: root.confirming ? Display.seconds-left / 15 : -1;
         actions: root.confirming ? [{ id: "back", text: "Undo" }, { id: "keep", text: "Keep", kind: ButtonKind.primary }]
-            : root.m.can-retry ? [{ id: "back", text: "Try again" }] : [];
+            : root.m.change == DisplayChange.stuck ? [{ id: "back", text: "Try again" }] : [];
         action(id) => { if id == "keep" { Display.keep(); } else { Display.revert(); } }
     }
 }

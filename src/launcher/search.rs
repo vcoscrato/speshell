@@ -2,7 +2,6 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    fmt::Write,
     path::PathBuf,
     rc::Rc,
 };
@@ -15,7 +14,7 @@ use super::{
     calc,
     preview::Picture,
 };
-use crate::core::{compositor, icon_theme, settings};
+use crate::core::{compositor, icon_theme, paths, settings};
 use crate::themes::{
     self,
     fx::Look,
@@ -112,20 +111,8 @@ pub(super) struct Search {
     pending_icons: HashSet<String>,
 }
 
-fn encode_uri_component(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for b in input.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')') {
-            out.push(b as char);
-        } else {
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    out
-}
-
 fn url_from_template(template: &str, query: &str) -> String {
-    template.replace("{query}", &encode_uri_component(query))
+    template.replace("{query}", &paths::url_encoded(query))
 }
 
 pub(super) fn row(title: &str, subtitle: &str, symbol: &str, badge: &'static str, action: Action) -> ResultRow {
@@ -143,7 +130,6 @@ pub(super) fn row(title: &str, subtitle: &str, symbol: &str, badge: &'static str
         }
         .into(),
         bold: matches!(action, Action::CalcCopy(_)),
-        error: matches!(action, Action::NonActivatable),
         activatable: !matches!(action, Action::NonActivatable),
         ..Default::default()
     };
@@ -166,12 +152,7 @@ fn simplify_rows(rows: &mut [ResultRow]) {
         }
     }
     for (row, entry) in rows {
-        if row.activatable
-            && !row.busy
-            && !row.error
-            && !duplicates.contains(&row.title)
-            && matches!(entry.badge, "APP" | "TOOLS" | "PANELS" | "NOTES" | "THEMES")
-        {
+        if row.activatable && !row.busy && !duplicates.contains(&row.title) && matches!(entry.badge, "APP" | "TOOLS" | "PANELS" | "NOTES" | "THEMES") {
             row.subtitle = Default::default();
         }
     }
@@ -555,13 +536,11 @@ impl Search {
 
     fn matches(&mut self, scope: Scope, query: &str, to_fetch: &mut Vec<String>) -> Vec<ResultRow> {
         let apps = if matches!(scope, Scope::All | Scope::Apps) { self.apps.as_slice() } else { &[] };
-        let hits = if scope == Scope::Clipboard {
-            // Content searches keep the history's order, newest first.
+        let browsing = query.is_empty() && !matches!(scope, Scope::All | Scope::Apps);
+        let hits = if browsing || scope == Scope::Clipboard {
+            // Browsing keeps the catalog's order, the active theme first, and a search of the clipboard the history's.
             let words = apps::words(query);
             self.extras.iter().enumerate().filter(|(_, e)| e.scope == scope && e.contains(&words)).map(|(i, _)| apps::Hit::Extra(i)).collect()
-        } else if query.is_empty() && !matches!(scope, Scope::All | Scope::Apps) {
-            // Browsing keeps catalog order (including the active theme first).
-            self.extras.iter().enumerate().filter(|(_, e)| e.scope == scope).map(|(i, _)| apps::Hit::Extra(i)).collect()
         } else {
             apps::search_with_extras(apps, &self.extras, query, &self.usage, 100, |of| {
                 if scope == Scope::All { !query.is_empty() && !matches!(of, Scope::Clipboard | Scope::Themes | Scope::Wallpapers) } else { of == scope }
@@ -745,14 +724,15 @@ mod tests {
             CommandSpec { title: "Themes".into(), ..spec("theme", Action::Browse(Scope::Themes)) },
             CommandSpec { title: "Apply system".into(), ..spec("apply", Action::System("apply")) },
         ];
-        assert_eq!(encode_uri_component("rust café & +"), "rust%20caf%C3%A9%20%26%20%2B");
         let all = bang_results("!", &cfg(), &cmds);
         assert_eq!(all.iter().map(|(r, _)| r.title.as_str()).collect::<Vec<_>>(), vec!["Themes", "Apply system", "!arch", "!yt"]);
         assert!(matches!(all[2].1.action, Action::Complete(ref s) if s == "!arch "));
         let ready = bang_results("!arch ", &cfg(), &cmds);
         assert!(matches!(ready[0].1.action, Action::Web(_)) && ready[0].0.title == "Search !arch");
-        assert!(matches!(bang_results("!yt lo fi", &cfg(), &cmds)[0].1.action, Action::Web(ref u) if u == "https://youtube.com/results?search_query=lo%20fi"));
-        assert!(matches!(bang_results("!g rust", &cfg(), &cmds)[0].1.action, Action::Web(ref u) if u == "https://duckduckgo.com/?q=!g%20rust"));
+        assert!(
+            matches!(bang_results("!yt café & +", &cfg(), &cmds)[0].1.action, Action::Web(ref u) if u == "https://youtube.com/results?search_query=caf%C3%A9%20%26%20%2B")
+        );
+        assert!(matches!(bang_results("!g rust", &cfg(), &cmds)[0].1.action, Action::Web(ref u) if u == "https://duckduckgo.com/?q=%21g%20rust"));
         assert!(web_search_result("?", &cfg()).is_empty());
         assert!(matches!(web_search_result("?hello world", &cfg())[0].1.action, Action::Web(ref u) if u == "https://duckduckgo.com/?q=hello%20world"));
     }

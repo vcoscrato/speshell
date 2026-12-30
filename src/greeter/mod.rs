@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::core::{compositor, desktop, files, launch, windows};
-use crate::gate::{self, Secret};
+use crate::gate::{self, Secret, Told};
 use crate::themes::{
     self, fx,
     library::{self, Library, Saved, Version},
@@ -68,8 +68,7 @@ struct State {
     serial: u64,
     prompt: String,
     prompt_visible: bool,
-    message: String,
-    message_is_error: bool,
+    told: Told,
     failures: i32,
     steps: Option<async_channel::Sender<Step>>,
 }
@@ -207,8 +206,7 @@ fn submit(output: &str, text: SharedString) {
             Phase::Prompt if !text.is_empty() => Step::Answer { serial: s.serial, answer: Secret::new(&text) },
             _ => return None,
         };
-        s.message.clear();
-        (s.phase, s.message_is_error) = (Phase::Checking, false);
+        (s.phase, s.told) = (Phase::Checking, Told::default());
         Some(step)
     });
     drop(text);
@@ -224,8 +222,7 @@ fn reset() {
     gate::clear_drafts();
     let open = with(|s| {
         s.prompt.clear();
-        s.message.clear();
-        (s.serial, s.message_is_error) = (s.serial + 1, false);
+        (s.serial, s.told) = (s.serial + 1, Told::default());
         std::mem::replace(&mut s.phase, Phase::Idle) != Phase::Idle
     });
     if open {
@@ -242,14 +239,10 @@ fn cancel() {
 }
 
 fn said(serial: u64, text: &str, error: bool) {
-    if !current(serial) || text.trim().is_empty() {
-        return;
+    if current(serial) {
+        with(|s| s.told.add(text, error));
+        publish();
     }
-    with(|s| {
-        gate::append_line(&mut s.message, text);
-        s.message_is_error |= error;
-    });
-    publish();
 }
 
 fn asks(serial: u64, prompt: &str, visible: bool) {
@@ -267,11 +260,11 @@ fn refused(serial: u64, auth: bool, description: &str) {
     }
     with(|s| {
         s.prompt.clear();
-        (s.phase, s.serial, s.failures, s.message_is_error) = (Phase::Idle, s.serial + 1, s.failures + 1, true);
+        (s.phase, s.serial, s.failures, s.told.is_error) = (Phase::Idle, s.serial + 1, s.failures + 1, true);
         if !auth {
-            s.message = format!("Could not log in: {description}");
-        } else if s.message.is_empty() {
-            s.message = "Wrong password".to_string();
+            s.told.text = format!("Could not log in: {description}");
+        } else if s.told.text.is_empty() {
+            s.told.text = "Wrong password".to_string();
         }
     });
     gate::clear_drafts();
@@ -285,8 +278,7 @@ fn ready(serial: u64) {
     }
     with(|s| {
         s.prompt.clear();
-        s.message.clear();
-        (s.phase, s.message_is_error) = (Phase::Starting, false);
+        (s.phase, s.told) = (Phase::Starting, Told::default());
     });
     publish();
     gate::leave(move || start_session(serial));
@@ -453,7 +445,7 @@ fn power(action: SessionAction) {
     };
     let _ = slint::spawn_local(async move {
         if let Err(e) = crate::power::session::manager(method).await {
-            with(|s| (s.message, s.message_is_error) = (if e.is_empty() { failure.to_string() } else { e }, true));
+            with(|s| s.told = Told::error(if e.is_empty() { failure.to_string() } else { e }));
             publish();
         }
     });
@@ -474,8 +466,8 @@ fn publish() {
             g.phase = phase;
             g.prompt = s.prompt.as_str().into();
             g.prompt_visible = s.prompt_visible;
-            g.message = if why.is_empty() { s.message.as_str() } else { why }.into();
-            g.message_is_error = !why.is_empty() || s.message_is_error;
+            g.message = if why.is_empty() { s.told.text.as_str() } else { why }.into();
+            g.message_is_error = !why.is_empty() || s.told.is_error;
             g.failures = s.failures;
         });
     });
@@ -495,7 +487,7 @@ pub fn start() {
     let (steps, heard) = async_channel::unbounded();
     with(|s| (s.users, s.sessions, s.user, s.session, s.steps) = (users, sessions, user, session, Some(steps)));
     let _ = slint::spawn_local(converse(heard));
-    gate::start(gate::Role::Login);
+    gate::start(crate::GateRole::Login);
     windows::publish("greeter.actions", move |w| {
         if let windows::Win::Gate(w) = w {
             crate::slint_set!(w.global::<crate::Gate>(),

@@ -8,7 +8,7 @@ import { Media, MediaPanel } from "../audio/media.slint";
 import { Calendar, Clock, ClockSky } from "../clock/clock.slint";
 import { Timers } from "../clock/timer.slint";
 import { Workspaces } from "../core/compositor.slint";
-import { Display } from "../display/display.slint";
+import { Display, DisplayChange } from "../display/display.slint";
 import { Network, VpnPromptKind } from "../network/network.slint";
 import { Activity } from "../tools/tools.slint";
 import { Weather } from "../weather/weather.slint";
@@ -118,10 +118,10 @@ export component Dashboard inherits Rectangle {
         : root.page == PanelName.network ? Network.state.password-for != "" || Network.vpn-prompt.kind != VpnPromptKind.none
         : root.page == PanelName.tray-menu && Tray.menu.loading;
     // How far the panel goes on past the screen while it asks, at its end, whether to keep a display's change.
-    property <length> question: root.page == PanelName.display && Display.seconds-left >= 0 ? max(0px, panel.preferred-height - body.height) : 0px;
+    property <length> question: root.page == PanelName.display && Display.monitors.change == DisplayChange.confirming ? max(0px, panel.preferred-height - body.height) : 0px;
     function tend-page() {
         // A new timer has its name field take the keyboard. Else a Tab goes on into the panel.
-        if root.page != PanelName.timer || Timers.state.open-set { entry.focus(); }
+        if root.page != PanelName.timer || Timers.state.open.is-set { entry.focus(); }
     }
     changed asking => {
         if !root.asking && root.page != PanelName.none { root.tend-page(); }

@@ -23,9 +23,7 @@ pub use event_loop::{
     activation_token, caps_lock, gamma_supported, init, lock_session, lock_supported, on_exit, outputs, scale_of, screen_size, set_dim, set_night_light,
     set_wallpaper, settled, unlock_session,
 };
-pub use idle::{
-    IdleWatchId, idle_inhibit_supported, idle_inhibited, idle_inhibitor_active, idle_notify_supported, set_idle_inhibited, unwatch_idle, watch_idle,
-};
+pub use idle::{IdleWatch, idle_inhibit_supported, idle_inhibited, idle_inhibitor_active, idle_notify_supported, set_idle_inhibited, watch_idle};
 pub use listeners::{
     LockEvent, Rect, Shade, on_back, on_caps_lock, on_clicked, on_closed, on_dim_clicked, on_gamma_failed, on_lock, on_outputs_changed, on_wallpaper_shown,
 };

@@ -54,12 +54,12 @@ impl Note {
         self.id == 0
     }
 
-    fn internal(key: String, summary: &str, fallback: &str, body: &str, critical: bool, actions: Vec<(String, String)>, on_action: Option<OnAction>) -> Self {
+    fn internal(key: String, summary: &str, body: &str, critical: bool, actions: Vec<(String, String)>, on_action: Option<OnAction>) -> Self {
         Self {
             key,
             id: 0,
             names: Vec::new(),
-            text: Text::new("Speshell", if summary.is_empty() { fallback } else { summary }, body),
+            text: Text::new("Speshell", summary, body),
             critical,
             time: SystemTime::now(),
             picture: None,
@@ -91,7 +91,7 @@ struct State {
     /// Since when the pointer holds the toasts: their time stands still.
     held: Option<Instant>,
     serial: u64,
-    /// The apps behind the names in notifications; None for no app, or none found yet.
+    /// The apps found behind the names in notifications; None while one is looked up.
     entries: HashMap<String, Option<Rc<App>>>,
     pictures: HashMap<String, Image>,
     /// Pictures on their way, by note and rank: a newer one takes the older one's place.
@@ -597,8 +597,7 @@ fn close_from_app(id: u32) {
 }
 
 pub fn notice(id: &str, summary: &str, body: &str, always_show: bool, critical: bool) {
-    let key = format!("internal:{}", if id.is_empty() { "notice" } else { id });
-    let note = Note::internal(key, summary, "Speshell notice", body, critical, Vec::new(), None);
+    let note = Note::internal(format!("internal:{id}"), summary, body, critical, Vec::new(), None);
     // First, as it marks what it leaves in the history as seen.
     dismiss_notice(id);
     prepend_history(note.clone());
@@ -613,12 +612,11 @@ pub fn toast(summary: &str, body: &str, actions: &[(&str, &str)], on_action: Opt
         format!("internal:toast:{}", s.serial)
     });
     let actions = actions.iter().map(|(k, l)| ((*k).into(), (*l).into())).collect();
-    push_toast(Note::internal(key, summary, "Speshell", body, false, actions, on_action), Some(Duration::from_secs(5)));
+    push_toast(Note::internal(key, summary, body, false, actions, on_action), Some(Duration::from_secs(5)));
 }
 
 pub fn dismiss_notice(id: &str) {
-    let key = format!("internal:{}", if id.is_empty() { "notice" } else { id });
-    if let Some(serial) = live(&key) {
+    if let Some(serial) = live(&format!("internal:{id}")) {
         leave(serial, None);
     }
 }
@@ -709,15 +707,18 @@ fn find_entries(names: &[String]) {
     let _ = slint::spawn_local(async move {
         let apps = apps::current().await;
         for name in new {
-            let found = apps::match_entry(&apps, &name).map(|i| apps[i].clone());
-            found_entry(name, found);
+            match apps::match_entry(&apps, &name) {
+                Some(i) => found_entry(name, apps[i].clone()),
+                // It may be installed later.
+                None => with(|s| _ = s.entries.remove(&name)),
+            }
         }
     });
 }
 
-fn found_entry(name: String, found: Option<App>) {
+fn found_entry(name: String, found: App) {
     let keys: Vec<(String, Option<String>)> = with(|s| {
-        s.entries.insert(name.clone(), found.map(Rc::new));
+        s.entries.insert(name.clone(), Some(Rc::new(found)));
         let mut seen = HashSet::new();
         s.history
             .iter()
@@ -890,7 +891,7 @@ mod tests {
     use super::*;
 
     fn note(key: &str, title: &str) -> Note {
-        Note::internal(key.into(), title, "", "Details", false, Vec::new(), None)
+        Note::internal(key.into(), title, "Details", false, Vec::new(), None)
     }
 
     #[test]

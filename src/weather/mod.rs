@@ -14,7 +14,7 @@ use slint::{ModelRc, VecModel};
 
 use crate::bar::panels;
 use crate::components::sync_rows;
-use crate::core::{self, Task, ipc, launch, settings, windows};
+use crate::core::{self, Task, ipc, paths, settings, windows};
 use crate::themes;
 use crate::{PanelName, WeatherDay, WeatherHour, WeatherPhase, WeatherSky, WeatherState};
 
@@ -125,10 +125,6 @@ fn temp(v: f64) -> String {
     format!("{}°", v.round() as i64)
 }
 
-fn encode_query(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
-}
-
 fn join_place(a: Option<&str>, b: Option<&str>) -> String {
     [a, b].into_iter().flatten().map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
 }
@@ -213,9 +209,6 @@ fn parse_geocode(bytes: &[u8]) -> Result<Spot, Trouble> {
         return Err(Trouble::Offline);
     }
     let Some(f) = body.results.and_then(|r| r.into_iter().next()) else { return Err(Trouble::Unknown) };
-    if !f.latitude.is_finite() || !f.longitude.is_finite() {
-        return Err(Trouble::Offline);
-    }
     Ok(Spot { latitude: f.latitude, longitude: f.longitude, place: join_place(f.name.as_deref(), f.admin1.as_deref()) })
 }
 
@@ -335,9 +328,6 @@ fn publish() {
 }
 
 async fn fetch_bytes(url: &str) -> Result<Vec<u8>, Trouble> {
-    if !launch::has_command("curl") {
-        return Err(Trouble::Offline);
-    }
     let curl = core::command("curl")
         .args(["--silent", "--fail", "--location", "--max-time", "20", url])
         .stdin(std::process::Stdio::null())
@@ -355,7 +345,7 @@ async fn locate(location: &str) -> Result<Spot, Trouble> {
     if location.is_empty() {
         return parse_ipinfo(&fetch_bytes("https://ipinfo.io/json").await?).ok_or(Trouble::Offline);
     }
-    let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=1&format=json&language=en&name={}", encode_query(location));
+    let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=1&format=json&language=en&name={}", paths::url_encoded(location));
     parse_geocode(&fetch_bytes(&url).await?)
 }
 
@@ -562,7 +552,6 @@ mod tests {
         );
         assert_eq!(parse_geocode(br#"{"generationtime_ms":0.2}"#), Err(Trouble::Unknown));
         assert_eq!(parse_geocode(br#"{"error":true,"reason":"overloaded"}"#), Err(Trouble::Offline));
-        assert_eq!(encode_query("São Paulo"), "S%C3%A3o%20Paulo");
         assert!(is_us_locale("en_US.UTF-8") && !is_us_locale("en_GB.UTF-8"));
 
         let raw = br#"{

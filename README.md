@@ -1,13 +1,13 @@
 # Speshell
 
-Speshell (pronounced *special*) is my desktop shell for Arch Linux and Hyprland: a bar, dashboard,
+Speshell (pronounced *special*) is my desktop shell for Arch Linux and Hyprland: a bar, a dashboard, a
 launcher, notifications, notes, dictation, and lock and login screens in one program.
 
-![Fire with the clock panel open](.github/screenshots/fire.jpg)
+Have everything in a bar, in a dashboard a key away, or both:
 
-Keep the bar, or turn it off and have everything a key away:
-
-![The dashboard in Water by day, without the bar](.github/screenshots/dashboard.jpg)
+| Bar | Dashboard |
+| --- | --- |
+| ![Fire with the clock panel open from the bar](.github/screenshots/fire.jpg) | ![The dashboard in Water by day](.github/screenshots/dashboard.jpg) |
 
 [Try it in your browser](https://speshell.vcoscrato.com) · [Gallery](.github/screenshots/README.md) · [Benchmarks](benchmarks/README.md)
 
@@ -38,16 +38,19 @@ from the Power panel or with `speshell relaunch`. Other compositors with layer-s
 
 ## Use
 
+The bar and the dashboard share their buttons and panels. Use either, or both.
+
+- **The bar** is always in sight. Click its emblem for the launcher, a workspace to go to it, and a button for its panel.
+- **The dashboard** slides in from the left with **Super+A**: the clock, workspaces, tray, buttons, calendar and what's
+  playing. Panels open inside it, and Escape or the mouse's Back button goes back. It can also be pinned to a workspace,
+  beside its windows.
+- In either, scroll on the speaker or the microphone to change its level, and right-click to cycle devices. Right-click
+  the keyboard layout to switch to the next one. The bell has a dot when something is new.
 - **Super+Space** opens the launcher. Type to find anything. `=` calculates, `?` searches the web and `!` lists shortcuts.
-- **Super+A** slides the dashboard in from the left: the clock, workspaces, tray, your bar's buttons, the calendar and
-  what's playing. The buttons open and scroll as they do on the bar, and the bell has a dot when something is new.
-  Escape or the mouse's Back button goes back. It can also be pinned to a workspace, beside its windows.
 - **Super+N** opens your notes, kept as text files in `~/.local/share/speshell/notes`.
 - **Super+D** dictates. Press again to review, and again to type it. The launcher finds your last five
   under "dictation" until you log out, even those you discarded.
 - **Super+L** locks.
-- Click anything in the bar to open it. Scroll on the speaker or the microphone to change its level.
-  Right-click either to cycle devices, or right-click the keyboard layout to switch to the next one.
 - The clipboard keeps your last 100 copies until you restart. Copies marked secret by password managers are left out.
 
 `speshell help` lists the commands. Some tools need a package:
@@ -66,7 +69,7 @@ from the Power panel or with `speshell relaunch`. Other compositors with layer-s
 Everything is in `~/.config/speshell/config.ini` and applies when you save.
 [The example](shell/config.example.ini) explains every setting.
 
-Choose the bar's widgets and their groups by name. The dashboard has them too:
+Choose the widgets of the bar and the dashboard, and their groups, by name:
 
 ```ini
 [Bar]
@@ -75,8 +78,8 @@ center = media clock weather activity
 right = tray | audio network | notifications battery power
 ```
 
-To have nothing on the screen, turn the bar off. The dashboard has what it shows. During a recording or a shared
-screen, and when an event is about to begin, a small pill still says so, unless `activityPill = false`.
+For the dashboard alone, turn the bar off. During a recording or a shared screen, and when an event is about to begin,
+a small pill still says so, unless `activityPill = false`.
 
 ```ini
 [Bar]

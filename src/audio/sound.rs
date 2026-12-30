@@ -327,11 +327,27 @@ impl End {
         list.into_iter().map(|(_, d)| d).collect()
     }
 
-    fn endpoint(&self, names: &[(String, String)]) -> AudioEndpoint {
+    fn endpoint(&self, kind: Kind, names: &[(String, String)]) -> AudioEndpoint {
         match self.current() {
-            Some(d) => AudioEndpoint { present: true, volume: d.percent() as f32, muted: d.muted, label: d.label(names).into() },
-            None => AudioEndpoint::default(),
+            Some(d) => AudioEndpoint {
+                present: true,
+                volume: d.percent() as f32,
+                muted: d.muted,
+                label: d.label(names).into(),
+                icon: icon(kind, d.percent(), d.muted).into(),
+            },
+            None => AudioEndpoint { icon: icon(kind, 0, false).into(), ..Default::default() },
         }
+    }
+}
+
+fn icon(kind: Kind, percent: i32, muted: bool) -> &'static str {
+    match (kind, muted) {
+        (Kind::Output, true) => "audio-output-muted",
+        (Kind::Output, false) if percent <= 35 => "audio-output-low",
+        (Kind::Output, false) => "audio-output-high",
+        (Kind::Input, true) => "audio-input-muted",
+        (Kind::Input, false) => "audio-input",
     }
 }
 
@@ -362,15 +378,8 @@ impl Sound {
 
 fn osd_level(kind: Kind) -> Option<osd::Level> {
     let (percent, muted) = level(kind)?;
-    let (header, base) = if kind == Kind::Output { ("Speaker", "audio-output") } else { ("Microphone", "audio-input") };
-    let icon = match (kind, muted) {
-        (_, true) => format!("{base}-muted"),
-        (Kind::Output, false) if percent <= 35 => "audio-output-low".into(),
-        (Kind::Output, false) => "audio-output-high".into(),
-        (_, false) => base.into(),
-    };
-    let text = if muted { "Muted".into() } else { format!("{percent}%") };
-    Some(osd::Level { header: header.into(), icon, value: percent as f32, maximum: 100.0, text })
+    let header = if kind == Kind::Output { "Speaker" } else { "Microphone" };
+    Some(osd::Level { header, icon: icon(kind, percent, muted), value: percent as f32, maximum: 100.0, muted, text: format!("{percent}%") })
 }
 
 fn publish() {
@@ -385,7 +394,7 @@ fn publish() {
                 .map(|d| AudioDevice { name: d.name.as_str().into(), label: d.label(names).into(), icon: d.icon(kind).into(), current: d.name == end.default })
                 .collect();
             crate::components::sync_rows(&end.list, rows);
-            end.endpoint(names)
+            end.endpoint(kind, names)
         });
         let state = AudioState { available: matches!(s.phase, Phase::Ready(_)), step: audio.scroll_step as i32, output, input };
         let outside = Kind::ALL.map(|kind| (kind, s.observe(kind)));

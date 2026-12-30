@@ -368,7 +368,7 @@ fn osd_level(kind: &Kind) -> Option<osd::Level> {
         let device = l.device.as_ref().filter(|_| l.known)?;
         let (header, icon, max) = if *kind == Kind::Keyboard { ("Keyboard", "keyboard", device.max) } else { ("Displays", "brightness", 100) };
         let text = if l.value == 0 { "Off".into() } else { format!("{}%", (l.value as f64 * 100.0 / max as f64).round()) };
-        Some(osd::Level { header: header.into(), icon: icon.into(), value: l.value as f32, maximum: max as f32, text })
+        Some(osd::Level { header, icon, value: l.value as f32, maximum: max as f32, muted: false, text })
     })
     .flatten()
 }

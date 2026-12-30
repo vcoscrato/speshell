@@ -23,13 +23,16 @@ use wayland_protocols::ext::idle_notify::v1::client::{
 
 use super::{Noop, Region, Shell, Surf, WindowKind, event_loop, region};
 
-/// A watch from `watch_idle`, for `unwatch_idle`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct IdleWatchId(u64);
+/// A watch from `watch_idle`, which ends when it drops.
+pub struct IdleWatch(u64);
 
-impl std::fmt::Display for IdleWatchId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
+impl Drop for IdleWatch {
+    fn drop(&mut self) {
+        with(|n| {
+            n.watches.retain(|w| w.id != self.0);
+            let _ = n.conn.flush();
+            Some(())
+        });
     }
 }
 
@@ -38,7 +41,7 @@ struct Watch {
     timeout_ms: u32,
     notification: Option<ExtIdleNotificationV1>,
     idle: bool,
-    /// Taken out while it runs, so it may watch and unwatch.
+    /// Taken out while it runs, so it may start and end watches.
     on_change: Option<Box<dyn FnMut(bool)>>,
 }
 
@@ -50,7 +53,7 @@ impl Drop for Watch {
     }
 }
 
-/// The watches, on the seat's idle notifier. Unwatching drops a watch at once, so its
+/// The watches, on the seat's idle notifier. One that ends leaves it at once, so its
 /// events already queued go nowhere.
 struct Notify {
     conn: Connection,
@@ -154,23 +157,15 @@ pub fn idle_notify_supported() -> bool {
 }
 
 /// Tells `on_change` when the user has been idle for `timeout_ms`, and when they're back.
-pub fn watch_idle(timeout_ms: u32, on_change: impl FnMut(bool) + 'static) -> Option<IdleWatchId> {
+pub fn watch_idle(timeout_ms: u32, on_change: impl FnMut(bool) + 'static) -> Option<IdleWatch> {
     with(|n| {
         n.last_id += 1;
         let id = n.last_id;
         let notification = n.notification(id, timeout_ms);
         n.watches.push(Watch { id, timeout_ms, notification, idle: false, on_change: Some(Box::new(on_change)) });
         let _ = n.conn.flush();
-        Some(IdleWatchId(id))
+        Some(IdleWatch(id))
     })
-}
-
-pub fn unwatch_idle(id: IdleWatchId) {
-    with(|n| {
-        n.watches.retain(|w| w.id != id.0);
-        let _ = n.conn.flush();
-        Some(())
-    });
 }
 
 pub fn idle_inhibit_supported() -> bool {

@@ -145,6 +145,11 @@ pub async fn pid(conn: &Connection, name: &str) -> zbus::Result<u32> {
     call(conn, DRIVER, DRIVER_PATH, DRIVER, "GetConnectionUnixProcessID", &(name,)).await
 }
 
+/// Whether a call failed because no one has the name it went to.
+pub fn no_one(e: &zbus::Error) -> bool {
+    matches!(e, zbus::Error::MethodError(name, ..) if matches!(name.as_str(), "org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.NameHasNoOwner"))
+}
+
 pub fn reason(e: &zbus::Error) -> Option<&str> {
     match e {
         zbus::Error::MethodError(_, Some(text), _) => Some(text),

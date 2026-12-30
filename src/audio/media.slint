@@ -51,7 +51,7 @@ component PlayButton inherits IconButton {
 // One hit target, including the playback indicator. The full transport lives in the panel.
 export component NowPlayingButton inherits BarButton {
     property <MediaState> s: Media.state;
-    label: (root.s.title != "" ? root.s.title : "Unknown track") + (root.s.detail != "" ? " · " + root.s.detail : "")
+    label: root.s.title + (root.s.detail != "" ? " · " + root.s.detail : "")
         + (root.s.playing ? "  ·  Right-click to pause" : "  ·  Right-click to play");
     right-clicked => { Media.toggle(); }
     art := CoverArt { side: min(24px, root.size - Theme.spacing-tiny); radius: 6px; }
@@ -117,7 +117,7 @@ export component MediaPanel inherits HorizontalLayout {
         horizontal-stretch: 1; min-width: 200px; preferred-width: 284px * max(1, Theme.text-scale);
         padding: Theme.spacing-medium; padding-left: Theme.spacing-large; padding-right: Theme.spacing-large; alignment: space-between;
         VerticalLayout {
-            Label { role: LabelRole.title; text: root.s.title != "" ? root.s.title : "Unknown track"; min-width: 0px; }
+            Label { role: LabelRole.title; text: root.s.title; min-width: 0px; }
             if root.s.detail != "": Label { role: LabelRole.caption; text: root.s.detail; min-width: 0px; }
         }
         if root.s.length > 0: playback := HorizontalLayout {

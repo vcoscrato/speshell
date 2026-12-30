@@ -33,8 +33,6 @@ pub trait LauncherEffect: Effect {
     fn set_active(&mut self, active: bool);
     /// While true, the host hides its own panel: the transition draws it.
     fn capturing(&self) -> bool;
-    /// The exit is done; hide the launcher and drop the transition.
-    fn closing_finished(&self) -> bool;
 }
 
 /// Brief effects over a control. Points and rectangles are in logical window pixels.

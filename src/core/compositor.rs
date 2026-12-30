@@ -218,27 +218,27 @@ thread_local! {
 
 /// Displays came or went.
 pub fn on_outputs_changed(f: impl Fn() + 'static) {
-    OUTPUT_LISTENERS.with(|l| l.add(Rc::new(f)));
+    OUTPUT_LISTENERS.with(|l| l.push(f));
 }
 
 /// The compositor read its config again, which drops what `arrange` set.
 pub fn on_reloaded(f: impl Fn() + 'static) {
-    RELOAD_LISTENERS.with(|l| l.add(Rc::new(f)));
+    RELOAD_LISTENERS.with(|l| l.push(f));
 }
 
 /// Another screen took the focus.
 pub fn on_focus_changed(f: impl Fn() + 'static) {
-    FOCUS_LISTENERS.with(|l| l.add(Rc::new(f)));
+    FOCUS_LISTENERS.with(|l| l.push(f));
 }
 
 /// Another workspace came to the front of a screen.
 pub fn on_front_changed(f: impl Fn() + 'static) {
-    FRONT_LISTENERS.with(|l| l.add(Rc::new(f)));
+    FRONT_LISTENERS.with(|l| l.push(f));
 }
 
 /// The keyboard layout or the input devices changed.
 pub fn on_devices_changed(f: impl Fn() + 'static) {
-    DEVICE_LISTENERS.with(|l| l.add(Rc::new(f)));
+    DEVICE_LISTENERS.with(|l| l.push(f));
 }
 
 /// The screen with the focus, or the first screen while the compositor hasn't said.
@@ -435,14 +435,18 @@ pub async fn press(mods: &str, key: &str) -> bool {
 
 /// Brings a window forward, showing its scratchpad or leaving an open one.
 pub fn focus_window(window: &Window) {
-    let addr = format!("address:{}", window.id);
+    let id = window.id.clone();
     let special = (window.scratchpad && !window.shown).then(|| window.workspace.strip_prefix("special:").unwrap_or("").to_string());
     let _ = slint::spawn_local(async move {
         if let Some(name) = special {
             dispatch_one(&format!("hl.dsp.workspace.toggle_special({})", lua_quote(&name))).await;
         }
-        dispatch_one(&format!("hl.dsp.focus({{ window = {} }})", lua_quote(&addr))).await;
+        focus(&id).await;
     });
+}
+
+async fn focus(address: &str) -> bool {
+    dispatch_one(&format!("hl.dsp.focus({{ window = {} }})", lua_quote(&format!("address:{address}")))).await
 }
 
 /// Focuses the most recent window of any of these app ids; false when none is open.
@@ -462,8 +466,7 @@ async fn focus_latest(wanted: impl Fn(&RawClient) -> bool) -> bool {
     let clients = json::<Vec<RawClient>>("clients").await.unwrap_or_default();
     let window = clients.iter().filter(|c| wanted(c)).min_by_key(|c| c.focus_history_id.unwrap_or(i64::MAX));
     let Some(address) = window.and_then(|c| c.address.as_deref()) else { return false };
-    let addr = format!("address:{address}");
-    dispatch_one(&format!("hl.dsp.focus({{ window = {} }})", lua_quote(&addr))).await
+    focus(address).await
 }
 
 // ── Displays ──

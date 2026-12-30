@@ -20,12 +20,20 @@ pub use crate::core::compositor::Monitor;
 use crate::core::compositor::{self, mode_key, parse_mode};
 use crate::core::{Coalesce, files, paths, windows};
 use crate::notifications::osd;
-use crate::{DisplayTile, MonitorsState, PanelName};
+use crate::{DisplayChange, DisplayTile, MonitorsState, PanelName};
 
 const KEEP: i32 = 15;
 const SCALES: [f64; 8] = [1.0, 1.25, 1.5, 1.6, 1.75, 2.0, 2.5, 3.0];
 const ROTATIONS: [&str; 8] = ["Normal", "90°", "180°", "270°", "Flipped", "Flipped 90°", "Flipped 180°", "Flipped 270°"];
-const LAYOUTS: [&str; 3] = ["extend", "mirror", "single"];
+const LAYOUTS: [Layout; 3] = [Layout::Extend, Layout::Mirror, Layout::Single];
+
+/// How the displays stand to each other.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Layout {
+    Extend,
+    Mirror,
+    Single,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -135,13 +143,13 @@ fn bounds<'a>(monitors: impl Iterator<Item = &'a Monitor> + Clone) -> (i64, i64,
     (left, top, (right - left).max(1), (bottom - top).max(1))
 }
 
-fn layout_of(monitors: &[Monitor]) -> &'static str {
+fn layout_of(monitors: &[Monitor]) -> Layout {
     let on: Vec<&Monitor> = monitors.iter().filter(|m| m.on).collect();
     if on.len() <= 1 {
-        return "single";
+        return Layout::Single;
     }
     let shared = on.iter().enumerate().any(|(i, a)| on[..i].iter().any(|b| (a.x, a.y) == (b.x, b.y)));
-    if shared || on.iter().any(|m| !m.mirror_of.is_empty()) { "mirror" } else { "extend" }
+    if shared || on.iter().any(|m| !m.mirror_of.is_empty()) { Layout::Mirror } else { Layout::Extend }
 }
 
 fn scales(m: &Monitor) -> Vec<f64> {
@@ -404,7 +412,7 @@ impl State {
         let (old, (x, y)) = (next.size(), (next.x, next.y));
         change(&mut next);
         let new = next.size();
-        let extend = layout_of(&self.draft) == "extend";
+        let extend = layout_of(&self.draft) == Layout::Extend;
         self.draft(|m| {
             if m.name == next.name {
                 *m = next.clone();
@@ -419,14 +427,14 @@ impl State {
         });
     }
 
-    fn draft_layout(&mut self, mode: &str) {
+    fn draft_layout(&mut self, layout: Layout) {
         let Some(selected) = self.selected().cloned() else { return };
         let next_x = Cell::new(selected.size().0);
         self.draft(|m| {
             let own = m.name == selected.name;
-            m.on = mode != "single" || own;
-            m.mirror_of = if mode == "mirror" && !own { selected.name.clone() } else { String::new() };
-            if own || mode != "extend" {
+            m.on = layout != Layout::Single || own;
+            m.mirror_of = if layout == Layout::Mirror && !own { selected.name.clone() } else { String::new() };
+            if own || layout != Layout::Extend {
                 if m.on {
                     (m.x, m.y) = (0, 0);
                 }
@@ -474,7 +482,7 @@ fn tiles(s: &State) -> (Vec<DisplayTile>, (f32, f32)) {
         let index = s.draft.iter().position(|d| d.name == m.name).map_or(-1, |i| i as i32);
         DisplayTile { index, name: title(m, &s.draft).into(), x: x as f32, y: y as f32, w: w as f32, h: h as f32, selected: m.name == s.selected }
     };
-    if layout_of(&s.draft) != "mirror" {
+    if layout_of(&s.draft) != Layout::Mirror {
         let shown = s.dragged.as_ref().map_or_else(|| s.draft.clone(), |(name, at)| moved(&s.draft, name, *at));
         let on = || shown.iter().filter(|m| m.on);
         let (left, top, w, h) = bounds(on());
@@ -503,7 +511,7 @@ fn view(s: &State, shown: bool) -> MonitorsState {
     let scale_list = sel.map(scales).unwrap_or_default();
     let rotation_list = sel.map(rotations).unwrap_or_default();
     // With one on, choosing another goes over to it, which needs no word of what is off.
-    let name = |m: &Monitor| if m.on || layout == "single" { title(m, &s.draft) } else { format!("{} · Off", title(m, &s.draft)) };
+    let name = |m: &Monitor| if m.on || layout == Layout::Single { title(m, &s.draft) } else { format!("{} · Off", title(m, &s.draft)) };
 
     let lists = &s.lists;
     sync_rows(&lists.names, s.draft.iter().map(|m| name(m).into()).collect());
@@ -519,13 +527,17 @@ fn view(s: &State, shown: bool) -> MonitorsState {
         selected_index: idx(s.draft.iter().position(|m| m.name == s.selected)),
         map_width: map_size.0,
         map_height: map_size.1,
-        layout: idx(LAYOUTS.iter().position(|l| *l == layout)).max(0),
+        layout: idx(LAYOUTS.iter().position(|l| *l == layout)),
         error: if s.change_error.is_empty() { &s.read_error } else { &s.change_error }.into(),
-        restoring: matches!(s.phase, Phase::Reverting { .. }),
-        can_retry: matches!(s.phase, Phase::RetryRevert { .. }),
+        change: match s.phase {
+            Phase::Confirming { .. } => DisplayChange::Confirming,
+            Phase::Reverting { .. } => DisplayChange::Reverting,
+            Phase::RetryRevert { .. } => DisplayChange::Stuck,
+            _ => DisplayChange::None,
+        },
         title: sel.map(|m| title(m, &s.draft)).unwrap_or_default().into(),
         selected_on: on,
-        can_turn_off: on && active > 2 && layout == "extend",
+        can_turn_off: on && active > 2 && layout == Layout::Extend,
         resolution_index: idx(mode.and_then(|(w, h, _)| sizes.iter().position(|size| *size == (w, h)))),
         rate_index: idx(mode.and_then(|(.., r)| rate_list.iter().position(|o| o.round() == r.round()))),
         scale_index: idx(sel.and_then(|m| scale_list.iter().position(|v| (v - m.scale).abs() < 0.001))),
@@ -589,10 +601,11 @@ fn light_up() -> bool {
     }
     let draft = with(|s| {
         s.reset_draft();
-        s.draft_layout("extend");
+        s.draft_layout(Layout::Extend);
         s.draft.clone()
     });
-    run(draft, Phase::Restoring)
+    run(draft, Phase::Restoring);
+    true
 }
 
 /// Brings the panel back where its screen went with the change, as it asks whether to keep that.
@@ -628,10 +641,8 @@ fn reloaded() {
     refresh_soon();
 }
 
-fn run(monitors: Vec<Monitor>, phase: Phase) -> bool {
-    if monitors.is_empty() || with(|s| s.phase.running()) {
-        return false;
-    }
+/// Starts a change, once none is running.
+fn run(monitors: Vec<Monitor>, phase: Phase) {
     with(|s| {
         s.phase = phase;
         s.change_error.clear();
@@ -642,7 +653,6 @@ fn run(monitors: Vec<Monitor>, phase: Phase) -> bool {
         let result = apply(&monitors).await;
         finish(result);
     });
-    true
 }
 
 fn finish(result: Result<(), String>) {
@@ -660,7 +670,7 @@ fn finish(result: Result<(), String>) {
             if announce {
                 let title = if failure.is_some() {
                     "Display change failed"
-                } else if layout_of(&draft) == "mirror" {
+                } else if layout_of(&draft) == Layout::Mirror {
                     "Displays mirrored"
                 } else {
                     "Displays extended"
@@ -706,16 +716,12 @@ fn tick() {
 fn start_revert(rollback: Vec<Monitor>, reason: String) -> bool {
     COUNTDOWN.with(slint::Timer::stop);
     let connected: Vec<Monitor> = with(|s| rollback.iter().filter(|m| s.monitors.iter().any(|o| o.name == m.name)).cloned().collect());
-    let failed = if !connected.iter().any(|m| m.on) {
-        "Could not revert displays: none of the previous active displays is connected."
-    } else if run(connected, Phase::Reverting { rollback, reason: reason.clone() }) {
+    if connected.iter().any(|m| m.on) {
+        run(connected, Phase::Reverting { rollback, reason });
         return true;
-    } else {
-        "Could not start display rollback."
-    };
+    }
     with(|s| {
-        s.phase = Phase::Idle;
-        s.change_error = if reason.is_empty() { failed.into() } else { reason };
+        s.change_error = if reason.is_empty() { "Could not revert displays: none of the previous active displays is connected.".into() } else { reason };
     });
     publish();
     false
@@ -749,16 +755,6 @@ fn keep() {
     }
 }
 
-/// Applies the draft; false, and back to what is, when it can't.
-fn run_draft(phase: Phase) -> bool {
-    if run(with(|s| s.draft.clone()), phase) {
-        return true;
-    }
-    with(State::reset_draft);
-    publish();
-    false
-}
-
 /// Makes a change that waits to be kept. One after another, they go back to where the first began.
 fn change(f: impl FnOnce(&mut State)) {
     let rollback = with(|s| {
@@ -771,7 +767,7 @@ fn change(f: impl FnOnce(&mut State)) {
         (s.draft != before).then_some(kept)
     });
     match rollback {
-        Some(rollback) => _ = run_draft(Phase::Applying { rollback }),
+        Some(rollback) => run(with(|s| s.draft.clone()), Phase::Applying { rollback }),
         None => publish(),
     }
 }
@@ -782,21 +778,23 @@ fn rearrange(announce: bool, f: impl FnOnce(&mut State)) -> bool {
         change(f);
         return true;
     }
-    let rollback = with(|s| {
+    let started = with(|s| {
         (!s.phase.running() && s.monitors.len() > 1).then(|| {
             f(s);
-            s.monitors.clone()
+            (s.draft.clone(), s.monitors.clone())
         })
     });
-    rollback.is_some_and(|rollback| run_draft(Phase::Layout { rollback, announce }))
+    let Some((draft, rollback)) = started else { return false };
+    run(draft, Phase::Layout { rollback, announce });
+    true
 }
 
-fn set_layout(mode: &str, announce: bool) -> bool {
-    if mode == "single" {
-        change(|s| s.draft_layout(mode));
+fn set_layout(layout: Layout, announce: bool) -> bool {
+    if layout == Layout::Single {
+        change(|s| s.draft_layout(layout));
         return true;
     }
-    rearrange(announce, |s| s.draft_layout(mode))
+    rearrange(announce, |s| s.draft_layout(layout))
 }
 
 pub fn can_mirror() -> bool {
@@ -804,7 +802,7 @@ pub fn can_mirror() -> bool {
 }
 
 pub fn mirrored() -> bool {
-    with(|s| layout_of(&s.monitors) == "mirror")
+    with(|s| layout_of(&s.monitors) == Layout::Mirror)
 }
 
 pub fn toggle_mirror() -> String {
@@ -812,10 +810,10 @@ pub fn toggle_mirror() -> String {
         (!s.phase.busy()).then(|| {
             s.selected = compositor::focused_output();
             s.reset_draft();
-            layout_of(&s.monitors) == "mirror"
+            layout_of(&s.monitors) == Layout::Mirror
         })
     });
-    let started = mirrored.is_some_and(|mirrored| set_layout(if mirrored { "extend" } else { "mirror" }, true));
+    let started = mirrored.is_some_and(|mirrored| set_layout(if mirrored { Layout::Extend } else { Layout::Mirror }, true));
     match mirrored {
         Some(mirrored) if started => if mirrored { "extending" } else { "mirroring" }.into(),
         _ => {
@@ -852,7 +850,7 @@ fn drag(index: i32, x: f32, y: f32, dropped: bool) {
 /// An arrow key moves the selected display to that side of the others: left, right, above or below.
 fn move_to(side: i32) {
     let landed = with(|s| {
-        let m = s.selected().filter(|m| m.on && s.active().count() > 1 && layout_of(&s.draft) == "extend")?;
+        let m = s.selected().filter(|m| m.on && s.active().count() > 1 && layout_of(&s.draft) == Layout::Extend)?;
         let (left, top, w, h) = bounds(s.active().filter(|o| o.name != m.name));
         let (own_w, own_h) = m.size();
         let at = [(left - own_w, top), (left + w, top), (left, top - own_h), (left, top + h)][side.clamp(0, 3) as usize];
@@ -866,13 +864,13 @@ fn move_to(side: i32) {
 fn select(index: i32) {
     let over = with(|s| {
         let m = s.draft.get(index as usize)?;
-        let over = !m.on && layout_of(&s.draft) == "single";
+        let over = !m.on && layout_of(&s.draft) == Layout::Single;
         s.selected = m.name.clone();
         Some(over)
     });
     // While only one is on, choosing another goes over to it.
     if over == Some(true) {
-        set_layout("single", false);
+        set_layout(Layout::Single, false);
     } else {
         publish();
     }
@@ -947,7 +945,7 @@ pub fn describe() -> String {
         format!(
             "phase={}, layout={}, selected={}, error={:?}, displays=[{}]",
             s.phase.label(),
-            layout_of(&s.monitors),
+            format!("{:?}", layout_of(&s.monitors)).to_lowercase(),
             s.selected,
             if s.change_error.is_empty() { &s.read_error } else { &s.change_error },
             list.join("; ")
@@ -963,7 +961,7 @@ pub fn start() {
             set_resolutions => ModelRc::from(lists.resolutions.clone()), set_rates => ModelRc::from(lists.rates.clone()),
             set_scales => ModelRc::from(lists.scales.clone()), set_rotations => ModelRc::from(lists.rotations.clone()),
             on_select => select, on_set_enabled => set_enabled, on_drag => drag, on_move_to => move_to,
-            on_set_layout => |i| { set_layout(LAYOUTS.get(i as usize).copied().unwrap_or("extend"), false); },
+            on_set_layout => |i| { set_layout(LAYOUTS[i as usize], false); },
             on_set_resolution => set_resolution, on_set_rate => set_rate, on_set_scale => set_scale, on_set_rotation => set_rotation,
             on_keep => keep, on_revert => || { revert(); },
         );
@@ -1012,8 +1010,8 @@ mod tests {
         );
         assert_eq!(laptop.size(), (960, 1536));
         assert_eq!(scales(&laptop), [1.0, 1.25, 1.5, 1.6, 2.0, 2.5, 3.0]);
-        assert_eq!(layout_of(&m), "mirror");
-        assert_eq!(layout_of(&[laptop.clone(), Monitor { mirror_of: String::new(), ..external }]), "extend");
+        assert_eq!(layout_of(&m), Layout::Mirror);
+        assert_eq!(layout_of(&[laptop.clone(), Monitor { mirror_of: String::new(), ..external }]), Layout::Extend);
 
         let json = laptop.to_json();
         assert_eq!(Monitor::from_json(&json), Some(laptop));

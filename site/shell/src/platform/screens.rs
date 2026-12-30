@@ -169,7 +169,7 @@ pub fn screen(element: HtmlElement, width: i32, height: i32, scale: f64) {
     }
     // Pressed, one of the page's windows has the keyboard, unless one of the shell's keeps it.
     let press = Closure::<dyn FnMut(PointerEvent)>::new(|event: PointerEvent| {
-        let own = event.target().and_then(|t| t.dyn_into::<Element>().ok()).is_some_and(|t| t.class_name().starts_with("speshell-"));
+        let own = event.target().and_then(|t| t.dyn_into::<HtmlElement>().ok()).is_some_and(|t| t.class_name().starts_with("speshell-"));
         if let Some(screen) = the().filter(|_| !own) {
             let held = screen.focus.borrow().as_ref().is_some_and(|held| held.wants_keyboard().1);
             if !held {

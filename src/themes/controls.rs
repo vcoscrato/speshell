@@ -37,7 +37,7 @@ impl WinKey {
         platform::adapter_of(window).map(|a| Self(Rc::downgrade(&a)))
     }
     fn matches(&self, other: &Self) -> bool {
-        self.0.strong_count() > 0 && std::ptr::eq(self.0.as_ptr(), other.0.as_ptr())
+        self.0.ptr_eq(&other.0)
     }
     fn alive(&self) -> bool {
         self.0.strong_count() > 0
@@ -65,7 +65,6 @@ struct Live {
 /// A knob at rest, kept as drawn. Its texture outlives its image in every window: dropped
 /// stills are retired, and windows asked for their knobs again.
 struct Still {
-    generation: u64,
     hand: Hand,
     scale: f32,
     texture: Texture,
@@ -83,7 +82,6 @@ struct Driver {
 
 #[derive(Default)]
 struct Knobs {
-    generation: u64,
     next_id: i32,
     live: Vec<Live>,
     stills: Vec<Still>,
@@ -254,10 +252,9 @@ impl Knobs {
             win.window().request_redraw();
             return picture;
         }
-        let generation = self.generation;
-        let still = match self.stills.iter().position(|s| s.generation == generation && s.hand == rest && s.scale == scale) {
+        let still = match self.stills.iter().position(|s| s.hand == rest && s.scale == scale) {
             Some(i) => self.stills.remove(i),
-            None => draw_still(look, &mut *look.theme.knob(&rest), rest, generation, scale),
+            None => draw_still(look, &mut *look.theme.knob(&rest), rest, scale),
         };
         let picture = place(&still.image, still.at, still.size, origin, scale);
         self.stills.push(still);
@@ -313,10 +310,7 @@ impl Knobs {
         self.drain_live(|l| !l.window.alive());
         self.free_retired();
         if !self.live.iter().any(|l| l.window.matches(key)) {
-            if let Some(d) = self.drivers.iter_mut().find(|d| d.window.matches(key)) {
-                d.pacer.stop();
-                d.last = None;
-            }
+            self.retire_window(key);
             return (false, None);
         }
         let d = self.driver(key);
@@ -372,7 +366,6 @@ impl Knobs {
     }
 
     fn reset(&mut self) {
-        self.generation += 1;
         for still in std::mem::take(&mut self.stills) {
             self.retire(still.texture);
         }
@@ -382,12 +375,12 @@ impl Knobs {
 }
 
 /// A knob at rest, drawn once into a texture Slint shows as is.
-fn draw_still(look: &Look, knob: &mut dyn KnobEffect, hand: Hand, generation: u64, scale: f32) -> Still {
+fn draw_still(look: &Look, knob: &mut dyn KnobEffect, hand: Hand, scale: f32) -> Still {
     let (at, (w, h)) = frame_for(knob.bounds(), scale);
     let size = (w as f32 / scale, h as f32 / scale);
     let texture = gpu().layer(w, h, false);
     render_knob(look, knob, &texture, size, scale, at);
-    Still { generation, hand, scale, image: texture.image(), texture, at, size }
+    Still { hand, scale, image: texture.image(), texture, at, size }
 }
 
 fn knob(key: &WinKey, state: KnobState, tick: i32) -> KnobPicture {
@@ -470,30 +463,19 @@ fn stop(stage: &Stage) {
 fn interact(key: &WinKey, event: impl FnOnce(&mut dyn InteractionEffect, (f32, f32))) {
     let speed = settings::get().appearance.control_effects_speed as f32;
     let (Some(look), Some(win)) = (moving().filter(|_| speed > 0.0), key.find()) else { return };
-    let (screen, origin) = match &*win {
+    let placed = match &*win {
         Win::Bar(bar) => {
             let monitor = bar.get_monitor().to_string();
             let origin = crate::bar::origin(&monitor);
-            (monitor, origin)
+            Some((monitor, origin))
         }
-        Win::Activity(_) => match crate::bar::activity::placed() {
-            Some(placed) => placed,
-            None => return,
-        },
-        Win::Notes(_) => match crate::notes::placed() {
-            Some(placed) => placed,
-            None => return,
-        },
-        Win::Panel(_) => match crate::bar::panels::placed() {
-            Some(placed) => placed,
-            None => return,
-        },
-        Win::Osd(_) => match crate::notifications::osd::placed() {
-            Some(placed) => placed,
-            None => return,
-        },
-        _ => return,
+        Win::Activity(_) => crate::bar::activity::placed(),
+        Win::Notes(_) => crate::notes::placed(),
+        Win::Panel(_) => crate::bar::panels::placed(),
+        Win::Osd(_) => crate::notifications::osd::placed(),
+        _ => None,
     };
+    let Some((screen, origin)) = placed else { return };
     gl::make_current();
     let stage = stage();
     if *stage.screen.borrow() != screen {

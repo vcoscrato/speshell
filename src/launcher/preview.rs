@@ -136,6 +136,8 @@ pub(super) fn preview_selected(search: &Search, index: i32) {
     let Some(l) = launcher().filter(|l| l.shown.get()) else { return };
     let entry = search.shown.get(index as usize);
     let wanted = entry.and_then(|e| e.picture.clone());
+    // The panel shows something else now, for the transition to take along.
+    l.need_capture.set(true);
     let mut p = l.preview.borrow_mut();
     // An early open can beat warm-up. Use DesktopSample's plain hands for
     // cold dials instead of blocking a launcher frame on the driver.
@@ -158,7 +160,6 @@ pub(super) fn preview_selected(search: &Search, index: i32) {
         p.pending = wanted.is_some() && cached.is_none();
         p.wanted = wanted;
         l.window.set_preview(cached.unwrap_or_default());
-        l.need_capture.set(true);
     }
     p.load(&l, search);
 }

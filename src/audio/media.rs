@@ -15,7 +15,7 @@ use zbus::{
 };
 
 use crate::bar::panels;
-use crate::core::{Coalesce, Listeners, bus, ipc, paths, pictures, windows, within};
+use crate::core::{Coalesce, Listeners, all, bus, ipc, paths, pictures, windows, within};
 use crate::{MediaState, PanelName};
 
 #[derive(Default, PartialEq)]
@@ -110,23 +110,16 @@ fn artists(value: Option<&OwnedValue>) -> String {
 /// first) and the position in it.
 async fn current(conn: &Connection, last: &str) -> zbus::Result<(Track, i64)> {
     let names: Vec<String> = bus::call(conn, bus::DRIVER, bus::DRIVER_PATH, bus::DRIVER, "ListNames", &()).await?;
-    let ask = |name: String| {
-        let conn = conn.clone();
-        slint::spawn_local(async move {
-            let all = within(PLAYER_TIMEOUT, bus::properties(&conn, &name, PATH, PLAYER)).await?.ok()?;
-            let metadata: bus::Props = bus::get(&all, "Metadata").unwrap_or_default();
-            let status = bus::text(&all, "PlaybackStatus").unwrap_or_default();
-            // A browser keeps its player when the page with the video is gone.
-            let empty = status == "Stopped" && (bus::text(&metadata, "xesam:title").is_none_or(|t| t.is_empty()) || !bus::get(&all, "CanPlay").unwrap_or(true));
-            (!empty).then_some((name, status == "Playing", all, metadata))
-        })
+    let ask = async |name: String| {
+        let all = within(PLAYER_TIMEOUT, bus::properties(conn, &name, PATH, PLAYER)).await?.ok()?;
+        let metadata: bus::Props = bus::get(&all, "Metadata").unwrap_or_default();
+        let status = bus::text(&all, "PlaybackStatus").unwrap_or_default();
+        // A browser keeps its player when the page with the video is gone.
+        let empty = status == "Stopped" && (bus::text(&metadata, "xesam:title").is_none_or(|t| t.is_empty()) || !bus::get(&all, "CanPlay").unwrap_or(true));
+        (!empty).then_some((name, status == "Playing", all, metadata))
     };
-    let asked: Vec<_> = names.into_iter().filter(|n| n.starts_with(PREFIX)).filter_map(|name| ask(name).ok()).collect();
-    let mut players = Vec::new();
-    for player in asked {
-        players.extend(player.await);
-    }
-    let Some((player, playing, all, metadata)) = players.into_iter().min_by_key(|(name, playing, ..)| (!playing, name != last)) else {
+    let players = all(names.into_iter().filter(|n| n.starts_with(PREFIX)).map(ask)).await;
+    let Some((player, playing, all, metadata)) = players.into_iter().flatten().min_by_key(|(name, playing, ..)| (!playing, name != last)) else {
         return Ok(Default::default());
     };
     let text = |key| bus::text(&metadata, key).unwrap_or_default();
@@ -270,10 +263,7 @@ async fn follow() -> zbus::Result<()> {
     let changes = bus::signals(&conn, |r| bus::changes(r.path(PATH)?)).await?;
     let seeks = bus::signals(&conn, |r| r.path(PATH)?.interface(PLAYER)?.member("Seeked")).await?;
     let owners = bus::signals(&conn, |r| bus::owners(r)?.arg0ns(PREFIX.trim_end_matches('.'))).await?;
-    with(|s| {
-        s.conn = Some(conn);
-        s.panel = panels::shows(PanelName::Media);
-    });
+    with(|s| s.conn = Some(conn));
     changed();
     let mut signals = changes.or(seeks).or(owners);
     while signals.next().await.is_some() {

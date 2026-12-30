@@ -23,9 +23,8 @@ document.addEventListener('click', async (event) => {
 
 // ── The settings on the page: a click gives a line its other value ──
 
-function setting(button) {
+function setting({ section, key }) {
   const text = desk.shell.read(desk.CONFIG);
-  const { section, key } = button.dataset;
   const lines = text.split('\n');
   const start = lines.indexOf(`[${section}]`);
   const prefix = key + ' = ';
@@ -43,8 +42,21 @@ function setting(button) {
 }
 
 function turn(button) {
-  const entry = setting(button);
+  const entry = setting(button.dataset);
   if (entry) entry.set(button.dataset.values.split(' ').find((v) => v !== entry.value));
+}
+
+// ── The bar or the dashboard ────────────────────────────────
+
+const bar = () => setting({ section: 'Bar', key: 'enabled' });
+const hasBar = () => bar().value === 'true';
+
+function choose(either) {
+  stage.querySelectorAll('[data-either]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.either === either));
+  desk.swap(either === 'dashboard', () => {
+    bar().set(String(either === 'bar'));
+    desk.msg(either === 'bar' ? 'dashboard close' : 'dashboard open');
+  });
 }
 
 // ── The parts ───────────────────────────────────────────────
@@ -55,21 +67,23 @@ const later = (ms, f) => {
   const mine = turnOf;
   setTimeout(() => mine === turnOf && f(), ms);
 };
-const show = (line) => () => (desk.shell.calm(), later(120, () => desk.msg(line)));
+const show = (line) => () => (desk.shell.calm(false), later(120, () => desk.msg(line)));
+/** A panel hangs from the bar, or is in the dashboard. */
+const panel = (name) => () => (hasBar() ? show('panel open ' + name)() : (desk.shell.calm(true), desk.msg('dashboard open ' + name)));
 const parts = {
   launcher: show('launcher open'),
   dashboard: show('dashboard open'),
   clipboard: show('clipboard open'),
   notes: show('notes open'),
-  calendar: show('panel open clock'),
-  weather: show('panel open weather'),
+  calendar: panel('clock'),
+  weather: panel('weather'),
   dictation() {
     show('tool dictate')();
     later(9000, () => desk.msg('tool dictate'));
     later(10600, () => (desk.open('text'), desk.msg('tool dictate')));
   },
-  sound: show('panel open audio'),
-  wifi: show('panel open network'),
+  sound: panel('audio'),
+  wifi: panel('network'),
   lock: show('lock'),
 };
 
@@ -83,15 +97,21 @@ function live() {
     button.removeAttribute('aria-pressed');
     button.addEventListener('click', () => {
       desk.use(true);
+      desk.side(!hasBar());
       parts[button.dataset.part]();
     });
   }
+  const either = [...stage.querySelectorAll('[data-either]')];
+  either.forEach((b) => b.addEventListener('click', () => (desk.use(true), choose(b.dataset.either))));
   const values = [...stage.querySelectorAll('[data-values]')];
-  const read = () => values.forEach((b) => {
-    const entry = setting(b);
-    b.disabled = !entry;
-    if (entry) b.textContent = entry.value;
-  });
+  const read = () => {
+    values.forEach((b) => {
+      const entry = setting(b.dataset);
+      b.disabled = !entry;
+      if (entry) b.textContent = entry.value;
+    });
+    either.forEach((b) => b.setAttribute('aria-pressed', (b.dataset.either === 'bar') === hasBar()));
+  };
   read();
   values.forEach((b) => b.addEventListener('click', () => turn(b)));
   desk.on('file', (path) => path === desk.CONFIG && read());
@@ -103,20 +123,23 @@ function live() {
   mark();
 
   desk.on('use', () => turnOf++);
-  stage.querySelector('[data-next]').addEventListener('click', () => desk.go(2));
+  desk.on('go', () => desk.side(!hasBar()));
+  stage.querySelector('[data-next]').addEventListener('click', () => (desk.shell.calm(false), desk.go(2)));
 }
 
-/** A tap on a part shows its picture. */
+/** A tap on a part, or on the bar or the dashboard, shows its picture. */
 function still() {
-  const picture = document.querySelector('#parts .still');
-  const buttons = [...document.querySelectorAll('[data-part]')];
-  const pick = (button) => {
-    picture.src = `pictures/${button.dataset.part}.jpg`;
-    picture.alt = button.textContent;
-    buttons.forEach((b) => b.setAttribute('aria-pressed', b === button));
-  };
-  buttons.forEach((b) => b.addEventListener('click', () => pick(b)));
-  pick(buttons[0]);
+  for (const step of steps.slice(0, 2)) {
+    const picture = step.querySelector('.still');
+    const buttons = [...step.querySelectorAll('[data-picture]')];
+    const pick = (button) => {
+      picture.src = `pictures/${button.dataset.picture}.jpg`;
+      picture.alt = button.textContent;
+      buttons.forEach((b) => b.setAttribute('aria-pressed', b === button));
+    };
+    buttons.forEach((b) => b.addEventListener('click', () => pick(b)));
+    pick(buttons[0]);
+  }
 }
 
 // Keep the page usable while the desktop loads, on a small screen, or if any part fails.
@@ -126,15 +149,20 @@ async function begin() {
     const cards = steps.map((step) => step.querySelector('.card').cloneNode(true));
     if (!(await desk.start(cards))) return;
     live();
+    const shown = () => (hasBar() ? 'bar' : 'dashboard');
     const fit = () => {
       if (room.matches) {
         const seen = steps.findLastIndex((step) => step.getBoundingClientRect().top < innerHeight / 2);
         desk.go(seen + 1);
       } else {
         turnOf++;
+        if (root.classList.contains('live')) steps[0].querySelector(`[data-either=${shown()}]`).click();
       }
       stage.inert = !room.matches;
       root.classList.toggle('live', room.matches);
+      // What was picked from the pictures is what the desktop shows.
+      const { either } = steps[0].querySelector('[data-either][aria-pressed=true]').dataset;
+      if (either !== shown()) choose(either);
     };
     room.addEventListener('change', fit);
     fit();

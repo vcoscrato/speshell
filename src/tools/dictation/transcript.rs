@@ -10,7 +10,7 @@ impl Word {
     pub(super) fn append(words: &mut Vec<Self>, piece: &str, end: f64) {
         // A control character becomes a keystroke in the focused window.
         let text: String = piece.chars().filter(|c| !c.is_control()).collect();
-        if text.is_empty() || special_token(&text) {
+        if text.is_empty() {
             return;
         }
         if let Some(last) = words.last_mut()
@@ -22,11 +22,6 @@ impl Word {
             words.push(Self { text, end });
         }
     }
-}
-
-fn special_token(text: &str) -> bool {
-    let t = text.trim();
-    t.len() >= 4 && t.starts_with("[_") && t.ends_with("_]")
 }
 
 fn norm(text: &str) -> String {
@@ -115,7 +110,7 @@ mod tests {
     #[test]
     fn joins_parakeet_tokens_and_strips_control_keys() {
         let mut words = Vec::new();
-        for text in ["A", "man", "hã", ",", " ", "sim", "!\r\n", "[_BEG_]"] {
+        for text in ["A", "man", "hã", ",", " ", "sim", "!\r\n"] {
             Word::append(&mut words, text, 0.5);
         }
         assert_eq!(text_of(&words), "Amanhã, sim!");

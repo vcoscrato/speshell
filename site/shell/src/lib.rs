@@ -118,14 +118,16 @@ pub fn notify(app: &str, name: &str, summary: &str, body: &str) {
     platform::wake();
 }
 
-/// Closes whatever is open, for the next thing to show.
+/// Closes whatever is open, for the next thing to show, which may be in the dashboard.
 #[wasm_bindgen]
-pub fn calm() {
+pub fn calm(in_dashboard: bool) {
     tools::dictation::cancel();
     launcher::close();
-    bar::panels::close();
+    if !in_dashboard {
+        bar::panels::close();
+    }
     notes::close();
-    lock::release_from_logind();
+    lock::open();
     platform::wake();
 }
 

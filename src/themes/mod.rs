@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::core::{Listeners, ipc::Command, launch, paths, settings, watch, windows};
+use crate::core::{Coalesce, Listeners, ipc::Command, launch, paths, settings, watch, windows};
 use crate::platform::{self, gl};
 use daylight::Sun;
 use library::{Held, Library, Saved, Version};
@@ -74,12 +74,6 @@ impl Active {
     }
 }
 
-#[derive(Default)]
-struct Export {
-    running: bool,
-    queued: Option<(String, bool)>,
-}
-
 thread_local! {
     static ACTIVE: RefCell<Option<Rc<Active>>> = const { RefCell::new(None) };
     static GENERATION: Cell<u64> = const { Cell::new(0) };
@@ -90,7 +84,9 @@ thread_local! {
     static DRAWN: Cell<bool> = const { Cell::new(false) };
     static PREWARM: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
     static REPORTED: RefCell<String> = const { RefCell::new(String::new()) };
-    static EXPORT: RefCell<Export> = RefCell::default();
+    /// What `write_palette` gives the apps next.
+    static EXPORT: RefCell<(String, bool)> = RefCell::default();
+    static EXPORTING: Coalesce = Coalesce::default();
     static TURN: slint::Timer = slint::Timer::default();
     static MODE: Cell<settings::ThemeMode> = const { Cell::new(settings::ThemeMode::Auto) };
 }
@@ -140,7 +136,7 @@ pub fn draws_wallpaper() -> bool {
     settings::get().appearance.draw_wallpaper
 }
 
-const NO_WALLPAPER: &str = "error: Speshell doesn't draw the wallpaper: [Appearance] drawWallpaper is false";
+const NO_WALLPAPER: &str = "Speshell doesn't draw the wallpaper: [Appearance] drawWallpaper is false";
 
 fn is_past(time: i64) -> bool {
     chrono::Local::now().timestamp() >= time
@@ -165,6 +161,12 @@ pub fn version_of(theme: &library::Theme) -> Version {
     SAVED.with(|s| theme.wears(wanted(&s.borrow())))
 }
 
+/// Writes the mode, for the caller to wear what it asks for.
+fn set_mode(mode: settings::ThemeMode) -> Result<(), String> {
+    let was = MODE.replace(mode);
+    settings::set_property("Appearance", "mode", mode.name()).inspect_err(|_| MODE.set(was))
+}
+
 /// Switches by hand: until the sun next rises or sets if the theme follows it, and for good if not.
 fn hold(s: &mut Saved, version: Version) -> Result<(), String> {
     if settings::get().appearance.mode == settings::ThemeMode::Auto {
@@ -173,7 +175,7 @@ fn hold(s: &mut Saved, version: Version) -> Result<(), String> {
         s.held = (version != days).then_some(Held { version, until: sun.until });
         return Ok(());
     }
-    settings::set_property("Appearance", "mode", version.name())
+    set_mode(if version == Version::Light { settings::ThemeMode::Light } else { settings::ThemeMode::Dark })
 }
 
 pub fn switch_to(version: Version) -> Result<(), String> {
@@ -189,8 +191,11 @@ pub fn switch_to(version: Version) -> Result<(), String> {
 
 /// Changes with the sun from now on, or keeps the version it wears.
 fn follow_the_sun(follow: bool) -> Result<(), String> {
-    let mode = if follow { settings::ThemeMode::Auto.name() } else { active().version.name() };
-    settings::set_property("Appearance", "mode", mode)?;
+    set_mode(match active().version {
+        _ if follow => settings::ThemeMode::Auto,
+        Version::Light => settings::ThemeMode::Light,
+        Version::Dark => settings::ThemeMode::Dark,
+    })?;
     SAVED.with(|s| s.borrow_mut().held = None);
     follow_day();
     Ok(())
@@ -385,7 +390,7 @@ pub fn set_theme(id: &str, instant: bool) -> Result<(), String> {
 /// Shows a wallpaper with its theme, in the version it is for.
 pub fn set_wallpaper(path: &Path, instant: bool) -> Result<(), String> {
     if !draws_wallpaper() {
-        return Err(NO_WALLPAPER["error: ".len()..].to_string());
+        return Err(NO_WALLPAPER.into());
     }
     let library = Library::scan();
     let outside =
@@ -393,10 +398,11 @@ pub fn set_wallpaper(path: &Path, instant: bool) -> Result<(), String> {
     let id = library.theme_for(path).ok_or_else(outside)?;
     let own = library.own(&id, &path.to_string_lossy()).ok_or_else(|| format!("{} is not a picture of theme {id} (jpg, png, or webp)", path.display()))?;
     let mut s = saved();
-    if let Some(version) = own.version.filter(|v| library.theme(&id).wears(*v) == *v && wanted(&s) != *v) {
+    let other = own.version.filter(|v| library.theme(&id).wears(*v) == *v && wanted(&s) != *v);
+    if let Some(version) = other {
         hold(&mut s, version)?;
     }
-    if s.theme != id || Path::new(&s.wallpaper) != own.path || is_asking() {
+    if other.is_some() || s.theme != id || Path::new(&s.wallpaper) != own.path || is_asking() {
         s.theme = id.clone();
         s.wallpaper = own.path.display().to_string();
         s.remember(own);
@@ -445,9 +451,12 @@ pub fn describe() -> String {
     format!("{} {} ({effects}; {wallpaper}{}{playing})", a.id, a.version.name(), if DRAWN.get() { "" } else { ", not drawn" })
 }
 
+fn reply(done: Result<(), String>) -> String {
+    done.err().map_or(String::new(), |e| format!("error: {e}"))
+}
+
 fn theme_verb(args: &str) -> Option<String> {
     let (verb, rest) = args.split_once(' ').map_or((args, ""), |(v, r)| (v, r.trim()));
-    let reply = |r: Result<(), String>| r.err().map_or(String::new(), |e| format!("error: {e}"));
     Some(match verb {
         "" => describe(),
         "get" => saved().theme,
@@ -472,9 +481,8 @@ fn wallpaper_verb(args: &str) -> Option<String> {
     Some(match verb {
         "" | "get" => saved().wallpaper,
         "set" if rest.is_empty() => return None,
-        "set" if !draws_wallpaper() => NO_WALLPAPER.into(),
-        "set" => set_wallpaper(Path::new(rest), false).err().map_or(String::new(), |e| format!("error: {e}")),
-        "open" | "toggle" if !draws_wallpaper() => NO_WALLPAPER.into(),
+        "set" => reply(set_wallpaper(Path::new(rest), false)),
+        "open" | "toggle" if !draws_wallpaper() => format!("error: {NO_WALLPAPER}"),
         "open" | "toggle" => crate::launcher::picker(crate::LauncherScope::Wallpapers, verb),
         _ => return None,
     })
@@ -563,26 +571,14 @@ fn show_wallpaper(instant: bool, force: bool) {
 }
 
 fn export_palette() {
-    let (text, dark) = palette::app_palette(&active().palette);
-    let busy = EXPORT.with(|e| {
-        let mut e = e.borrow_mut();
-        if e.running {
-            e.queued = Some((text.clone(), dark));
-        }
-        std::mem::replace(&mut e.running, true)
-    });
-    if busy {
-        return;
-    }
-    let _ = slint::spawn_local(async move {
-        let mut next = Some((text, dark));
-        while let Some((text, dark)) = next {
+    EXPORT.set(palette::app_palette(&active().palette));
+    EXPORTING.with(|e| {
+        e.run(async || {
+            let (text, dark) = EXPORT.with_borrow(Clone::clone);
             if let Err(e) = write_palette(&text, dark).await {
                 crate::notifications::notice("app-themes", "Apps did not take the theme", &e, false, false);
             }
-            next = EXPORT.with(|e| e.borrow_mut().queued.take());
-        }
-        EXPORT.with(|e| e.borrow_mut().running = false);
+        })
     });
 }
 

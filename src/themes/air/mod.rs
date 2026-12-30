@@ -130,8 +130,7 @@ struct AirInteractions {
     bits: Particles<Bit>,
     right: Draft,
     left: Draft,
-    clock: Option<EffectClock>,
-    template: EffectClock,
+    clock: EffectClock,
     speck_owed: f64,
     leaf_owed: f64,
     leaf_every: f64,
@@ -207,7 +206,7 @@ impl InteractionEffect for AirInteractions {
 impl Effect for AirInteractions {
     fn advance(&mut self, dt: f64) {
         if self.right.blowing() || self.left.blowing() {
-            let dt = self.clock.get_or_insert(self.template).advance(dt);
+            let dt = self.clock.advance(dt);
             if dt > 0.0 {
                 self.since_speck = (self.since_speck + dt).min(10.0);
                 self.since_leaf = (self.since_leaf + dt).min(10.0);
@@ -217,7 +216,7 @@ impl Effect for AirInteractions {
             }
         }
         if !self.right.blowing() && !self.left.blowing() {
-            (self.clock, self.since_speck, self.since_leaf) = (None, 1.0, 1.0);
+            (self.since_speck, self.since_leaf) = (1.0, 1.0);
         }
         self.bits.advance(dt);
     }
@@ -234,10 +233,7 @@ impl Effect for AirInteractions {
     }
 
     fn set_frame_rate(&mut self, fps: u32) {
-        self.template.frame_rate = fps;
-        if let Some(c) = &mut self.clock {
-            c.frame_rate = fps;
-        }
+        self.clock.frame_rate = fps;
         self.bits.set_frame_rate(fps);
     }
 }
@@ -248,8 +244,7 @@ pub fn interactions(look: Look, clock: EffectClock) -> impl InteractionEffect {
         bits: Particles::new(Bit {}, clock),
         right: Draft::new(1.0),
         left: Draft::new(-1.0),
-        clock: None,
-        template: EffectClock::new(clock.frame_rate, clock.time_scale),
+        clock,
         speck_owed: 0.0,
         leaf_owed: 0.0,
         leaf_every: 120.0,
@@ -413,9 +408,7 @@ impl WallpaperBody for AirWallpaper {
         let (eye, twist) = (sweep.powf(1.6) * reach, 1.25 * (PI * (sweep * 1.15).min(1.0)).sin());
         let (full, center) = (Rect::new(0.0, 0.0, wf, hf), (cx as f32, cy as f32));
 
-        if sweep < 1.0 {
-            frame.draw(Whirlwind { source: self.outgoing.smooth(), eye: eye as f32, twist: twist as f32 }.at(full));
-        }
+        frame.draw(Whirlwind { source: self.outgoing.smooth(), eye: eye as f32, twist: twist as f32 }.at(full));
 
         let wind_op = (sweep / 0.08).min(1.0 - ((sweep - 0.75) / 0.25).max(0.0));
         if wind_op > 0.0 {

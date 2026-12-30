@@ -30,6 +30,11 @@ h2 { font-size: 25px; line-height: 1.2; letter-spacing: -.01em; }
 .card > * + * { margin-top: 16px; }
 .card h1 + p { margin-top: 10px; font-size: 17px; line-height: 1.5; }
 .install { display: flex; align-items: center; justify-content: space-between; padding: 5px 5px 5px 14px; border-radius: 11px; background: var(--crust); }
+.either { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: 11px; background: var(--crust); }
+.either button { display: flex; align-items: center; justify-content: center; gap: 9px; border-radius: 8px; background: none; color: var(--subtext1); }
+.either button:hover, .either button[aria-pressed=true] { color: var(--text); }
+.either button[aria-pressed=true] { background: var(--surface0); }
+.either svg { width: 24px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 .row { display: flex; align-items: center; gap: 18px; font-size: 15px; }
 .aside, .aside-note { font-size: 13px; color: var(--subtext0); }
 .chips { display: flex; flex-wrap: wrap; gap: 7px; }
@@ -54,10 +59,13 @@ h2 { font-size: 25px; line-height: 1.2; letter-spacing: -.01em; }
 .speshell-night { z-index: 9000; mix-blend-mode: multiply; transition: background-color .4s; }
 .stage::after { content: ""; position: absolute; inset: 0; z-index: 9001; background: #000; opacity: var(--dark, 0); pointer-events: none; }
 .speshell-window { pointer-events: none; }
+.swapping > .speshell-bar:not(.leaving), .swapping > .speshell-panel:not(.leaving) { visibility: hidden; }
+.swapping > :is(.speshell-bar, .speshell-panel) + .speshell-hit { pointer-events: none !important; }
 
 .spaces { inset: 0; z-index: 2000; pointer-events: none; transition: transform .45s cubic-bezier(.2, .9, .25, 1); }
 .space { position: absolute; top: 0; width: 100%; height: 100%; }
 .window { --swift: cubic-bezier(.2, .9, .25, 1); position: absolute; overflow: hidden; border-radius: 12px; border: 2px solid var(--surface1); background: var(--base); box-shadow: 0 8px 24px rgb(0 0 0 / .3); pointer-events: auto; user-select: text; animation: come .32s var(--swift); transition: left .35s var(--swift), top .35s var(--swift), width .35s var(--swift), height .35s var(--swift), border-color .2s, background-color .8s, color .8s, opacity .18s, transform .18s; }
+.placing .window { transition: none; }
 .window.held { transition: none; user-select: none; cursor: grabbing; }
 .window.focused { border-color: var(--accent); }
 .window.gone { opacity: 0; transform: scale(.94); pointer-events: none; }

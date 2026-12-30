@@ -10,7 +10,7 @@ use crate::core::{
     compositor,
     settings::{self, Idle},
 };
-use crate::platform::{self, IdleWatchId};
+use crate::platform::{self, IdleWatch};
 
 #[derive(Clone, Copy, Debug)]
 enum Stage {
@@ -32,7 +32,7 @@ struct State {
     keep_awake: bool,
     screen_off: bool,
     /// Each stage's watch while it runs, with its timeout in ms.
-    watches: [Option<(u32, IdleWatchId)>; 4],
+    watches: [Option<(u32, IdleWatch)>; 4],
 }
 
 thread_local! {
@@ -58,7 +58,7 @@ pub fn set_keep_awake(on: bool) {
 pub fn describe() -> String {
     STATE.with(|s| {
         let s = s.borrow();
-        let watches: Vec<String> = STAGES.iter().zip(&s.watches).filter_map(|(stage, w)| w.map(|(ms, _)| format!("{stage:?} {ms}ms"))).collect();
+        let watches: Vec<String> = STAGES.iter().zip(&s.watches).filter_map(|(stage, w)| w.as_ref().map(|(ms, _)| format!("{stage:?} {ms}ms"))).collect();
         format!(
             "notify={}, inhibit={}, keep_awake={}, inhibited={}, inhibitor={}, screen_off={}, watches=[{}]",
             platform::idle_notify_supported(),
@@ -89,8 +89,8 @@ pub fn sync() {
     ];
     for (i, stage) in STAGES.into_iter().enumerate() {
         let want = (idling && minutes[i] > 0.0).then(|| (minutes[i] * 60_000.0).clamp(1.0, u32::MAX as f64) as u32);
-        let had = STATE.with(|s| s.borrow().watches[i]);
-        if had.map(|(ms, _)| ms) == want {
+        let had = STATE.with(|s| s.borrow().watches[i].as_ref().map(|(ms, _)| *ms));
+        if had == want {
             continue;
         }
         unwatch(i, stage);
@@ -100,8 +100,7 @@ pub fn sync() {
 }
 
 fn unwatch(i: usize, stage: Stage) {
-    if let Some((_, id)) = STATE.with(|s| s.borrow_mut().watches[i].take()) {
-        platform::unwatch_idle(id);
+    if STATE.with(|s| s.borrow_mut().watches[i].take()).is_some() {
         idled(stage, false);
     }
 }

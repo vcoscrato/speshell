@@ -20,7 +20,7 @@ use zbus::zvariant::{OwnedValue, Value};
 
 use super::pam;
 use crate::core::{self, Task, bus, compositor, windows};
-use crate::gate::{self, Secret};
+use crate::gate::{self, Secret, Told};
 use crate::platform::{self, LayerSpec, with_spec};
 use crate::{GatePhase, PolkitWindow};
 
@@ -92,9 +92,15 @@ struct Flow {
     step: Step,
     prompt: String,
     prompt_visible: bool,
-    note: String,
-    note_is_error: bool,
+    note: Told,
     answered: bool,
+}
+
+impl Flow {
+    /// Ends the attempt, saying why.
+    fn fail(&mut self, why: &str) {
+        (self.helper, self.step, self.note) = (None, Step::Failed, Told::error(why));
+    }
 }
 
 #[derive(Default)]
@@ -211,8 +217,7 @@ fn next() {
                 step: Step::Starting,
                 prompt: String::new(),
                 prompt_visible: false,
-                note: String::new(),
-                note_is_error: false,
+                note: Told::default(),
                 answered: false,
             })
         });
@@ -233,7 +238,7 @@ fn attempt() {
             Ok(helper) => flow.helper = Some(helper),
             Err(e) => {
                 eprintln!("speshell: polkit helper: {e}");
-                (flow.step, flow.note, flow.note_is_error) = (Step::Failed, "Could not start checking the password.".into(), true);
+                flow.fail("Could not start checking the password.");
             }
         }
         Some(())
@@ -357,7 +362,7 @@ fn broke(serial: u64, error: &io::Error) {
     let ended = with(|a| {
         let Some(flow) = a.flow.as_mut().filter(|f| f.helper.as_ref().is_some_and(|h| h.serial == serial)) else { return false };
         eprintln!("speshell: polkit helper: {error}");
-        (flow.helper, flow.step, flow.note, flow.note_is_error) = (None, Step::Failed, "Could not check the password.".into(), true);
+        flow.fail("Could not check the password.");
         true
     });
     if ended {
@@ -392,27 +397,23 @@ fn heard(serial: u64, line: Line) {
         }),
         Line::Said(text, error) => with(|a| {
             if let Some(flow) = a.flow.as_mut() {
-                gate::append_line(&mut flow.note, &text);
-                flow.note_is_error |= error;
+                flow.note.add(&text, error);
             }
         }),
         Line::Done(true) => return finish(Ok(())),
         Line::Done(false) => {
             let again = with(|a| {
                 let Some(flow) = a.flow.as_mut() else { return false };
-                flow.helper = None;
                 if !flow.answered {
-                    if flow.note.is_empty() || !flow.note_is_error {
-                        flow.note = "Could not check the password.".into();
-                    }
-                    (flow.step, flow.note_is_error) = (Step::Failed, true);
+                    let why = if flow.note.is_error { std::mem::take(&mut flow.note.text) } else { "Could not check the password.".into() };
+                    flow.fail(&why);
                     return false;
                 }
                 a.failures += 1;
-                if !flow.note_is_error {
-                    flow.note = if flow.note.is_empty() { "Wrong password, try again".into() } else { format!("Wrong password, try again\n{}", flow.note) };
+                if !flow.note.is_error {
+                    let said = std::mem::replace(&mut flow.note, Told::error("Wrong password, try again"));
+                    flow.note.add(&said.text, true);
                 }
-                flow.note_is_error = true;
                 true
             });
             if again {
@@ -436,10 +437,9 @@ fn submit(text: SharedString) {
         let Some(flow) = a.flow.as_mut().filter(|f| f.step == Step::Asking) else { return false };
         let Some(helper) = flow.helper.as_ref() else { return false };
         if helper.send(answer) {
-            (flow.step, flow.answered, flow.note_is_error) = (Step::Checking, true, false);
-            flow.note.clear();
+            (flow.step, flow.answered, flow.note) = (Step::Checking, true, Told::default());
         } else {
-            (flow.helper, flow.step, flow.note, flow.note_is_error) = (None, Step::Failed, "Could not check the password.".into(), true);
+            flow.fail("Could not check the password.");
         }
         true
     });
@@ -456,7 +456,7 @@ fn pick_identity(index: i32) {
             return false;
         }
         flow.identity = index;
-        flow.note.clear();
+        flow.note = Told::default();
         true
     });
     if changed {
@@ -557,7 +557,7 @@ fn publish() {
         crate::slint_set!(g,
             set_message => flow.request.message.as_str().into(), set_identities => ModelRc::new(VecModel::from(names)),
             set_identity => flow.identity as i32, set_phase => phase, set_failed => flow.step == Step::Failed, set_prompt => flow.prompt.as_str().into(),
-            set_prompt_visible => flow.prompt_visible, set_note => flow.note.as_str().into(), set_note_is_error => flow.note_is_error,
+            set_prompt_visible => flow.prompt_visible, set_note => flow.note.text.as_str().into(), set_note_is_error => flow.note.is_error,
         );
     });
 }
@@ -608,11 +608,7 @@ async fn try_register(conn: &zbus::Connection, trusted: &Mutex<Option<String>>) 
             eprintln!("speshell: polkit agent registered for session {session}");
             (Registration::Registered(session), Some(authority))
         }
-        Err(zbus::Error::MethodError(name, _, _))
-            if matches!(name.as_str(), "org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.NameHasNoOwner") =>
-        {
-            (Registration::Waiting, None)
-        }
+        Err(e) if bus::no_one(&e) => (Registration::Waiting, None),
         Err(e) => {
             eprintln!("speshell: polkit agent: {e}");
             (Registration::Refused(e.to_string()), None)

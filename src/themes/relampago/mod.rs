@@ -481,10 +481,7 @@ struct RelampagoWallpaper {
 
 impl WallpaperBody for RelampagoWallpaper {
     fn render(&mut self, frame: &Frame, stage: &WallpaperStage) {
-        let progress = (stage.clock.clock / SPLIT_TIME).min(1.0);
-        if progress >= 1.0 {
-            return;
-        }
+        let progress = stage.clock.clock / SPLIT_TIME;
         let (w, h) = frame.size;
         let (_, tear, embers) = match self.tables.take().filter(|t| t.0 == frame.size) {
             Some(tables) => self.tables.insert(tables),

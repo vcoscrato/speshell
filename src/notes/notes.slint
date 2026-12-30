@@ -128,6 +128,7 @@ export component NotesWindow inherits Window {
     property <[NoteMatch]> hits;
     property <int> choice;
     property <string> status;
+    property <bool> failed;
     property <string> rename-error;
     property <bool> undo-deletion;
     property <length> body-size: Theme.font-title + 1px;
@@ -233,15 +234,16 @@ export component NotesWindow inherits Window {
         else if i == 2 { root.toggle-preview(); }
         else if i == 3 && root.can-delete { root.resume-view(); root.delete(root.current); root.undo-deletion = true; }
     }
-    function notify(message: string) {
+    function notify(message: string, failed: bool) {
         root.status = message;
+        root.failed = failed;
         feedback.restart();
     }
     function copy(close: bool) {
         if !root.can-copy { return; }
-        if !root.copy-current() { root.notify("Copy failed"); }
+        if !root.copy-current() { root.notify("Copy failed", true); }
         else if close { root.dismiss(); }
-        else { root.notify("Copied"); }
+        else { root.notify("Copied", false); }
     }
     // The compositor configures the surface after the first note loads.
     changed width => {
@@ -254,7 +256,7 @@ export component NotesWindow inherits Window {
         if root.mode != Mode.find { root.hits = []; }
     }
     changed dirty => {
-        if !root.dirty && root.entered { root.notify("Saved"); }
+        if !root.dirty && root.entered { root.notify("Saved", false); }
     }
     feedback := Timer { interval: 1500ms; running: false; triggered => { root.status = ""; self.stop(); } }
     exiting := Timer { interval: Theme.anim-exit; running: false; triggered => { self.stop(); root.exited(); } }
@@ -377,11 +379,17 @@ export component NotesWindow inherits Window {
                 if root.mode == Mode.rename && root.rename-error != "": Label { text: root.rename-error; color: Theme.error; wrap: word-wrap; }
                 if root.error != "": Label { text: root.error; color: Theme.error; wrap: word-wrap; }
                 if root.pending-delete != "": Rectangle {
-                    property <float> undo-left: 1;
+                    property <string> deleted: root.pending-delete;
+                    property <duration> since;
                     height: undo-notice.preferred-height;
-                    states [ counting when root.pending-delete != "": { undo-left: 0; in { animate undo-left { duration: 5000ms; } } } ]
+                    // Over, the bar is still: a failed undo keeps the notice.
+                    property <bool> over;
+                    init => { self.since = animation-tick(); }
+                    changed deleted => { self.since = animation-tick(); self.over = false; counting.restart(); }
+                    counting := Timer { interval: 5000ms; running: !parent.over; triggered => { parent.over = true; } }
                     undo-notice := Notice {
-                        width: 100%; icon: "trash"; detail: root.pending-delete + " deleted"; progress: parent.undo-left;
+                        width: 100%; icon: "trash"; detail: parent.deleted + " deleted";
+                        progress: parent.over ? 0 : clamp(1 - (animation-tick() - parent.since) / 5000ms, 0, 1);
                         actions: [{ id: "undo", text: "Undo", icon: "back", kind: ButtonKind.secondary }];
                         action(_) => { root.undo-delete(); }
                     }
@@ -447,7 +455,7 @@ export component NotesWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                     Label {
                         text: root.dirty ? "•" : root.status;
-                        color: root.dirty ? Theme.highlight : root.status == "Copy failed" ? Theme.error : Theme.subtext;
+                        color: root.dirty ? Theme.highlight : root.failed ? Theme.error : Theme.subtext;
                         opacity: root.dirty || root.status != "" ? 1 : 0;
                         animate opacity { duration: Theme.anim-fast; }
                     }

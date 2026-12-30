@@ -5,7 +5,7 @@ import { DeviceRow, PanelTitle, EmptyState } from "../components/layout.slint";
 
 export struct AudioDevice { name: string, label: string, icon: string, current: bool }
 
-export struct AudioEndpoint { present: bool, volume: float, muted: bool, label: string }
+export struct AudioEndpoint { present: bool, volume: float, muted: bool, label: string, icon: string }
 
 export struct AudioState { available: bool, step: int, output: AudioEndpoint, input: AudioEndpoint }
 
@@ -13,8 +13,6 @@ export global Audio {
     in property <AudioState> state;
     in property <[AudioDevice]> outputs;
     in property <[AudioDevice]> inputs;
-    out property <string> output-icon: root.state.output.muted ? "audio-output-muted" : root.state.output.volume <= 35 ? "audio-output-low" : "audio-output-high";
-    out property <string> input-icon: root.state.input.muted ? "audio-input-muted" : "audio-input";
     callback set-volume(bool, float);
     callback toggle-mute(bool);
     callback step-volume(bool, int);
@@ -28,8 +26,6 @@ export component AudioPanel inherits VerticalLayout {
     property <AudioState> s: Audio.state;
     property <AudioEndpoint> ep: root.output ? root.s.output : root.s.input;
     property <float> volume: root.ep.volume;
-    property <string> kind: root.output ? "speaker" : "microphone";
-    property <string> icon: root.output ? Audio.output-icon : Audio.input-icon;
     property <int> count: root.output ? Audio.outputs.length : Audio.inputs.length;
     property <float> level: root.volume;
     changed volume => { root.level = self.volume; }
@@ -47,7 +43,7 @@ export component AudioPanel inherits VerticalLayout {
         HorizontalLayout {
             spacing: Theme.spacing-tiny;
             IconButton {
-                icon: root.icon; label: (root.ep.muted ? "Unmute " : "Mute ") + root.kind; icon-size: 20px;
+                icon: root.ep.icon; label: (root.ep.muted ? "Unmute " : "Mute ") + (root.output ? "speaker" : "microphone"); icon-size: 20px;
                 clicked => { Audio.toggle-mute(root.output); }
             }
             Slider {
@@ -59,11 +55,11 @@ export component AudioPanel inherits VerticalLayout {
         }
     }
     if !root.s.available: EmptyState {
-        icon: root.kind == "speaker" ? "audio-output-muted" : "audio-input-muted"; title: "Audio service unavailable";
+        icon: root.output ? "audio-output-muted" : "audio-input-muted"; title: "Audio service unavailable";
         detail: "Check that pipewire-pulse is running.";
     }
     if root.s.available && !root.ep.present && root.count == 0: EmptyState {
-        icon: root.kind == "speaker" ? "audio-output-muted" : "audio-input-muted"; title: root.output ? "No speakers" : "No microphones";
+        icon: root.output ? "audio-output-muted" : "audio-input-muted"; title: root.output ? "No speakers" : "No microphones";
         detail: root.output ? "Speakers and headphones show up here when they're plugged in." : "Microphones show up here when they're plugged in.";
     }
     if root.s.available && (root.count > 1 || !root.ep.present): VerticalLayout {

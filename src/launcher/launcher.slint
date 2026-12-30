@@ -72,14 +72,6 @@ export component LauncherWindow inherits Window {
     callback dismiss();
     callback complete(int);
     callback remove(int);
-    public function reset() {
-        field.text = "";
-        root.section = -1;
-        root.alternate = false;
-        root.selected = 0;
-        list.content-y = 0;
-        field.focus();
-    }
     public function set-query(text: string) {
         field.text = text;
         field.set-selection-offsets(2147483647, 2147483647);
@@ -314,14 +306,14 @@ export component LauncherWindow inherits Window {
                             padding-left: root.expanded ? 10px : Theme.spacing-medium; padding-right: 10px; spacing: root.expanded ? 10px : 14px;
                             ResultIcon {
                                 cross-axis-self-alignment: center; item: r; size: root.expanded ? 28px : root.icon-size;
-                                ink: r.error ? Theme.error : Theme.subtext-bright;
+                                ink: r.activatable ? Theme.subtext-bright : Theme.error;
                             }
                             VerticalLayout {
                                 alignment: center; horizontal-stretch: 1;
                                 Label { role: LabelRole.title; text: r.title; font-weight: r.bold ? 700 : 600; }
                                 if !root.expanded && r.subtitle != "": Label {
                                     role: LabelRole.caption; text: r.subtitle;
-                                    color: r.error ? Theme.error : Theme.subtext;
+                                    color: r.activatable ? Theme.subtext : Theme.error;
                                 }
                             }
                             if root.expanded && r.in-use: Icon { cross-axis-self-alignment: center; name: "check"; size: 18px; tint: Theme.highlight; }

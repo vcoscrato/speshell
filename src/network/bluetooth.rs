@@ -199,7 +199,8 @@ fn start_scan() {
 
 fn stop_scan() {
     SCAN_END.with(slint::Timer::stop);
-    if let Some(adapter) = adapter().filter(|a| a.discovering) {
+    // Also for a scan that BlueZ has yet to tell of; without one, it only refuses.
+    if let Some(adapter) = adapter() {
         bluez().tell(&adapter.path, ADAPTER, "StopDiscovery", ());
     }
 }

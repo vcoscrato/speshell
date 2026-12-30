@@ -10,10 +10,13 @@ use std::{
 /// What a sync would do, for a preview.
 pub struct Sync {
     root: PathBuf,
-    modules: PathBuf,
+    /// The directory of the modules, as it is configured.
+    config: PathBuf,
     computer: String,
     pub sending: Vec<String>,
     pub receiving: Vec<String>,
+    /// The paths of `receiving`.
+    received: Vec<PathBuf>,
     level: bool,
 }
 
@@ -36,8 +39,10 @@ impl Host {
         let new = git(&root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
         sending.extend(new.split_terminator('\0').map(|path| format!("{path} (new)")));
         let receiving = changes(&git(&root, &["diff", "--name-status", "--no-renames", "-z", base, "@{upstream}"])?);
+        let received = git(&root, &["diff", "--name-only", "--no-renames", "-z", base, "@{upstream}"])?;
+        let received = received.split_terminator('\0').map(|path| root.join(path)).collect();
         let level = sending.is_empty() && git(&root, &["rev-parse", "HEAD"])? == git(&root, &["rev-parse", "@{upstream}"])?;
-        Ok(Sync { root, modules: self.config.canonicalize().unwrap_or_default(), computer: self.name.clone(), sending, receiving, level })
+        Ok(Sync { root, config: self.config.clone(), computer: self.name.clone(), sending, receiving, received, level })
     }
 }
 
@@ -47,9 +52,12 @@ impl Sync {
         self.level
     }
 
-    /// Whether it brings changes to the modules, which only an apply puts in place.
+    /// Whether it brought changes to the modules, which only an apply puts in place.
     pub fn needs_apply(&self) -> bool {
-        self.receiving.iter().any(|path| self.root.join(path).starts_with(&self.modules))
+        // Their directory itself may have come or gone with it, or be a link to another now.
+        let named = || Some(self.config.parent()?.canonicalize().ok()?.join(self.config.file_name()?));
+        let modules = [named(), self.config.canonicalize().ok()];
+        modules.iter().flatten().any(|modules| self.received.iter().any(|path| path.starts_with(modules)))
     }
 
     /// Commit, merge and push.

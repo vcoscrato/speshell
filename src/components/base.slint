@@ -237,11 +237,7 @@ export component Tooltip {
         } else if root.delay == 0ms { root.reveal(); }
     }
     changed text => {
-        if root.told && root.wanted {
-            root.told-x = root.absolute-position.x;
-            root.told-y = root.absolute-position.y;
-            Tips.show(root.text, root.told-x, root.told-y, root.width, root.height, root.below);
-        }
+        if root.told && root.wanted { root.reveal(); }
     }
     Timer { interval: root.delay; running: root.wanted && !root.open && root.delay > 0ms; triggered => { root.reveal(); } }
     popup := PopupWindow {

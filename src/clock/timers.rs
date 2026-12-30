@@ -268,25 +268,12 @@ fn view(st: &Store, now: SystemTime) -> (TimersState, Vec<TimerChipData>) {
     let chips: Vec<_> = st.timers.iter().map(|t| t.to_chip(now)).collect();
     let next = st.timers.iter().enumerate().min_by_key(|(_, t)| (!t.running(), t.left(now)));
     let open = st.timers.iter().position(|t| t.key == st.open_key);
-    let base = TimersState {
-        open_key: st.open_key,
-        open_epoch: st.open_epoch,
-        open_index: open.unwrap_or_default() as i32,
+    let state = TimersState {
         next_chip: next.map(|(i, _)| chips[i].clone()).unwrap_or_default(),
-        ..Default::default()
-    };
-    let state = match open.map(|i| &st.timers[i]) {
-        Some(t) if t.is_set() => TimersState {
-            open_set: true,
-            open_paused: t.paused(),
-            open_name: t.name.as_str().into(),
-            open_remaining: format_clock(t.left(now)).into(),
-            open_ends_text: if t.paused() { "Paused".into() } else { format!("Ends at {}", t.ends_hm()).into() },
-            open_progress: if t.total > 0 { (t.left(now) as f32 / t.total as f32).clamp(0.0, 1.0) } else { 0.0 },
-            ..base
-        },
-        Some(t) => TimersState { open_name: t.name.as_str().into(), ..base },
-        None => base,
+        open: open.map(|i| chips[i].clone()).unwrap_or_default(),
+        open_index: open.unwrap_or_default() as i32,
+        open_epoch: st.open_epoch,
+        open_progress: open.map(|i| &st.timers[i]).filter(|t| t.total > 0).map_or(0.0, |t| (t.left(now) as f32 / t.total as f32).clamp(0.0, 1.0)),
     };
     (state, chips)
 }

@@ -39,14 +39,28 @@ pub fn clean_prompt(prompt: &str) -> String {
     prompt.trim().trim_end_matches(':').trim().to_string()
 }
 
-/// Adds what PAM said as a line of its own under what it said before.
-pub fn append_line(buf: &mut String, text: &str) {
-    let text = text.trim();
-    if text.is_empty() {
-        return;
+/// What PAM or the shell says under the field.
+#[derive(Default)]
+pub struct Told {
+    pub text: String,
+    pub is_error: bool,
+}
+
+impl Told {
+    pub fn error(text: impl Into<String>) -> Told {
+        Told { text: text.into(), is_error: true }
     }
-    if !buf.is_empty() {
-        buf.push('\n');
+
+    /// Adds what PAM said as a line of its own under what it said before.
+    pub fn add(&mut self, text: &str, error: bool) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        if !self.text.is_empty() {
+            self.text.push('\n');
+        }
+        self.text.push_str(text);
+        self.is_error |= error;
     }
-    buf.push_str(text);
 }

@@ -35,6 +35,9 @@ export global Agenda {
     in property <[AgendaRow]> rows;
     callback join(int);
     callback join-soon();
+    // How high an event is, and what couldn't be loaded, under them.
+    out property <length> row-height: max(48px, Theme.line-title + Theme.line-caption + Theme.spacing-medium);
+    out property <length> trouble-height: root.state.trouble == "" ? 0px : Theme.line-caption + Theme.spacing-tiny;
 }
 
 component EventRow inherits Rectangle {
@@ -75,9 +78,9 @@ export component DayAgenda inherits VerticalLayout {
     // Whether there is an app to open the calendar in.
     in property <bool> has-calendar;
     callback opened();
-    property <length> row-height: max(48px, Theme.line-title + Theme.line-caption + Theme.spacing-medium);
+    property <length> row-height: Agenda.row-height;
     property <string> day: Agenda.state.day;
-    property <length> events-room: root.room - name.preferred-height - root.spacing - (Agenda.state.trouble == "" ? 0px : Theme.line-caption + root.spacing);
+    property <length> events-room: root.room - name.preferred-height - root.spacing - Agenda.trouble-height;
     spacing: Theme.spacing-tiny;
     name := HorizontalLayout {
         Label { role: LabelRole.title; text: Agenda.state.day; }

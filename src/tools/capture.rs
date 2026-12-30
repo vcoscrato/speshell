@@ -129,9 +129,6 @@ async fn recognize(mut grim: Command, ocr: bool) -> io::Result<()> {
     if !cap_status.success() {
         return Err(io::Error::other("Could not capture the selection."));
     }
-    if reader_err {
-        return Err(io::Error::other(preview(&String::from_utf8_lossy(&output.stderr))));
-    }
     let value = String::from_utf8_lossy(&output.stdout).replace('\u{c}', "");
     let text = value.trim_end_matches(['\r', '\n']);
     if text.is_empty() {

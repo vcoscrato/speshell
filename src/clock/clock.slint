@@ -82,11 +82,10 @@ export component Calendar inherits VerticalLayout {
     property <length> around: heading.preferred-height + weekdays.preferred-height + root.padding-top + root.padding-bottom;
     property <length> cell-height: clamp((root.room - root.around - root.agenda(1)) / max(1, root.s.weeks), Theme.font-body * 2, root.tallest);
     property <length> month-height: root.around + root.cell-height * root.s.weeks;
-    property <length> trouble: Agenda.state.trouble == "" ? 0px : Theme.line-caption + Theme.spacing-tiny;
     property <length> agenda-room: root.room - root.sky - root.month-height - Theme.spacing-medium - Theme.spacing-tiny;
     pure function agenda(events: int) -> length {
         Agenda.state.available
-            ? Theme.spacing-medium + Theme.spacing-tiny * 2 + Theme.line-title + events * max(48px, Theme.line-title + Theme.line-caption + Theme.spacing-medium) + root.trouble
+            ? Theme.spacing-medium + Theme.spacing-tiny * 2 + Theme.line-title + events * Agenda.row-height + Agenda.trouble-height
             : 0px
     }
     min-width: 0px; padding: 22px; padding-top: 8px; padding-bottom: 16px;

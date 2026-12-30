@@ -56,14 +56,12 @@ pub fn gamma_supported() -> bool {
     true
 }
 
-pub type IdleWatchId = u32;
+pub struct IdleWatch;
 
 /// The visitor's own computer looks after its idling.
-pub fn watch_idle(_: u32, _: impl Fn(bool) + 'static) -> Option<IdleWatchId> {
+pub fn watch_idle(_: u32, _: impl Fn(bool) + 'static) -> Option<IdleWatch> {
     None
 }
-
-pub fn unwatch_idle(_: IdleWatchId) {}
 
 pub fn set_idle_inhibited(on: bool) {
     INHIBITED.set(on);

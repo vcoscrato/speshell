@@ -10,7 +10,7 @@
 <meta property="og:url" content="https://speshell.vcoscrato.com/">
 <meta property="og:title" content="Speshell">
 <meta property="og:description" content="A desktop shell for Arch Linux and Hyprland. Try it in your browser.">
-<meta property="og:image" content="https://speshell.vcoscrato.com/pictures/welcome.jpg">
+<meta property="og:image" content="https://speshell.vcoscrato.com/pictures/launcher.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="themes/cosmos.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
@@ -22,17 +22,18 @@
 <section class="step" id="welcome">
   <div class="card">
     <h1>Speshell</h1>
-    <p>A desktop shell for Hyprland.<span class="only-live"> This is it, running in your browser.</span></p>
+    <p>A desktop shell for Hyprland, with a bar or a dashboard.<span class="only-live"> This is it, running in your browser.</span></p>
+    <p class="either"><button type="button" data-either="bar" data-picture="calendar" aria-pressed="true"><svg viewBox="0 0 24 16" aria-hidden="true"><rect x="1" y="1" width="22" height="14" rx="3"/><path d="M5 4.5h14"/></svg>Bar</button><button type="button" data-either="dashboard" data-picture="dashboard" aria-pressed="false"><svg viewBox="0 0 24 16" aria-hidden="true"><rect x="1" y="1" width="22" height="14" rx="3"/><path d="M5 5h5M5 8h5M5 11h5"/></svg>Dashboard</button></p>
     <div class="install"><code>paru -S speshell-bin</code><button type="button" data-copy="paru -S speshell-bin">Copy</button></div>
     <p class="row"><button type="button" class="main only-live" data-next>Try it</button><a href="docs.html">Docs</a><a href="https://github.com/vcoscrato/speshell">GitHub</a></p>
     <p class="aside">@MEMORY@ MiB at idle in the <a href="https://github.com/vcoscrato/speshell/tree/main/benchmarks">desktop benchmark</a></p>
   </div>
-  <img class="still" src="pictures/welcome.jpg" alt="The launcher open over a desktop" width="1080" height="1080">
+  <img class="still" src="pictures/calendar.jpg" alt="Bar" width="1080" height="1080">
 </section>
 <section class="step" id="parts">
   <div class="card">
     <h2>What’s in it</h2>
-    <p class="chips"><button type="button" data-part="launcher">Launcher</button><button type="button" data-part="dashboard">Dashboard</button><button type="button" data-part="clipboard">Clipboard</button><button type="button" data-part="notes">Notes</button><button type="button" data-part="calendar">Calendar</button><button type="button" data-part="weather">Weather</button><button type="button" data-part="dictation">Dictation</button><button type="button" data-part="sound">Sound</button><button type="button" data-part="wifi">Wi‑Fi</button><button type="button" data-part="lock">Lock screen</button></p>
+    <p class="chips"><button type="button" data-part="launcher" data-picture="launcher">Launcher</button><button type="button" data-part="dashboard" data-picture="dashboard">Dashboard</button><button type="button" data-part="clipboard" data-picture="clipboard">Clipboard</button><button type="button" data-part="notes" data-picture="notes">Notes</button><button type="button" data-part="calendar" data-picture="calendar">Calendar</button><button type="button" data-part="weather" data-picture="weather">Weather</button><button type="button" data-part="dictation" data-picture="dictation">Dictation</button><button type="button" data-part="sound" data-picture="sound">Sound</button><button type="button" data-part="wifi" data-picture="wifi">Wi‑Fi</button><button type="button" data-part="lock" data-picture="lock">Lock screen</button></p>
     <p class="only-live aside-note">This desktop uses sample data. Any password unlocks it.</p>
   </div>
   <img class="still" src="pictures/launcher.jpg" alt="Launcher" width="1080" height="1080">

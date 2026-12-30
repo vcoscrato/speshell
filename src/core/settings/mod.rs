@@ -71,7 +71,7 @@ pub fn on_change(f: impl Fn(&Settings) + 'static) {
 }
 
 pub fn on_phase(f: impl Fn() + 'static) {
-    PHASE_LISTENERS.with(|l| l.add(Rc::new(f)));
+    PHASE_LISTENERS.with(|l| l.push(f));
 }
 
 pub fn when_valid(f: impl FnOnce() + 'static) {

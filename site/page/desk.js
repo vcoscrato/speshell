@@ -5,6 +5,8 @@ import { apps } from './apps.js';
 export { shell };
 export const CONFIG = '/home/you/.config/speshell/config.ini';
 const GAP = 10;
+/** The dashboard's width, with the space around it. */
+const DASHBOARD = 456;
 
 const root = document.documentElement;
 const stage = document.getElementById('stage');
@@ -15,7 +17,9 @@ let using = false;
 let taken = false;
 /** The workspace whose windows leave room at the left. */
 let kept = { space: 0, room: 0 };
-const listeners = { file: [], theme: [], use: [] };
+/** Whether the cards are on the right, and the other windows on the left. */
+let mirrored = false;
+const listeners = { file: [], theme: [], use: [], go: [] };
 
 export const on = (what, f) => listeners[what].push(f);
 const tell = (what, ...args) => listeners[what].forEach((f) => f(...args));
@@ -45,7 +49,96 @@ function report() {
   shell.desk(JSON.stringify({ windows: list, workspaces }));
 }
 
-/** The card floats on the left, without reaching the middle, where the launcher opens. One more window floats in the corner; several share the room, newest first. One that was dragged stays where it was put. */
+// ── The bar and the dashboard change places ─────────────────
+
+const BAR = 'speshell-bar';
+const PANEL = 'speshell-panel';
+/** Where one of them is when out of sight: past its own edge. */
+function away({ classList, offsetTop: top, offsetHeight: height }) {
+  if (classList.contains(PANEL)) return 'translateX(-110%)';
+  return `translateY(${top > stage.clientHeight / 2 ? stage.clientHeight - top : -top - height}px)`;
+}
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const frame = () => new Promise(requestAnimationFrame);
+const shown = (name) => stage.querySelector(`canvas.${name}:not(.leaving)`);
+const glide = (el, from, to = 'none') => el.animate({ transform: [from, to] }, { duration: 1000, easing: 'cubic-bezier(.45, .05, .4, 1)', fill: 'both' });
+/** Pictures of the shell's windows that are leaving, by name. */
+const leaving = {};
+/** The page's windows on their way. */
+let gliding = [];
+
+/** Leaves a picture of one of the shell's windows where it is, as the window itself closes at once. */
+function leave(name) {
+  const own = shown(name);
+  if (!own) return;
+  const { transform, visibility } = getComputedStyle(own);
+  const copy = own.cloneNode();
+  copy.getContext('2d').drawImage(own, 0, 0);
+  copy.classList.add('leaving');
+  copy.style.transform = visibility === 'hidden' ? away(own) : transform;
+  leaving[name]?.remove();
+  leaving[name] = copy;
+  own.after(copy);
+}
+
+/** Has the windows change sides, each held where it was until its glide plays. */
+function mirror() {
+  const left = ({ el }) => el.getBoundingClientRect().left;
+  const before = here().map((w) => [w, left(w)]);
+  gliding.forEach((g) => g.cancel());
+  mirrored = !mirrored;
+  strip.classList.add('placing');
+  layout();
+  gliding = before.map(([w, was]) => glide(w.el, `translateX(${was - left(w)}px)`));
+  gliding.forEach((g) => g.pause());
+  strip.classList.remove('placing');
+}
+
+/** Has the bar and the dashboard change places, which `change` tells the shell. What comes is drawn out of sight first, so that everything then moves as one. */
+export async function swap(dashboard, change) {
+  if (dashboard === mirrored) return change();
+  const [going, coming] = dashboard ? [BAR, PANEL] : [PANEL, BAR];
+  leave(going);
+  stage.classList.add('swapping');
+  find('speshell').el.style.zIndex = ++lifted;
+  mirror();
+  const mine = gliding;
+  change();
+  // The shell reads its config a moment later.
+  for (let n = 0; n < 90 && (shown(going) || !shown(coming)); n++) await frame();
+  await frame();
+  await frame();
+  if (mine !== gliding) return;
+  stage.classList.remove('swapping');
+  const [arriving, gone, was] = [shown(coming), leaving[going], leaving[coming]];
+  const moves = [...mine];
+  if (arriving) {
+    moves.push(glide(arriving, was ? getComputedStyle(was).transform : away(arriving)));
+    // What takes the pointer for it is smaller, and goes as far.
+    moves.push(glide(arriving.nextElementSibling, getComputedStyle(arriving).transform));
+  }
+  if (gone) moves.push(glide(gone, gone.style.transform, away(gone)));
+  was?.remove();
+  delete leaving[coming];
+  for (const move of moves) {
+    move.onfinish = () => {
+      if (move.effect.target === gone) gone.remove();
+      if (leaving[going] === gone) delete leaving[going];
+      move.cancel();
+    };
+    if (calm.matches) move.finish();
+    else move.play();
+  }
+}
+
+/** Has the cards leave the dashboard its side, where it was the config that changed. */
+export function side(dashboard) {
+  if (dashboard === mirrored) return;
+  mirrored = dashboard;
+  layout();
+}
+
+/** The card floats halfway up on the left, or on the right when mirrored, without reaching the middle, where the launcher opens. One more window floats in the corner, or beside a mirrored card; several share the room, newest first. One that was dragged stays where it was put. */
 function layout() {
   const style = getComputedStyle(stage);
   const [top, right, bottom, reserved] = ['top', 'right', 'bottom', 'left'].map((side) => parseFloat(style.getPropertyValue('--reserved-' + side)) || 0);
@@ -57,6 +150,7 @@ function layout() {
     el.style.left = within(at[0], left + 80 - el.offsetWidth, w - 80);
     el.style.top = within(at[1], top, top + h - 40);
   }
+  const side = (space, left, width) => (mirrored ? from(space) + w - left - width : left);
   const place = ({ el }, sides) => Object.entries(sides).forEach(([side, length]) => (el.style[side] = length + 'px'));
   spaces.forEach((_, i) => {
     const [first, ...rest] = here(i + 1).sort((a, b) => a.made - b.made);
@@ -68,17 +162,19 @@ function layout() {
     const beside = Math.round(edge + card + 24);
     const x = w - beside < 320 ? edge : beside;
     place(first, { width: card });
-    if (!first.at) place(first, { left: edge, top: y + Math.max(0, (h - first.el.offsetHeight) / 2) });
+    if (!first.at) place(first, { left: side(i + 1, edge, card), top: Math.max(y, (stage.clientHeight - first.el.offsetHeight) / 2) });
     const others = rest.filter((o) => !o.at);
     if (others.length === 1) {
-      const [width, height] = others[0].alone.map((size, n) => Math.min(size, [w - x - edge + left, h][n]));
-      return place(others[0], { left: w - edge + left - width, top: Math.max(y, y + h + GAP - edge + left - height), width, height });
+      const beyond = w - x - DASHBOARD - GAP;
+      const most = mirrored && beyond > 460 ? beyond : w - x - edge + left;
+      const [width, height] = others[0].alone.map((size, n) => Math.min(size, [most, h][n]));
+      return place(others[0], { left: side(i + 1, mirrored ? x : w - edge + left - width, width), top: Math.max(y, y + h + GAP - edge + left - height), width, height });
     }
     const whole = others.reduce((sum, o) => sum + o.share, 0);
     let at = y;
     for (const o of others.reverse()) {
       const height = ((h - (others.length - 1) * GAP) * o.share) / whole;
-      place(o, { left: x, top: at, width: w - x - GAP, height });
+      place(o, { left: side(i + 1, x, w - x - GAP), top: at, width: w - x - GAP, height });
       at += height + GAP;
     }
   });
@@ -189,6 +285,7 @@ export function go(space) {
   strip.style.transform = `translateX(${-100 * (space - 1)}%)`;
   spaces.forEach((el, i) => (el.inert = i + 1 !== active));
   changed();
+  tell('go');
 }
 
 // ── What the shell asks of the page ─────────────────────────
@@ -303,7 +400,27 @@ export async function start(cards) {
   new ResizeObserver(() => (size(), layout())).observe(stage);
   new MutationObserver(layout).observe(stage, { attributes: true, attributeFilter: ['style'] });
 
-  stage.addEventListener('pointerdown', () => use(true), true);
+  /** Whether the press under way has clicked already. */
+  let clicked = false;
+  stage.addEventListener('pointerdown', (e) => {
+    use(true);
+    clicked = false;
+    // A card's button does what it says at once, where elsewhere the first click closes what is open. A touch may not copy or open a page yet.
+    if (!e.target.matches('.speshell-dim') || e.pointerType !== 'mouse' || e.button || e.altKey || e.ctrlKey || e.shiftKey || e.metaKey) return;
+    const [, below] = document.elementsFromPoint(e.clientX, e.clientY);
+    const under = below?.closest('.card a, .card button');
+    if (!under) return;
+    e.stopPropagation();
+    under.click();
+    clicked = true;
+  }, true);
+  // With what was open gone, the press may end on the button too.
+  stage.addEventListener('click', (e) => {
+    if (!clicked || !e.isTrusted || !e.detail) return;
+    clicked = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
   document.addEventListener('copy', () => {
     if (stage.inert) return;
     const field = document.activeElement;

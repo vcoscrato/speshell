@@ -16,15 +16,13 @@ pub struct ClockTime {
     pub minutes: i32,
     pub seconds: i32,
     running: bool,
-    effect_clock: Option<EffectClock>,
-    frame_rate: u32,
+    effect_clock: EffectClock,
     ticked_at: f64,
 }
 
 impl Default for ClockTime {
     fn default() -> Self {
-        let clock = EffectClock::default();
-        ClockTime { hours: 0, minutes: 0, seconds: 0, running: true, effect_clock: Some(clock), frame_rate: clock.frame_rate, ticked_at: -1.0 }
+        ClockTime { hours: 0, minutes: 0, seconds: 0, running: true, effect_clock: EffectClock::default(), ticked_at: -1.0 }
     }
 }
 
@@ -42,15 +40,12 @@ impl ClockTime {
         if running != self.running {
             self.running = running;
             self.ticked_at = -1.0;
-            self.effect_clock = running.then(|| EffectClock::new(self.frame_rate, 1.0));
+            self.effect_clock = EffectClock::new(self.effect_clock.frame_rate, 1.0);
         }
     }
 
     pub fn set_frame_rate(&mut self, fps: u32) {
-        self.frame_rate = fps;
-        if let Some(c) = &mut self.effect_clock {
-            c.frame_rate = fps;
-        }
+        self.effect_clock.frame_rate = fps;
     }
 
     pub fn running(&self) -> bool {
@@ -58,13 +53,13 @@ impl ClockTime {
     }
 
     pub fn advance(&mut self, dt: f64) {
-        if let Some(c) = &mut self.effect_clock {
-            c.advance(dt);
+        if self.running {
+            self.effect_clock.advance(dt);
         }
     }
 
     fn time(&self) -> f64 {
-        self.effect_clock.map_or(0.0, |c| c.clock)
+        self.effect_clock.clock
     }
 
     pub fn clock(&self) -> f32 {
@@ -187,13 +182,6 @@ impl LauncherStage {
         LauncherStage { enter_time, exit_time, tail_time, lingering: false, active: false, enter: 0.0, leave: 0.0, clock, tail_start: 0.0, exit_done: false }
     }
 
-    pub fn set_active(&mut self, active: bool) {
-        if active != self.active {
-            self.active = active;
-            self.exit_done = false;
-        }
-    }
-
     pub fn capturing(&self) -> bool {
         self.enter < 1.0 || self.leave > 0.0
     }
@@ -288,17 +276,13 @@ impl<T: LauncherBody> LauncherEffect for Launcher<T> {
         self.rect = rect;
     }
     fn set_active(&mut self, active: bool) {
-        let was = self.stage.active;
-        self.stage.set_active(active);
-        if active != was {
+        if active != self.stage.active {
+            (self.stage.active, self.stage.exit_done) = (active, false);
             self.body.on_active(active, &self.stage, self.rect);
         }
     }
     fn capturing(&self) -> bool {
         self.stage.capturing()
-    }
-    fn closing_finished(&self) -> bool {
-        self.stage.exit_done
     }
 }
 

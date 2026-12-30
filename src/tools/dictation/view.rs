@@ -52,12 +52,16 @@ fn dock(screen: &str, height: i32) -> (i32, i32) {
     (right, if bar::at_top() { SPACING_SMALL } else { (lowest - SPACING_SMALL).max(0) })
 }
 
-/// The card's height, which grows with its text.
-fn card_height() -> i32 {
-    with(|s| s.view.window.as_ref().map(ComponentHandle::clone_strong)).map_or(0, |w| w.get_card_height().ceil() as i32)
+fn window() -> Option<DictationWindow> {
+    with(|s| s.view.window.as_ref().map(ComponentHandle::clone_strong))
 }
 
-fn layer_spec_for(screen: &str, spot: Option<(i32, i32)>, keyboard: KeyboardInteractivity) -> LayerSpec {
+/// The card's height, which grows with its text.
+fn card_height() -> i32 {
+    window().map_or(0, |w| w.get_card_height().ceil() as i32)
+}
+
+fn layer_spec_for(screen: &str, spot: Option<(i32, i32)>) -> LayerSpec {
     let height = card_height();
     let (right, top) = spot.map_or_else(|| dock(screen, height), |spot| on_screen(spot, screen, height));
     // Docked at the bottom, the card grows up from the bar.
@@ -71,51 +75,34 @@ fn layer_spec_for(screen: &str, spot: Option<(i32, i32)>, keyboard: KeyboardInte
         layer: Layer::Overlay,
         anchor,
         margin,
-        keyboard,
         output: (!screen.is_empty()).then_some(screen.to_string()),
         ..Default::default()
     }
 }
 
-/// Whether the card shows. It stays until the text is typed: as it goes, a window under the
-/// pointer can take the focus from the field.
-fn wanted(phase: Phase) -> bool {
-    phase != Phase::Idle
-}
-
-fn wanted_keyboard(phase: Phase, editing: bool) -> KeyboardInteractivity {
-    if phase == Phase::Ready && editing { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None }
-}
-
 fn move_window() {
-    let (window, screen, spot) = with(|s| (s.view.window.as_ref().map(ComponentHandle::clone_strong), s.output.clone(), s.view.spot));
-    if let Some(w) = window {
-        let spec = layer_spec_for(&screen, spot, KeyboardInteractivity::None);
+    if let Some(w) = window() {
+        let (screen, spot) = with(|s| (s.output.clone(), s.view.spot));
+        let spec = layer_spec_for(&screen, spot);
         platform::update_spec(w.window(), |s| (s.anchor, s.margin) = (spec.anchor, spec.margin));
     }
 }
 
 fn sync_window() {
-    let (phase, editing, screen, spot, kb, cur) = with(|s| {
-        (
-            s.shown.phase,
-            s.shown.editing,
-            s.output.clone(),
-            s.view.spot,
-            wanted_keyboard(s.shown.phase, s.shown.editing),
-            s.view.window.as_ref().map(ComponentHandle::clone_strong),
-        )
-    });
-    if !wanted(phase) {
-        if let Some(w) = cur {
+    let (phase, editing, screen, spot) = with(|s| (s.shown.phase, s.shown.editing, s.output.clone(), s.view.spot));
+    // It stays until the text is typed: as it goes, a window under the pointer can take the focus from the field.
+    if phase == Phase::Idle {
+        if let Some(w) = window() {
             w.set_shown(false);
             platform::update_spec(w.window(), |spec| spec.keyboard = KeyboardInteractivity::None);
             let _ = w.hide();
         }
         return;
     }
-    let spec = layer_spec_for(&screen, spot, kb);
-    let w = cur.unwrap_or_else(|| {
+    let spec = layer_spec_for(&screen, spot);
+    // Only a text ready to edit is typed in.
+    let keyboard = if editing { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None };
+    let w = window().unwrap_or_else(|| {
         let made = with_spec(spec.clone(), || DictationWindow::new().expect("dictation window"));
         let room = made.global::<crate::Shadow>().get_room() as i32;
         platform::update_spec(made.window(), |s| s.room = (room, room, room, room));
@@ -124,12 +111,12 @@ fn sync_window() {
         with(|s| s.view.window = Some(made.clone_strong()));
         made
     });
-    platform::update_spec(w.window(), |s| (s.anchor, s.margin, s.keyboard, s.output) = (spec.anchor, spec.margin, spec.keyboard, spec.output));
+    platform::update_spec(w.window(), |s| (s.anchor, s.margin, s.keyboard, s.output) = (spec.anchor, spec.margin, keyboard, spec.output));
     if !w.window().is_visible() {
         w.set_shown(false);
         let _ = w.show();
         slint::Timer::single_shot(Duration::from_millis(25), || {
-            if let Some(w) = with(|s| wanted(s.shown.phase).then(|| s.view.window.as_ref().map(ComponentHandle::clone_strong)).flatten()) {
+            if let Some(w) = window().filter(|_| with(|s| s.shown.phase != Phase::Idle)) {
                 w.set_shown(true);
             }
         });
@@ -158,10 +145,9 @@ pub(super) fn publish_level(level: f32) {
     if let Some(w) = with(|s| {
         (s.shown.phase == Phase::Listening && (s.level - level).abs() >= 0.005).then(|| {
             s.level = level;
-            s.view.window.as_ref().map(ComponentHandle::clone_strong)
         })
     })
-    .flatten()
+    .and_then(|()| window())
     {
         w.global::<crate::Dictation>().set_level(level);
     }
@@ -214,7 +200,7 @@ pub(super) fn start() {
     });
     publish();
     platform::on_closed(|closed| {
-        if with(|s| s.view.window.as_ref().is_some_and(|w| std::ptr::eq(w.window(), closed)) && wanted(s.shown.phase)) {
+        if with(|s| s.view.window.as_ref().is_some_and(|w| std::ptr::eq(w.window(), closed)) && s.shown.phase != Phase::Idle) {
             with(|s| s.output.clear());
             sync_window();
         }

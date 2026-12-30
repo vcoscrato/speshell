@@ -79,6 +79,11 @@ pub fn runtime_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() })))
 }
 
+/// `text` as a part of a web address.
+pub fn url_encoded(text: &str) -> String {
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
 pub fn own_runtime_dir() -> PathBuf {
     let dir = runtime_dir().join("speshell");
     let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir);

@@ -14,11 +14,14 @@ use futures_lite::{StreamExt, future};
 use serde_json::{Value, json};
 
 use super::audio::Audio;
+use crate::core::within;
 
 const HOST: &str = "generativelanguage.googleapis.com";
 const PATH: &str = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 const MODEL: &str = "models/gemini-transcribe-live-1";
 const CHUNK: Duration = Duration::from_millis(100);
+/// How long Gemini may take to be ready, or to take what is sent.
+const CONNECT: Duration = Duration::from_secs(10);
 /// How long the last words may take to arrive once the recording ends.
 const LAST_WORDS: Duration = Duration::from_secs(3);
 
@@ -90,15 +93,16 @@ fn heard(message: &Value) -> Heard {
 
 async fn send(socket: &mut Socket, input: Value) -> Result<(), String> {
     let message = json!({ "realtimeInput": input });
-    socket.send(Message::text(message.to_string())).await.map_err(|e| format!("Lost the connection to Gemini: {e}"))
+    let sent = within(CONNECT, socket.send(Message::text(message.to_string()))).await.ok_or("Gemini stopped answering.")?;
+    sent.map_err(|e| format!("Lost the connection to Gemini: {e}"))
 }
 
 /// Streams `audio` to Gemini until the recording is `over` and its last words have come.
 pub(super) async fn transcribe(audio: &RefCell<Audio>, over: &Receiver<()>, key: &str, vocabulary: &str) -> Result<String, String> {
-    let mut socket = open(key, vocabulary).await?;
+    let mut socket = within(CONNECT, open(key, vocabulary)).await.ok_or("Couldn't reach Gemini: it didn't answer in time.")??;
     let (mut text, mut draft) = (String::new(), String::new());
     let outcome = converse(&mut socket, audio, over, &mut text, &mut draft).await;
-    let _ = socket.close(None).await;
+    let _ = within(LAST_WORDS, socket.close(None)).await;
     let words = [text, draft].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
     if let Err(error) = outcome {
         if words.is_empty() {

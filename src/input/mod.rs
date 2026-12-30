@@ -128,7 +128,6 @@ fn set_touchpad(on: bool) {
     });
     if !instance.is_empty() {
         let path = paths::own_runtime_dir().join("touchpad-off");
-        let _ = path.parent().map(std::fs::create_dir_all);
         let _ = std::fs::write(path, if on { "" } else { instance.as_str() });
     }
     let _ = slint::spawn_local(switch_touchpads(on));

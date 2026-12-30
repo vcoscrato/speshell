@@ -486,10 +486,7 @@ struct SugarWallpaper {
 }
 
 impl WallpaperBody for SugarWallpaper {
-    fn render(&mut self, frame: &Frame, stage: &WallpaperStage) {
-        if stage.clock.clock >= POUR_TIME {
-            return;
-        }
+    fn render(&mut self, frame: &Frame, _: &WallpaperStage) {
         let (w, h) = frame.size;
         frame.draw(Glaze { source: self.outgoing.smooth(), seed: self.seed }.at(Rect::new(0.0, 0.0, w, h)));
     }
