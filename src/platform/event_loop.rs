@@ -112,6 +112,8 @@ pub(super) fn set_caps_lock(on: bool) {
 
 pub(super) struct Output {
     pub name: String,
+    /// Its place among the others.
+    pub at: (i32, i32),
     pub size: (i32, i32),
     pub scale: f64,
 }
@@ -128,6 +130,20 @@ pub fn scale_of(name: &str) -> f64 {
 /// The logical size of the output `name`, or of the first one.
 pub fn screen_size(name: Option<&str>) -> (i32, i32) {
     OUTPUTS.with_borrow(|o| o.iter().find(|o| Some(o.name.as_str()) == name).or(o.first()).map_or((1920, 1080), |o| o.size))
+}
+
+pub(super) fn screen_origin(name: Option<&str>) -> (i32, i32) {
+    OUTPUTS.with_borrow(|o| o.iter().find(|o| Some(o.name.as_str()) == name).or(o.first()).map_or((0, 0), |o| o.at))
+}
+
+/// The place on an output nearest to one: the pointer stops there.
+pub(super) fn on_outputs((x, y): (f64, f64)) -> (f64, f64) {
+    let on = |o: &Output| {
+        let ((left, top), (w, h)) = (o.at, o.size);
+        (x.clamp(left.into(), (left + w).into()), y.clamp(top.into(), (top + h).into()))
+    };
+    let off = |(on_x, on_y): (f64, f64)| (on_x - x).hypot(on_y - y);
+    OUTPUTS.with_borrow(|all| all.iter().map(on).min_by(|a, b| off(*a).total_cmp(&off(*b))).unwrap_or((x, y)))
 }
 
 pub fn on_exit(f: impl FnOnce() + 'static) {

@@ -7,7 +7,7 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 
 use crate::bar;
 use crate::core::{Listeners, files, paths, settings, windows};
-use crate::platform::{self, LayerSpec, with_spec};
+use crate::platform::{self, Follow, LayerSpec, with_spec};
 use crate::{DictationState, DictationWindow};
 
 use super::{LISTENERS, Phase, cancel, copy_text, stop, type_out, with};
@@ -20,7 +20,8 @@ const SPACING_SMALL: i32 = 8;
 pub(super) struct View {
     window: Option<DictationWindow>,
     spot: Option<(i32, i32)>,
-    drag_start: Option<(i32, i32)>,
+    /// Where the card was when the drag under way began.
+    drag: Option<((i32, i32), Follow)>,
     last_status: Option<(Phase, crate::SpeechModel)>,
 }
 
@@ -92,6 +93,7 @@ fn sync_window() {
     let (phase, editing, screen, spot) = with(|s| (s.shown.phase, s.shown.editing, s.output.clone(), s.view.spot));
     // It stays until the text is typed: as it goes, a window under the pointer can take the focus from the field.
     if phase == Phase::Idle {
+        drag_end();
         if let Some(w) = window() {
             w.set_shown(false);
             platform::update_spec(w.window(), |spec| spec.keyboard = KeyboardInteractivity::None);
@@ -154,25 +156,34 @@ pub(super) fn publish_level(level: f32) {
 }
 
 fn drag_start() {
-    let height = card_height();
-    with(|s| s.view.drag_start = Some(s.view.spot.map_or_else(|| dock(&s.output, height), |spot| on_screen(spot, &s.output, height))));
+    let (Some(w), height) = (window(), card_height()) else { return };
+    let (from, screen) = with(|s| (s.view.spot.map_or_else(|| dock(&s.output, height), |spot| on_screen(spot, &s.output, height)), s.output.clone()));
+    let (sw, _) = platform::screen_size((!screen.is_empty()).then_some(&screen));
+    let corner = (sw - from.0 - CARD_WIDTH, from.1 + if bar::at_top() { bar::keeps() } else { 0 });
+    let follow = platform::follow_pointer(w.window(), corner, drag_move);
+    with(|s| s.view.drag = follow.map(|follow| (from, follow)));
 }
 
-fn drag_move(dx: f32, dy: f32) {
+/// Takes the card along with the pointer, as far as the screen goes, and says how far that was.
+fn drag_move((dx, dy): (i32, i32)) -> (i32, i32) {
     let height = card_height();
-    if with(|s| {
-        let Some((right, top)) = s.view.drag_start else { return false };
-        let next = on_screen((right - dx.round() as i32, top + dy.round() as i32), &s.output, height);
-        s.view.spot.replace(next) != Some(next)
-    }) {
+    let Some(((right, top), next, moved)) = with(|s| {
+        let from = s.view.drag.as_ref()?.0;
+        let next = on_screen((from.0 - dx, from.1 + dy), &s.output, height);
+        Some((from, next, s.view.spot.replace(next) != Some(next)))
+    }) else {
+        return (0, 0);
+    };
+    if moved {
         move_window();
     }
+    (right - next.0, next.1 - top)
 }
 
 fn drag_end() {
     let height = card_height();
     let Some(spot) = with(|s| {
-        let start = s.view.drag_start.take()?;
+        let (start, _) = s.view.drag.take()?;
         let (r, t) = s.view.spot.unwrap_or(start);
         let (dock_r, dock_t) = dock(&s.output, height);
         let near = r.abs_diff(dock_r) < DOCK_SNAP && t.abs_diff(dock_t) < DOCK_SNAP;
@@ -194,8 +205,7 @@ pub(super) fn start() {
             on_stop => stop, on_cancel => cancel, on_copy => copy_text, on_type_out => type_out,
             on_set_text => |t| with(|s| if s.shown.phase == Phase::Ready { s.text = t; }),
             on_set_editing => |ed| if with(|s| { let n = ed && s.shown.phase == Phase::Ready; std::mem::replace(&mut s.shown.editing, n) != n }) { publish(); },
-            on_drag_start => drag_start,
-            on_drag_move => drag_move, on_drag_end => drag_end,
+            on_drag_start => drag_start, on_drag_end => drag_end,
         );
     });
     publish();

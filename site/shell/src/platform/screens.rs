@@ -16,6 +16,7 @@ use web_sys::{CanvasRenderingContext2d, Document, Element, HtmlCanvasElement, Ht
 use super::{
     LayerWindow, WindowKind, adapters, clipboard,
     events::set_caps_lock,
+    follow,
     listeners::{Shade, emit_dim_clicked, emit_clicked, emit_wallpaper_shown},
     mark_sync, resize, wake,
 };
@@ -138,6 +139,10 @@ pub fn scale_of(_: &str) -> f64 {
 
 pub fn screen_size(_: Option<&str>) -> (i32, i32) {
     the().map_or((1920, 1080), |s| s.size.get())
+}
+
+pub(super) fn screen_origin(_: Option<&str>) -> (i32, i32) {
+    (0, 0)
 }
 
 pub(super) fn take_changed() -> bool {
@@ -272,6 +277,14 @@ pub(super) struct Mapped {
     pub hit: HtmlElement,
     _pointer: Vec<Closure<dyn FnMut(PointerEvent)>>,
     _wheel: Closure<dyn FnMut(WheelEvent)>,
+}
+
+/// Where an event is on the screen, whatever the page scales it by.
+fn on_screen(event: &PointerEvent) -> Option<(f64, f64)> {
+    let screen = the()?;
+    let (area, (w, h)) = (screen.element.get_bounding_client_rect(), screen.size.get());
+    let along = |at: i32, start: f64, length: f64, own: i32| (f64::from(at) - start) / length.max(1.0) * f64::from(own);
+    Some((along(event.client_x(), area.left(), area.width(), w), along(event.client_y(), area.top(), area.height(), h)))
 }
 
 impl LayerWindow {
@@ -418,8 +431,12 @@ impl LayerWindow {
         let touch = event.pointer_type() == "touch";
         let send = |e| self.window.dispatch_event(e);
         match kind {
-            "pointermove" => send(WindowEvent::PointerMoved { position }),
+            "pointermove" => {
+                follow::travel(|at| on_screen(event).unwrap_or(at));
+                send(WindowEvent::PointerMoved { position });
+            }
             "pointerdown" => {
+                follow::pressed(position);
                 if let Some(m) = &*self.mapped.borrow() {
                     let _ = m.hit.set_pointer_capture(event.pointer_id());
                 }

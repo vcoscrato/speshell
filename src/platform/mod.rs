@@ -5,6 +5,7 @@ mod capture;
 pub mod clipboard;
 mod cursor;
 mod event_loop;
+mod follow;
 #[cfg(feature = "diagnostics")]
 pub mod frames;
 mod gamma;
@@ -19,10 +20,12 @@ mod spec;
 mod wallpaper;
 
 pub use capture::capture;
+use event_loop::screen_origin;
 pub use event_loop::{
     activation_token, caps_lock, gamma_supported, init, lock_session, lock_supported, on_exit, outputs, scale_of, screen_size, set_dim, set_night_light,
     set_wallpaper, settled, unlock_session,
 };
+pub use follow::{Follow, follow_pointer};
 pub use idle::{IdleWatch, idle_inhibit_supported, idle_inhibited, idle_inhibitor_active, idle_notify_supported, set_idle_inhibited, watch_idle};
 pub use listeners::{
     LockEvent, Rect, Shade, on_back, on_caps_lock, on_clicked, on_closed, on_dim_clicked, on_gamma_failed, on_lock, on_outputs_changed, on_wallpaper_shown,
@@ -64,7 +67,7 @@ use smithay_client_toolkit::{
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
-    seat::{SeatState, keyboard::Modifiers, pointer::ThemedPointer},
+    seat::{SeatState, keyboard::Modifiers, pointer::ThemedPointer, relative_pointer::RelativePointerState},
     shell::{
         WaylandSurface,
         wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
@@ -86,6 +89,7 @@ use wayland_protocols::{
             wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
             wp_fractional_scale_v1::{self, WpFractionalScaleV1},
         },
+        relative_pointer::zv1::client::zwp_relative_pointer_v1::ZwpRelativePointerV1,
         single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
         viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
     },
@@ -378,14 +382,15 @@ impl Platform for SlintPlatform {
 }
 
 enum Role {
-    Layer(LayerSurface),
+    /// A layer surface, and what the compositor was last asked for it.
+    Layer(LayerSurface, Terms),
     Lock(lock::LockSurface),
 }
 
 impl Role {
     fn wl_surface(&self) -> &WlSurface {
         match self {
-            Role::Layer(l) => l.wl_surface(),
+            Role::Layer(l, _) => l.wl_surface(),
             Role::Lock(l) => &l.surface,
         }
     }
@@ -419,7 +424,7 @@ impl Surf {
     }
 
     fn layer(&self) -> Option<&LayerSurface> {
-        if let Some(Mapped { role: Role::Layer(layer), .. }) = &self.mapped { Some(layer) } else { None }
+        if let Some(Mapped { role: Role::Layer(layer, _), .. }) = &self.mapped { Some(layer) } else { None }
     }
 
     fn lock(&self) -> Option<&lock::LockSurface> {
@@ -456,8 +461,9 @@ impl Surf {
     fn respec(&mut self, spec: &LayerSpec, compositor: &CompositorState) {
         self.adapter.spec_dirty.set(false);
         let asked = self.adapter.surface_size();
-        let Some(Mapped { role: Role::Layer(layer), size, .. }) = &self.mapped else { return };
-        apply_spec(layer, spec, asked, compositor);
+        let Some(Mapped { role: Role::Layer(layer, terms), size, .. }) = &mut self.mapped else { return };
+        let last = std::mem::replace(terms, Terms::new(spec, asked));
+        terms.ask(layer, Some(&last), compositor);
         // A side of 0 is the compositor's to give.
         let next = size.map(|(w, h)| (if asked.0 == 0 { w } else { asked.0 }, if asked.1 == 0 { h } else { asked.1 }));
         if next == *size {
@@ -641,6 +647,9 @@ pub struct Shell {
     still_sender: calloop::channel::Sender<Painted>,
     pub(super) outputs_changed: bool,
     pointer: Option<(WlSeat, ThemedPointer<()>)>,
+    /// Tells how far the pointer goes, wherever the window under it is.
+    relative: RelativePointerState,
+    relative_pointer: Option<ZwpRelativePointerV1>,
     /// The surface under the pointer, and the cursor set since the pointer came there.
     pointer_focus: Option<(WlSurface, Option<cursor::Cursor>)>,
     keyboard: Option<(WlSeat, wl_keyboard::WlKeyboard)>,
@@ -694,6 +703,8 @@ impl Shell {
             surfaces: Vec::new(),
             dim: None,
             pointer: None,
+            relative: RelativePointerState::bind(globals, &qh),
+            relative_pointer: None,
             pointer_focus: None,
             keyboard: None,
             keyboard_focus: None,
@@ -708,7 +719,8 @@ impl Shell {
     fn outputs(&self) -> Vec<event_loop::Output> {
         let output = |o| {
             let info = self.output_state.info(&o)?;
-            Some(event_loop::Output { name: info.name?, size: info.logical_size?, scale: output_scale(&self.output_state, &o, self.viewporter.is_some()) })
+            let scale = output_scale(&self.output_state, &o, self.viewporter.is_some());
+            Some(event_loop::Output { name: info.name?, at: info.logical_position.unwrap_or_default(), size: info.logical_size?, scale })
         };
         self.output_state.outputs().filter_map(output).collect()
     }
@@ -794,9 +806,10 @@ impl Shell {
                 let Some(output) = output_wanted(&self.output_state, spec.output.as_deref()) else { continue };
                 self.map_surf(i, output.as_ref(), spec.output.clone(), |shell, surface| {
                     let layer = shell.layer_shell.create_layer_surface(&shell.qh, surface, spec.layer, Some(spec.namespace.clone()), output.as_ref());
-                    apply_spec(&layer, &spec, adapter.surface_size(), &shell.compositor);
+                    let terms = Terms::new(&spec, adapter.surface_size());
+                    terms.ask(&layer, None, &shell.compositor);
                     layer.commit();
-                    Role::Layer(layer)
+                    Role::Layer(layer, terms)
                 });
             } else if !want && self.surfaces[i].mapped.is_some() {
                 self.unmap_surf(i);
@@ -1015,32 +1028,75 @@ fn output_wanted(outputs: &OutputState, name: Option<&str>) -> Option<Option<wl_
     name.map_or(Some(None), |name| output_named(outputs, name).map(Some))
 }
 
-fn apply_spec(layer: &LayerSurface, spec: &LayerSpec, size: (u32, u32), compositor: &CompositorState) {
-    layer.set_layer(spec.layer);
-    layer.set_anchor(spec.anchor);
-    layer.set_size(size.0, size.1);
-    let (margin, (top, right, bottom, left)) = (spec.margin, spec.room);
-    // The compositor counts the margin in the zone, so what the rim takes off one goes to the other.
-    let rim = if spec.anchor.contains(Anchor::TOP | Anchor::BOTTOM) {
-        left
-    } else if spec.anchor.contains(Anchor::TOP) {
-        top
-    } else {
-        bottom
-    };
-    layer.set_exclusive_zone(if spec.exclusive_zone > 0 { spec.exclusive_zone + rim } else { spec.exclusive_zone });
-    layer.set_margin(margin.0 - top, margin.1 - right, margin.2 - bottom, margin.3 - left);
-    layer.set_keyboard_interactivity(spec.keyboard);
-    let input = if !spec.input {
-        region(compositor, &[])
-    } else if spec.room != (0, 0, 0, 0) {
+/// What a layer surface asks of the compositor.
+struct Terms {
+    layer: Layer,
+    anchor: Anchor,
+    size: (u32, u32),
+    exclusive_zone: i32,
+    margin: (i32, i32, i32, i32),
+    keyboard: KeyboardInteractivity,
+    /// The part that takes the pointer; None for all of it.
+    input: Option<Vec<Rect>>,
+}
+
+impl Terms {
+    fn new(spec: &LayerSpec, size: (u32, u32)) -> Self {
+        let (margin, (top, right, bottom, left)) = (spec.margin, spec.room);
+        // The compositor counts the margin in the zone, so what the rim takes off one goes to the other.
+        let rim = if spec.anchor.contains(Anchor::TOP | Anchor::BOTTOM) {
+            left
+        } else if spec.anchor.contains(Anchor::TOP) {
+            top
+        } else {
+            bottom
+        };
         // A side the compositor gives the length of has no rim across it: past any screen will do.
         let within = |length: u32, rims: i32| if length == 0 { 1 << 16 } else { length as i32 - rims };
-        region(compositor, &[(left, top, within(size.0, left + right), within(size.1, top + bottom))])
-    } else {
-        None
-    };
-    layer.wl_surface().set_input_region(input.as_ref().map(Region::wl_region));
+        Self {
+            layer: spec.layer,
+            anchor: spec.anchor,
+            size,
+            exclusive_zone: if spec.exclusive_zone > 0 { spec.exclusive_zone + rim } else { spec.exclusive_zone },
+            margin: (margin.0 - top, margin.1 - right, margin.2 - bottom, margin.3 - left),
+            keyboard: spec.keyboard,
+            input: if !spec.input {
+                Some(Vec::new())
+            } else if spec.room != (0, 0, 0, 0) {
+                Some(vec![(left, top, within(size.0, left + right), within(size.1, top + bottom))])
+            } else {
+                None
+            },
+        }
+    }
+
+    /// Asks for what is new since `last`. Hyprland takes even the same keyboard terms as a reason to look
+    /// for the focus again, and lets go of the mouse's buttons as it does.
+    fn ask(&self, layer: &LayerSurface, last: Option<&Self>, compositor: &CompositorState) {
+        if last.is_none_or(|l| l.layer != self.layer) {
+            layer.set_layer(self.layer);
+        }
+        if last.is_none_or(|l| l.anchor != self.anchor) {
+            layer.set_anchor(self.anchor);
+        }
+        if last.is_none_or(|l| l.size != self.size) {
+            layer.set_size(self.size.0, self.size.1);
+        }
+        if last.is_none_or(|l| l.exclusive_zone != self.exclusive_zone) {
+            layer.set_exclusive_zone(self.exclusive_zone);
+        }
+        if last.is_none_or(|l| l.margin != self.margin) {
+            let (top, right, bottom, left) = self.margin;
+            layer.set_margin(top, right, bottom, left);
+        }
+        if last.is_none_or(|l| l.keyboard != self.keyboard) {
+            layer.set_keyboard_interactivity(self.keyboard);
+        }
+        if last.is_none_or(|l| l.input != self.input) {
+            let input = self.input.as_ref().and_then(|rects| region(compositor, rects));
+            layer.wl_surface().set_input_region(input.as_ref().map(Region::wl_region));
+        }
+    }
 }
 
 impl CompositorHandler for Shell {

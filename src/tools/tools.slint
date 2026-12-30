@@ -43,7 +43,6 @@ export global Dictation {
     callback set-text(string);
     callback set-editing(bool);
     callback drag-start();
-    callback drag-move(length, length);
     callback drag-end();
 }
 
@@ -83,6 +82,9 @@ export component DictationWindow inherits Window {
         dragger := TouchArea {
             mouse-cursor: Dictation.state.editing ? default : self.pressed ? grabbing : grab;
             pointer-event(event) => {
+                if event.kind == PointerEventKind.cancel {
+                    Dictation.drag-end();
+                }
                 if event.button != PointerEventButton.left {
                     return;
                 }
@@ -95,11 +97,6 @@ export component DictationWindow inherits Window {
                 if event.kind == PointerEventKind.down {
                     Dictation.drag-start();
                 } else if event.kind == PointerEventKind.up { Dictation.drag-end(); }
-            }
-            moved => {
-                if !Dictation.state.editing && self.pressed {
-                    Dictation.drag-move(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
-                }
             }
         }
         body := VerticalLayout {

@@ -4,6 +4,7 @@
 
 pub mod clipboard;
 mod events;
+mod follow;
 pub mod gl;
 pub mod input_method;
 mod listeners;
@@ -11,6 +12,7 @@ mod screens;
 mod spec;
 
 pub use events::*;
+pub use follow::{Follow, follow_pointer};
 pub use listeners::{LockEvent, Rect, Shade, on_back, on_caps_lock, on_closed, on_dim_clicked, on_gamma_failed, on_lock, on_outputs_changed, on_clicked, on_wallpaper_shown};
 pub use screens::{Host, OUTPUT, host, outputs, paste, scale_of, screen, screen_size, set_host, type_text};
 pub use spec::{LayerSpec, with_lock, with_spec};
@@ -31,7 +33,7 @@ use slint::{
 use wasm_bindgen::{JsCast, prelude::*};
 
 use listeners::{emit_lock, emit_outputs_changed};
-use screens::Mapped;
+use screens::{Mapped, screen_origin};
 use spec::{WindowKind, next_kind};
 
 thread_local! {

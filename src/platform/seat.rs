@@ -8,14 +8,16 @@ use smithay_client_toolkit::seat::{
     Capability, SeatHandler, SeatState,
     keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
     pointer::{PointerEvent, PointerEventKind, PointerHandler, ThemeSpec},
+    relative_pointer::{RelativeMotionEvent, RelativePointerHandler},
 };
 use smithay_client_toolkit::shell::WaylandSurface;
 use wayland_client::{
     Connection, Proxy, QueueHandle,
     protocol::{wl_keyboard, wl_pointer, wl_seat, wl_surface::WlSurface},
 };
+use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::ZwpRelativePointerV1;
 
-use super::{Shell, clipboard, cursor, event_loop, idle, input_method, listeners};
+use super::{Shell, clipboard, cursor, event_loop, follow, idle, input_method, listeners};
 
 impl Shell {
     /// Shows the cursor that the surface under the pointer wants, unless it shows.
@@ -113,6 +115,7 @@ impl SeatHandler for Shell {
             let (name, size) = cursor::theme_spec();
             if let Ok(ptr) = self.seat_state.get_pointer_with_theme::<Shell, ()>(qh, &seat, self.shm.wl_shm(), surface, ThemeSpec::Named { name: &name, size })
             {
+                self.relative_pointer = self.relative.get_relative_pointer(ptr.pointer(), qh).ok();
                 self.pointer = Some((seat, ptr));
             }
         }
@@ -127,6 +130,9 @@ impl SeatHandler for Shell {
             self.drop_keyboard_focus();
         }
         if capability == Capability::Pointer && self.pointer.take_if(|(owner, _)| *owner == seat).is_some() {
+            if let Some(relative) = self.relative_pointer.take() {
+                relative.destroy();
+            }
             self.pointer_focus = None;
             for s in self.surfaces.iter().filter(|s| s.mapped.is_some()) {
                 s.adapter.window.dispatch_event(WindowEvent::PointerExited);
@@ -221,6 +227,11 @@ impl PointerHandler for Shell {
                     WindowEvent::PointerScrolled { position, delta_x: delta(horizontal), delta_y: delta(vertical) }
                 }
             };
+            match slint_event {
+                WindowEvent::PointerPressed { position, .. } => follow::pressed(position),
+                WindowEvent::PointerMoved { position } => follow::seen(position),
+                _ => {}
+            }
             // Before what was clicked acts: it may open a window, which then has the keyboard.
             if matches!(slint_event, WindowEvent::PointerReleased { .. }) {
                 listeners::emit_clicked(&window.window);
@@ -228,5 +239,18 @@ impl PointerHandler for Shell {
             window.window.dispatch_event(slint_event);
         }
         self.apply_cursor();
+    }
+}
+
+impl RelativePointerHandler for Shell {
+    fn relative_pointer_motion(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &ZwpRelativePointerV1,
+        _: &wl_pointer::WlPointer,
+        went: RelativeMotionEvent,
+    ) {
+        follow::travel(|(x, y)| event_loop::on_outputs((x + went.delta.0, y + went.delta.1)));
     }
 }

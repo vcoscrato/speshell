@@ -329,6 +329,17 @@ fn apply_room() {
     });
 }
 
+/// The dictation card moves and grows by itself. Animated by Hyprland too, it would trail behind the pointer
+/// that drags it, and stretch with each new line. The rule's name has one take the place of the last.
+fn keep_card_still() {
+    let _ = slint::spawn_local(async {
+        let rule = "hl.layer_rule({ name = 'speshell-dictation', match = { namespace = 'speshell-dictation' }, no_anim = true })";
+        if let Err(e) = configure(rule).await {
+            eprintln!("speshell: {NAME}: {e}");
+        }
+    });
+}
+
 /// The config's Lua holds on to the rule, for this shell to take it back, or the next after a crash. One that is tried out
 /// beside it has its own.
 fn no_room() -> String {
@@ -376,6 +387,7 @@ fn on_event(line: &[u8]) {
         "configreloaded" => {
             DEVICE_LISTENERS.with(Listeners::notify);
             apply_room();
+            keep_card_still();
             RELOAD_LISTENERS.with(Listeners::notify);
         }
         "monitoradded" | "monitoraddedv2" | "monitorremoved" | "monitorremovedv2" => {
@@ -654,6 +666,7 @@ pub fn start() {
         }
     });
     apply_room();
+    keep_card_still();
     listen();
 }
 
