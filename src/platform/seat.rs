@@ -221,11 +221,11 @@ impl PointerHandler for Shell {
                     WindowEvent::PointerScrolled { position, delta_x: delta(horizontal), delta_y: delta(vertical) }
                 }
             };
-            let clicked = matches!(slint_event, WindowEvent::PointerReleased { .. });
-            window.window.dispatch_event(slint_event);
-            if clicked {
+            // Before what was clicked acts: it may open a window, which then has the keyboard.
+            if matches!(slint_event, WindowEvent::PointerReleased { .. }) {
                 listeners::emit_clicked(&window.window);
             }
+            window.window.dispatch_event(slint_event);
         }
         self.apply_cursor();
     }

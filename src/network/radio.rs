@@ -9,6 +9,7 @@ use async_io::Async;
 use futures_lite::AsyncReadExt;
 
 use crate::core::ipc;
+use crate::launcher::Ask;
 use crate::notifications::osd;
 
 const DEVICE: &str = "/dev/rfkill";
@@ -67,6 +68,12 @@ fn heard(event: Event) {
         osd::show("airplane", if on { "Airplane mode on" } else { "Airplane mode off" }, "");
     }
     super::nm::publish();
+}
+
+/// What the launcher finds.
+pub fn asks() -> Option<Ask> {
+    let switch = |on| if set(on, true) { Ok(()) } else { Err("The radios couldn’t be switched.".into()) };
+    available().then(|| Ask::switch("airplane", "Airplane mode", airplane(), switch).words("wireless radio offline flight"))
 }
 
 fn command(args: &str) -> Option<String> {

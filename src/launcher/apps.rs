@@ -77,7 +77,7 @@ impl<K: Hash + Eq, V, const CAP: usize> Lru<K, V, CAP> {
     }
 }
 
-fn lower(text: &str) -> String {
+pub(super) fn lower(text: &str) -> String {
     text.chars()
         .flat_map(char::to_lowercase)
         .map(|c| match c {
@@ -118,6 +118,16 @@ fn subsequence_spread(text: &str, word: &str) -> Option<i32> {
     needle.try_fold(0, |gaps, ch| Some(gaps + chars.position(|c| c == ch)? as i32))
 }
 
+fn word_starts(text: &str) -> impl Iterator<Item = usize> {
+    let mut inside = false;
+    text.char_indices().filter_map(move |(at, c)| (!std::mem::replace(&mut inside, c.is_alphanumeric()) && inside).then_some(at))
+}
+
+/// Whether each of the words begins one in `text`, which is `lower`.
+pub(super) fn begins_each(text: &str, words: &[String]) -> bool {
+    words.iter().all(|word| word_starts(text).any(|start| text[start..].starts_with(word.as_str())))
+}
+
 fn find(hay: &str, needle: &str) -> Option<usize> {
     hay.find(needle).map(|b| hay[..b].chars().count())
 }
@@ -135,7 +145,8 @@ impl Terms {
         Self { name: lower(name), generic: lower(generic), initials: initials(name), search: lower(search) }
     }
 
-    fn score(&self, words: &[String]) -> i32 {
+    /// How far these words are from it, -1 if they aren't in it. A `loose` one may have letters missing.
+    fn score(&self, words: &[String], loose: bool) -> i32 {
         if words.is_empty() {
             return 1000;
         }
@@ -154,7 +165,8 @@ impl Terms {
                 80 + i as i32
             } else if let Some(i) = find(&self.search, word) {
                 140 + i as i32
-            } else if len >= 3
+            } else if loose
+                && len >= 3
                 && let Some(spread) = subsequence_spread(&self.name, word)
             {
                 400 + spread
@@ -174,12 +186,49 @@ pub(super) struct Extra {
     id: String,
     bonus: f64,
     terms: Terms,
+    found: Found,
+}
+
+/// What it takes to find something.
+#[derive(Clone, Copy)]
+pub(super) enum Found {
+    Easily,
+    /// After the apps and windows that match as well, and never by a letter or two or with some missing: an Enter
+    /// too soon isn't to put the computer to sleep.
+    Asked,
+    /// After all that is found by its name or a keyword, by the words that begin in it. Nearly any letters are
+    /// somewhere in a long text.
+    Written,
+}
+
+/// The least letters that find what the shell does or what someone wrote.
+pub(super) const ENOUGH: usize = 3;
+
+pub(super) fn letters(words: &[String]) -> usize {
+    words.iter().map(|w| w.chars().count()).sum()
 }
 
 impl Extra {
     pub fn new(scope: Scope, row: ResultRow, id: String, title: &str, detail: &str, keywords: &str, bonus: f64) -> Self {
         let searchable = format!("{title} {detail} {keywords}");
-        Self { scope, row, id, bonus, terms: Terms::new(title, detail, &searchable) }
+        Self { scope, row, id, bonus, terms: Terms::new(title, detail, &searchable), found: Found::Easily }
+    }
+
+    pub fn when(self, found: Found) -> Self {
+        Self { found, ..self }
+    }
+
+    fn score(&self, words: &[String]) -> i32 {
+        match self.found {
+            Found::Easily => self.terms.score(words, true),
+            _ if letters(words) < ENOUGH => -1,
+            Found::Asked => match self.terms.score(words, false) {
+                -1 => -1,
+                score => score + 20,
+            },
+            Found::Written if begins_each(&self.terms.search, words) => 300,
+            Found::Written => -1,
+        }
     }
 
     /// Whether its text holds every word, as a search through content wants.
@@ -406,11 +455,11 @@ pub(super) fn search_with_extras(
         matches.push((score as f64 - boost - bonus, launches, score, hit));
     };
     for (i, app) in apps.iter().enumerate() {
-        push(&app.id, app.terms.score(&words), 0.0, Hit::App(i));
+        push(&app.id, app.terms.score(&words, true), 0.0, Hit::App(i));
     }
     for (i, extra) in extras.iter().enumerate() {
         if include(extra.scope) {
-            push(&extra.id, extra.terms.score(&words), extra.bonus, Hit::Extra(i));
+            push(&extra.id, extra.score(&words), extra.bonus, Hit::Extra(i));
         }
     }
     let name_of = |hit: Hit| match hit {

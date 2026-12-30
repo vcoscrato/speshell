@@ -16,6 +16,7 @@ use crate::core::{
     settings::{self, PowerMode as Mode},
     watch, windows,
 };
+use crate::launcher::Ask;
 use crate::notifications;
 use crate::{PanelName, PowerState, SessionAction};
 
@@ -179,13 +180,35 @@ fn run(action: SessionAction) -> bool {
             SessionAction::Restart => (session::manager("Reboot").await, "Could not restart the system."),
             SessionAction::PowerOff => (session::manager("PowerOff").await, "Could not power off the system."),
         };
-        set_phase(match done {
-            Ok(()) => Phase::Idle,
-            Err(e) if e.is_empty() => Phase::Failed(failure.into()),
-            Err(e) => Phase::Failed(e),
-        });
+        let Err(why) = done else { return set_phase(Phase::Idle) };
+        // The panel says so where it shows. Asked by a key or the launcher, nobody has it open.
+        if !panels::shows(PanelName::Power) {
+            notifications::notice("power", failure, &why, true, false);
+        }
+        set_phase(Phase::Failed(if why.is_empty() { failure.into() } else { why }));
     });
     true
+}
+
+/// What the launcher finds.
+pub fn asks() -> Vec<Ask> {
+    let act = |icon, name, action| Ask::new(icon, name, name, move || if run(action) { Ok(()) } else { Err("Another power action is running.".into()) });
+    let mut asks = vec![
+        act("lock", "Lock", SessionAction::Lock).words("screen"),
+        act("sleep", "Sleep", SessionAction::Sleep).words("suspend"),
+        act("restart", "Restart", SessionAction::Restart).words("reboot").sure(),
+        act("power", "Power off", SessionAction::PowerOff).words("shutdown shut down turn off").sure(),
+        act("logout", "Log out", SessionAction::LogOut).words("logout sign out exit").sure(),
+    ];
+    if session::can_hibernate() {
+        asks.push(act("hibernate", "Hibernate", SessionAction::Hibernate));
+    }
+    let awake = |on| {
+        idle::set_keep_awake(on);
+        Ok(())
+    };
+    asks.push(Ask::switch("awake", "Keep awake", idle::keep_awake(), awake).words("caffeine idle"));
+    asks
 }
 
 async fn log_out() -> Result<(), String> {
@@ -201,7 +224,6 @@ async fn sleep(method: &str) -> Result<(), String> {
     idle::about_to_sleep();
     if let Err(why) = crate::lock::locked_for_sleep().await {
         eprintln!("speshell: {method}: {why}");
-        crate::notifications::notice("sleep", "The system stays awake", &why, true, false);
         return Err(why);
     }
     session::manager(method).await

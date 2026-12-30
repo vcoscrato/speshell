@@ -10,6 +10,7 @@ use crate::bar::panels;
 use crate::core::{compositor, ipc, windows};
 use crate::{PanelName, platform, themes};
 use backlight::Kind;
+pub use night::asks;
 use slint::{ComponentHandle, Image, Model};
 
 pub const BRIGHTNESS: ipc::Command = ipc::Command::new("brightness", "[get | up | down | set PERCENT | keyboard]", backlight::command).public("").early();

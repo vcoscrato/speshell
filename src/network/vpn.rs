@@ -16,8 +16,10 @@ use futures_lite::{AsyncReadExt, AsyncWriteExt};
 use slint::{SharedString, VecModel};
 
 use super::nm;
+use crate::bar::panels;
 use crate::core::{self, bus, windows};
-use crate::{VpnItem, VpnPrompt, VpnPromptKind};
+use crate::launcher;
+use crate::{PanelName, VpnItem, VpnPrompt, VpnPromptKind};
 
 enum Kind {
     Connect,
@@ -105,6 +107,25 @@ async fn saved(uuid: &str, key: &str) -> String {
         .filter(|out| out.status.success())
         .map(|out| String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_owned())
         .unwrap_or_default()
+}
+
+/// What the launcher finds. The panel opens too: it may ask to log in, and says how it goes.
+pub fn asks() -> Vec<launcher::Ask> {
+    let ask = |(profile, state): (nm::Profile, u32)| {
+        let (up, uuid) = (state == 2, profile.uuid);
+        let switch = move || {
+            if up {
+                disconnect(&uuid);
+            } else {
+                connect(&uuid, false);
+            }
+            panels::open_at(PanelName::Network, "", None);
+            Ok(())
+        };
+        let (does, about) = if up { ("Disconnect", "VPN  ·  Connected") } else { ("Connect", "VPN") };
+        launcher::Ask::new("vpn", profile.id, does, switch).about(about).words("vpn network")
+    };
+    nm::vpns().into_iter().map(ask).collect()
 }
 
 pub fn connect(uuid: &str, fresh: bool) {

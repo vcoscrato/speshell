@@ -16,6 +16,7 @@ use slint::{ModelRc, VecModel};
 use crate::bar::panels;
 use crate::components::sync_rows;
 use crate::core::{files, ipc, windows};
+use crate::launcher::Ask;
 use crate::{PanelName, TimerChipData, TimersState};
 
 const LONGEST_SECS: u64 = 24 * 3600;
@@ -147,6 +148,32 @@ fn parse_timer(text: &str, now: DateTime<Local>) -> (u64, String) {
     }
     let (seconds, name) = bare.unwrap_or((0, &words));
     (seconds, name.join(" "))
+}
+
+/// The seconds and the name of the timer a search asks for: one that begins with a length and its unit, or says "timer".
+fn asked(query: &str) -> Option<(u64, String)> {
+    let mut words: Vec<&str> = query.split_whitespace().collect();
+    let all = words.len();
+    words.retain(|w| !w.eq_ignore_ascii_case("timer"));
+    let has_unit = |at: usize| words.get(at).is_some_and(|w| parse_duration(w) > 0 && w.contains(|c: char| c.is_ascii_alphabetic()));
+    let has_length = || has_unit(0) || words.len() > 1 && parse_duration(&words[..2].join(" ")) > 0 && !words[1].starts_with(|c: char| c.is_ascii_digit());
+    if words.len() == all && !has_length() {
+        return None;
+    }
+    Some(parse_timer(&words.join(" "), Local::now())).filter(|(seconds, _)| *seconds > 0)
+}
+
+/// The timer a search of the launcher asks for, to start at once.
+pub fn ask(query: &str) -> Option<Ask> {
+    let (seconds, name) = asked(query)?;
+    let length = format_duration(seconds);
+    let title = if name.is_empty() { format!("{length} timer") } else { format!("{length} timer for {name}") };
+    let ends = (Local::now() + Duration::from_secs(seconds)).format("Ends at %H:%M").to_string();
+    let start = move || {
+        begin(None, &name, seconds);
+        Ok(())
+    };
+    Some(Ask::new("timer", title, "Start", start).about(ends))
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -616,6 +643,17 @@ mod tests {
             assert_eq!(label, name.trim_end());
         }
         assert_eq!(parse_timer("   ", now), (0, String::new()));
+    }
+
+    #[test]
+    fn a_search_asks_for_a_timer_only_by_a_length_or_its_name() {
+        assert_eq!(asked("25 min tea"), Some((1500, "tea".into())));
+        assert_eq!(asked("1h30"), Some((5400, String::new())));
+        assert_eq!(asked("timer 20"), Some((1200, String::new())));
+        assert_eq!(asked("5 minute timer"), Some((300, String::new())));
+        for other in ["7zip", "3 days", "2048", "tea", "timer", "timers 5", "10 downing street"] {
+            assert_eq!(asked(other), None, "{other}");
+        }
     }
 
     #[test]

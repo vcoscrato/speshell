@@ -11,6 +11,8 @@ export struct AgendaRow {
     now: bool,
     soon: bool,
     over: bool,
+    // Whether there is a note about it.
+    noted: bool,
 }
 
 export struct AgendaState {
@@ -34,6 +36,7 @@ export global Agenda {
     in property <AgendaState> state;
     in property <[AgendaRow]> rows;
     callback join(int);
+    callback take-notes(int);
     callback join-soon();
     // How high an event is, and what couldn't be loaded, under them.
     out property <length> row-height: max(48px, Theme.line-title + Theme.line-caption + Theme.spacing-medium);
@@ -43,6 +46,7 @@ export global Agenda {
 component EventRow inherits Rectangle {
     in property <AgendaRow> event;
     callback join();
+    callback take-notes();
     touch := TouchArea { }
     HorizontalLayout {
         spacing: Theme.spacing-medium;
@@ -59,6 +63,13 @@ component EventRow inherits Rectangle {
             alignment: center; horizontal-stretch: 1; opacity: root.event.over ? 0.55 : 1;
             title := Label { role: LabelRole.title; text: root.event.title; min-width: 0px; }
             if root.event.place != "": Label { role: LabelRole.caption; text: root.event.place; min-width: 0px; }
+        }
+        IconButton {
+            property <bool> shown: root.event.noted || touch.has-hover || self.hovered || self.focused;
+            cross-axis-self-alignment: center; icon: "notes"; label: "Notes"; opacity: self.shown ? 1 : 0;
+            tint: root.event.noted ? Theme.highlight : self.hovered ? Theme.text : Theme.subtext;
+            animate opacity { duration: Theme.anim-fast; }
+            clicked => { root.take-notes(); }
         }
         if root.event.call: Button {
             cross-axis-self-alignment: center; text: "Join"; icon: "video"; kind: root.event.soon ? ButtonKind.primary : ButtonKind.secondary;
@@ -108,7 +119,7 @@ export component DayAgenda inherits VerticalLayout {
         changed current => { self.settle(); }
         changed count => { self.settle(); }
         changed max-height => { self.settle(); }
-        for event[i] in Agenda.rows: EventRow { height: root.row-height; event: event; join => { Agenda.join(i); } }
+        for event[i] in Agenda.rows: EventRow { height: root.row-height; event: event; join => { Agenda.join(i); } take-notes => { Agenda.take-notes(i); } }
     }
     if Agenda.state.trouble != "": Label { role: LabelRole.caption; text: Agenda.state.trouble; wrap: word-wrap; }
 }

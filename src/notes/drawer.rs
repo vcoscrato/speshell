@@ -6,7 +6,7 @@ use std::{
     rc::Rc,
 };
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::{
@@ -113,6 +113,12 @@ fn matches(text: &str, query: &str) -> Vec<NoteMatch> {
     hits
 }
 
+pub(super) fn write_at(byte: usize) {
+    if let Some(w) = window() {
+        w.invoke_write_at(byte as i32);
+    }
+}
+
 pub(super) fn dirty(value: bool) {
     if let Some(w) = window() {
         w.set_dirty(value);
@@ -123,7 +129,7 @@ pub(super) fn update(reload: bool) {
     let Some(w) = window() else { return };
     let old = w.get_current();
     let position = w.invoke_position();
-    let (text, saved) = super::with(|st| {
+    let (text, saved, listed) = super::with(|st| {
         let saved = POSITIONS.with_borrow_mut(|positions| {
             if reload && old != st.current.as_str() && st.has(&old) {
                 positions.insert(old.to_string(), position.clone());
@@ -131,15 +137,21 @@ pub(super) fn update(reload: bool) {
             positions.retain(|name, _| st.has(name));
             positions.remove(&st.current)
         });
-        TABS.with(|m| crate::components::sync_rows(m, st.tabs.iter().map(SharedString::from).collect()));
+        let tabs: Vec<_> = st.tabs.iter().map(SharedString::from).collect();
+        let listed = TABS.with(|m| !m.iter().eq(tabs.iter().cloned()));
+        TABS.with(|m| crate::components::sync_rows(m, tabs));
         crate::slint_set!(w,
             set_loaded => st.phase == super::Phase::Ready, set_dirty => st.dirty(),
             set_current => st.current.as_str().into(), set_error => st.error.as_str().into(),
             set_pending_delete => st.pending_delete.as_ref().map_or("", |d| &d.name).into(),
             set_index => st.tabs.iter().position(|n| *n == st.current).unwrap_or(0) as i32,
         );
-        (reload.then(|| (st.text.clone(), st.phase == super::Phase::Ready && st.previews.contains(&st.current))), saved)
+        (reload.then(|| (st.text.clone(), st.phase == super::Phase::Ready && st.previews.contains(&st.current))), saved, listed)
     });
+    // The events show which have a note.
+    if listed {
+        crate::clock::publish();
+    }
     if let Some((text, preview)) = text {
         let pos = if old == w.get_current() { position } else { saved.unwrap_or(NotePosition { caret: i32::MAX, ..Default::default() }) };
         w.invoke_load(text, pos, preview);

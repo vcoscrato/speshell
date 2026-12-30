@@ -3,6 +3,7 @@
 
 mod actions;
 pub mod apps;
+mod asks;
 mod calc;
 mod preview;
 mod search;
@@ -21,6 +22,7 @@ use crate::themes::{self, fx};
 use crate::tools::{Tool, UNMAPPED};
 use crate::{LauncherScope, LauncherWindow, PanelName};
 
+pub use asks::Ask;
 use preview::{Preview, preview_selected};
 use search::{Action, Search};
 
@@ -438,6 +440,15 @@ fn activate(i: i32, secondary: bool) {
             launch::in_terminal("speshell-system", &[engine, verb.into(), "--hold".into()], None);
         }
         Action::Note(name) => crate::notes::open(&screen(), &name),
+        Action::NoteLine(line) => crate::notes::open_line(&screen(), &line),
+        Action::Ask { sure, run } => {
+            if sure && !l.search.borrow_mut().asked_again(i as usize) {
+                return;
+            }
+            if let Err(why) = run() {
+                crate::notifications::toast("That didn’t work", &why, &[], None);
+            }
+        }
         Action::NewTimer => crate::clock::timers::create_and_open(&screen()),
         Action::Dashboard => crate::bar::panels::open_dashboard(PanelName::None, &screen()),
         Action::Panel(name) => crate::bar::panels::open_at(name, &screen(), None),

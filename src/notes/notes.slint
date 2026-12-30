@@ -153,6 +153,12 @@ export component NotesWindow inherits Window {
         preview-pane.content-y = pos.preview-scroll;
         root.resume-view();
     }
+    // Puts the caret there. A note kept as a preview is one again the next time.
+    public function write-at(byte: int) {
+        root.previewing = false;
+        root.resume-view();
+        editor.set-selection-offsets(byte, byte);
+    }
     public function enter() {
         exiting.stop();
         root.entered = true;

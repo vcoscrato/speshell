@@ -46,7 +46,8 @@ The bar and the dashboard share their buttons and panels. Use either, or both.
   beside its windows.
 - In either, scroll on the speaker or the microphone to change its level, and right-click to cycle devices. Right-click
   the keyboard layout to switch to the next one. The bell has a dot when something is new.
-- **Super+Space** opens the launcher. Type to find anything. `=` calculates, `?` searches the web and `!` lists shortcuts.
+- **Super+Space** opens the launcher. Type to find anything, down to a line of a note, or what you want done: `mute`,
+  `25 min tea`, a speaker to switch to, a meeting to join. `=` calculates, `?` searches the web and `!` lists shortcuts.
 - **Super+N** opens your notes, kept as text files in `~/.local/share/speshell/notes`.
 - **Super+D** dictates. Press again to review, and again to type it. The launcher finds your last five
   under "dictation" until you log out, even those you discarded.

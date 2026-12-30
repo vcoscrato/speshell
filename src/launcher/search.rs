@@ -4,6 +4,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 use slint::{Image, Model, ModelRc, VecModel};
@@ -11,6 +12,7 @@ use slint::{Image, Model, ModelRc, VecModel};
 use super::{
     actions,
     apps::{self, Extra},
+    asks::{self, Run},
     calc,
     preview::Picture,
 };
@@ -40,6 +42,7 @@ pub(super) enum Action {
     Dictation(String),
     Terminal(String),
     Note(String),
+    NoteLine(crate::notes::Line),
     Panel(PanelName),
     Dashboard,
     App(usize),
@@ -54,6 +57,11 @@ pub(super) enum Action {
     /// Changes between the theme's light and dark versions.
     SwitchVersion,
     NewTimer,
+    /// Does what a feature lists in its `asks`, a `sure` one at the second Enter.
+    Ask {
+        sure: bool,
+        run: Run,
+    },
     Web(String),
     Complete(String),
     NonActivatable,
@@ -104,6 +112,10 @@ pub(super) struct Search {
     parent: Option<Parent>,
     commands: Vec<CommandSpec>,
     extras: Vec<Extra>,
+    /// What the notes say, read once a search is long enough to look in them: each line as `apps::lower` has it.
+    written: Option<Vec<(String, crate::notes::Line)>>,
+    /// The row that waits for a second Enter, and since when.
+    asked: Option<(usize, Instant)>,
     library: Library,
     /// The section indexed only while it shows (Clipboard, Themes or Wallpapers), if one is.
     indexed: Option<Scope>,
@@ -350,6 +362,22 @@ impl Search {
     /// Lets go of the rows only a section that shows needs, such as the clipboard's.
     pub fn close(&mut self) {
         self.forget_section();
+        self.written = None;
+    }
+
+    /// Whether this row was asked for once already. Else its button asks whether to.
+    pub fn asked_again(&mut self, index: usize) -> bool {
+        // Both clicks of a double one are the first time.
+        const DOUBLE: Duration = Duration::from_millis(400);
+        if let Some((_, since)) = self.asked.filter(|(row, _)| *row == index) {
+            return since.elapsed() > DOUBLE;
+        }
+        if let Some(mut row) = self.model.row_data(index) {
+            row.primary = format!("{} now?", row.primary).into();
+            self.model.set_row_data(index, row);
+            self.asked = Some((index, Instant::now()));
+        }
+        false
     }
 
     pub fn refresh(&mut self, window: &LauncherWindow) {
@@ -362,6 +390,7 @@ impl Search {
         self.extras.extend(actions::panels());
         self.extras.extend(actions::notes());
         self.extras.extend(actions::theme_finds(&self.library));
+        self.extras.extend(asks::all());
         let has = |scope| self.commands.iter().any(|c| matches!(c.action, Action::Browse(s) if s == scope));
         let sections = [
             (Scope::Apps, "Apps", "apps", true),
@@ -569,11 +598,25 @@ impl Search {
             calc::CalcResult::Err { error } => return vec![row("Invalid expression", &error, "alert", "CALC", Action::NonActivatable)],
             calc::CalcResult::NotCandidate => {}
         }
-        let hits = self.matches(scope, trimmed, to_fetch);
+        let mut hits = self.matches(scope, trimmed, to_fetch);
+        hits.splice(0..0, crate::clock::timers::ask(trimmed).map(|ask| ask.row()));
+        hits.extend(self.note_lines(trimmed));
         if hits.is_empty() && !trimmed.is_empty() {
             return web_search_result(trimmed, config);
         }
         hits
+    }
+
+    /// The first lines of the notes with these words, after everything found by its name.
+    fn note_lines(&mut self, query: &str) -> Vec<ResultRow> {
+        const MOST: usize = 5;
+        let words = apps::words(query);
+        if apps::letters(&words) < apps::ENOUGH {
+            return Vec::new();
+        }
+        let read = || crate::notes::lines().map(|line| (apps::lower(&line.said), line)).collect();
+        let found = self.written.get_or_insert_with(read).iter().filter(|(text, _)| apps::begins_each(text, &words));
+        found.take(MOST).map(|(_, line)| row(&line.said, &format!("In {}", line.note), "notes", "LINE", Action::NoteLine(line.clone()))).collect()
     }
 
     pub fn run(&mut self, query: &str, window: &LauncherWindow) {
@@ -601,6 +644,7 @@ impl Search {
         );
         super::preview::reuse_thumbnails(&mut rows, &shown);
         self.shown = shown;
+        self.asked = None;
         self.model.set_vec(rows);
         super::preview_selected(self, window.get_selected());
         fetch_icons(to_fetch);
@@ -652,6 +696,7 @@ mod tests {
                 Extra::new(Scope::All, panel, "display".into(), "Display settings", "", "screen", 0.0),
                 Extra::new(Scope::Themes, theme, "fire".into(), "Fire", "", "theme", 0.0),
             ],
+            written: Some(Vec::new()),
             ..Default::default()
         };
         let mut titles = |scope, query: &str| {
@@ -694,7 +739,7 @@ mod tests {
             spec("wallpaper", Action::Browse(Scope::Wallpapers)),
             spec("mirror", Action::Mirror),
         ];
-        let mut search = Search { extras: command_entries(&config, &commands), commands, ..Default::default() };
+        let mut search = Search { extras: command_entries(&config, &commands), commands, written: Some(Vec::new()), ..Default::default() };
         search.extras.push(Extra::new(Scope::All, bang_row("yt"), "yt".into(), "yt", "", "", 0.0));
         let results = search.results(Scope::Commands, &config, &mut vec![]);
         assert_eq!(results.iter().map(|(r, _)| r.title.as_str()).collect::<Vec<_>>(), ["apply", "update", "Watch logs"]);

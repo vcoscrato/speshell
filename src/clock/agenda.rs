@@ -20,6 +20,7 @@ use slint::{ModelRc, VecModel};
 use super::ics::{self, Event};
 use crate::components::sync_rows;
 use crate::core::{self, Task, files, launch, paths, settings, windows};
+use crate::launcher::Ask;
 use crate::{AgendaRow, AgendaState};
 
 /// How many minutes before an event the bar shows it, and how long after it began.
@@ -193,6 +194,10 @@ fn date(day: NaiveDate) -> Date {
     Date::constant(day.year() as i16, day.month() as i8, day.day() as i8)
 }
 
+fn chrono_date(day: Date) -> NaiveDate {
+    NaiveDate::from_ymd_opt(day.year().into(), day.month() as u32, day.day() as u32).unwrap_or_default()
+}
+
 /// Whole minutes until it begins, the one that is running counted.
 fn until(e: &Event, now: &ZonedDateTime) -> i64 {
     (e.start.timestamp().as_second() - now.timestamp().as_second() + 59).div_euclid(60)
@@ -246,7 +251,43 @@ impl State {
     }
 }
 
-fn row(e: &Event, now: &ZonedDateTime, day: Date) -> AgendaRow {
+/// How a day is called, seen from today.
+fn day_name(day: Date, today: Date) -> String {
+    match day.since(today).map_or(0, |d| d.get_days()) {
+        0 => "Today".into(),
+        1 => "Tomorrow".into(),
+        2..7 => day.strftime("%A").to_string(),
+        _ => day.strftime("%A, %-d %B").to_string(),
+    }
+}
+
+/// What the launcher finds: the next of each event to come. One of today is joined, another opens its day.
+pub fn asks() -> Vec<Ask> {
+    let now = ZonedDateTime::now();
+    let today = now.date();
+    let mut seen = HashSet::new();
+    let coming: Vec<Event> = with(|s| s.events.iter().filter(|e| !e.alone && e.end > now && seen.insert(e.title.clone())).cloned().collect());
+    let ask = |e: Event| {
+        let day = e.start.date().max(today);
+        let when = if e.all_day || e.start.date() < today { day_name(day, today) } else { format!("{} at {}", day_name(day, today), hour(&e.start)) };
+        let call = e.link.is_some() && day == today;
+        let about = if e.link.is_some() || e.place.is_empty() { when.clone() } else { format!("{when}  ·  {}", e.place) };
+        let words = format!("{when} {} calendar event meeting", e.place);
+        let title = e.title.clone();
+        let run = move || {
+            if call {
+                join(Some(e.clone()))
+            } else {
+                super::open_day(chrono_date(day))
+            }
+            Ok(())
+        };
+        Ask::new("calendar", title, if call { "Join" } else { "Open" }, run).about(about).words(words).written()
+    };
+    coming.into_iter().map(ask).collect()
+}
+
+fn row(e: &Event, now: &ZonedDateTime, day: Date, notes: &[String]) -> AgendaRow {
     let whole = e.all_day || e.start.date() < day && day < e.last_day();
     let (from, to) = if whole {
         ("All day".into(), String::new())
@@ -264,6 +305,7 @@ fn row(e: &Event, now: &ZonedDateTime, day: Date) -> AgendaRow {
         now: !e.all_day && e.start <= *now && *now < e.end,
         soon: !e.all_day && e.end > *now && until(e, now) <= SOON.0,
         over: e.alone || e.end <= *now,
+        noted: crate::notes::about(&e.title, notes),
     }
 }
 
@@ -285,7 +327,8 @@ pub fn publish(first: NaiveDate, day: NaiveDate) {
         let today = now.date();
         s.cover(date(first), today);
         s.listed = s.on(day).cloned().collect();
-        let rows: Vec<AgendaRow> = s.listed.iter().map(|e| row(e, &now, day)).collect();
+        let notes = if s.listed.is_empty() { Vec::new() } else { crate::notes::titles() };
+        let rows: Vec<AgendaRow> = s.listed.iter().map(|e| row(e, &now, day, &notes)).collect();
         let current = rows.iter().position(|r| !r.over).unwrap_or(rows.len()) as i32;
         sync_rows(&s.rows, rows);
         let name = |d: Date| match d.since(today).map_or(0, |d| d.get_days()) {
@@ -342,6 +385,12 @@ fn join(event: Option<Event>) {
     super::publish();
 }
 
+/// Opens the note about an event, the same one each time it repeats.
+fn take_notes(event: Option<Event>) {
+    let Some(event) = event else { return };
+    crate::notes::open_about(&crate::bar::panels::screen(), &event.title);
+}
+
 fn adopt(s: &settings::Settings) {
     let wanted = &s.clock.calendars;
     let changed = with(|state| {
@@ -380,6 +429,7 @@ pub fn start() {
         crate::slint_set!(w.global::<crate::Agenda>(),
             set_rows => ModelRc::from(rows.clone()),
             on_join => |i| join(with(|s| s.listed.get(i as usize).cloned())),
+            on_take_notes => |i| take_notes(with(|s| s.listed.get(i as usize).cloned())),
             on_join_soon => || join(with(|s| s.soon.clone())),
         );
     });

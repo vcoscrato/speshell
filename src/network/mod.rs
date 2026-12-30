@@ -12,6 +12,7 @@ mod vpn;
 use crate::PanelName;
 use crate::bar::panels;
 use crate::core::{ipc, windows};
+use crate::launcher::Ask;
 
 fn command(args: &str) -> Option<String> {
     let words: Vec<&str> = args.split_whitespace().collect();
@@ -59,6 +60,11 @@ fn shown(shown: bool) {
     if shown {
         tailscale::refresh();
     }
+}
+
+/// What the launcher finds: airplane mode, the paired devices and the VPNs.
+pub fn asks() -> Vec<Ask> {
+    radio::asks().into_iter().chain(bluetooth::asks()).chain(vpn::asks()).collect()
 }
 
 /// Airplane mode and its command, which work with an invalid config.ini too.

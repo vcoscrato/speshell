@@ -18,7 +18,10 @@ use slint::{Image, Model, ModelRc, SharedString, VecModel};
 use crate::bar::panels;
 use crate::core::icon_theme::{self, Decoded};
 use crate::core::{Task, compositor, files, ipc, paths, settings, spawn, windows};
-use crate::launcher::apps::{self, App};
+use crate::launcher::{
+    Ask,
+    apps::{self, App},
+};
 use crate::{Action, ButtonKind, NotificationItem, NotificationsState, PanelName, Toast};
 use server::{Incoming, Picture, Reason};
 
@@ -802,6 +805,15 @@ pub fn set_dnd(on: bool) {
     if let Err(e) = files::write_atomic(&state_path(), serde_json::json!({ "dndEnabled": on }).to_string()) {
         eprintln!("speshell: could not save Do Not Disturb: {e}");
     }
+}
+
+/// What the launcher finds.
+pub fn asks() -> Vec<Ask> {
+    let set = |on| {
+        set_dnd(on);
+        Ok(())
+    };
+    vec![Ask::switch(if do_not_disturb() { "bell" } else { "bell-off" }, "Do Not Disturb", do_not_disturb(), set).words("dnd silence quiet notifications")]
 }
 
 fn command(args: &str) -> Option<String> {

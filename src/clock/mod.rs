@@ -2,6 +2,7 @@
 mod agenda;
 mod ics;
 pub mod timers;
+pub use agenda::asks;
 
 use std::{
     cell::{Cell, RefCell},
@@ -74,9 +75,17 @@ fn clock() -> Option<Rc<ClockPart>> {
 }
 
 /// Shows the time and what's on again.
-fn publish() {
+pub fn publish() {
     if let Some(part) = clock() {
         part.publish();
+    }
+}
+
+/// Opens the panel at a day.
+fn open_day(day: NaiveDate) {
+    panels::open_at(PanelName::Clock, "", None);
+    if let Some(part) = clock() {
+        part.choose(Some(day));
     }
 }
 

@@ -106,7 +106,7 @@ pub(super) fn state() -> Option<Open> {
 }
 
 /// The screen the window is on, "" while it is closed.
-fn screen() -> String {
+pub fn screen() -> String {
     state().map_or_else(String::new, |o| o.screen)
 }
 
@@ -326,8 +326,11 @@ fn come_forward() {
     if crate::notes::placed().is_some_and(|(on, _)| on != screen()) {
         crate::notes::close();
     }
+    // Its buttons stay as they are: new ones would lose the click that is on one.
     if behind::raise("panels") {
-        follow();
+        if let Some(window) = window() {
+            place(&window);
+        }
         crate::notes::follow();
     }
 }

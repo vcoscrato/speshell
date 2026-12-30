@@ -10,6 +10,8 @@ use crate::core::{
     bus::{self, Follow, Mirror, Part},
     ipc, windows,
 };
+use crate::launcher::Ask;
+use crate::notifications::osd;
 use crate::{BluetoothState, BtDevice, PanelName};
 
 const ADAPTER: &str = "org.bluez.Adapter1";
@@ -230,6 +232,7 @@ fn run(path: String, method: &'static str, busy: Busy) {
     publish();
     let _ = slint::spawn_local(async move {
         let done = bluez().call::<()>(&path, DEVICE, method, &()).await;
+        tell(&path, busy, done.is_ok());
         with(|s| {
             if s.busy.get(&path) == Some(&busy) {
                 s.busy.remove(&path);
@@ -240,6 +243,36 @@ fn run(path: String, method: &'static str, busy: Busy) {
         });
         heard();
     });
+}
+
+/// Says how it went, unless the panel shows it.
+fn tell(path: &str, busy: Busy, done: bool) {
+    let Some(device) = devices(adapter().as_ref()).into_iter().find(|d| d.path == path).filter(|_| !with(|s| s.panel)) else { return };
+    let how = match (busy, done) {
+        (Busy::Pairing, _) => return,
+        (Busy::Connecting, true) => "Connected",
+        (Busy::Connecting, false) => "Could not connect",
+        (Busy::Disconnecting, true) => "Disconnected",
+        (Busy::Disconnecting, false) => "Could not disconnect",
+    };
+    osd::show(device_icon(&device.icon), &device.name, how);
+}
+
+/// What the launcher finds: the paired devices.
+pub fn asks() -> Vec<Ask> {
+    let adapter = adapter().filter(|a| a.powered);
+    let ask = |d: Device| {
+        let (icon, on) = (device_icon(&d.icon), d.connected);
+        let (does, about) = if on { ("Disconnect", "Connected by Bluetooth") } else { ("Connect", "Bluetooth") };
+        let switch = move || {
+            if !with(|s| s.busy.contains_key(&d.path)) {
+                connect(&d.path, !on);
+            }
+            Ok(())
+        };
+        Ask::new(icon, d.name, does, switch).about(about).words(format!("bluetooth {}", icon.replace('-', " ")))
+    };
+    devices(adapter.as_ref()).into_iter().filter(|d| d.paired).map(ask).collect()
 }
 
 fn cancel_pairing() {

@@ -99,18 +99,23 @@ fn truncate_chars(s: &str, max: usize) -> &str {
     s.char_indices().nth(max).map_or(s, |(i, _)| &s[..i])
 }
 
-fn unique_note_name(raw: &str, existing: &[String], pending: Option<&str>) -> String {
+/// The name a note about that has.
+fn note_name(raw: &str) -> String {
     let cleaned: String = raw.chars().map(|c| if c.is_control() || c == '/' { '_' } else { c }).collect();
     let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     let base = truncate_chars(&collapsed, MAX_NAME_CHARS).trim();
-    let base = if base.is_empty() || base == "." || base == ".." { "Note" } else { base };
+    if base.is_empty() || base == "." || base == ".." { "Note" } else { base }.into()
+}
+
+fn unique_note_name(raw: &str, existing: &[String], pending: Option<&str>) -> String {
+    let base = note_name(raw);
     let taken = |c: &str| existing.iter().any(|n| n == c) || pending == Some(c);
-    if !taken(base) {
-        return base.into();
+    if !taken(&base) {
+        return base;
     }
     for n in 1usize.. {
         let suffix = format!(" ({n})");
-        let cand = format!("{}{suffix}", truncate_chars(base, MAX_NAME_CHARS.saturating_sub(suffix.len())).trim());
+        let cand = format!("{}{suffix}", truncate_chars(&base, MAX_NAME_CHARS.saturating_sub(suffix.len())).trim());
         if !taken(&cand) {
             return cand;
         }
@@ -122,6 +127,64 @@ fn unique_note_name(raw: &str, existing: &[String], pending: Option<&str>) -> St
 // watching files until someone actually opens a note.
 pub(super) fn titles() -> Vec<String> {
     with(|st| if st.phase == Phase::Idle { list_disk() } else { st.tabs.clone() })
+}
+
+/// Whether one of these notes is about something of that title.
+pub(super) fn about(title: &str, notes: &[String]) -> bool {
+    notes.contains(&note_name(title))
+}
+
+/// Opens the note about something, a new one the first time.
+pub(super) fn open_about(screen: &str, title: &str) {
+    let name = note_name(title);
+    if !titles().contains(&name) {
+        create_note(&name);
+    }
+    open(screen, &name);
+}
+
+/// A line of a note, as it is written and without its Markdown.
+#[derive(Clone)]
+pub(super) struct Line {
+    pub note: String,
+    pub said: String,
+    text: String,
+}
+
+impl Line {
+    fn new(note: &str, text: &str) -> Option<Self> {
+        let marks = |c: char| matches!(c, '#' | '>' | '-' | '*' | '+') || c.is_whitespace();
+        let bare = text.trim_start_matches(marks);
+        let bare = ["[ ]", "[x]", "[X]"].iter().find_map(|done| bare.strip_prefix(done)).unwrap_or(bare);
+        let said = bare.replace("**", "").replace('`', "").trim().to_string();
+        // Its title finds the note itself.
+        (!said.is_empty() && said != note).then(|| Self { note: note.into(), said, text: text.into() })
+    }
+}
+
+/// What the notes say, line by line.
+pub(super) fn lines() -> impl Iterator<Item = Line> {
+    titles().into_iter().flat_map(|note| {
+        let text = fs::read_to_string(note_path(&note)).unwrap_or_default();
+        text.lines().filter_map(|line| Line::new(&note, line)).collect::<Vec<_>>()
+    })
+}
+
+/// Opens a note to write on at the end of that line.
+pub(super) fn open_line(screen: &str, line: &Line) {
+    open(screen, &line.note);
+    let end = with(|st| {
+        let mut next = 0;
+        let mut lines = st.text.split_inclusive('\n').map(|text| {
+            let start = next;
+            next += text.len();
+            (start, text.trim_end())
+        });
+        lines.find(|(_, text)| *text == line.text.trim_end()).filter(|_| st.current == line.note).map(|(at, text)| at + text.len())
+    });
+    if let Some(end) = end {
+        drawer::write_at(end);
+    }
 }
 
 fn list_disk() -> Vec<String> {

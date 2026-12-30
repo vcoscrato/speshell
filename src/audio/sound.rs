@@ -18,6 +18,7 @@ use slint::{ModelRc, VecModel};
 
 use crate::bar::panels;
 use crate::core::{Task, ipc, settings, watch, windows};
+use crate::launcher::Ask;
 use crate::notifications::osd;
 use crate::{AudioDevice, AudioEndpoint, AudioState, PanelName};
 
@@ -588,6 +589,62 @@ fn cycle(kind: Kind) {
     if let Some(name) = next {
         pick(kind, &name);
     }
+}
+
+/// What the launcher finds: muting, and each device to switch to.
+pub fn asks() -> Vec<Ask> {
+    let audio = settings::get().audio.clone();
+    let of = |kind: Kind| {
+        let (quick, names) = kind.settings(&audio);
+        let output = kind == Kind::Output;
+        let (what, panel) = if output { ("speaker", PanelName::Audio) } else { ("microphone", PanelName::Microphone) };
+        let mute = level(kind).map(|(percent, muted)| {
+            let does = if muted { "Unmute" } else { "Mute" };
+            let flip = move || {
+                let (_, now) = level(kind).ok_or(format!("There is no {what} any more."))?;
+                // A key may have done it since.
+                if now == muted {
+                    change_device(kind, false, None);
+                }
+                Ok(())
+            };
+            let about = if muted { "Muted".into() } else { format!("{percent}%") };
+            // By one name either way, for "mute" to find the speaker before the microphone.
+            Ask::new(icon(kind, percent, !muted), format!("{does} the {what}"), does, flip)
+                .named(format!("Mute the {what}"))
+                .words("unmute sound silence")
+                .about(about)
+        });
+        let device = |d: &Device, current: &str| {
+            let (name, label, icon) = (d.name.clone(), d.label(names), d.icon(kind));
+            let words = format!("{what} sound audio {}", icon.replace('-', " "));
+            let ask = if name == current {
+                let open = move || {
+                    panels::open_at(panel, "", None);
+                    Ok(())
+                };
+                Ask::new(icon, label, "Open", open).about(format!("The {what} in use"))
+            } else {
+                let shown = label.clone();
+                let switch = move || {
+                    if !with(|s| s.end(kind).devices.iter().any(|d| d.name == name)) {
+                        return Err(format!("{shown} is no longer connected."));
+                    }
+                    pick(kind, &name);
+                    osd::show(icon, &shown, &format!("The {what} in use"));
+                    Ok(())
+                };
+                Ask::new(icon, label, "Switch", switch).about(format!("Use as the {what}"))
+            };
+            ask.words(words)
+        };
+        let devices = with(|s| {
+            let end = s.end(kind);
+            end.offered(quick).into_iter().map(|d| device(d, &end.default)).collect::<Vec<_>>()
+        });
+        mute.into_iter().chain(devices)
+    };
+    Kind::ALL.into_iter().flat_map(of).collect()
 }
 
 fn command(kind: Kind, args: &str) -> Option<String> {

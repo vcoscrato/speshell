@@ -6,6 +6,7 @@
 use std::cell::{Cell, RefCell};
 
 use crate::core::{ipc, settings, windows};
+use crate::launcher::Ask;
 use crate::notifications::osd;
 use crate::platform;
 
@@ -89,6 +90,12 @@ pub fn command(args: &str) -> Option<String> {
         osd::show("night-light", if on { "Night light on" } else { "Night light off" }, "");
         Ok(())
     })
+}
+
+/// What the launcher finds.
+pub fn asks() -> Vec<Ask> {
+    let ask = || Ask::switch("night-light", "Night light", enabled(), set_enabled).words("warm blue screen display");
+    platform::gamma_supported().then(ask).into_iter().collect()
 }
 
 pub fn describe() -> String {

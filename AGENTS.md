@@ -21,6 +21,7 @@ The workspace builds a Wayland shell (`speshell`) and an independent Arch CLI an
 - Add settings in `src/core/settings/schema.rs` and `shell/config.example.ini`.
 - A bar widget is a name in `BarWidget` (`schema.rs`) and what it shows in `Widget` (`src/bar/widgets.slint`).
 - A dropdown panel is a name in `PanelName` (`src/bar/open.slint`), a `Panel` constant in its feature, listed in `PANELS` (`src/bar/panels.rs`), and what it shows in `PanelBody` (`src/bar/body.slint`).
+- What the launcher does when asked by name ("mute", a speaker, a meeting) is an `Ask` (`src/launcher/asks.rs`) in its feature's `asks`, listed in `all`.
 - A state the views tell apart is an enum in the feature's Slint file, which Rust uses too, never a word in a string.
 - A panel, toast or launcher is a `Surface`. Its window leaves `Shadow.room` around it and gives the same as `LayerSpec.room`, which keeps the pointer out of it.
 - Each window has its own Slint globals. `core::windows::publish` replays the latest callback per key to new windows. Give data and handlers separate keys.

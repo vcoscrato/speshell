@@ -16,6 +16,7 @@ use zbus::{
 
 use crate::bar::panels;
 use crate::core::{Coalesce, Listeners, all, bus, ipc, paths, pictures, windows, within};
+use crate::launcher::Ask;
 use crate::{MediaState, PanelName};
 
 #[derive(Default, PartialEq)]
@@ -220,6 +221,25 @@ fn call(method: &'static str) {
     let _ = slint::spawn_local(async move {
         let _ = bus::tell(&conn, &name, PATH, PLAYER, method, &()).await;
     });
+}
+
+/// What the launcher finds of the player, if there is one.
+pub fn asks() -> Vec<Ask> {
+    let track = with(|s| s.shown.view.clone());
+    let (does, icon) = if track.playing { ("Pause", "media-pause") } else { ("Play", "media-play") };
+    let controls = [
+        (track.can_toggle, icon, does, does, "PlayPause"),
+        (track.can_next, "media-next", "Next track", "Skip", "Next"),
+        (track.can_previous, "media-previous", "Previous track", "Go back", "Previous"),
+    ];
+    let ask = |(_, icon, title, does, method)| {
+        let press = move || {
+            call(method);
+            Ok(())
+        };
+        Ask::new(icon, title, does, press).about(track.title.as_str()).words("play pause song music media")
+    };
+    controls.into_iter().filter(|(can, ..)| *can).map(ask).collect()
 }
 
 fn seek(seconds: f32) {

@@ -211,7 +211,11 @@ export component LauncherWindow inherits Window {
                     root.search-all(field.text);
                     return accept;
                 }
-                if (event.text == Key.Return) { root.activate(root.selected, root.alternate); return accept; }
+                if (event.text == Key.Return) {
+                    // Held down, it isn't a second Enter.
+                    if !event.repeat { root.activate(root.selected, root.alternate); }
+                    return accept;
+                }
                 if event.text == Key.Delete && event.modifiers.shift && root.current.removable { root.remove(root.selected); return accept; }
                 if (event.text == Key.Tab || event.text == Key.Backtab) {
                     if root.current.secondary != "" { root.alternate = !root.alternate; }
