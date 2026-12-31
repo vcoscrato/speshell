@@ -204,6 +204,7 @@ settings_schema! {
         temperature: i64 => "temperature", 4000, integer(1000, 6500);
     },
     tools: Tools ("Tools") {
+        show_in_recordings: bool => "showInRecordings", false, boolean;
         ocr_languages: String => "ocrLanguages", "eng", tesseract_languages;
         dictation_vocabulary: String => "dictationVocabulary", "", text;
         dictation_model: Option<DictationModel> => "dictationModel", None, DictationModel::read;

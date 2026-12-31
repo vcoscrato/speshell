@@ -27,7 +27,8 @@ pub use event_loop::{
 pub use follow::{Follow, follow_pointer};
 pub use idle::{IdleWatch, idle_inhibit_supported, idle_inhibited, idle_inhibitor_active, idle_notify_supported, set_idle_inhibited, watch_idle};
 pub use listeners::{
-    LockEvent, Rect, Shade, on_back, on_caps_lock, on_clicked, on_closed, on_dim_clicked, on_gamma_failed, on_lock, on_outputs_changed, on_wallpaper_shown,
+    LockEvent, Rect, Shade, on_back, on_caps_lock, on_clicked, on_closed, on_dim_clicked, on_gamma_failed, on_lock, on_outputs_changed, on_shown,
+    on_wallpaper_shown,
 };
 pub use spec::{LayerSpec, with_lock, with_spec};
 use spec::{WindowKind, next_kind};
@@ -124,6 +125,13 @@ fn sync_pending() -> bool {
 
 pub fn adapter_of(window: &Window) -> Option<Rc<LayerWindow>> {
     ADAPTERS.with(|a| a.borrow().iter().find(|w| std::ptr::eq(&w.window, window)).cloned())
+}
+
+/// The screen a window shows on, "" where the compositor chose it.
+pub fn shown_on(window: &Window) -> Option<String> {
+    let adapter = adapter_of(window).filter(|a| a.visible.get())?;
+    let WindowKind::Layer(spec) = &adapter.kind else { return None };
+    spec.borrow().output.clone().or_else(|| Some(String::new()))
 }
 
 pub fn update_spec(window: &Window, change: impl FnOnce(&mut LayerSpec)) {
@@ -288,6 +296,7 @@ impl WindowAdapter for LayerWindow {
     fn set_visible(&self, visible: bool) -> Result<(), PlatformError> {
         if self.visible.replace(visible) != visible {
             mark_sync();
+            listeners::emit_shown();
         }
         Ok(())
     }

@@ -69,6 +69,10 @@ shell timer start 5m Tea
 sleep 0.5
 [[ $(pill) == gone ]]
 expect ok msg tool record screen
+sleep 0.5
+# It isn't to be in the recording, unless the settings want it there.
+[[ $(pill) == gone ]]
+sed -i 's/^showInRecordings = .*/showInRecordings = true/' "$config"
 wait_for_reply shown pill
 shell dashboard open
 sleep 0.5

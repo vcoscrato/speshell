@@ -82,6 +82,9 @@ right = tray | audio network | notifications battery power
 For the dashboard alone, turn the bar off. During a recording or a shared screen, and when an event is about to begin,
 a small pill still says so, unless `activityPill = false`. Drag it where you like, or hide it until that is over.
 
+Speshell stays out of what you record: the pill doesn't show, and a recording pauses while the dashboard, a panel or the
+launcher is open. To show Speshell to others, set `showInRecordings = true` under `[Tools]`.
+
 ```ini
 [Bar]
 enabled = false

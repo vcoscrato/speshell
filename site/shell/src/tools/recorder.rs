@@ -13,12 +13,18 @@ impl Take {
     pub fn since(self) -> Option<SystemTime> {
         None
     }
+
+    pub fn paused(self) -> bool {
+        false
+    }
 }
 
 /// There are none.
 pub enum Active {}
 
 pub fn find() {}
+
+pub fn tend() {}
 
 pub fn stop(_: Take) -> bool {
     false

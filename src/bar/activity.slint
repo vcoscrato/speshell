@@ -43,7 +43,7 @@ export component ActivityWindow inherits Window {
                 held(held) => { root.held(held); }
             }
             BarButton {
-                y: (parent.height - self.height) / 2; size: chips.inner; panel-button: false; icon: "minus"; label: "Hide\nThe dashboard still has it";
+                y: (parent.height - self.height) / 2; size: chips.inner; panel-button: false; icon: "minus"; label: "Hide";
                 ink: self.hovered ? Theme.text : Theme.subtext; carried: root.carried;
                 pressing(pressed) => { root.held(pressed); }
                 clicked => { root.soon-put-away = root.soon; root.put-away(); }
