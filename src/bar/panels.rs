@@ -125,7 +125,7 @@ fn pinned_on(screen: &str) -> bool {
 }
 
 /// Whether the dashboard is open among the windows, which it leaves the screen and the keyboard to.
-pub fn pinned() -> bool {
+fn pinned() -> bool {
     state().is_some_and(|o| o.dashboard && pinned_on(&o.screen))
 }
 
@@ -367,8 +367,6 @@ fn present(window: &PanelWindow, comes: Option<String>) {
     let Some(screen) = comes else { return };
     platform::update_spec(window.window(), |s| s.output = (!screen.is_empty()).then_some(screen));
     let _ = window.show();
-    // On another screen it only moves.
-    crate::tools::tend_recording();
     window.set_entered(true);
 }
 
@@ -496,8 +494,6 @@ pub fn follow() {
         window.global::<crate::Bar>().set_widgets(super::dashboard_widgets());
     }
     place(&window);
-    // It may be pinned now, or no longer.
-    crate::tools::tend_recording();
 }
 
 /// Where the window is: its screen, and its top-left there, off the bar and the shadow's room.

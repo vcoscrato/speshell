@@ -11,7 +11,7 @@ use slint::{ComponentHandle, Image};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer};
 
 use crate::core::{
-    settings,
+    compositor, settings,
     windows::{self, Win},
 };
 use crate::platform::{self, LayerSpec, LayerWindow, gl};
@@ -461,6 +461,10 @@ fn stop(stage: &Stage) {
 }
 
 fn interact(key: &WinKey, event: impl FnOnce(&mut dyn InteractionEffect, (f32, f32))) {
+    // One would tell in a recording of the panel that isn't in it. Left out itself, it would black out a shared screen.
+    if compositor::leaving_out() {
+        return;
+    }
     let speed = settings::get().appearance.control_effects_speed as f32;
     let (Some(look), Some(win)) = (moving().filter(|_| speed > 0.0), key.find()) else { return };
     let placed = match &*win {

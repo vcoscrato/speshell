@@ -144,6 +144,20 @@ struct RawClient {
     fullscreen: i64,
 }
 
+#[derive(Deserialize)]
+struct RawLayers {
+    levels: HashMap<String, Vec<RawLayer>>,
+}
+
+#[derive(Deserialize)]
+struct RawLayer {
+    namespace: String,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawMouse {
@@ -213,6 +227,8 @@ thread_local! {
     /// The workspace that keeps room at its left, and how much.
     static ROOM: RefCell<Option<(String, i32)>> = const { RefCell::new(None) };
     static ROOM_SYNC: Coalesce = Coalesce::default();
+    /// None until it is said, as a shell that crashed may have left it on.
+    static LEAVES_OUT: Cell<Option<bool>> = const { Cell::new(None) };
     static OUTPUT_LISTENERS: Listeners = const { Listeners::new() };
     static RELOAD_LISTENERS: Listeners = const { Listeners::new() };
     static FOCUS_LISTENERS: Listeners = const { Listeners::new() };
@@ -345,6 +361,40 @@ fn keep_floating_still() {
     });
 }
 
+/// What of the shell a recording is not to have: all that comes over the windows, not the wallpaper, the bar or the lock.
+const LEFT_OUT: [&str; 12] = ["panel", "notes", "launcher", "activity", "tooltip", "toasts", "osd", "dictation", "select", "annotate", "auth", "config-error"];
+
+pub fn leaves_out(namespace: &str) -> bool {
+    namespace.strip_prefix("speshell-").is_some_and(|name| LEFT_OUT.contains(&name))
+}
+
+/// Whether it leaves them out now. To others who look at the screen, they are black.
+pub fn leaving_out() -> bool {
+    available() && LEAVES_OUT.get() == Some(true)
+}
+
+/// Has the compositor leave those out of what it draws for the recorder's plugin, or no longer.
+pub fn leave_out(on: bool) {
+    if LEAVES_OUT.replace(Some(on)) != Some(on) && available() {
+        let _ = slint::spawn_local(left_out(on));
+    }
+}
+
+/// The same, done once this is.
+pub async fn left_out(on: bool) {
+    let rule = format!("hl.layer_rule({{ name = 'speshell-unseen', match = {{ namespace = 'speshell-({})' }}, no_screen_share = {on} }})", LEFT_OUT.join("|"));
+    if let Err(e) = configure(&rule).await {
+        eprintln!("speshell: {NAME}: {e}");
+    }
+}
+
+/// Where those on a screen are, among all the screens.
+pub async fn left_out_on(screen: &str) -> Option<Vec<crate::platform::Rect>> {
+    let mut screens: HashMap<String, RawLayers> = json("layers").await?;
+    let layers = screens.remove(screen)?.levels.into_values().flatten();
+    Some(layers.filter(|l| leaves_out(&l.namespace)).map(|l| (l.x, l.y, l.w, l.h)).collect())
+}
+
 /// The config's Lua holds on to the rule, for this shell to take it back, or the next after a crash. One that is tried out
 /// beside it has its own.
 fn no_room() -> String {
@@ -393,6 +443,9 @@ fn on_event(line: &[u8]) {
             DEVICE_LISTENERS.with(Listeners::notify);
             apply_room();
             keep_floating_still();
+            if LEAVES_OUT.get() == Some(true) {
+                let _ = slint::spawn_local(left_out(true));
+            }
             RELOAD_LISTENERS.with(Listeners::notify);
         }
         "monitoradded" | "monitoraddedv2" | "monitorremoved" | "monitorremovedv2" => {

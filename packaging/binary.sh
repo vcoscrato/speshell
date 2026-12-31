@@ -56,6 +56,7 @@ verify() (
         "${runner[@]}" bash -s -- "$bin" < "$root/tests/system.sh"
     else
         test -x pkg/speshell-bin/usr/bin/speshell-greeter
+        cmp {src,pkg/speshell-bin}/usr/lib/speshell/libspeshell_recorder.so
         test -f pkg/speshell-bin/usr/share/speshell/greeter/hyprland.lua
         test -f pkg/speshell-bin/usr/share/speshell/greeter/sway.conf
     fi
@@ -81,6 +82,7 @@ component() (
     SOURCE_DATE_EPOCH=$(git log -1 --format=%ct "$revision")
     export SOURCE_DATE_EPOCH
     _compile "$crate"
+    [[ $crate != speshell ]] || _compile speshell-recorder
     cd "$work"
     pkgdir="$work/$crate-root"
     _manager=speshell-system-bin "package_$crate-git"
@@ -97,7 +99,7 @@ component() (
     cd "$work/$crate-src"
     if [[ $crate == speshell-system ]]; then
         git -C "$root" archive HEAD system Cargo.lock LICENSE README.md packaging | tar -xf - -C source
-        git -C "$root" show HEAD:Cargo.toml | sed -n '/^\[profile.release\]/,$p' >source/Cargo.toml
+        git -C "$root" show HEAD:Cargo.toml | sed -n '/^\[profile.release\]/,$p' | sed 's/^members = .*/members = ["system"]/' >source/Cargo.toml
     else
         git -C "$root" archive HEAD | tar -xf - -C source
     fi
@@ -111,7 +113,7 @@ component() (
 )
 
 component speshell-system system
-component speshell src shell build.rs 'packaging/speshell*'
+component speshell src shell recorder build.rs 'packaging/speshell*'
 if [[ -d dist ]]; then
     echo "$tag" >dist/tag
 fi

@@ -1,0 +1,19 @@
+[package]
+name = "speshell-recorder"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "The gpu-screen-recorder plugin that leaves the shell out of recordings"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+gbm = { version = "0.18", default-features = false }
+glow = "0.18"
+khronos-egl = { version = "6", features = ["dynamic"] }
+libc = "0.2"
+wayland-backend = "0.3"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-scanner = "0.31"

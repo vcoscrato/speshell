@@ -70,5 +70,5 @@ opt-level = "s"
 opt-level = 3
 
 [workspace]
-members = ["system"]
+members = ["system", "recorder"]
 resolver = "3"

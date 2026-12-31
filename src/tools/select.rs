@@ -7,7 +7,7 @@ use image::RgbaImage;
 use slint::{ComponentHandle, Image};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
-use super::Tool;
+use super::{Tool, recorder};
 use crate::core::{compositor, pictures::Pixels, windows};
 use crate::platform::{self, LayerSpec, Shot, capture, with_spec};
 use crate::{SelectArea, SelectWindow};
@@ -88,7 +88,7 @@ pub fn focused() -> Option<String> {
 }
 
 async fn shots() -> io::Result<Vec<Shot>> {
-    let shots = capture(WAIT).await;
+    let shots = recorder::seen(capture(WAIT)).await;
     if shots.is_empty() { Err(io::Error::other("Could not capture the screen.")) } else { Ok(shots) }
 }
 

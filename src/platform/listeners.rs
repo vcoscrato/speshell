@@ -35,8 +35,8 @@ events! {
     CLICK_LISTENERS(window: &Window) => on_clicked, emit_clicked;
     BACK_LISTENERS() => on_back, emit_back;
     CLOSED_LISTENERS(window: &Window) => on_closed, emit_closed;
-    // A window is about to come on the screen, or to go.
-    SHOWN_LISTENERS() => on_shown, emit_shown;
+    // A layer surface is about to come, go or move.
+    PLACED_LISTENERS(namespace: &str) => on_placed, emit_placed;
     LOCK_LISTENERS(event: &LockEvent) => on_lock, emit_lock;
     CAPS_LISTENERS(on: bool) => on_caps_lock, emit_caps_lock;
     GAMMA_LISTENERS(name: &str) => on_gamma_failed, emit_gamma_failed;

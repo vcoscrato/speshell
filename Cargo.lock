@@ -4414,6 +4414,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "speshell-recorder"
+version = "0.1.0"
+dependencies = [
+ "gbm",
+ "glow",
+ "khronos-egl",
+ "libc",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-scanner",
+]
+
+[[package]]
 name = "speshell-system"
 version = "0.1.0"
 dependencies = [

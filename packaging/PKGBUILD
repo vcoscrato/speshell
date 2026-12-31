@@ -33,7 +33,7 @@ depends=(
   'wireplumber'
   'xdg-utils'
 )
-makedepends=('cargo' 'git')
+makedepends=('cargo' 'git' 'mesa')
 # Cargo strips the release binary, so a debug package would hold nothing.
 options=('!debug')
 optdepends=(
@@ -71,7 +71,9 @@ prepare() {
 }
 
 _compile() {
-  SPESHELL_DIR=/usr/share/speshell cargo rustc -p "$1" --bin "$1" --profile dist --locked "${@:2}" \
+  local target=(--bin "$1")
+  [[ $1 != speshell-recorder ]] || target=(--lib)
+  SPESHELL_DIR=/usr/share/speshell cargo rustc -p "$1" "${target[@]}" --profile dist --locked "${@:2}" \
     -- --remap-path-prefix="$(pwd -P)=."
 }
 
@@ -79,6 +81,7 @@ build() {
   cd speshell
   _compile speshell-system --offline
   _compile speshell --offline
+  _compile speshell-recorder --offline
 }
 
 # Either manager can serve the shell while an AUR helper switches providers.
@@ -90,6 +93,7 @@ package_speshell-git() {
   cd speshell
 
   install -Dm755 target/dist/speshell "$pkgdir/usr/bin/speshell"
+  install -Dm755 -t "$pkgdir/usr/lib/speshell" target/dist/libspeshell_recorder.so
   install -d "$pkgdir/usr/share/speshell"
   cp -r shell/. "$pkgdir/usr/share/speshell/"
   ln -s ../share/speshell/greeter/speshell-greeter "$pkgdir/usr/bin/speshell-greeter"

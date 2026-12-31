@@ -27,7 +27,7 @@ pub use event_loop::{
 pub use follow::{Follow, follow_pointer};
 pub use idle::{IdleWatch, idle_inhibit_supported, idle_inhibited, idle_inhibitor_active, idle_notify_supported, set_idle_inhibited, watch_idle};
 pub use listeners::{
-    LockEvent, Rect, Shade, on_back, on_caps_lock, on_clicked, on_closed, on_dim_clicked, on_gamma_failed, on_lock, on_outputs_changed, on_shown,
+    LockEvent, Rect, Shade, on_back, on_caps_lock, on_clicked, on_closed, on_dim_clicked, on_gamma_failed, on_lock, on_outputs_changed, on_placed,
     on_wallpaper_shown,
 };
 pub use spec::{LayerSpec, with_lock, with_spec};
@@ -125,13 +125,6 @@ fn sync_pending() -> bool {
 
 pub fn adapter_of(window: &Window) -> Option<Rc<LayerWindow>> {
     ADAPTERS.with(|a| a.borrow().iter().find(|w| std::ptr::eq(&w.window, window)).cloned())
-}
-
-/// The screen a window shows on, "" where the compositor chose it.
-pub fn shown_on(window: &Window) -> Option<String> {
-    let adapter = adapter_of(window).filter(|a| a.visible.get())?;
-    let WindowKind::Layer(spec) = &adapter.kind else { return None };
-    spec.borrow().output.clone().or_else(|| Some(String::new()))
 }
 
 pub fn update_spec(window: &Window, change: impl FnOnce(&mut LayerSpec)) {
@@ -245,9 +238,22 @@ impl LayerWindow {
 
     pub fn update_spec(&self, change: impl FnOnce(&mut LayerSpec)) {
         if let WindowKind::Layer(spec) = &self.kind {
+            let placed = |s: &LayerSpec| (s.anchor, s.size, s.margin, s.output.clone());
+            let was = placed(&spec.borrow());
             change(&mut spec.borrow_mut());
             self.spec_dirty.set(true);
             mark_sync();
+            let moved = placed(&spec.borrow()) != was;
+            if moved && self.visible.get() {
+                self.emit_placed();
+            }
+        }
+    }
+
+    fn emit_placed(&self) {
+        if let WindowKind::Layer(spec) = &self.kind {
+            let namespace = spec.borrow().namespace.clone();
+            listeners::emit_placed(&namespace);
         }
     }
 
@@ -296,7 +302,7 @@ impl WindowAdapter for LayerWindow {
     fn set_visible(&self, visible: bool) -> Result<(), PlatformError> {
         if self.visible.replace(visible) != visible {
             mark_sync();
-            listeners::emit_shown();
+            self.emit_placed();
         }
         Ok(())
     }
@@ -310,6 +316,9 @@ impl WindowAdapter for LayerWindow {
             self.preferred.set(new);
             self.spec_dirty.set(true);
             mark_sync();
+            if self.visible.get() {
+                self.emit_placed();
+            }
         }
     }
     fn internal(&self, _: i_slint_core::InternalToken) -> Option<&dyn i_slint_core::window::WindowAdapterInternal> {

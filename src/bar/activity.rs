@@ -1,7 +1,6 @@
 //! Without the bar, what is under way shows in a small pill at the bar's edge of the screen: a
 //! recording, a shared screen, and the event about to begin. It stays on the screen where it came, and goes where it
-//! is dragged. A recording doesn't have it in the picture. Put away, it leaves what it showed to the dashboard, and is
-//! back for what begins next.
+//! is dragged. Put away, it leaves what it showed to the dashboard, and is back for what begins next.
 use std::{cell::RefCell, rc::Rc};
 
 use slint::ComponentHandle;
@@ -53,7 +52,7 @@ pub fn follow() {
         None => return,
     };
     let bar = window.global::<Bar>();
-    let wanted = asked && window.get_wanted() && !crate::tools::pill_stays_out();
+    let wanted = asked && window.get_wanted();
     if !wanted || super::panels::dashboard_open() {
         PILL.with(|pill| pill.let_go());
         super::tooltip::hide_for(window.window());

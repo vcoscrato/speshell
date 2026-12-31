@@ -20,7 +20,7 @@ use slint::{Model, ModelRc, VecModel};
 
 use crate::bar::panels;
 use crate::clock::timers::format_clock;
-use crate::core::{ipc, launch, pipewire, settings, windows};
+use crate::core::{ipc, launch, pipewire, windows};
 use crate::platform::{self, LockEvent};
 use crate::{ActivityChipData, ActivityKind, Tone, launcher::apps, notifications};
 use recorder::Take;
@@ -192,18 +192,6 @@ thread_local! {
     static LASTING: Rc<VecModel<ActivityChipData>> = Rc::new(VecModel::default());
 }
 
-/// Whether the shell keeps itself out of recordings and clips.
-fn stays_out() -> bool {
-    !settings::get().tools.show_in_recordings
-}
-
-/// Whether the pill would be in a recording that is not to have it.
-pub(crate) fn pill_stays_out() -> bool {
-    stays_out() && Take::Recording.since().is_some()
-}
-
-pub(crate) use recorder::tend as tend_recording;
-
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
@@ -252,9 +240,7 @@ fn publish_chips() {
     };
     let mut chips = Vec::new();
     if let Some(started) = Take::Recording.since() {
-        let (icon, about) =
-            if Take::Recording.paused() { ("media-pause", "Paused while this is open, click to stop and save") } else { ("record", "Click to stop and save") };
-        chips.push((started, chip(ActivityKind::Recording, "Recording", icon, Tone::Error, false, &[about])));
+        chips.push((started, chip(ActivityKind::Recording, "Recording", "record", Tone::Error, false, &["Click to stop and save"])));
     }
     if let Some(started) = Take::Clips.since() {
         chips.push((
@@ -271,8 +257,7 @@ fn publish_chips() {
     }
     let changed = with(|s| {
         s.put_away.retain(|kind| chips.iter().any(|(_, c)| c.kind == *kind));
-        // The recorders say since when themselves.
-        for (started, chip) in chips.iter_mut().filter(|(started, _)| *started == now) {
+        for (started, chip) in &mut chips {
             if let Some((was, _)) = s.chips.iter().find(|(_, c)| c.kind == chip.kind) {
                 *started = *was;
             }
@@ -290,12 +275,7 @@ fn publish_chips() {
 /// Counts each chip's time, once a second while any shows.
 fn tick_chips() {
     let now = SystemTime::now();
-    // It stands still through a pause.
-    let recording = Take::Recording.since();
     let rows = with(|s| {
-        for (started, _) in s.chips.iter_mut().filter(|(_, c)| c.kind == ActivityKind::Recording) {
-            *started = recording.unwrap_or(*started);
-        }
         if s.chips.is_empty() {
             s.ticker.stop();
         } else if !s.ticker.running() {
@@ -308,11 +288,7 @@ fn tick_chips() {
         // It may name the one that goes.
         crate::bar::tooltip::hide();
     }
-    let recorded = |kind| matches!(kind, ActivityKind::Recording | ActivityKind::Clips);
-    let lasting = with(|s| {
-        let alone = |kind| kind != ActivityKind::Dictation && !(recorded(kind) && stays_out()) && !s.put_away.contains(&kind);
-        rows.iter().filter(|c| alone(c.kind)).cloned().collect()
-    });
+    let lasting = with(|s| rows.iter().filter(|c| c.kind != ActivityKind::Dictation && !s.put_away.contains(&c.kind)).cloned().collect());
     LASTING.with(|m| crate::components::sync_rows(m, lasting));
     CHIPS.with(|m| crate::components::sync_rows(m, rows));
 }
@@ -410,7 +386,6 @@ pub(crate) fn rows() -> Vec<ToolRow> {
 
 fn sync_all() {
     publish_chips();
-    crate::bar::activity::follow();
     crate::launcher::tools_changed();
 }
 
@@ -496,8 +471,7 @@ pub fn run(tool: Tool, mode: Mode, close_panels: bool) -> Result<(), String> {
             });
         }
     };
-    let begins = tool == Tool::Record && !at_once && stays_out();
-    let covered = (close_panels || begins || tool == Tool::Dictate) && panels::is_open();
+    let covered = (close_panels || tool == Tool::Dictate) && panels::is_open();
     if covered {
         panels::close();
     }
@@ -541,11 +515,6 @@ pub fn start() {
         }
     });
     recorder::find();
-    settings::on_change(|_| {
-        tick_chips();
-        crate::bar::activity::follow();
-        recorder::tend();
-    });
     follow_shares();
     sync_all();
 }
