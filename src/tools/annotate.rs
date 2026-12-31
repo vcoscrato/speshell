@@ -1,4 +1,4 @@
-//! Drawing on a screenshot: arrows, boxes, a pen and bars that hide.
+//! Drawing on a screenshot: a pen, arrows, boxes, ellipses and bars that hide.
 
 use std::{cell::RefCell, fmt::Write, io, path::PathBuf, rc::Rc};
 
@@ -20,6 +20,10 @@ fn outline(kind: MarkKind, thickness: f32, [x, y, to_x, to_y]: [f32; 4]) -> Stri
     match kind {
         MarkKind::Pen => format!("M{x:.1} {y:.1}L{to_x:.1} {to_y:.1}"),
         MarkKind::Box | MarkKind::Hide => format!("M{x:.1} {y:.1}H{to_x:.1}V{to_y:.1}H{x:.1}Z"),
+        MarkKind::Ellipse => {
+            let (rx, ry, middle) = ((to_x - x).abs() / 2.0, (to_y - y).abs() / 2.0, (y + to_y) / 2.0);
+            format!("M{x:.1} {middle:.1}A{rx:.1} {ry:.1} 0 0 1 {to_x:.1} {middle:.1}A{rx:.1} {ry:.1} 0 0 1 {x:.1} {middle:.1}Z")
+        }
         MarkKind::Arrow => {
             let (angle, length) = ((to_y - y).atan2(to_x - x), (to_x - x).hypot(to_y - y));
             let head = (thickness * 4.5).min(length * 0.6);
@@ -86,9 +90,13 @@ pub async fn open(path: PathBuf) -> io::Result<()> {
         set_picture => still, set_density => density, set_thickness => thickness, set_marks => ModelRc::from(marks),
         on_cancelled => close,
         on_undo => move || { undone.row_count().checked_sub(1).map(|last| undone.remove(last)); },
-        on_drawn => move |kind, ink, x, y, to_x, to_y| {
+        on_drawn => move |kind, ink, x, y, to_x, to_y, even| {
             let Some(w) = weak.upgrade() else { return };
             let live = w.get_live();
+            let (wide, high) = (to_x - x, to_y - y);
+            let side = wide.abs().max(high.abs());
+            let even = even && matches!(kind, MarkKind::Box | MarkKind::Ellipse | MarkKind::Hide);
+            let (to_x, to_y) = if even { (x + side.copysign(wide), y + side.copysign(high)) } else { (to_x, to_y) };
             // A pen goes on from where it was.
             let commands = if kind == MarkKind::Pen && !live.commands.is_empty() {
                 format!("{}L{to_x:.1} {to_y:.1}", live.commands)

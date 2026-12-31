@@ -5,6 +5,7 @@
 //! widgets (widgets.slint), a clock in the center staying in the middle of the screen. With
 //! `enabled` off there is none, and the panels open on their own.
 pub mod activity;
+pub mod floating;
 pub mod panels;
 pub mod tooltip;
 pub mod tray;

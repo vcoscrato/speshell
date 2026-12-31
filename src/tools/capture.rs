@@ -182,7 +182,7 @@ pub(super) async fn run(tool: Tool, screen: bool) -> io::Result<()> {
     let picked = if screen { Some(select::screen().await?) } else { select::pick(tool).await? };
     let Some(picked) = picked else { return Ok(()) };
     match tool {
-        Tool::Record => recorder::start(Take::Recording, &picked.geometry()).await,
+        Tool::Record => recorder::start(Take::Recording, &picked.source()).await,
         Tool::Screenshot => screenshot(picked).await,
         Tool::Ocr => read_text(picked).await,
         Tool::Color => {

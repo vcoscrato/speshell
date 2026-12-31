@@ -181,6 +181,8 @@ struct State {
     sharing: Option<(Vec<String>, String)>,
     /// The chips shown, each with when it appeared, and the ticker that counts their time.
     chips: Vec<(SystemTime, ActivityChipData)>,
+    /// Those put away until they end, where there is no bar.
+    put_away: Vec<ActivityKind>,
     ticker: slint::Timer,
 }
 
@@ -254,6 +256,7 @@ fn publish_chips() {
         chips.push((now, chip(ActivityKind::Dictation, "Dictation", d.icon, Tone::Neutral, d.busy, &[d.doing, &hint])));
     }
     let changed = with(|s| {
+        s.put_away.retain(|kind| chips.iter().any(|(_, c)| c.kind == *kind));
         for (started, chip) in &mut chips {
             if let Some((was, _)) = s.chips.iter().find(|(_, c)| c.kind == chip.kind) {
                 *started = *was;
@@ -285,8 +288,15 @@ fn tick_chips() {
         // It may name the one that goes.
         crate::bar::tooltip::hide();
     }
-    LASTING.with(|m| crate::components::sync_rows(m, rows.iter().filter(|c| c.kind != ActivityKind::Dictation).cloned().collect()));
+    let lasting = with(|s| rows.iter().filter(|c| c.kind != ActivityKind::Dictation && !s.put_away.contains(&c.kind)).cloned().collect());
+    LASTING.with(|m| crate::components::sync_rows(m, lasting));
     CHIPS.with(|m| crate::components::sync_rows(m, rows));
+}
+
+/// Has what is under way show in the dashboard alone.
+pub(crate) fn put_away() {
+    with(|s| s.put_away = s.chips.iter().map(|(_, chip)| chip.kind).collect());
+    tick_chips();
 }
 
 /// A click on a chip does what the tool's key does; a right click discards a dictation or turns clips off.

@@ -2,7 +2,7 @@ import { Theme } from "../components/theme.slint";
 import { Separator, Surface } from "../components/base.slint";
 import { Button, ButtonKind, IconButton, Pressable } from "../components/controls.slint";
 
-export enum MarkKind { pen, arrow, box, hide }
+export enum MarkKind { pen, arrow, box, ellipse, hide }
 export struct Mark { commands: string, ink: color, filled: bool }
 
 component Ink inherits Pressable {
@@ -30,11 +30,12 @@ export component AnnotateWindow inherits Window {
     in property <Mark> live;
     // How thick a line is, in pixels of the picture.
     in property <float> thickness;
-    in-out property <MarkKind> kind: MarkKind.arrow;
+    in-out property <MarkKind> kind: MarkKind.pen;
     // Pens, not the theme's own colors: they go over any picture, and a light theme's are dark.
     out property <[color]> pens: [#f5483b, #fbbf24, #2fbf71, #ffffff];
     in-out property <color> ink: root.pens[0];
-    callback drawn(MarkKind, color, float, float, float, float);
+    // From one point to another, and whether as wide as high.
+    callback drawn(MarkKind, color, float, float, float, float, bool);
     callback lifted();
     callback undo();
     callback done();
@@ -52,13 +53,15 @@ export component AnnotateWindow inherits Window {
         for mark in root.marks: Drawn { mark: mark; viewbox-width: root.picture.width; viewbox-height: root.picture.height; stroke-width: root.thickness * root.shown * 1px; }
         Drawn { mark: root.live; viewbox-width: root.picture.width; viewbox-height: root.picture.height; stroke-width: root.thickness * root.shown * 1px; }
         touch := TouchArea {
-            function draw() {
-                root.drawn(root.kind, root.ink, self.pressed-x / 1px / root.shown, self.pressed-y / 1px / root.shown, self.mouse-x / 1px / root.shown, self.mouse-y / 1px / root.shown);
+            function draw(even: bool) {
+                root.drawn(root.kind, root.ink, self.pressed-x / 1px / root.shown, self.pressed-y / 1px / root.shown, self.mouse-x / 1px / root.shown, self.mouse-y / 1px / root.shown, even);
             }
             mouse-cursor: crosshair;
-            moved => { self.draw(); }
             clicked => { root.lifted(); }
-            pointer-event(event) => { if event.kind == PointerEventKind.up { root.lifted(); } }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.move && self.pressed { self.draw(event.modifiers.shift); }
+                if event.kind == PointerEventKind.up { root.lifted(); }
+            }
         }
     }
     Rectangle {
@@ -70,11 +73,12 @@ export component AnnotateWindow inherits Window {
         tools := HorizontalLayout {
             padding: 10px; spacing: 4px;
             for tool in [
+                { kind: MarkKind.pen, icon: "draw-pen", label: "Pen" },
                 { kind: MarkKind.arrow, icon: "draw-arrow", label: "Arrow" },
                 { kind: MarkKind.box, icon: "draw-box", label: "Box" },
-                { kind: MarkKind.pen, icon: "draw-pen", label: "Pen" },
-                { kind: MarkKind.hide, icon: "draw-hide", label: "Hide" },
+                { kind: MarkKind.ellipse, icon: "draw-ellipse", label: "Ellipse" },
             ]: IconButton { icon: tool.icon; label: tool.label; checked: root.kind == tool.kind; clicked => { root.kind = tool.kind; } }
+            Button { text: "Hide"; kind: ButtonKind.flat; checked: root.kind == MarkKind.hide; clicked => { root.kind = MarkKind.hide; } }
             Rectangle { width: 8px; }
             for ink in root.pens: Ink { ink: ink; checked: root.ink == ink; clicked => { root.ink = ink; } }
             Rectangle { width: 8px; }

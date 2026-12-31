@@ -469,7 +469,7 @@ fn interact(key: &WinKey, event: impl FnOnce(&mut dyn InteractionEffect, (f32, f
             let origin = crate::bar::origin(&monitor);
             Some((monitor, origin))
         }
-        Win::Activity(_) => crate::bar::activity::placed(),
+        Win::Activity(_) => crate::bar::activity::placed().map(|(screen, at, _)| (screen, at)),
         Win::Notes(_) => crate::notes::placed(),
         Win::Panel(_) => crate::bar::panels::placed(),
         Win::Osd(_) => crate::notifications::osd::placed(),

@@ -80,7 +80,7 @@ right = tray | audio network | notifications battery power
 ```
 
 For the dashboard alone, turn the bar off. During a recording or a shared screen, and when an event is about to begin,
-a small pill still says so, unless `activityPill = false`.
+a small pill still says so, unless `activityPill = false`. Drag it where you like, or hide it until that is over.
 
 ```ini
 [Bar]

@@ -190,10 +190,14 @@ export component ActivityChips inherits Capsule {
     in property <bool> alone;
     // Whether the next event is one of them. Beside the agenda it is not.
     in property <bool> events: true;
+    // Alone, they are dragged with what they are on.
+    in property <bool> carried;
+    callback held(bool);
     if root.events && Agenda.state.soon != "": BarButton {
         size: root.inner; compact: Bar.compact-chips; panel-button: false; tone: Theme.highlight;
         icon: Agenda.state.soon-call ? "video" : "calendar"; detail: Agenda.state.soon + "  "; text: Agenda.state.soon-when; label: Agenda.state.soon-tip;
-        open: !Agenda.state.soon-call && Bar.open-panel == PanelName.clock;
+        open: !Agenda.state.soon-call && Bar.open-panel == PanelName.clock; carried: root.carried;
+        pressing(pressed) => { root.held(pressed); }
         clicked => {
             // The panel moves to the clock's button, where there is one.
             if Agenda.state.soon-call { Agenda.join-soon(); } else { Panels.toggle(PanelName.clock, Bar.monitor, self.center-x); }
@@ -207,7 +211,8 @@ export component ActivityChips inherits Capsule {
     }
     for chip in (root.alone ? Activity.lasting : Activity.chips): BarButton {
         size: root.inner; compact: Bar.compact-chips; panel-button: false;
-        icon: chip.icon; busy: chip.busy; tone: Theme.tint(chip.tone, Theme.highlight); detail: chip.label + "  "; text: chip.elapsed; label: chip.tooltip;
+        icon: chip.icon; busy: chip.busy; tone: Theme.tint(chip.tone, Theme.highlight); detail: chip.label + "  "; text: chip.elapsed; label: chip.tooltip; carried: root.carried;
+        pressing(pressed) => { root.held(pressed); }
         clicked => { Activity.act(chip.kind, false); }
         right-clicked => { Activity.act(chip.kind, true); }
     }

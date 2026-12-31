@@ -43,8 +43,11 @@ impl Picked {
         [p.r, p.g, p.b]
     }
 
-    /// Where it is among the screens, in points, as the recorder takes it.
-    pub fn geometry(&self) -> String {
+    /// What the recorder takes it by: its screen's name when it is all of it, else where it is among the screens, in points.
+    pub fn source(&self) -> String {
+        if self.area == (0, 0, self.still.width(), self.still.height()) {
+            return self.output.clone();
+        }
         let (left, top) = platform::screen_origin(Some(&self.output));
         let [x, y, w, h] = [self.area.0, self.area.1, self.area.2, self.area.3].map(|v| (v as f32 / self.density).round() as i32);
         format!("{w}x{h}+{}+{}", left + x, top + y)
@@ -142,7 +145,7 @@ pub async fn pick(tool: Tool) -> io::Result<Option<Picked>> {
             let Some((_, window)) = windows.iter().find(|(of, _)| *of == shot.output) else { continue };
             crate::slint_set!(window,
                 set_still => shot.image(), set_pixel => tool == Tool::Color, set_active => false,
-                set_tool => tool.spec().label.into(), set_glyph => tool.spec().icon.into(),
+                set_whole => tool.spec().screen_mode, set_tool => tool.spec().label.into(), set_glyph => tool.spec().icon.into(),
                 set_window_under => SelectArea::default(),
             );
             let _ = window.show();

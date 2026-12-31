@@ -110,7 +110,7 @@ fn origin(win: &Win) -> Option<Origin> {
                 Some((monitor, origin, Some(super::at_top())))
             }))
         }
-        Win::Activity(_) => Some(Box::new(|| super::activity::placed().map(|(screen, at)| (screen, at, Some(super::at_top()))))),
+        Win::Activity(_) => Some(Box::new(|| super::activity::placed().map(|(screen, at, high)| (screen, at, Some(high))))),
         Win::Panel(_) => Some(Box::new(|| super::panels::placed().map(|(screen, at)| (screen, at, None)))),
         Win::Notes(_) => Some(Box::new(|| crate::notes::placed().map(|(screen, at)| (screen, at, None)))),
         Win::Launcher(_) => Some(Box::new(|| crate::launcher::placed().map(|(screen, at)| (screen, at, None)))),

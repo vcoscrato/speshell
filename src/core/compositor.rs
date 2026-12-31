@@ -334,11 +334,11 @@ fn apply_room() {
     });
 }
 
-/// The dictation card moves and grows by itself. Animated by Hyprland too, it would trail behind the pointer
-/// that drags it, and stretch with each new line. The rule's name has one take the place of the last.
-fn keep_card_still() {
+/// What floats moves and grows by itself. Animated by Hyprland too, it would trail behind the pointer that drags it,
+/// and stretch with each new line. The rule's name has one take the place of the last.
+fn keep_floating_still() {
     let _ = slint::spawn_local(async {
-        let rule = "hl.layer_rule({ name = 'speshell-dictation', match = { namespace = 'speshell-dictation' }, no_anim = true })";
+        let rule = "hl.layer_rule({ name = 'speshell-floating', match = { namespace = 'speshell-(dictation|activity)' }, no_anim = true })";
         if let Err(e) = configure(rule).await {
             eprintln!("speshell: {NAME}: {e}");
         }
@@ -392,7 +392,7 @@ fn on_event(line: &[u8]) {
         "configreloaded" => {
             DEVICE_LISTENERS.with(Listeners::notify);
             apply_room();
-            keep_card_still();
+            keep_floating_still();
             RELOAD_LISTENERS.with(Listeners::notify);
         }
         "monitoradded" | "monitoraddedv2" | "monitorremoved" | "monitorremovedv2" => {
@@ -698,7 +698,7 @@ pub fn start() {
         }
     });
     apply_room();
-    keep_card_still();
+    keep_floating_still();
     listen();
 }
 
