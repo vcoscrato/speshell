@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use super::apps::{Extra, Found};
+use super::rank::{Extra, Found};
 use super::search::{Action, ResultRow, row};
 use crate::LauncherScope as Scope;
 use crate::notifications::osd;
@@ -63,7 +63,7 @@ impl Ask {
     }
 
     pub(super) fn row(&self) -> ResultRow {
-        let (mut result, entry) = row(&self.title, &self.about, self.icon, "ASK", Action::Ask { sure: self.sure, run: self.run.clone() });
+        let (mut result, entry) = row(&self.title, &self.about, self.icon, Action::Ask { sure: self.sure, run: self.run.clone() });
         result.primary = self.does.into();
         (result, entry)
     }

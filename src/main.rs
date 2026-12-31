@@ -27,8 +27,10 @@ slint::include_modules!();
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() == 3 && args[1] == "--speech-worker" {
-        return tools::dictation::worker::run(&args[2]);
+    match args.as_slice() {
+        [_, mode, language] if mode == "--speech-worker" => return tools::dictation::worker::run(language),
+        [_, mode, order] if mode == "--recorder" => return tools::recorder::worker::run(order),
+        _ => {}
     }
     let greeter = match core::cli::dispatch(&args) {
         core::cli::Mode::Exit(code) => std::process::exit(code),

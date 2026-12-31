@@ -9,7 +9,7 @@ use crate::themes::fx::{
     gpu::{Sampler, Texture},
     knob::{Hand, KnobEffect, Spring},
     particles::{Particle, Particles, Spawn},
-    random, rnd,
+    random, random_index, rnd,
     shader::{lighter, mix, shaders},
     stage::{Animated, Hands, LauncherBody, LauncherStage, Owed, ParticlesOnly, WallpaperBody, WallpaperStage},
     target::{Frame, InteractionEffect},
@@ -174,10 +174,6 @@ impl KnobEffect for ChristmasKnob {
         if let Some(c) = &mut self.swaying {
             c.frame_rate = fps;
         }
-    }
-
-    fn time(&self) -> f32 {
-        0.0
     }
 
     fn bounds(&self) -> Rect {
@@ -407,7 +403,7 @@ fn random_spots() -> Vec<[f64; 4]> {
     let n = 5 + usize::from(random() < 0.5);
     let mut order: Vec<usize> = (0..n).collect();
     for i in (1..n).rev() {
-        order.swap(i, (random() * (i + 1) as f64) as usize);
+        order.swap(i, random_index(i + 1));
     }
     order
         .iter()
@@ -461,6 +457,6 @@ impl WallpaperBody for ChristmasWallpaper {
         };
         let (_, field) = self.field.insert(field);
         let thaw = Thaw { field: field.smooth(), outgoing: self.outgoing.smooth(), incoming: self.incoming.smooth(), seed: self.seed };
-        frame.draw(thaw.at(Rect::new(0.0, 0.0, frame.size.0, frame.size.1)));
+        frame.draw(thaw.at(frame.whole()));
     }
 }

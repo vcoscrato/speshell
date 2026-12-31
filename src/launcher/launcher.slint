@@ -2,7 +2,7 @@ import { Theme, Skies, Sky } from "../components/theme.slint";
 import { Icon, Label, LabelRole, ScrollHandle, Surface, Shadow } from "../components/base.slint";
 import { Pressable, Button, ButtonKind } from "../components/controls.slint";
 import { Preview, Keycap, Shortcuts, ResultIcon, LauncherResult } from "preview.slint";
-import { LauncherScope, LauncherSection, Sections } from "navigation.slint";
+import { LauncherScope, LauncherSection, Scopes, Sections } from "navigation.slint";
 export { LauncherResult, LauncherScope, LauncherSection }
 
 export global Launcher {
@@ -60,9 +60,11 @@ export component LauncherWindow inherits Window {
     private property <int> section: -1;
     private property <bool> home: root.scope == LauncherScope.all && field.text == "" && field.preedit-text == "";
     private property <bool> scoped: root.scope != LauncherScope.all;
-    private property <string> scope-title: root.scope == LauncherScope.apps ? "Apps"
-        : root.scope == LauncherScope.windows ? "Windows" : root.scope == LauncherScope.clipboard ? "Clipboard" : root.scope == LauncherScope.tools ? "Tools"
-        : root.scope == LauncherScope.themes ? "Themes" : root.scope == LauncherScope.wallpapers ? "Wallpapers" : "Commands";
+    // Asks first, and clears when asked again.
+    function clear() {
+        if root.clearing { root.clear-history(); }
+        root.clearing = !root.clearing;
+    }
     callback browse(LauncherScope);
     changed section => { root.panel-changed(); }
     function cycle(delta: int) {
@@ -164,7 +166,7 @@ export component LauncherWindow inherits Window {
         FocusScope {
             capture-key-pressed(event) => {
                 if root.scope == LauncherScope.clipboard && root.can-clear && event.text == Key.Delete && event.modifiers.control && event.modifiers.shift {
-                    if root.clearing { root.clearing = false; root.clear-history(); } else { root.clearing = true; }
+                    root.clear();
                     return accept;
                 }
                 if root.clearing && event.text == Key.Escape { root.clearing = false; return accept; }
@@ -240,7 +242,7 @@ export component LauncherWindow inherits Window {
                             Label { text: root.nested ? "Themes" : "All"; color: root.head-ink; font-weight: 600; }
                         }
                     }
-                    Label { text: "/  " + root.scope-title; color: root.head-ink; font-weight: 600; horizontal-stretch: 0; }
+                    Label { text: "/  " + Scopes.title(root.scope); color: root.head-ink; font-weight: 600; horizontal-stretch: 0; }
                 }
                 HorizontalLayout {
                     x: 26px; y: root.scoped ? 46px : 38px; width: parent.width - 180px; height: 56px; spacing: 14px;
@@ -258,7 +260,7 @@ export component LauncherWindow inherits Window {
                         }
                         if field.text == "" && field.preedit-text == "": Label {
                             width: 100%; height: 100%; role: LabelRole.heading; font-size: Theme.lettered(20px); color: root.head-ink.with-alpha(0.86);
-                            text: root.scoped ? "Search " + root.scope-title.to-lowercase() : "Search everywhere";
+                            text: root.scoped ? "Search " + Scopes.title(root.scope).to-lowercase() : "Search everywhere";
                         }
                     }
                 }
@@ -274,7 +276,7 @@ export component LauncherWindow inherits Window {
                     if root.scope == LauncherScope.clipboard && root.can-clear: Button {
                         cross-axis-self-alignment: center; compact: true; focusable: false; icon: "trash"; text: root.clearing ? "Clear all?" : "Clear history";
                         kind: root.clearing ? ButtonKind.danger : ButtonKind.flat; plain-ink: Theme.subtext; fill: Theme.card-hover;
-                        clicked => { if root.clearing { root.clearing = false; root.clear-history(); } else { root.clearing = true; } }
+                        clicked => { root.clear(); }
                     }
                     if root.results.length > 0: Shortcuts { cross-axis-self-alignment: center; horizontal-stretch: 1; item: root.current; alternate: root.alternate; }
                 }

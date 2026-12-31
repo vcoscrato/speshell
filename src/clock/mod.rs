@@ -1,6 +1,7 @@
 //! The clock: the time in the bar, the clock panel, and countdown timers.
 mod agenda;
 mod ics;
+mod timer_text;
 pub mod timers;
 pub use agenda::asks;
 
@@ -10,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike};
+use jiff::{ToSpan, ZonedDateTime, civil::Date, tz};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::bar::panels;
@@ -18,32 +19,42 @@ use crate::core::{launch, settings, windows};
 use crate::themes::{self, fx};
 use crate::{ClockState, Day, PanelName, PanelWindow};
 
+/// The time here, by the time zone as it is now: jiff alone would keep to one for minutes after it changes.
+pub fn now() -> ZonedDateTime {
+    tz::reset_system_time_zone_cache();
+    ZonedDateTime::now()
+}
+
+/// A time as the shell writes it.
+pub fn hour(at: &ZonedDateTime) -> String {
+    at.strftime("%H:%M").to_string()
+}
+
 /// How far round the dial the hour and the minute hand are.
-pub fn hands(now: &DateTime<Local>) -> (f32, f32) {
+pub fn hands(now: &ZonedDateTime) -> (f32, f32) {
     let minutes = now.minute() as f32 / 60.0;
     (((now.hour() % 12) as f32 + minutes) / 12.0, minutes)
 }
 
 /// How long until the minute has just turned.
-pub fn until_next_minute(now: &DateTime<Local>) -> Duration {
-    Duration::from_millis(60_020 - now.timestamp_millis().rem_euclid(60_000) as u64)
+pub fn until_next_minute(now: &ZonedDateTime) -> Duration {
+    Duration::from_millis(60_020 - now.timestamp().as_millisecond().rem_euclid(60_000) as u64)
 }
 
 /// The first day of the month a number of months away.
-fn months_on(day: NaiveDate, by: i32) -> NaiveDate {
-    let month = day.year() * 12 + day.month0() as i32 + by;
-    NaiveDate::from_ymd_opt(month.div_euclid(12), month.rem_euclid(12) as u32 + 1, 1).unwrap_or(day)
+fn months_on(day: Date, by: i32) -> Date {
+    day.first_of_month().saturating_add(by.months())
 }
 
 /// The weeks of the month from its first day, from Sunday.
-fn month_days(first: NaiveDate, today: NaiveDate, chosen: NaiveDate) -> Vec<Day> {
-    let count = (months_on(first, 1) - first).num_days() as i32;
-    let blanks = first.weekday().num_days_from_sunday() as i32;
+fn month_days(first: Date, today: Date, chosen: Date) -> Vec<Day> {
+    let count = i32::from(first.days_in_month());
+    let blanks = i32::from(first.weekday().to_sunday_zero_offset());
     (0..(blanks + count + 6) / 7 * 7)
         .map(|i| {
-            let day = u32::try_from(i - blanks + 1).ok().and_then(|n| first.with_day(n));
+            let day = (blanks..blanks + count).contains(&i).then(|| first.saturating_add((i - blanks).days()));
             Day {
-                number: day.map_or(0, |d| d.day() as i32),
+                number: day.map_or(0, |d| d.day().into()),
                 today: day == Some(today),
                 weekend: matches!(i % 7, 0 | 6),
                 chosen: day == Some(chosen),
@@ -55,15 +66,15 @@ fn month_days(first: NaiveDate, today: NaiveDate, chosen: NaiveDate) -> Vec<Day>
 
 struct ClockPart {
     /// The first day of the month shown, and the day in the calendars.
-    month: Cell<NaiveDate>,
-    chosen: Cell<NaiveDate>,
+    month: Cell<Date>,
+    chosen: Cell<Date>,
     days: Rc<VecModel<Day>>,
     has_calendar: Cell<bool>,
     /// The theme's face, drawn over the dropdown's dial.
     face: Option<(Rc<RefCell<fx::host::ClockFace>>, fx::host::HostHandle)>,
     minute: slint::Timer,
     /// The date at the last tick.
-    today: Cell<NaiveDate>,
+    today: Cell<Date>,
 }
 
 thread_local! {
@@ -71,7 +82,7 @@ thread_local! {
 }
 
 fn clock() -> Option<Rc<ClockPart>> {
-    CLOCK.with(|c| c.borrow().clone())
+    CLOCK.with_borrow(Clone::clone)
 }
 
 /// Shows the time and what's on again.
@@ -82,10 +93,10 @@ pub fn publish() {
 }
 
 /// Opens the panel at a day.
-fn open_day(day: NaiveDate) {
+fn open_day(day: Date) {
     panels::open_at(PanelName::Clock, "", None);
     if let Some(part) = clock() {
-        part.choose(Some(day));
+        part.choose(day);
     }
 }
 
@@ -95,8 +106,8 @@ fn has_calendar(s: &settings::Settings) -> bool {
 
 impl ClockPart {
     fn publish(&self) {
-        let now = Local::now();
-        let today = now.date_naive();
+        let now = now();
+        let today = now.date();
         let (first, chosen) = (self.month.get(), self.chosen.get());
         agenda::publish(first, chosen);
         let days = month_days(first, today, chosen);
@@ -105,11 +116,11 @@ impl ClockPart {
         crate::components::sync_rows(&self.days, days);
         let (hour_turn, minute_turn) = hands(&now);
         let state = ClockState {
-            time: now.format("%H:%M").to_string().into(),
-            date: now.format("%a %-d %b").to_string().into(),
-            long_date: today.format("%A, %-d %B").to_string().into(),
-            month: first.format("%B").to_string().into(),
-            year: first.format("%Y").to_string().into(),
+            time: hour(&now).into(),
+            date: now.strftime("%a %-d %b").to_string().into(),
+            long_date: today.strftime("%A, %-d %B").to_string().into(),
+            month: first.strftime("%B").to_string().into(),
+            year: first.strftime("%Y").to_string().into(),
             weeks,
             today_week: at.map_or(-1, |at| at / 7),
             today_weekday: at.map_or(-1, |at| at % 7),
@@ -127,8 +138,7 @@ impl ClockPart {
         self.publish();
     }
 
-    fn choose(&self, day: Option<NaiveDate>) {
-        let Some(day) = day else { return };
+    fn choose(&self, day: Date) {
         self.chosen.set(day);
         self.month.set(months_on(day, 0));
         self.publish();
@@ -136,24 +146,24 @@ impl ClockPart {
 
     /// Shows the time now. One left open at today is at the new day after midnight.
     fn tick(&self) {
-        let today = Local::now().date_naive();
+        let today = now().date();
         let was = self.today.replace(today);
         if self.chosen.get() == was && self.month.get() == months_on(was, 0) {
-            self.choose(Some(today));
+            self.choose(today);
         } else {
             self.publish();
         }
     }
 
     fn back_to_today(&self) {
-        self.choose(Some(Local::now().date_naive()));
+        self.choose(now().date());
     }
 }
 
 /// Sets the time at each minute's turn.
 fn arm(part: &Rc<ClockPart>) {
     let weak = Rc::downgrade(part);
-    part.minute.start(slint::TimerMode::SingleShot, until_next_minute(&Local::now()), move || {
+    part.minute.start(slint::TimerMode::SingleShot, until_next_minute(&now()), move || {
         if let Some(part) = weak.upgrade() {
             agenda::tick();
             part.tick();
@@ -192,7 +202,7 @@ fn shown(shown: bool) {
 pub fn start() {
     let Some(window) = panels::window() else { return };
     let days = Rc::new(VecModel::default());
-    let today = Local::now().date_naive();
+    let today = now().date();
     let part = Rc::new(ClockPart {
         month: Cell::new(months_on(today, 0)),
         chosen: Cell::new(today),
@@ -206,8 +216,8 @@ pub fn start() {
         crate::slint_set!(w.global::<crate::Clock>(),
             set_days => ModelRc::from(days.clone()),
             on_shift => |by| if let Some(c) = clock() { c.shift(by); },
-            on_choose => |number| if let Some(c) = clock() { c.choose(c.month.get().with_day(number as u32)); },
-            on_step => |days| if let Some(c) = clock() { c.choose(c.chosen.get().checked_add_signed(chrono::Duration::days(days.into()))); },
+            on_choose => |number| if let Some(c) = clock() { c.choose(c.month.get().saturating_add((number - 1).days())); },
+            on_step => |days| if let Some(c) = clock() { c.choose(c.chosen.get().saturating_add(days.days())); },
             on_today => || if let Some(c) = clock() { c.back_to_today(); },
             on_open_calendar => || { launch::open(&settings::get().clock.calendar_url); panels::close(); },
         );

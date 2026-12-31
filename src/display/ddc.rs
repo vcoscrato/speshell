@@ -27,7 +27,7 @@ const PAUSE: Duration = Duration::from_millis(50);
 static TALKING: Mutex<()> = Mutex::new(());
 
 /// Where a monitor takes its commands.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wire(PathBuf);
 
 fn open(path: &Path, address: libc::c_ulong) -> io::Result<File> {

@@ -1,5 +1,5 @@
 //! Per-window draw times since the previous `msg frames` request.
-use super::WindowKind;
+use super::spec::WindowKind;
 use std::{cell::RefCell, collections::BTreeMap, time::Duration};
 
 #[derive(Default)]
@@ -25,7 +25,7 @@ pub(super) fn record(kind: &WindowKind, elapsed: Duration, size: (u32, u32)) {
             s.total += elapsed;
             s.longest = s.longest.max(elapsed);
             s.size = size;
-        })
+        });
     };
     match kind {
         WindowKind::Layer(spec) => update(&spec.borrow().namespace),

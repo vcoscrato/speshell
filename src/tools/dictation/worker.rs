@@ -22,7 +22,7 @@ const REPOSITORY: &str = "TelegramMessenger/TinyASR";
 /// Tells speech from silence, in any language.
 const VOICE: &str = "silero_vad.onnx";
 /// How old the models get before newer ones are looked for.
-const FRESH: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const FRESH: Duration = Duration::from_hours(168);
 
 pub(crate) fn run(language: &str) {
     let dir = paths::data_dir().join("tinyasr");

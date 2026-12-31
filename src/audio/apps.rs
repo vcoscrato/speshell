@@ -7,8 +7,7 @@ use slint::{Image, VecModel};
 
 use super::sound::{ask, at_percent, percent};
 use crate::AudioApp;
-use crate::core::icon_theme;
-use crate::launcher::apps;
+use crate::core::{apps, icon_theme, pictures::Decoded};
 
 /// Twice the size a row shows, for sharp icons on a scaled display.
 const ICON_PX: u32 = 36;
@@ -41,7 +40,7 @@ thread_local! {
 }
 
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
-    STATE.with(|s| f(&mut s.borrow_mut()))
+    STATE.with_borrow_mut(f)
 }
 
 /// The names an app goes by in a stream's properties, first the one that tells it from the others, and the one
@@ -95,7 +94,7 @@ async fn find(new: Vec<Vec<String>>) {
         let Some(app) = names.iter().find_map(|name| apps::match_entry(&installed, name)).map(|i| &installed[i]) else { continue };
         let icon = app.icon.clone();
         let icon = blocking::unblock(move || icon_theme::load(&icon, ICON_PX, None, ICON_PX)).await;
-        let icon = icon.and_then(icon_theme::Decoded::into_image).unwrap_or_default();
+        let icon = icon.and_then(Decoded::into_image).unwrap_or_default();
         with(|s| s.faces.insert(names[0].clone(), Face { label: app.name.clone(), icon }));
         publish();
     }

@@ -20,20 +20,13 @@ const vec2 RINGS = vec2(0.60, 0.43), SPREAD = vec2(1.15, 0.78);
 const vec2 RINGS = vec2(0.545, 0.455), SPREAD = vec2(1.0, 0.74);
 #endif
 
-float aspect() { return u.resolution.x / u.resolution.y; }
-
 // Behind the clock's dial, or the launcher's emblem.
 vec2 sunAt() {
 #ifdef LAUNCHER
-    return vec2(aspect() - 0.60, 0.56);
+    return vec2(aspect - 0.60, 0.56);
 #else
-    return vec2(aspect() * 0.5, 0.545);
+    return vec2(aspect * 0.5, 0.545);
 #endif
-}
-
-vec2 here() {
-    vec2 px = qt_TexCoord0 * u.resolution;
-    return vec2(px.x, u.resolution.y - px.y) / u.resolution.y;
 }
 
 vec3 heaven(vec2 q, Air a) {
@@ -78,11 +71,10 @@ void clouds(inout vec3 col, vec2 q, Air a) {
     cloud(col, q, a, vec2(sun + 0.55, 0.36), 0.24, 2.0, 0.0);
     cloud(col, q, a, vec2(sun - 0.62, 0.46), 0.19, 6.0, 0.12);
 #else
-    float w = aspect();
-    cloud(col, q, a, vec2(w * 0.13, 0.83), 0.15, 4.0, 0.62);
-    cloud(col, q, a, vec2(w * 0.93, 0.88), 0.13, 9.0, 0.55);
-    cloud(col, q, a, vec2(w * 0.10, 0.47), 0.21, 2.0, 0.12);
-    cloud(col, q, a, vec2(w * 0.92, 0.52), 0.20, 6.0, 0.0);
+    cloud(col, q, a, vec2(aspect * 0.13, 0.83), 0.15, 4.0, 0.62);
+    cloud(col, q, a, vec2(aspect * 0.93, 0.88), 0.13, 9.0, 0.55);
+    cloud(col, q, a, vec2(aspect * 0.10, 0.47), 0.21, 2.0, 0.12);
+    cloud(col, q, a, vec2(aspect * 0.92, 0.52), 0.20, 6.0, 0.0);
 #endif
 }
 
@@ -95,4 +87,12 @@ void ground(inout vec3 col, vec2 q, Air a) {
         if (l < 2)
             col = mix(col, a.sky[1], 0.28 * inside * smoothstep(0.13, 0.02, q.y));
     }
+}
+
+/// All of it, for a theme with nothing else in its sky.
+vec3 panorama(vec2 q, Air a) {
+    vec3 col = heaven(q, a);
+    clouds(col, q, a);
+    ground(col, q, a);
+    return col;
 }

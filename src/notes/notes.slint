@@ -1,5 +1,5 @@
 import { Theme } from "../components/theme.slint";
-import { Icon, Label, LabelRole, ScrollView, PopupFrame, Tooltip, Surface, Shadow } from "../components/base.slint";
+import { Icon, Label, LabelRole, LineInput, ScrollView, PopupFrame, Tooltip, Surface, Shadow } from "../components/base.slint";
 import { Button, ButtonKind, IconButton, Pressable } from "../components/controls.slint";
 import { Notice } from "../components/layout.slint";
 import { NoteBlock, NotePreview } from "preview.slint";
@@ -7,6 +7,8 @@ import { NoteBlock, NotePreview } from "preview.slint";
 export struct NotePosition { caret: int, scroll: length, preview-scroll: length }
 export struct NoteMatch { start: int, end: int }
 enum Mode { normal, picker, find, rename, menu }
+enum NoteAction { rename, find, view, delete }
+struct NoteMenuItem { action: NoteAction, icon: string, text: string, key: string, enabled: bool }
 
 component Tabs inherits Rectangle {
     in property <[string]> names;
@@ -92,6 +94,8 @@ export component NotesWindow inherits Window {
     in property <string> current;
     in property <string> error;
     in property <string> pending-delete;
+    // How long that can be undone.
+    in property <duration> undo-time;
     in property <bool> dirty;
     out property <bool> entered;
     // Animate a fraction so the first frame can start before Wayland sends the size.
@@ -123,6 +127,12 @@ export component NotesWindow inherits Window {
     property <string> view-icon: root.previewing ? "notes" : "preview";
     property <string> view-name: root.previewing ? "Edit" : "Preview";
     property <bool> can-delete: root.tabs.length > 1 && root.loaded;
+    property <[NoteMenuItem]> actions: [
+        { action: NoteAction.rename, icon: "notes", text: "Rename", key: "F2", enabled: true },
+        { action: NoteAction.find, icon: "search", text: "Find in note", key: "Ctrl+F", enabled: root.loaded },
+        { action: NoteAction.view, icon: root.view-icon, text: root.view-name, key: "Ctrl+E", enabled: root.loaded },
+        { action: NoteAction.delete, icon: "trash", text: "Delete note", key: "", enabled: root.can-delete },
+    ];
     property <bool> can-copy: root.loaded && editor.text != "";
     property <[string]> results;
     property <[NoteMatch]> hits;
@@ -169,7 +179,7 @@ export component NotesWindow inherits Window {
         root.entered = false;
         root.reveal = 0;
         editor.clear-selection();
-        if Theme.motion { exiting.restart(); } else { root.exited(); }
+        if Theme.motion { exiting.start(); } else { root.exited(); }
     }
     function resume-view() {
         root.mode = Mode.normal;
@@ -203,8 +213,7 @@ export component NotesWindow inherits Window {
         if mode == Mode.menu {
             keys.focus();
         } else {
-            query.x = 0px;
-            query.text = mode == Mode.rename ? root.current : "";
+            query.restart(mode == Mode.rename ? root.current : "");
             root.search();
             query.focus();
             query.select-all();
@@ -223,7 +232,7 @@ export component NotesWindow inherits Window {
         }
     }
     function move(delta: int) {
-        let n = root.mode == Mode.find ? root.hits.length : root.mode == Mode.menu ? (root.can-delete ? 4 : 3) : root.results.length;
+        let n = root.mode == Mode.find ? root.hits.length : root.mode == Mode.menu ? root.actions.length - (root.can-delete ? 0 : 1) : root.results.length;
         if n <= 0 { return; }
         root.choice = mod(root.choice + delta + n, n);
         if root.mode == Mode.find {
@@ -234,15 +243,17 @@ export component NotesWindow inherits Window {
             picker.content-y = clamp(picker.content-y, -y, max(-y, picker.height - y - picker.row-height));
         }
     }
-    function action(i: int) {
-        if i == 0 { root.show(Mode.rename); }
-        else if i == 1 { root.show(Mode.find); }
-        else if i == 2 { root.toggle-preview(); }
-        else if i == 3 && root.can-delete { root.resume-view(); root.delete(root.current); root.undo-deletion = true; }
+    function act(action: NoteAction) {
+        if action == NoteAction.rename { root.show(Mode.rename); }
+        else if action == NoteAction.find { root.show(Mode.find); }
+        else if action == NoteAction.view { root.toggle-preview(); }
+        else if root.can-delete { root.resume-view(); root.delete(root.current); root.undo-deletion = true; }
     }
     function notify(message: string, failed: bool) {
         root.status = message;
         root.failed = failed;
+        // Starts it when it is stopped, and over again when it runs.
+        feedback.start();
         feedback.restart();
     }
     function copy(close: bool) {
@@ -302,7 +313,7 @@ export component NotesWindow inherits Window {
                     return accept;
                 }
                 if e.text == Key.Return {
-                    if root.mode == Mode.menu { root.action(root.choice); }
+                    if root.mode == Mode.menu { root.act(root.actions[root.choice].action); }
                     else if root.mode == Mode.find { root.move(back ? -1 : 1); }
                     else if root.choice < root.results.length { root.choose(root.results[root.choice]); }
                     return accept;
@@ -354,23 +365,10 @@ export component NotesWindow inherits Window {
                         HorizontalLayout {
                             padding-left: Theme.spacing-medium; padding-right: 3px; spacing: Theme.spacing-tiny;
                             Icon { cross-axis-self-alignment: center; name: root.mode == Mode.rename ? "notes" : "search"; tint: Theme.highlight; size: 16px; }
-                            Rectangle {
-                                horizontal-stretch: 1; min-width: 24px; clip: true;
-                                if query.text == "" && query.preedit-text == "": Label {
-                                    x: 0; width: 100%;
-                                    text: root.prompt; font-size: Theme.font-body; color: Theme.subtext;
-                                }
-                                query := TextInput {
-                                    x: 0px; width: parent.width - self.x; height: 100%; vertical-alignment: center;
-                                    font-size: Theme.font-body; color: Theme.text;
-                                    selection-background-color: Theme.accent; selection-foreground-color: Theme.text-on-accent;
-                                    accessible-label: root.prompt;
-                                    cursor-position-changed(pos) => {
-                                        self.x = clamp(self.x, -pos.x, min(0px, parent.width - pos.x - 2px));
-                                    }
-                                    edited => { root.search(); }
-                                    accepted => { if root.mode == Mode.rename { root.accept-name(); } }
-                                }
+                            query := LineInput {
+                                horizontal-stretch: 1; min-width: 24px; placeholder: root.prompt;
+                                edited => { root.search(); }
+                                accepted => { if root.mode == Mode.rename { root.accept-name(); } }
                             }
                             if root.mode == Mode.find && query.text != "": Label {
                                 text: root.hits.length == 0 ? "No matches" : (root.choice + 1) + "/" + root.hits.length; color: Theme.subtext;
@@ -392,10 +390,10 @@ export component NotesWindow inherits Window {
                     property <bool> over;
                     init => { self.since = animation-tick(); }
                     changed deleted => { self.since = animation-tick(); self.over = false; counting.restart(); }
-                    counting := Timer { interval: 5000ms; running: !parent.over; triggered => { parent.over = true; } }
+                    counting := Timer { interval: root.undo-time; running: !parent.over; triggered => { parent.over = true; } }
                     undo-notice := Notice {
                         width: 100%; icon: "trash"; detail: parent.deleted + " deleted";
-                        progress: parent.over ? 0 : clamp(1 - (animation-tick() - parent.since) / 5000ms, 0, 1);
+                        progress: parent.over ? 0 : clamp(1 - (animation-tick() - parent.since) / root.undo-time, 0, 1);
                         actions: [{ id: "undo", text: "Undo", icon: "back", kind: ButtonKind.secondary }];
                         action(_) => { root.undo-delete(); }
                     }
@@ -475,15 +473,10 @@ export component NotesWindow inherits Window {
                 width: min(parent.width - root.pad * 2, max(200px, rows.preferred-width)); height: rows.preferred-height;
                 rows := VerticalLayout {
                     padding: 5px;
-                    for item[i] in [
-                        { icon: "notes", text: "Rename", key: "F2", enabled: true },
-                        { icon: "search", text: "Find in note", key: "Ctrl+F", enabled: root.loaded },
-                        { icon: root.view-icon, text: root.view-name, key: "Ctrl+E", enabled: root.loaded },
-                        { icon: "trash", text: "Delete note", key: "", enabled: root.can-delete },
-                    ]: Row {
+                    for item[i] in root.actions: Row {
                         icon: item.icon; text: item.text; key: item.key; enabled: item.enabled; selected: root.choice == i;
-                        tint: item.icon == "trash" ? Theme.error : Theme.subtext-bright;
-                        clicked => { root.action(i); }
+                        tint: item.action == NoteAction.delete ? Theme.error : Theme.subtext-bright;
+                        clicked => { root.act(item.action); }
                     }
                 }
             }

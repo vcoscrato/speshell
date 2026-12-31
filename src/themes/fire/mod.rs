@@ -60,6 +60,9 @@ shaders! {
     }
 }
 
+/// The flames are worked out for every fourth pixel.
+const FIELD_SCALE: f64 = 4.0;
+
 params! {
     /// What feeds the flames.
     Burning {
@@ -101,12 +104,7 @@ const SMOKE: f64 = 2.0;
 const EMBER: f64 = 3.0;
 const FLASH: f64 = 4.0;
 
-#[derive(Default)]
-struct FireOwed {
-    flame: Owed,
-}
-
-impl ParticlesOnly<Bit, FireOwed> {
+impl ParticlesOnly<Bit, Owed> {
     fn spark(&mut self, x: f64, y: f64, vx: f64, vy: f64) {
         self.bits.emit(SPARK, Spawn::at(x, y, rnd(0.35, 0.6), 12.0).vel(vx, vy).gravity(380.0).orient().z(2.0));
     }
@@ -120,13 +118,13 @@ impl ParticlesOnly<Bit, FireOwed> {
     }
 }
 
-impl InteractionEffect for ParticlesOnly<Bit, FireOwed> {
+impl InteractionEffect for ParticlesOnly<Bit, Owed> {
     fn slide(&mut self, at: (f32, f32), dx: f32) {
         let (x, y, dx) = (at.0 as f64, at.1 as f64, dx as f64);
         let back = if dx > 0.0 { -1.0 } else { 1.0 };
-        let flames = self.state.flame.drain(dx.abs(), 48.0, 9.0);
+        let flames = self.state.drain(dx.abs(), 48.0, 9.0);
         for i in 0..flames {
-            let rem = self.state.flame.0 + (flames - 1 - i) as f64 * 9.0;
+            let rem = self.state.0 + (flames - 1 - i) as f64 * 9.0;
             let (fx, size) = (x + back * (rem + rnd(4.0, 9.0)), rnd(13.0, 24.0).round());
             self.bits.emit(TONGUE, Spawn::at(fx, y - size * 0.28, rnd(0.4, 0.7), size).z(1.0));
             if random() < 0.2 {
@@ -186,7 +184,7 @@ impl InteractionEffect for ParticlesOnly<Bit, FireOwed> {
 }
 
 pub fn interactions(look: Look, clock: EffectClock) -> impl InteractionEffect {
-    ParticlesOnly::<Bit, FireOwed>::new(look, Particles::new(Bit { alpha: 1.0 }, clock).with_capacity(128))
+    ParticlesOnly::<Bit, Owed>::new(look, Particles::new(Bit { alpha: 1.0 }, clock).with_capacity(128))
 }
 
 // ── The flames, simulated at a quarter of the frame's resolution ──
@@ -214,17 +212,22 @@ impl Fire {
 
     /// Runs the steps taken since the last frame.
     fn simulate(&mut self, frame: &Frame, now: f64, area: Rect, burning: Burning) {
-        let texels = |length: f32| (length as f64 / 4.0).round().max(1.0) as u32;
+        let texels = |length: f32| (length as f64 / FIELD_SCALE).round().max(1.0) as u32;
         let (w, h) = (texels(area.w), texels(area.h));
         let mut states = match self.field.take() {
             Some((_, states)) if (states[0].width, states[0].height) == (w, h) => states,
             old => {
                 let states = [(); 2].map(|()| frame.gpu.layer(w, h, true));
                 let blank = frame.layer(&states[0], (w as f32, h as f32));
-                // Both launcher widths use the same four-pixel grid. Keep the
+                // Both launcher widths use the same grid. Keep the
                 // overlapping plume at its screen position when the picker opens.
                 if let Some((was, [old, _])) = old.filter(|_| burning.layered) {
-                    blank.replace(Copy { source: old.nearest() }.at(Rect::new((was.x - area.x) / 4.0, 0.0, old.width as f32, old.height as f32)));
+                    blank.replace(Copy { source: old.nearest() }.at(Rect::new(
+                        (was.x - area.x) / FIELD_SCALE as f32,
+                        0.0,
+                        old.width as f32,
+                        old.height as f32,
+                    )));
                 }
                 states
             }
@@ -411,8 +414,8 @@ impl LauncherBody for FireLauncher {
     }
 
     fn render(&mut self, frame: &Frame, stage: &LauncherStage, panel: Option<&Texture>, pr: Rect) {
-        let left = ((pr.x as f64 - 200.0) / 4.0).floor() * 4.0;
-        let width = ((pr.x as f64 + pr.w as f64 + 200.0) / 4.0).ceil() * 4.0 - left;
+        let left = ((pr.x as f64 - 200.0) / FIELD_SCALE).floor() * FIELD_SCALE;
+        let width = ((pr.x as f64 + pr.w as f64 + 200.0) / FIELD_SCALE).ceil() * FIELD_SCALE - left;
         let exiting = self.exiting();
         let sweeping = (self.sweep > 0.0 && self.sweep < 1.0) || (exiting && self.burn < 1.0);
         let fuel = self.fuel as f32;
@@ -482,7 +485,6 @@ pub fn launcher_transition(_: Rect, radius: f32, clock: EffectClock) -> (Launche
 
 const SPREAD_TIME: f64 = 1.6;
 const WALLPAPER_DURATION: f64 = SPREAD_TIME + 0.45;
-const FIELD_SCALE: f64 = 4.0;
 
 struct FireWallpaper {
     size: (f32, f32),

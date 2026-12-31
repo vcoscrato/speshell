@@ -1,7 +1,7 @@
 import { Theme } from "../components/theme.slint";
 import { Label, ScrollView } from "../components/base.slint";
-import { Button, ButtonKind, IconButton, ToggleSwitch } from "../components/controls.slint";
-import { PanelTitle, SectionHeader, DeviceRow, EmptyState } from "../components/layout.slint";
+import { Button, ButtonKind, IconButton } from "../components/controls.slint";
+import { PanelTitle, HeaderSwitch, SectionHeader, DeviceRow, EmptyState } from "../components/layout.slint";
 
 export struct BtDevice {
     path: string, name: string, detail: string, icon: string, connected: bool, paired: bool, pairing: bool, busy: bool,
@@ -27,20 +27,17 @@ component BtSection inherits VerticalLayout {
     if root.title != "": SectionHeader { title: root.title; }
     spacing: Theme.spacing-tiny;
     for dev in root.devices: DeviceRow {
-        show-actions: dev.pairing; battery: dev.battery;
+        show-action: dev.pairing; battery: dev.battery;
         title: dev.name; detail: dev.failed || dev.busy ? dev.detail : dev.connected ? "Connected" : ""; detail-color: dev.failed ? Theme.error : Theme.subtext; icon: dev.icon;
         current: dev.connected; busy: dev.busy; opacity: Bluetooth.state.any-busy && !dev.busy ? Theme.disabled-opacity : 1.0;
         animate opacity { duration: Theme.anim; }
-        actions: dev.pairing ? [{ id: "cancel", text: "Cancel", kind: ButtonKind.secondary }]
-            : dev.connected ? [{ id: "disconnect", text: "Disconnect", kind: ButtonKind.secondary, disabled: dev.busy }]
-            : [{ id: "connect", text: dev.paired ? "Connect" : "Pair", kind: ButtonKind.secondary, disabled: Bluetooth.state.any-busy }];
+        action: dev.pairing ? "Cancel" : dev.connected ? "Disconnect" : dev.paired ? "Connect" : "Pair";
+        action-enabled: dev.pairing || !(dev.connected ? dev.busy : Bluetooth.state.any-busy);
         clicked => {
             if !dev.connected && !Bluetooth.state.any-busy { Bluetooth.connect(dev.path, true); }
         }
-        action(id) => {
-            if id == "cancel" { Bluetooth.cancel-pairing(); }
-            else if id == "connect" { Bluetooth.connect(dev.path, true); }
-            else if id == "disconnect" { Bluetooth.connect(dev.path, false); }
+        acted => {
+            if dev.pairing { Bluetooth.cancel-pairing(); } else { Bluetooth.connect(dev.path, !dev.connected); }
         }
     }
 }
@@ -57,12 +54,9 @@ export component BluetoothPanel inherits VerticalLayout {
             label: Bluetooth.state.scanning ? "Stop Bluetooth scan" : "Scan for Bluetooth devices";
             clicked => { Bluetooth.toggle-scan(); }
         }
-        if Bluetooth.state.available: HorizontalLayout {
-            padding-left: Theme.spacing-tiny;
-            ToggleSwitch {
-                cross-axis-self-alignment: center; label: "Bluetooth"; controlled: true; checked: Bluetooth.state.enabled;
-                toggled(on) => { Bluetooth.set-enabled(on); }
-            }
+        if Bluetooth.state.available: HeaderSwitch {
+            label: "Bluetooth"; checked: Bluetooth.state.enabled;
+            toggled(on) => { Bluetooth.set-enabled(on); }
         }
     }
     if !Bluetooth.state.available: EmptyState {

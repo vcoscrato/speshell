@@ -15,7 +15,7 @@ use std::{
 use futures_lite::{AsyncReadExt, AsyncWriteExt};
 use slint::{SharedString, VecModel};
 
-use super::nm;
+use super::nm::{self, Link};
 use crate::bar::panels;
 use crate::core::{self, bus, windows};
 use crate::launcher;
@@ -95,7 +95,7 @@ pub fn models() -> (Rc<VecModel<VpnItem>>, Rc<VecModel<SharedString>>) {
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    STATE.with(|s| f(&mut s.borrow_mut()))
+    STATE.with_borrow_mut(f)
 }
 
 async fn saved(uuid: &str, key: &str) -> String {
@@ -111,8 +111,8 @@ async fn saved(uuid: &str, key: &str) -> String {
 
 /// What the launcher finds. The panel opens too: it may ask to log in, and says how it goes.
 pub fn asks() -> Vec<launcher::Ask> {
-    let ask = |(profile, state): (nm::Profile, u32)| {
-        let (up, uuid) = (state == 2, profile.uuid);
+    let ask = |(profile, link): (nm::Profile, Link)| {
+        let (up, uuid) = (link == Link::On, profile.uuid);
         let switch = move || {
             if up {
                 disconnect(&uuid);
@@ -363,7 +363,8 @@ fn heard(generation: u32, chunk: &str) {
     DELAY.with(|t| if waiting { t.start(slint::TimerMode::SingleShot, Duration::from_millis(150), prompted) } else { t.stop() });
 }
 
-enum Ask {
+/// What a program that went quiet waits for.
+enum Prompted {
     Prompt(Prompt),
     Lookup(Prompt, String, u32),
     /// The login form came back: the server rejected the credentials.
@@ -384,26 +385,26 @@ fn prompted() {
             let prompt = Prompt { masked, ..prompt(VpnPromptKind::Question, label) };
             x.field = field.clone();
             if masked && !x.fresh && field.contains('.') && x.tried.insert(field.clone()) {
-                return Some(Ask::Lookup(prompt, field, s.generation));
+                return Some(Prompted::Lookup(prompt, field, s.generation));
             }
-            return Some(Ask::Prompt(prompt));
+            return Some(Prompted::Prompt(prompt));
         }
         let lower = x.transcript.to_lowercase();
         if lower.contains("saml") || lower.contains("single sign-on") {
-            return Some(Ask::Fail("This VPN signs in through a web browser, which Speshell can't do."));
+            return Some(Prompted::Fail("This VPN signs in through a web browser, which Speshell can't do."));
         }
         if let Some((label, choices)) = choice(tail) {
-            return Some(Ask::Prompt(Prompt { choices, ..prompt(VpnPromptKind::Choice, label) }));
+            return Some(Prompted::Prompt(Prompt { choices, ..prompt(VpnPromptKind::Choice, label) }));
         }
         if !message.is_empty() && lines[..lines.len().saturating_sub(1)].iter().any(|l| l.trim() == message) {
-            return Some(Ask::Login);
+            return Some(Prompted::Login);
         }
         let lower = tail.to_lowercase();
         let masked = !["user", "name", "group", "realm"].iter().any(|w| lower.contains(w));
-        Some(Ask::Prompt(Prompt { masked, ..prompt(VpnPromptKind::Question, tail.trim().trim_end_matches(':').to_string()) }))
+        Some(Prompted::Prompt(Prompt { masked, ..prompt(VpnPromptKind::Question, tail.trim().trim_end_matches(':').to_string()) }))
     });
     match ask {
-        Some(Ask::Lookup(prompt, field, generation)) => {
+        Some(Prompted::Lookup(prompt, field, generation)) => {
             let _ = slint::spawn_local(async move {
                 let value = saved(&prompt.uuid, &field).await;
                 if !current(generation) || !with(|s| s.session.as_ref().is_some_and(|x| x.field == field)) {
@@ -418,12 +419,12 @@ fn prompted() {
                 }
             });
         }
-        Some(Ask::Prompt(prompt)) => {
+        Some(Prompted::Prompt(prompt)) => {
             with(|s| s.prompt = Some(prompt));
             publish();
         }
-        Some(Ask::Login) => ask_login("The username or password was rejected."),
-        Some(Ask::Fail(text)) => {
+        Some(Prompted::Login) => ask_login("The username or password was rejected."),
+        Some(Prompted::Fail(text)) => {
             stop_process();
             fail(text.into(), false);
         }
@@ -575,7 +576,7 @@ pub fn disconnect(uuid: &str) {
 }
 
 pub fn describe() -> String {
-    nm::vpns().iter().map(|(p, state)| format!("{} {} {}", p.uuid, if *state == 2 { "up" } else { "down" }, p.id)).collect::<Vec<_>>().join("\n")
+    nm::vpns().iter().map(|(p, link)| format!("{} {} {}", p.uuid, if *link == Link::On { "up" } else { "down" }, p.id)).collect::<Vec<_>>().join("\n")
 }
 
 pub fn publish() {
@@ -583,26 +584,26 @@ pub fn publish() {
     let (rows, prompt) = with(|s| {
         let rows: Vec<VpnItem> = profiles
             .iter()
-            .map(|(p, state)| {
+            .map(|(p, link)| {
                 let kind = if p.kind == "wireguard" { "WireGuard" } else { "VPN" };
                 let prompting = s.prompt.as_ref().is_some_and(|x| x.uuid == p.uuid);
                 let op = s.op.as_ref().filter(|(u, _)| *u == p.uuid).map(|(_, k)| k);
-                let detail = match (prompting, op, state) {
+                let detail = match (prompting, op, link) {
                     (true, _, _) => "Signing in",
-                    (_, Some(Kind::Connect), 0 | 2) => "Connecting…",
-                    (_, Some(Kind::Disconnect), 0 | 2) => "Disconnecting…",
-                    (_, _, 1) => "Connecting…",
-                    (_, _, 2) => "Connected",
-                    (_, _, 3) => "Disconnecting…",
-                    _ => "Off",
+                    (_, Some(Kind::Connect), Link::Off | Link::On) => "Connecting…",
+                    (_, Some(Kind::Disconnect), Link::Off | Link::On) => "Disconnecting…",
+                    (_, _, Link::Connecting) => "Connecting…",
+                    (_, _, Link::On) => "Connected",
+                    (_, _, Link::Leaving) => "Disconnecting…",
+                    (_, _, Link::Off) => "Off",
                 };
                 let error = s.error.as_ref().filter(|e| e.uuid == p.uuid);
                 VpnItem {
                     uuid: p.uuid.as_str().into(),
                     name: p.id.as_str().into(),
                     subtitle: format!("{kind} · {detail}").into(),
-                    connected: *state == 2,
-                    busy: !prompting && (op.is_some() || matches!(state, 1 | 3)),
+                    connected: *link == Link::On,
+                    busy: !prompting && (op.is_some() || matches!(link, Link::Connecting | Link::Leaving)),
                     can_retry: error.is_some_and(|e| e.can_retry),
                     error: error.map_or("", |e| &e.text).into(),
                 }

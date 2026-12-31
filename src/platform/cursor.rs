@@ -103,10 +103,6 @@ fn theme_exists(name: &str) -> bool {
     {
         return path.split(':').filter(|p| !p.is_empty()).any(|dir| PathBuf::from(dir).join(name).is_dir());
     }
-    let mut dirs: Vec<_> = crate::core::paths::data_dirs().into_iter().map(|dir| dir.join("icons")).collect();
-    dirs.push(home.join(".icons"));
-    dirs.push(PathBuf::from("/usr/share/pixmaps"));
-    dirs.push(home.join(".cursors"));
-    dirs.push(PathBuf::from("/usr/share/cursors/xorg-x11"));
-    dirs.into_iter().any(|d| d.join(name).is_dir())
+    let own = [home.join(".icons"), home.join(".cursors"), "/usr/share/pixmaps".into(), "/usr/share/cursors/xorg-x11".into()];
+    crate::core::paths::data_dirs().into_iter().map(|dir| dir.join("icons")).chain(own).any(|dir| dir.join(name).is_dir())
 }

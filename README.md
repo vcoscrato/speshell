@@ -62,7 +62,6 @@ The bar and the dashboard share their buttons and panels. Use either, or both.
 | --- | --- |
 | Open and eject USB drives | `udisks2` |
 | Paste copies and dictations into apps, outside Hyprland | `wtype` |
-| Record the screen, or save clips of the last 30 seconds | `gpu-screen-recorder` |
 | Copy text from the screen | `tesseract tesseract-data-eng` |
 
 ## Settings
@@ -194,9 +193,9 @@ send and receive, then commits, pulls and pushes. After a while away from a comp
 
 ## Development
 
-Install `base-devel git cargo just libxkbcommon wayland fontconfig`. `just build` builds, `just run` tries it on your
-screen with settings of its own, and `just lint test` and `just smoke` check it. `just --list` has the rest, and
-[AGENTS.md](AGENTS.md) how the code is laid out.
+Install `base-devel git cargo just libxkbcommon wayland fontconfig mesa gst-plugins-{base,good,ugly} gst-plugin-va`.
+`just build` builds, `just run` tries it on your screen with settings of its own, and `just lint test` and `just smoke`
+check it. `just --list` has the rest, and [AGENTS.md](AGENTS.md) how the code is laid out.
 
 The website is this shell compiled for the browser. `just site --serve` builds it and `just site-publish` puts it
 online. It needs Rust's `wasm32-unknown-unknown` target and `uv imagemagick noto-fonts wrangler`.

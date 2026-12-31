@@ -7,7 +7,7 @@ use slint::{
 use smithay_client_toolkit::seat::{
     Capability, SeatHandler, SeatState,
     keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
-    pointer::{PointerEvent, PointerEventKind, PointerHandler, ThemeSpec},
+    pointer::{AxisScroll, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec},
     relative_pointer::{RelativeMotionEvent, RelativePointerHandler},
 };
 use smithay_client_toolkit::shell::WaylandSurface;
@@ -40,7 +40,7 @@ impl Shell {
         self.modifiers = Modifiers::default();
     }
 
-    fn key(&mut self, event: &KeyEvent, make: fn(SharedString) -> WindowEvent) {
+    fn key(&self, event: &KeyEvent, make: fn(SharedString) -> WindowEvent) {
         let Some(focus) = self.keyboard_focus.clone() else { return };
         let Some(window) = self.window_for(&focus) else { return };
         let Some(text) = key_text(event) else { return };
@@ -84,6 +84,27 @@ fn key_text(event: &KeyEvent) -> Option<SharedString> {
         Some(t) if t.chars().any(char::is_control) => event.keysym.key_char().filter(|c| !c.is_control()).map(|c| c.into()),
         Some(t) if !t.is_empty() => Some(t.into()),
         _ => None,
+    }
+}
+
+fn pointer_event(event: &PointerEvent) -> WindowEvent {
+    let position = LogicalPosition::new(event.position.0 as f32, event.position.1 as f32);
+    let button = |code: u32| match code {
+        0x110 => PointerEventButton::Left,
+        0x111 => PointerEventButton::Right,
+        0x112 => PointerEventButton::Middle,
+        _ => PointerEventButton::Other,
+    };
+    match event.kind {
+        PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => WindowEvent::PointerMoved { position },
+        PointerEventKind::Leave { .. } => WindowEvent::PointerExited,
+        PointerEventKind::Press { button: code, .. } => WindowEvent::PointerPressed { position, button: button(code) },
+        PointerEventKind::Release { button: code, .. } => WindowEvent::PointerReleased { position, button: button(code) },
+        PointerEventKind::Axis { horizontal, vertical, .. } => {
+            // A notch of the wheel goes 60 points.
+            let delta = |a: AxisScroll| if a.value120 != 0 { -(a.value120 as f32) / 120.0 * 60.0 } else { -(a.absolute as f32) };
+            WindowEvent::PointerScrolled { position, delta_x: delta(horizontal), delta_y: delta(vertical) }
+        }
     }
 }
 
@@ -208,25 +229,7 @@ impl PointerHandler for Shell {
                 continue;
             }
             let Some(window) = self.window_for(&event.surface) else { continue };
-            let position = LogicalPosition::new(event.position.0 as f32, event.position.1 as f32);
-            let button = |b: u32| match b {
-                0x110 => PointerEventButton::Left,
-                0x111 => PointerEventButton::Right,
-                0x112 => PointerEventButton::Middle,
-                _ => PointerEventButton::Other,
-            };
-            let slint_event = match event.kind {
-                PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => WindowEvent::PointerMoved { position },
-                PointerEventKind::Leave { .. } => WindowEvent::PointerExited,
-                PointerEventKind::Press { button: b, .. } => WindowEvent::PointerPressed { position, button: button(b) },
-                PointerEventKind::Release { button: b, .. } => WindowEvent::PointerReleased { position, button: button(b) },
-                PointerEventKind::Axis { horizontal, vertical, .. } => {
-                    let delta = |a: smithay_client_toolkit::seat::pointer::AxisScroll| {
-                        if a.value120 != 0 { -(a.value120 as f32) / 120.0 * 60.0 } else { -(a.absolute as f32) }
-                    };
-                    WindowEvent::PointerScrolled { position, delta_x: delta(horizontal), delta_y: delta(vertical) }
-                }
-            };
+            let slint_event = pointer_event(event);
             match slint_event {
                 WindowEvent::PointerPressed { position, .. } => follow::pressed(position),
                 WindowEvent::PointerMoved { position } => follow::seen(position),

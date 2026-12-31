@@ -21,74 +21,78 @@ pub fn fields(text: &str) -> HashMap<&str, &str> {
     fields
 }
 
-/// Desktop Entry spec `Exec` parser: unescapes string escapes, handles double-quoted
-/// arguments (preserving explicit `""`), drops standard `%` field codes, turns `%%` into `%`.
+/// The arguments of an `Exec` line, as the Desktop Entry spec has it: its strings' escapes and double quotes undone, an
+/// explicit `""` kept, the `%` field codes left out and `%%` a `%`.
 pub fn exec_argv(value: &str) -> Vec<String> {
-    let mut text = String::with_capacity(value.len());
+    let kept = |(word, quoted): (String, bool)| {
+        let (text, had_codes) = without_field_codes(&word);
+        (!text.is_empty() || (quoted && !had_codes)).then_some(text)
+    };
+    words(&unescape(value)).into_iter().filter_map(kept).collect()
+}
+
+/// A string with the escapes any value may have undone. Another `\` stays, for the quotes.
+fn unescape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
     let mut chars = value.chars().peekable();
     while let Some(c) = chars.next() {
-        if c == '\\' {
-            let esc = match chars.peek() {
-                Some('s') => Some(' '),
-                Some('n') => Some('\n'),
-                Some('r') => Some('\r'),
-                Some('t') => Some('\t'),
-                Some('\\') => Some('\\'),
-                _ => None,
-            };
-            if let Some(u) = esc {
-                chars.next();
-                text.push(u);
-                continue;
-            }
+        let escaped = chars.peek().filter(|_| c == '\\').and_then(|next| match next {
+            's' => Some(' '),
+            'n' => Some('\n'),
+            'r' => Some('\r'),
+            't' => Some('\t'),
+            '\\' => Some('\\'),
+            _ => None,
+        });
+        if escaped.is_some() {
+            chars.next();
         }
-        text.push(c);
+        out.push(escaped.unwrap_or(c));
     }
-    let (mut args, mut cur, mut quoted, mut has_quote) = (Vec::new(), None::<String>, false, false);
+    out
+}
+
+/// The words of a command, each with whether it had quotes.
+fn words(text: &str) -> Vec<(String, bool)> {
+    let (mut words, mut word, mut quoted, mut had_quotes) = (Vec::new(), None::<String>, false, false);
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
         match c {
             ' ' | '\t' if !quoted => {
-                if let Some(w) = cur.take() {
-                    args.push((w, has_quote));
-                    has_quote = false;
+                if let Some(word) = word.take() {
+                    words.push((word, had_quotes));
+                    had_quotes = false;
                 }
             }
             '"' => {
                 quoted = !quoted;
-                has_quote = true;
-                cur.get_or_insert_with(String::new);
+                had_quotes = true;
+                word.get_or_insert_default();
             }
-            '\\' if quoted => cur.get_or_insert_with(String::new).push(chars.next().unwrap_or('\\')),
-            c => cur.get_or_insert_with(String::new).push(c),
+            '\\' if quoted => word.get_or_insert_default().push(chars.next().unwrap_or('\\')),
+            c => word.get_or_insert_default().push(c),
         }
     }
-    if let Some(w) = cur {
-        args.push((w, has_quote));
+    words.extend(word.map(|word| (word, had_quotes)));
+    words
+}
+
+/// A word without its field codes, and whether it had any.
+fn without_field_codes(word: &str) -> (String, bool) {
+    let (mut out, mut had_codes) = (String::with_capacity(word.len()), false);
+    let mut chars = word.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            None | Some('%') => out.push('%'),
+            Some('f' | 'F' | 'u' | 'U' | 'i' | 'c' | 'k' | 'd' | 'D' | 'n' | 'N' | 'v' | 'm') => had_codes = true,
+            Some(other) => out.extend(['%', other]),
+        }
     }
-    args.into_iter()
-        .filter_map(|(w, was_quoted)| {
-            let mut out = String::with_capacity(w.len());
-            let mut stripped = false;
-            let mut cs = w.chars();
-            while let Some(c) = cs.next() {
-                if c == '%' {
-                    match cs.next() {
-                        Some('%') => out.push('%'),
-                        Some('f' | 'F' | 'u' | 'U' | 'i' | 'c' | 'k' | 'd' | 'D' | 'n' | 'N' | 'v' | 'm') => stripped = true,
-                        Some(other) => {
-                            out.push('%');
-                            out.push(other);
-                        }
-                        None => out.push('%'),
-                    }
-                } else {
-                    out.push(c);
-                }
-            }
-            (!out.is_empty() || (was_quoted && !stripped)).then_some(out)
-        })
-        .collect()
+    (out, had_codes)
 }
 
 #[cfg(test)]

@@ -8,7 +8,6 @@ use std::{
 };
 
 use slint::{ComponentHandle, Image};
-use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer};
 
 use crate::core::{
     compositor, settings,
@@ -154,7 +153,7 @@ pub(super) fn render_knob(look: &Look, knob: &mut dyn KnobEffect, target: &Textu
 }
 
 impl Knobs {
-    fn schedule_retire(&mut self) {
+    fn schedule_retire(&self) {
         if !self.retired.is_empty() && !self.retire_timer.running() {
             self.retire_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(120), || {
                 KNOBS.with(|k| {
@@ -274,7 +273,7 @@ impl Knobs {
             return;
         }
         self.asked_again = Some(Instant::now());
-        slint::Timer::single_shot(Duration::ZERO, || KNOBS.with(|k| k.borrow_mut().ask_again()));
+        slint::Timer::single_shot(Duration::ZERO, || KNOBS.with_borrow_mut(|k| k.ask_again()));
     }
 
     /// Has every window ask for its knobs again; live ones carry on.
@@ -347,7 +346,7 @@ impl Knobs {
                     true
                 }
                 _ => {
-                    KNOBS.with(|k| k.borrow_mut().retire_window(&key));
+                    KNOBS.with_borrow_mut(|k| k.retire_window(&key));
                     false
                 }
             }
@@ -386,7 +385,7 @@ fn draw_still(look: &Look, knob: &mut dyn KnobEffect, hand: Hand, scale: f32) ->
 fn knob(key: &WinKey, state: KnobState, tick: i32) -> KnobPicture {
     let (Some(look), Some(win)) = (moving(), key.find()) else { return KnobPicture::default() };
     gl::make_current();
-    KNOBS.with(|k| k.borrow_mut().picture(&look, &win, key, &state, tick))
+    KNOBS.with_borrow_mut(|k| k.picture(&look, &win, key, &state, tick))
 }
 
 fn frame(key: &WinKey) -> bool {
@@ -407,17 +406,10 @@ fn frame(key: &WinKey) -> bool {
 }
 
 fn stage() -> Rc<Stage> {
-    if let Some(s) = STAGE.with(|s| s.borrow().clone()) {
+    if let Some(s) = STAGE.with_borrow(Clone::clone) {
         return s;
     }
-    let spec = LayerSpec {
-        namespace: "speshell-fx".into(),
-        layer: Layer::Overlay,
-        anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-        exclusive_zone: -1,
-        input: false,
-        ..Default::default()
-    };
+    let spec = LayerSpec { input: false, ..LayerSpec::over("speshell-fx", "") };
     let window = platform::with_spec(spec, || FxWindow::new().expect("fx window"));
     let (fits, ends) = (window.as_weak(), window.as_weak());
     let linger = Rc::new(slint::Timer::default());
@@ -430,11 +422,7 @@ fn stage() -> Rc<Stage> {
             if p.effect.is_some()
                 && let Some(w) = fits.upgrade()
             {
-                let scale = w.window().scale_factor();
-                let size = w.window().size().to_logical(scale);
-                if size.width > 0.0 && size.height > 0.0 {
-                    p.fit(size.width, size.height, scale);
-                }
+                p.fit_window(w.window());
             }
         },
         move |p| {
@@ -473,7 +461,7 @@ fn interact(key: &WinKey, event: impl FnOnce(&mut dyn InteractionEffect, (f32, f
             let origin = crate::bar::origin(&monitor);
             Some((monitor, origin))
         }
-        Win::Activity(_) => crate::bar::activity::placed().map(|(screen, at, _)| (screen, at)),
+        Win::Pill(_) => crate::bar::pill::placed().map(|(screen, at, _)| (screen, at)),
         Win::Notes(_) => crate::notes::placed(),
         Win::Panel(_) => crate::bar::panels::placed(),
         Win::Osd(_) => crate::notifications::osd::placed(),
@@ -516,7 +504,7 @@ fn changed() {
         k.reset();
         k.ask_again();
     });
-    if let Some(stage) = STAGE.with(|s| s.borrow().clone()) {
+    if let Some(stage) = STAGE.with_borrow(Clone::clone) {
         stop(&stage);
     }
     publish();

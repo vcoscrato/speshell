@@ -4,11 +4,12 @@ use std::{cell::RefCell, fmt::Write, io, path::PathBuf, rc::Rc};
 
 use image::RgbaImage;
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, VecModel};
-use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
+use smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity;
 
 use super::capture::png;
 use crate::core::{compositor, files, windows};
 use crate::platform::{self, LayerSpec, with_spec};
+use crate::themes::palette;
 use crate::{AnnotateWindow, Mark, MarkKind, clipboard, notifications};
 
 thread_local! {
@@ -41,7 +42,7 @@ fn flatten(picture: &RgbaImage, marks: &[Mark], thickness: f32) -> io::Result<Rg
     );
     for Mark { commands, ink, filled } in marks {
         let part = if *filled { "fill" } else { "stroke" };
-        let _ = write!(svg, r##"<path {part}="#{:02x}{:02x}{:02x}" d="{commands}"/>"##, ink.red(), ink.green(), ink.blue());
+        let _ = write!(svg, r#"<path {part}="{}" d="{commands}"/>"#, palette::hex(*ink));
     }
     svg.push_str("</svg>");
     let drawn = Image::load_from_svg_data(svg.as_bytes()).ok().and_then(|i| i.to_rgba8()).ok_or_else(|| io::Error::other("Could not draw the marks."))?;
@@ -52,11 +53,7 @@ fn flatten(picture: &RgbaImage, marks: &[Mark], thickness: f32) -> io::Result<Rg
 }
 
 pub fn start() {
-    platform::on_closed(|closed| {
-        if OPEN.with_borrow(|w| w.as_ref().is_some_and(|w| std::ptr::eq(w.window(), closed))) {
-            close();
-        }
-    });
+    windows::on_closed("annotate", close);
 }
 
 pub async fn open(path: PathBuf) -> io::Result<()> {
@@ -70,15 +67,7 @@ pub async fn open(path: PathBuf) -> io::Result<()> {
     }
     let output = compositor::focused_output();
     let density = platform::scale_of(&output) as f32;
-    let spec = LayerSpec {
-        namespace: "speshell-annotate".into(),
-        layer: Layer::Overlay,
-        anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-        exclusive_zone: -1,
-        keyboard: KeyboardInteractivity::Exclusive,
-        output: (!output.is_empty()).then_some(output),
-        ..Default::default()
-    };
+    let spec = LayerSpec { keyboard: KeyboardInteractivity::Exclusive, ..LayerSpec::over("speshell-annotate", output) };
     let window = with_spec(spec, || AnnotateWindow::new().expect("annotate window"));
     let marks = Rc::new(VecModel::<Mark>::default());
     let (w, h) = picture.dimensions();
@@ -124,13 +113,13 @@ pub async fn open(path: PathBuf) -> io::Result<()> {
             match saved {
                 Ok(png) => {
                     clipboard::copy_image(&png);
-                    notifications::toast("Screenshot copied", "With what you drew on it.", &[], None);
+                    notifications::toast("Screenshot copied", "With what you drew on it.");
                 }
-                Err(e) => { notifications::toast("Screenshot not saved", &e.to_string(), &[], None); }
+                Err(e) => { notifications::toast("Screenshot not saved", &e.to_string()); }
             }
         },
     );
-    windows::add("annotate".to_string(), windows::Win::Annotate(window.clone_strong()));
+    windows::add("annotate", windows::Win::Annotate(window.clone_strong()));
     let _ = window.show();
     window.invoke_focus_keys();
     OPEN.set(Some(window));
@@ -139,8 +128,6 @@ pub async fn open(path: PathBuf) -> io::Result<()> {
 
 fn close() {
     if let Some(window) = OPEN.take() {
-        let _ = window.hide();
-        windows::remove(window.window());
-        platform::release(window.window());
+        windows::close(window.window());
     }
 }

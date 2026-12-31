@@ -1,6 +1,8 @@
 target := env("CARGO_TARGET_DIR", justfile_directory() / "target")
 bin := target / "release" / "speshell"
 features := ""
+wayland := env("WAYLAND_DISPLAY", "wayland-0")
+display := if wayland =~ '^/' { wayland } else { env("XDG_RUNTIME_DIR", "") / wayland }
 dev := env("XDG_CACHE_HOME", env("HOME") / ".cache") / "speshell-dev"
 export RUFF_CACHE_DIR := dev / "ruff"
 
@@ -46,11 +48,10 @@ run *args: build
     fi
     # Runtime files of its own (the clipboard history, the tools' recordings), with the
     # session's Wayland, Hyprland and sound sockets.
-    case ${WAYLAND_DISPLAY:-wayland-0} in /*) display=$WAYLAND_DISPLAY ;; *) display=$run/${WAYLAND_DISPLAY:-wayland-0} ;; esac
     for socket in hypr pulse; do
         if [ -e "$run/$socket" ]; then ln -sfn "$run/$socket" "{{ dev }}/run/$socket"; fi
     done
-    exec env DBUS_SYSTEM_BUS_ADDRESS=unix:path=/dev/null XDG_RUNTIME_DIR="{{ dev }}/run" WAYLAND_DISPLAY="$display" XDG_CONFIG_HOME="{{ dev }}/config" \
+    exec env DBUS_SYSTEM_BUS_ADDRESS=unix:path=/dev/null XDG_RUNTIME_DIR="{{ dev }}/run" WAYLAND_DISPLAY={{quote(display)}} XDG_CONFIG_HOME="{{ dev }}/config" \
         XDG_DATA_HOME="{{ dev }}/data" SPESHELL_SOCKET="{{ dev }}/run/ipc.sock" \
         dbus-run-session -- "{{ bin }}" {{ args }}
 
@@ -87,15 +88,14 @@ paint theme="":
     set -e
     cargo build --workspace --release --locked --features paint --features {{quote(features)}}
     theme="{{ theme }}"
-    themes=$(for frag in src/themes/${theme:-*}/shaders/[[:lower:]]*.frag; do [ -f "$frag" ] || continue; d=$(basename "$(dirname "$(dirname "$frag")")"); [ "$d" = fx ] || echo "$d"; done | sort -u)
+    themes=$(for sky in src/themes/${theme:-*}/shaders/sky.frag; do [ ! -f "$sky" ] || basename "${sky%/shaders/*}"; done)
     [ -n "$themes" ] || { echo "no paintings for ${theme:-any theme}" >&2; exit 1; }
     scratch=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/speshell-paint.XXXXXX")
     chmod 700 "$scratch"
     run=${XDG_RUNTIME_DIR:?}
-    case ${WAYLAND_DISPLAY:-wayland-0} in /*) display=$WAYLAND_DISPLAY ;; *) display=$run/${WAYLAND_DISPLAY:-wayland-0} ;; esac
     # A shell of its own draws them in its GL context, touching nothing of the session's.
     export SPESHELL_SOCKET="$scratch/ipc.sock"
-    env XDG_RUNTIME_DIR="$scratch" WAYLAND_DISPLAY="$display" XDG_CONFIG_HOME="$scratch/config" XDG_DATA_HOME="$scratch/data" \
+    env XDG_RUNTIME_DIR="$scratch" WAYLAND_DISPLAY={{quote(display)}} XDG_CONFIG_HOME="$scratch/config" XDG_DATA_HOME="$scratch/data" \
         DBUS_SYSTEM_BUS_ADDRESS=unix:path=/dev/null dbus-run-session -- "{{ bin }}" > "$scratch/log" 2>&1 &
     shell=$!
     trap '"{{ bin }}" msg quit > /dev/null 2>&1 || kill "$shell" 2> /dev/null; wait "$shell" 2> /dev/null; rm -rf "$scratch"' EXIT

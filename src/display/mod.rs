@@ -1,6 +1,7 @@
 //! The displays: their brightness and the keyboard's backlight, the night light, and the
 //! monitors as the compositor arranges them, with the Displays panel and the bar's display
 //! button.
+mod arrangement;
 pub mod backlight;
 mod ddc;
 pub mod monitors;

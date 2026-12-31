@@ -1,14 +1,4 @@
-#version 440
 // Thunder road: a two-lane desert highway runs straight to the horizon at dusk.
-layout(location = 0) in vec2 qt_TexCoord0;
-layout(location = 0) out vec4 fragColor;
-layout(std140, binding = 0) uniform buf {
-    mat4 qt_Matrix;
-    float qt_Opacity;
-    vec2 resolution;
-} u;
-#include "../../fx/shaders/common.glsl"
-#include "../../fx/shaders/landscape.glsl"
 
 const float HORIZON = 0.37;
 
@@ -129,7 +119,6 @@ float stormDist(vec2 q, int from) {
     return smax(d, stormBelly(q.x) - q.y, 0.02);
 }
 
-float solid(float d) { return smoothstep(-PX, PX, d); }
 float box(vec2 p, vec2 c, vec2 h, float r) { vec2 d = abs(p - c) - h + r; return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r; }
 
 // An old coupe somebody painted red, with a bolt by hand and a wing from another car.
@@ -167,11 +156,7 @@ vec3 racer(vec3 col, vec2 p, float s) {
     return mix(col, mix(rgb(40, 38, 44), rgb(252, 248, 240), chk), solid(-box(p, vec2(0.0, 0.592), vec2(0.188, 0.036), 0.0) * s));
 }
 
-void main() {
-    vec2 px = qt_TexCoord0 * u.resolution;
-    vec2 q = vec2(px.x, u.resolution.y - px.y) / u.resolution.y;
-    PX = 1.0 / u.resolution.y;
-    float aspect = u.resolution.x / u.resolution.y;
+vec3 paint(vec2 q) {
     vec2 sun = vec2(aspect * 0.80, 0.80);
     float ds = length(q - sun);
     float vpx = aspect * 0.5;
@@ -474,5 +459,5 @@ void main() {
         float near = hash(vec2(float(i), 2.0));
         col = mix(col, rgb(255, 244, 214), cover(mix(0.0012, 0.0032, near) - length(q - f)) * 0.75);
     }
-    fragColor = vec4(col, 1.0);
+    return col;
 }

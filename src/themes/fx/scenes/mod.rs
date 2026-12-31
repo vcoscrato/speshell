@@ -1,5 +1,5 @@
 //! Offscreen scenes use the same effect constructors and render passes as the live shell.
-use super::check::save_png;
+use super::painting::save_png;
 use crate::themes::fx::{Effect, Frame, Look, Rect, Texture, Theme, clock::EffectClock, gpu};
 use crate::themes::library::{self, Version};
 use glow::HasContext;
@@ -109,7 +109,7 @@ fn clock_scene(look: &Look, out: &Path) -> Result<String, String> {
     for n in 1..=wanted.iter().max().unwrap() * 2 {
         let t = n as f32 / 60.0;
         let time = 10 * 3600 + 9 * 60 + 30 + t.floor() as i32;
-        for f in faces.iter_mut() {
+        for f in &mut faces {
             f.time.set_time(time / 3600 % 24, time / 60 % 60, time % 60);
             f.time.set_running(t < 3.0);
             f.advance(tick(n));

@@ -10,6 +10,7 @@ use crate::themes::fx::{
     particles::{Particle, Particles, Spawn},
     random, rnd,
     shader::{lighter, mix, shaders},
+    smooth,
     stage::{Hands, LauncherBody, LauncherStage, Owed, ParticlesOnly, WallpaperBody, WallpaperStage, switch_thumb},
     target::{Frame, InteractionEffect},
 };
@@ -205,10 +206,6 @@ const START_ANGLE: f64 = 2.65;
 const HELD_MARGIN: f32 = 240.0;
 const STREAM_MARGIN: f32 = 120.0;
 
-fn smooth_curve(x: f64) -> f64 {
-    x * x * (3.0 - 2.0 * x)
-}
-
 #[derive(Default)]
 struct WaterLauncher {
     motes: Option<Texture>,
@@ -225,14 +222,14 @@ impl LauncherBody for WaterLauncher {
         let ((enter, leave), (span, ease)) = ((stage.enter, stage.leave), (LauncherStage::span, LauncherStage::ease));
         // The spiral gathers into a pool. Its wake runs out to the frame
         // while the last of the incoming stream curls behind the panel.
-        let grow = smooth_curve(span(enter, 0.19, 0.54)) * (1.0 - smooth_curve(span(leave, 0.12, 0.61)));
+        let grow = smooth(span(enter, 0.19, 0.54)) * (1.0 - smooth(span(leave, 0.12, 0.61)));
         let settle = span(enter, 0.26, 0.79) * (1.0 - span(leave, 0.0, 0.49));
-        let flow = (ease(span(enter, 0.55, 1.0)) * (1.0 - smooth_curve(span(leave, 0.0, 0.37)))) as f32;
-        let full = Rect::new(0.0, 0.0, frame.size.0, frame.size.1);
+        let flow = (ease(span(enter, 0.55, 1.0)) * (1.0 - smooth(span(leave, 0.0, 0.37)))) as f32;
+        let full = frame.whole();
         let start_r = (reach * 1.85).max(CORE as f64);
         let arc = (start_r / CORE as f64).ln() / SPIRAL_PITCH;
         let head = arc * span(enter, 0.0, 0.48);
-        let tail = 4.7 * (1.0 - smooth_curve(span(enter, 0.27, 0.58)));
+        let tail = 4.7 * (1.0 - smooth(span(enter, 0.27, 0.58)));
         if tail > 0.0 && leave < 0.2 {
             let whip = Whip { r0: start_r as f32, k: SPIRAL_PITCH as f32, th0: START_ANGLE as f32, head: head as f32, len: head.min(tail) as f32 };
             frame.draw(whip.at(full).opacity((1.0 - span(leave, 0.0, 0.2)) as f32));
@@ -246,7 +243,7 @@ impl LauncherBody for WaterLauncher {
 
         if let Some(panel) = panel.filter(|_| stage.capturing() && grow > 0.0) {
             // Keep the first drop attached to the tip, then let it settle at the center.
-            let offset = start_r * (-SPIRAL_PITCH * head).exp() * (1.0 - smooth_curve(span(enter, 0.20, 0.40)));
+            let offset = start_r * (-SPIRAL_PITCH * head).exp() * (1.0 - smooth(span(enter, 0.20, 0.40)));
             let (sin, cos) = (START_ANGLE + head).sin_cos();
             let sheet = Sheet { source: panel.smooth(), origin: ((cos * offset) as f32, (sin * offset) as f32), grow: grow as f32, settle: settle as f32 };
             frame.draw(sheet.at(pr.grown(PAD)));
@@ -294,6 +291,6 @@ impl WallpaperBody for WaterWallpaper {
             calm: calm as f32,
             age: (sweep * SPREAD_TIME) as f32,
         };
-        frame.draw(ripple.at(Rect::new(0.0, 0.0, width, height)));
+        frame.draw(ripple.at(frame.whole()));
     }
 }

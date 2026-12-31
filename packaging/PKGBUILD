@@ -16,10 +16,19 @@ depends=(
   'diffutils'
   'fontconfig'
   'gcc-libs'
+  'glib2'
   'glibc'
+  'gst-plugin-va'
+  'gst-plugins-bad-libs'
+  'gst-plugins-base'
+  'gst-plugins-base-libs'
+  'gst-plugins-good'
+  'gst-plugins-ugly'
+  'gstreamer'
   'jq'
   'libglvnd'
   'libxkbcommon'
+  'mesa'
   'networkmanager'
   'openssl'
   'pam'
@@ -33,7 +42,7 @@ depends=(
   'wireplumber'
   'xdg-utils'
 )
-makedepends=('cargo' 'git' 'mesa')
+makedepends=('cargo' 'git')
 # Cargo strips the release binary, so a debug package would hold nothing.
 options=('!debug')
 optdepends=(
@@ -47,7 +56,6 @@ optdepends=(
   'matugen: theming other apps from the Speshell palette'
   'openconnect: OpenConnect VPN logins'
   'libsecret: remembering VPN passwords in the keyring'
-  'gpu-screen-recorder: record and clip tools'
   'tesseract: copy text tool (with a tesseract-data package per language)'
   'wtype: pasting copies and dictations into apps, outside Hyprland'
 )
@@ -71,9 +79,7 @@ prepare() {
 }
 
 _compile() {
-  local target=(--bin "$1")
-  [[ $1 != speshell-recorder ]] || target=(--lib)
-  SPESHELL_DIR=/usr/share/speshell cargo rustc -p "$1" "${target[@]}" --profile dist --locked "${@:2}" \
+  SPESHELL_DIR=/usr/share/speshell cargo rustc -p "$1" --bin "$1" --profile dist --locked "${@:2}" \
     -- --remap-path-prefix="$(pwd -P)=."
 }
 
@@ -81,7 +87,6 @@ build() {
   cd speshell
   _compile speshell-system --offline
   _compile speshell --offline
-  _compile speshell-recorder --offline
 }
 
 # Either manager can serve the shell while an AUR helper switches providers.
@@ -93,13 +98,12 @@ package_speshell-git() {
   cd speshell
 
   install -Dm755 target/dist/speshell "$pkgdir/usr/bin/speshell"
-  install -Dm755 -t "$pkgdir/usr/lib/speshell" target/dist/libspeshell_recorder.so
   install -d "$pkgdir/usr/share/speshell"
   cp -r shell/. "$pkgdir/usr/share/speshell/"
   ln -s ../share/speshell/greeter/speshell-greeter "$pkgdir/usr/bin/speshell-greeter"
 
   install -d "$pkgdir/usr/share/doc/speshell"
-  sed -E "s@\\]\\((shell/|benchmarks/|\\.github/)@]($url/blob/main/\\1@g" README.md \
+  sed -E "s@\\]\\((AGENTS\\.md|shell/|benchmarks/|\\.github/)@]($url/blob/main/\\1@g" README.md \
     > "$pkgdir/usr/share/doc/speshell/README.md"
   install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE
   ln -s "../../licenses/$pkgname/LICENSE" "$pkgdir/usr/share/doc/speshell/LICENSE"

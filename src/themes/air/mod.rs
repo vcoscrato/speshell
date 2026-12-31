@@ -297,25 +297,25 @@ impl LauncherBody for AirLauncher {
         let spin = 3.6 * (1.0 - (1.0 - enter).powi(2)) + 2.8 * leave + 0.6 * sim_time;
         let center = (cx as f32, cy as f32);
         let r_axes = (rect.w * 0.59, rect.h * 0.64);
-        let full = Rect::new(0.0, 0.0, frame.size.0, frame.size.1);
+        let full = frame.whole();
+        let gusts = |drift, source, inner, outer, mist| Wind {
+            drift,
+            center,
+            axes: r_axes,
+            breeze: false,
+            wind_angle: 0.0,
+            source,
+            travel: (0.48 * spin) as f32,
+            line_width: 3.0,
+            inner,
+            outer,
+            mist,
+        };
 
         let arr_op = span(enter, 0.0, 0.20) * (1.0 - span(enter, 0.50, 1.0)) * (1.0 - span(leave, 0.0, 0.35));
         if arr_op > 0.0 {
             let drift = self.drift.sample(frame, full, center, r_axes, 30.0);
-            let wind = Wind {
-                drift,
-                center,
-                axes: r_axes,
-                breeze: false,
-                wind_angle: 0.0,
-                source: -12.0,
-                travel: (0.48 * spin) as f32,
-                line_width: 3.0,
-                inner: 0.76,
-                outer: 2.65,
-                mist: 0.64,
-            };
-            frame.draw(wind.at(full).opacity((arr_op * 0.6) as f32));
+            frame.draw(gusts(drift, -12.0, 0.76, 2.65, 0.64).at(full).opacity((arr_op * 0.6) as f32));
         }
 
         let breeze_op = span(enter, 0.54, 1.0) * (1.0 - span(leave, 0.0, 0.3));
@@ -359,20 +359,8 @@ impl LauncherBody for AirLauncher {
         let dep_op = span(leave, 0.0, 0.15) * (1.0 - span(leave, 0.6, 1.0));
         if dep_op > 0.0 {
             let drift = self.drift.sample(frame, full, center, r_axes, 30.0);
-            let wind = Wind {
-                drift,
-                center,
-                axes: r_axes,
-                breeze: false,
-                wind_angle: 0.0,
-                source: 12.0,
-                travel: (0.48 * spin) as f32,
-                line_width: 3.0,
-                inner: (0.5 + 1.2 * leave) as f32,
-                outer: 3.2,
-                mist: (0.6 * (PI * leave).sin()) as f32,
-            };
-            frame.draw(wind.at(full).opacity((dep_op * 0.65) as f32));
+            let (inner, mist) = ((0.5 + 1.2 * leave) as f32, (0.6 * (PI * leave).sin()) as f32);
+            frame.draw(gusts(drift, 12.0, inner, 3.2, mist).at(full).opacity((dep_op * 0.65) as f32));
         }
 
         if let Some(panel) = panel.filter(|_| stage.capturing()) {
@@ -406,7 +394,7 @@ impl WallpaperBody for AirWallpaper {
         let (cx, cy) = (w * 0.5, h * 0.55);
         let reach = (w * 0.5).hypot(h * 0.55) * 1.1 + 40.0;
         let (eye, twist) = (sweep.powf(1.6) * reach, 1.25 * (PI * (sweep * 1.15).min(1.0)).sin());
-        let (full, center) = (Rect::new(0.0, 0.0, wf, hf), (cx as f32, cy as f32));
+        let (full, center) = (frame.whole(), (cx as f32, cy as f32));
 
         frame.draw(Whirlwind { source: self.outgoing.smooth(), eye: eye as f32, twist: twist as f32 }.at(full));
 

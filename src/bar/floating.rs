@@ -2,7 +2,6 @@
 //! there the next times too, and docks again once dropped close to its dock.
 use std::{
     cell::{Cell, RefCell},
-    fs,
     rc::Rc,
 };
 
@@ -57,19 +56,14 @@ pub struct Floating {
     drag: RefCell<Option<Drag>>,
 }
 
-/// What the bar keeps of the screen.
-fn kept() -> i32 {
-    if super::enabled() { super::keeps() } else { 0 }
-}
-
 fn screen_size(screen: &str) -> (i32, i32) {
-    platform::screen_size((!screen.is_empty()).then_some(screen))
+    platform::screen_size(platform::output(screen).as_deref())
 }
 
 /// A left and top kept on the screen, and off the bar.
 fn on_screen((left, top): (i32, i32), (screen, (width, height)): &Here) -> (i32, i32) {
     let (across, down) = screen_size(screen);
-    (left.clamp(0, (across - width).max(0)), top.clamp(0, (down - kept() - height).max(0)))
+    (left.clamp(0, (across - width).max(0)), top.clamp(0, (down - super::keeps() - height).max(0)))
 }
 
 impl Floating {
@@ -80,7 +74,7 @@ impl Floating {
     }
 
     fn load(&self) -> Option<Spot> {
-        let kept: Value = serde_json::from_str(&fs::read_to_string(self.file()).ok()?).ok()?;
+        let kept: Value = files::read_json(&self.file())?;
         let at = |key: &str| kept[key].as_f64().map(|v| v.round() as i32);
         let right = at("right");
         Some(Spot { from_right: right.is_some(), side: right.or_else(|| at("left"))?, top: at("top")? })
@@ -127,7 +121,7 @@ impl Floating {
     /// Its left and top on its screen.
     pub fn corner(&self) -> (i32, i32) {
         let (left, top) = self.among(&(self.here)());
-        (left, top + if super::at_top() { kept() } else { 0 })
+        (left, top + if super::at_top() { super::keeps() } else { 0 })
     }
 
     /// Whether it is in the upper half of its screen.

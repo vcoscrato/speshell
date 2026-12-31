@@ -1,0 +1,178 @@
+import { Theme } from "../../components/theme.slint";
+import { Label, Popping, ProgressBar, ScrollView, Surface, Shadow } from "../../components/base.slint";
+import { Button, ButtonKind, IconButton } from "../../components/controls.slint";
+import { PanelTitle } from "../../components/layout.slint";
+
+export enum DictationPhase { idle, listening, finishing, ready, typing }
+
+export struct DictationState {
+    phase: DictationPhase,
+    // The speech model, on its way.
+    downloading: bool,
+    download-progress: float,
+    // The words so far: those that will stay, and those still being heard.
+    settled: string,
+    pending: string,
+    editing: bool,
+    can-copy: bool,
+}
+
+export global Dictation {
+    in property <DictationState> state;
+    // The final text, as edited.
+    in-out property <string> text;
+    in property <float> level;
+    callback stop();
+    callback cancel();
+    callback copy();
+    callback type-out();
+    callback set-text(string);
+    callback set-editing(bool);
+    callback drag-start();
+    callback drag-end();
+}
+
+export component DictationWindow inherits Window {
+    in property <bool> shown;
+    property <bool> live: Dictation.state.phase == DictationPhase.listening || Dictation.state.phase == DictationPhase.finishing;
+    property <bool> editable: Dictation.state.phase == DictationPhase.ready;
+    property <float> shown-level: Dictation.level;
+    animate shown-level { duration: Theme.anim-fast; }
+    // Follows the newest words as the text grows, and again once the window has grown with it.
+    // Between dictations too, or the next one would start where the last one scrolled to.
+    property <length> live-end: min(0px, live-scroll.visible-height - live-col.preferred-height);
+    changed live-end => { live-scroll.content-y = self.live-end; }
+    property <length> edit-end: min(0px, edit-scroll.visible-height - editor.preferred-height);
+    changed edit-end => { edit-scroll.content-y = max(edit-scroll.content-y, self.edit-end); }
+    out property <length> card-height: body.preferred-height;
+    callback resized();
+    changed card-height => { root.resized(); }
+    property <string> status: Dictation.state.downloading
+        ? "Downloading model · " + round(Dictation.state.download-progress * 100) + "%"
+        : Dictation.state.phase == DictationPhase.listening ? "Listening"
+        : Dictation.state.phase == DictationPhase.finishing ? "Transcribing"
+        : Dictation.state.phase == DictationPhase.typing ? "Typing"
+        : "Ready to type";
+    public function focus-editor() {
+        editor.set-selection-offsets(2147483647, 2147483647);
+        editor.focus();
+    }
+    background: transparent; default-font-family: Theme.font-family; preferred-width: 400px + Shadow.room * 2;
+    preferred-height: body.preferred-height + Shadow.room * 2;
+    Popping {
+        shown: root.shown;
+        Surface {
+            dragger := TouchArea {
+                mouse-cursor: Dictation.state.editing ? default : self.pressed ? grabbing : grab;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.cancel {
+                        Dictation.drag-end();
+                    }
+                    if event.button != PointerEventButton.left {
+                        return;
+                    }
+                    if Dictation.state.editing {
+                        if event.kind == PointerEventKind.down {
+                            Dictation.set-editing(false);
+                        }
+                        return;
+                    }
+                    if event.kind == PointerEventKind.down {
+                        Dictation.drag-start();
+                    } else if event.kind == PointerEventKind.up { Dictation.drag-end(); }
+                }
+            }
+            body := VerticalLayout {
+                padding: Theme.spacing-large; spacing: Theme.spacing-medium;
+                PanelTitle {
+                    title: "Dictation"; detail: root.status;
+                    IconButton { icon: "close"; label: "Discard"; clicked => { Dictation.cancel(); } }
+                }
+                if Dictation.state.downloading: ProgressBar { value: Dictation.state.download-progress; }
+                text-box := Rectangle {
+                    property <length> line-h: Theme.font-title * 1.45;
+                    property <length> max-text-h: self.line-h * 6;
+                    property <length> content-h: root.live
+                        ? max(self.line-h, live-col.preferred-height)
+                        : max(self.line-h, editor.preferred-height);
+                    min-height: self.line-h + Theme.spacing-medium * 2;
+                    preferred-height: min(self.content-h, self.max-text-h) + Theme.spacing-medium * 2; border-radius: 16px;
+                    background: root.editable && box-hover.has-hover ? Theme.card-hover : Theme.card; border-width: Theme.outline-width;
+                    border-color: Dictation.state.editing ? Theme.highlight : Theme.highlight.with-alpha(0);
+                    animate background, border-color { duration: Theme.anim-fast; }
+                    clip: true;
+                    live-scroll := ScrollView {
+                        visible: root.live; x: 14px; y: Theme.spacing-medium; width: parent.width - 14px * 2;
+                        height: parent.height - Theme.spacing-medium * 2; spacing: Theme.spacing-micro;
+                        live-col := VerticalLayout {
+                            spacing: Theme.spacing-micro;
+                            if Dictation.state.settled != "": Label { text: Dictation.state.settled; font-size: Theme.font-title; wrap: word-wrap; }
+                            if Dictation.state.pending != "": Label { text: Dictation.state.pending; font-size: Theme.font-title; color: Theme.subtext; wrap: word-wrap; }
+                            if Dictation.state.settled == "" && Dictation.state.pending == "": Label {
+                                text: Dictation.state.phase == DictationPhase.finishing
+                                    ? "Recording stopped. Your text will appear here."
+                                    : Dictation.state.downloading ? "Recording now. You can start speaking."
+                                    : "Speak to see your words here.";
+                                font-size: Theme.font-title; color: Theme.subtext; wrap: word-wrap;
+                            }
+                        }
+                    }
+                    edit-scroll := ScrollView {
+                        visible: !root.live; x: 14px; y: Theme.spacing-medium; width: parent.width - 14px * 2;
+                        height: parent.height - Theme.spacing-medium * 2;
+                        editor := TextInput {
+                            text <=> Dictation.text; width: 100%; min-height: text-box.line-h; single-line: false; wrap: word-wrap;
+                            enabled: Dictation.state.editing && root.editable; read-only: !root.editable; font-family: Theme.font-family;
+                            font-size: Theme.font-title; color: Theme.text; selection-background-color: Theme.accent;
+                            selection-foreground-color: Theme.text-on-accent;
+                            edited => {
+                                if self.has-focus {
+                                    Dictation.set-text(self.text);
+                                }
+                            }
+                            changed has-focus => {
+                                if !self.has-focus && Dictation.state.editing {
+                                    Dictation.set-editing(false);
+                                }
+                            }
+                            key-pressed(event) => {
+                                if event.text == Key.Return {
+                                    Dictation.type-out();
+                                    return accept;
+                                }
+                                if event.text == Key.Escape {
+                                    Dictation.set-editing(false);
+                                    return accept;
+                                }
+                                reject
+                            }
+                        }
+                    }
+                    box-hover := TouchArea {
+                        visible: root.editable && !Dictation.state.editing; enabled: root.editable && !Dictation.state.editing;
+                        mouse-cursor: MouseCursor.text;
+                        clicked => { Dictation.set-editing(true); }
+                    }
+                    if Dictation.state.phase == DictationPhase.listening: ProgressBar {
+                        x: 0; y: parent.height - self.height; height: 3px; track: false; value: root.shown-level;
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end; spacing: Theme.spacing-small;
+                    if Dictation.state.phase == DictationPhase.listening: Button {
+                        kind: ButtonKind.primary; icon: "record-stop"; text: "Stop";
+                        clicked => { Dictation.stop(); }
+                    }
+                    if Dictation.state.phase != DictationPhase.listening && Dictation.state.can-copy: Button {
+                        icon: "copy"; text: "Copy"; enabled: Dictation.state.phase == DictationPhase.ready;
+                        clicked => { Dictation.copy(); }
+                    }
+                    if Dictation.state.phase != DictationPhase.listening: Button {
+                        kind: ButtonKind.primary; icon: "keyboard"; text: "Type"; enabled: Dictation.state.phase == DictationPhase.ready;
+                        clicked => { Dictation.type-out(); }
+                    }
+                }
+            }
+        }
+    }
+}

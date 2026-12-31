@@ -1,7 +1,7 @@
 import { Theme, Versions } from "../components/theme.slint";
 import { Label, LabelRole, FocusRing, Icon } from "../components/base.slint";
-import { Pressable, Button, ButtonKind, ToggleSwitch, SegmentedControl, SelectMenu, Slider } from "../components/controls.slint";
-import { PanelTitle, SettingRow, Notice, EmptyState } from "../components/layout.slint";
+import { Pressable, Button, ButtonKind, SegmentedControl, SelectMenu, Slider } from "../components/controls.slint";
+import { PanelTitle, SwitchRow, Notice, EmptyState } from "../components/layout.slint";
 
 export struct DisplayTile { index: int, name: string, x: float, y: float, w: float, h: float, selected: bool }
 
@@ -16,6 +16,9 @@ export struct BacklightState {
 
 // A change someone made: waiting to be kept, going back, or not able to.
 export enum DisplayChange { none, confirming, reverting, stuck }
+
+// A side of the other displays.
+export enum DisplaySide { left, right, above, below }
 
 export struct MonitorsState {
     shown: bool,
@@ -63,7 +66,8 @@ export global Display {
     callback set-enabled(bool);
     callback set-layout(int);
     callback drag(int, float, float, bool);
-    callback move-to(int);
+    // Moves the selected display to that side of the others.
+    callback move-to(DisplaySide);
     callback set-resolution(int);
     callback set-rate(int);
     callback set-scale(int);
@@ -102,6 +106,7 @@ component MapTile {
     function ask(dropped: bool) {
         Display.drag(root.tile.index, root.tile-x + root.dx / root.start-unit, root.tile-y + root.dy / root.start-unit, dropped);
     }
+    function move(side: DisplaySide) { Display.select(root.tile.index); Display.move-to(side); }
     accessible-role: button; accessible-label: root.tile.name; accessible-checkable: true; accessible-checked: root.tile.selected;
     accessible-action-default => { Display.select(root.tile.index); }
     forward-focus: focus;
@@ -109,8 +114,10 @@ component MapTile {
         focus-on-click: false;
         key-pressed(event) => {
             if event.text == Key.Space || event.text == Key.Return { Display.select(root.tile.index); return accept; }
-            let side = event.text == Key.LeftArrow ? 0 : event.text == Key.RightArrow ? 1 : event.text == Key.UpArrow ? 2 : event.text == Key.DownArrow ? 3 : -1;
-            if side >= 0 { Display.select(root.tile.index); Display.move-to(side); return accept; }
+            if event.text == Key.LeftArrow { root.move(DisplaySide.left); return accept; }
+            if event.text == Key.RightArrow { root.move(DisplaySide.right); return accept; }
+            if event.text == Key.UpArrow { root.move(DisplaySide.above); return accept; }
+            if event.text == Key.DownArrow { root.move(DisplaySide.below); return accept; }
             reject
         }
     }
@@ -157,6 +164,12 @@ component MapTile {
         border-width: 2px; border-color: Theme.accent;
     }
     FocusRing { shown: focus.has-focus; }
+}
+
+component RowIcon inherits Rectangle {
+    in property <string> name;
+    width: Theme.control-height;
+    Icon { name: root.name; size: 20px; tint: Theme.subtext; }
 }
 
 component DisplayMap inherits Rectangle {
@@ -211,10 +224,7 @@ component DisplaySetup inherits VerticalLayout {
             selected(i) => { Display.set-rotation(i); }
         }
     }
-    if root.m.can-turn-off: SettingRow {
-        label: "Use this display";
-        ToggleSwitch { controlled: true; checked: true; label: "Use this display"; toggled => { Display.set-enabled(false); } }
-    }
+    if root.m.can-turn-off: SwitchRow { label: "Use this display"; checked: true; toggled => { Display.set-enabled(false); } }
 }
 
 export component DisplayPanel inherits VerticalLayout {
@@ -260,7 +270,7 @@ export component DisplayPanel inherits VerticalLayout {
         }
         if root.b.shown-available: HorizontalLayout {
             spacing: Theme.spacing-tiny;
-            Rectangle { width: Theme.control-height; Icon { name: "brightness"; size: 20px; tint: Theme.subtext; } }
+            RowIcon { name: "brightness"; }
             Slider {
                 value <=> root.level; label: "Brightness"; minimum: root.b.shown-minimum; maximum: 100; step: 1;
                 changed(percent) => { Display.set-brightness(percent); }
@@ -290,29 +300,26 @@ export component DisplayPanel inherits VerticalLayout {
     }
     if root.b.keyboard-max > 0: HorizontalLayout {
         spacing: Theme.spacing-tiny;
-        Rectangle { width: Theme.control-height; Icon { name: "keyboard"; size: 20px; tint: Theme.subtext; } }
+        RowIcon { name: "keyboard"; }
         SegmentedControl {
             horizontal-stretch: 1; options: Display.keyboard-steps; current <=> Display.backlight.keyboard-level;
             selected(index) => { Display.set-keyboard(index); }
         }
     }
-    if Versions.available: SettingRow {
-        label: "Dark theme";
-        ToggleSwitch { controlled: true; checked: !Versions.light; label: "Dark theme"; toggled => { Versions.switch(); } }
-    }
-    if Versions.available: SettingRow {
-        label: "Follow the sun"; caption: Versions.next;
-        ToggleSwitch { controlled: true; checked: Versions.auto; label: "Follow the sun"; toggled(on) => { Versions.follow-sun(on); } }
+    if Versions.available: SwitchRow { label: "Dark theme"; checked: !Versions.light; toggled => { Versions.switch(); } }
+    if Versions.available: SwitchRow {
+        label: "Follow the sun"; caption: Versions.next; checked: Versions.auto;
+        toggled(on) => { Versions.follow-sun(on); }
     }
     if Display.night-available: VerticalLayout {
         spacing: Theme.spacing-tiny;
-        SettingRow {
-            label: "Night light"; caption: Display.night-error;
-            ToggleSwitch { controlled: true; checked: Display.night-on; label: "Night light"; toggled => { Display.toggle-night(); } }
+        SwitchRow {
+            label: "Night light"; caption: Display.night-error; checked: Display.night-on;
+            toggled => { Display.toggle-night(); }
         }
         if Display.night-on: HorizontalLayout {
             spacing: Theme.spacing-tiny;
-            Rectangle { width: Theme.control-height; Icon { name: "night-light"; size: 20px; tint: Theme.subtext; } }
+            RowIcon { name: "night-light"; }
             Slider {
                 value <=> root.warmth; label: "Warmth"; minimum: 2000; maximum: 5500; step: 100;
                 changed(value) => { Display.warm(8000 - value); }

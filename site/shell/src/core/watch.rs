@@ -1,7 +1,7 @@
 //! Following files.
 use std::{
     cell::Cell,
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     future::poll_fn,
     path::Path,
     rc::Rc,
@@ -12,12 +12,13 @@ pub fn matching(dir: &Path, pred: impl Fn(&OsStr) -> bool + 'static, changed: im
     std::mem::forget(matching_task(dir, pred, changed));
 }
 
-pub fn file_task(dir: &Path, name: OsString, changed: impl Fn() + 'static) -> Option<super::Task> {
-    matching_task(dir, move |n| n == name, changed)
+pub fn file(path: &Path, changed: impl Fn() + 'static) {
+    std::mem::forget(file_task(path, changed));
 }
 
-pub fn file(dir: &Path, name: OsString, changed: impl Fn() + 'static) {
-    matching(dir, move |n| n == name, changed);
+pub fn file_task(path: &Path, changed: impl Fn() + 'static) -> Option<super::Task> {
+    let name = path.file_name()?.to_os_string();
+    matching_task(path.parent()?, move |n| n == name, changed)
 }
 
 pub fn matching_task(dir: &Path, pred: impl Fn(&OsStr) -> bool + 'static, changed: impl Fn() + 'static) -> Option<super::Task> {

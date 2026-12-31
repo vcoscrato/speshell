@@ -5,8 +5,12 @@ use std::{cell::RefCell, path::PathBuf};
 
 use serde_json::Value;
 
-use crate::core::{Coalesce, compositor, files, paths};
-use crate::display::monitors::{self, Monitor};
+use crate::core::{
+    Coalesce,
+    compositor::{self, Monitor},
+    files, paths,
+};
+use crate::display::monitors;
 
 fn parked_path() -> PathBuf {
     paths::data_dir().join("lid.json")
@@ -27,7 +31,7 @@ thread_local! {
 
 fn parked() -> Option<Parked> {
     let read = || {
-        let saved: Value = serde_json::from_str(&std::fs::read_to_string(parked_path()).ok()?).ok()?;
+        let saved: Value = files::read_json(&parked_path())?;
         Some(Parked { monitor: Monitor::from_json(&saved)?, kept_on: saved["keptOn"] == true })
     };
     PARKED.with_borrow_mut(|p| p.get_or_insert_with(read).clone())
@@ -40,9 +44,7 @@ fn park(parked: Option<Parked>) {
         saved["keptOn"] = p.kept_on.into();
         saved
     });
-    if let Err(e) = files::write_atomic(&path, saved.to_string()) {
-        eprintln!("speshell: {}: {e}", path.display());
-    }
+    files::save_json(&path, &saved);
     PARKED.set(Some(parked));
 }
 

@@ -1,5 +1,5 @@
 import { Theme } from "../components/theme.slint";
-import { Icon, Label, LabelRole, ClockDial, Surface } from "../components/base.slint";
+import { Icon, Label, LabelRole, LineInput, ClockDial, Surface } from "../components/base.slint";
 import { SelectMenu, IconButton } from "../components/controls.slint";
 import { Input } from "../input/input.slint";
 import { SessionAction } from "../power/power.slint";
@@ -7,7 +7,19 @@ import { SessionAction } from "../power/power.slint";
 // How far the password is: nothing sent, being checked, the login asks something more, or let in.
 export enum GatePhase { idle, checking, prompt, unlocking }
 
-export component Shaker inherits HorizontalLayout {
+// What a login asks for now, and what it last said.
+export struct GatePrompt {
+    phase: GatePhase,
+    prompt: string,
+    // Whether the answer shows as it is typed.
+    prompt-visible: bool,
+    message: string,
+    message-is-error: bool,
+    failures: int,
+    caps-lock: bool,
+}
+
+component Shaker inherits HorizontalLayout {
     in property <int> count;
     property <length> amplitude: Theme.spacing-small;
     property <float> turn: root.count;
@@ -17,40 +29,73 @@ export component Shaker inherits HorizontalLayout {
     alignment: center; padding-left: root.amplitude + root.offset; padding-right: root.amplitude - root.offset;
 }
 
+// The card a login is on, which shakes when it fails.
+export component GateCard inherits Shaker {
+    in property <length> card-width;
+    in property <bool> leaving;
+    in property <duration> fade: Theme.anim;
+    Surface {
+        width: root.card-width; height: layout.preferred-height; radius: 32px; opacity: root.leaving ? 0 : 1;
+        animate opacity { duration: root.fade; }
+        layout := VerticalLayout {
+            cache-rendering-hint: true; padding: Theme.spacing-large; padding-top: 22px; spacing: Theme.spacing-large;
+            @children
+        }
+    }
+}
+
+export component GateTitle inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> locked: true;
+    alignment: center; spacing: Theme.spacing-small;
+    if root.locked: Icon { cross-axis-self-alignment: center; name: "lock"; size: 20px; tint: Theme.text; }
+    Label { text: root.text; font-size: Theme.scaled(17px); font-weight: 600; horizontal-stretch: 0; }
+}
+
+// Whose password it takes.
+export component AccountMenu inherits HorizontalLayout {
+    in property <[string]> names;
+    in-out property <int> current;
+    in property <bool> enabled: true;
+    callback picked(int);
+    alignment: center;
+    SelectMenu {
+        options: root.names; current <=> root.current; enabled: root.enabled; max-width: 360px;
+        selected(index) => { root.picked(index); }
+    }
+}
+
 // The password's field, with the keyboard's layout and the button that sends it.
 export component GatePassword inherits VerticalLayout {
     in-out property <string> draft;
-    in property <GatePhase> phase;
-    in property <string> prompt;
-    in property <bool> prompt-visible;
+    in property <GatePrompt> asked;
     in property <string> placeholder: "Password";
     in property <string> checking-text: "Checking…";
-    in property <string> message;
-    in property <bool> message-is-error;
-    in property <bool> caps-lock;
     in property <bool> enabled: root.phase != GatePhase.unlocking;
+    property <GatePhase> phase: root.asked.phase;
+    property <string> message: root.asked.message;
     // Let in, the field keeps the look it had while the password was checked, for it to fade out as it is.
     property <bool> checking: root.phase == GatePhase.checking || root.phase == GatePhase.unlocking;
-    property <bool> hidden: root.phase != GatePhase.prompt || !root.prompt-visible;
+    property <bool> hidden: root.phase != GatePhase.prompt || !root.asked.prompt-visible;
     property <string> hint: root.checking ? root.checking-text
-        : root.phase == GatePhase.prompt ? (root.prompt != "" ? root.prompt : "Answer")
+        : root.phase == GatePhase.prompt ? (root.asked.prompt != "" ? root.asked.prompt : "Answer")
         : root.placeholder;
     callback accepted();
     callback cancelled();
     public function focus-field() {
         input.focus();
-        input.set-selection-offsets(2147483647, 2147483647);
+        input.to-end();
     }
     // The message's room stays while the next answer is checked: most often another message follows.
     property <string> told: root.message;
-    property <bool> told-is-error: root.message-is-error;
+    property <bool> told-is-error: root.asked.message-is-error;
     property <bool> telling: root.message != "";
     property <float> room: root.telling ? 1 : 0;
     animate room { duration: Theme.anim; easing: ease-in-out; }
     function tell() {
         if root.message != "" {
             root.told = root.message;
-            root.told-is-error = root.message-is-error;
+            root.told-is-error = root.asked.message-is-error;
             root.telling = true;
         } else if !root.checking { root.telling = false; }
     }
@@ -65,31 +110,18 @@ export component GatePassword inherits VerticalLayout {
         }
         HorizontalLayout {
             padding: 8px; padding-left: 22px; spacing: Theme.spacing-medium;
-            Rectangle {
-                clip: true; horizontal-stretch: 1;
-                input := TextInput {
-                    x: 0; width: parent.width - self.x; height: 100%;
-                    text <=> root.draft;
-                    enabled: root.enabled; input-type: root.hidden ? InputType.password : InputType.text; vertical-alignment: center;
-                    font-family: Theme.font-family; font-size: round(14 * Theme.text-scale) * 1px; letter-spacing: root.hidden ? 5px : 0px; color: Theme.text;
-                    text-cursor-width: 2px; selection-background-color: Theme.accent; selection-foreground-color: Theme.text-on-accent;
-                    accessible-label: root.hint; accessible-placeholder-text: root.hint;
-                    cursor-position-changed(pos) => {
-                        self.x = clamp(self.x, -pos.x, min(0px, parent.width - pos.x - 3px));
-                    }
-                    accepted => { root.accepted(); }
-                    key-pressed(event) => {
-                        if event.text != Key.Escape { return reject; }
-                        root.cancelled();
-                        accept
-                    }
-                }
-                Label {
-                    x: 0; width: 100%; visible: root.draft == "" && input.preedit-text == ""; text: root.hint; font-size: round(13 * Theme.text-scale) * 1px;
-                    color: Theme.subtext;
+            input := LineInput {
+                horizontal-stretch: 1; text <=> root.draft; enabled: root.enabled; placeholder: root.hint;
+                input-type: root.hidden ? InputType.password : InputType.text; letter-spacing: root.hidden ? 5px : 0px;
+                font-size: Theme.scaled(14px); placeholder-size: Theme.scaled(13px);
+                accepted => { root.accepted(); }
+                key-pressed(event) => {
+                    if event.text != Key.Escape { return reject; }
+                    root.cancelled();
+                    accept
                 }
             }
-            if root.caps-lock && root.phase != GatePhase.unlocking: Label { text: "Caps Lock"; font-weight: 600; color: Theme.warning; horizontal-stretch: 0; }
+            if root.asked.caps-lock && root.phase != GatePhase.unlocking: Label { text: "Caps Lock"; font-weight: 600; color: Theme.warning; horizontal-stretch: 0; }
             if Input.layouts.length > 1: Label {
                 role: LabelRole.caption; text: Input.active-code; font-weight: 700; horizontal-stretch: 0;
             }
@@ -122,20 +154,14 @@ export struct GateState {
     date: string,
     hour-turn: float,
     minute-turn: float,
-    phase: GatePhase,
-    prompt: string,
-    prompt-visible: bool,
-    message: string,
-    message-is-error: bool,
-    failures: int,
-    caps-lock: bool,
+    asked: GatePrompt,
     leaving: bool,
 }
 
 // The state of the session lock's or the greetd login's gate. The account, session and power
 // controls belong to the login.
 export global Gate {
-    in property <GateState> state;
+    in-out property <GateState> state;
     in property <[string]> users;
     in property <[string]> sessions;
     callback submit(string, string);
@@ -186,7 +212,7 @@ export component GateWindow inherits Window {
     property <GateState> s: Gate.state;
     property <duration> fade: Theme.anim * 1.25;
     property <bool> login: root.s.role == GateRole.login;
-    property <bool> interactive: root.gate && root.s.phase != GatePhase.unlocking;
+    property <bool> interactive: root.gate && root.s.asked.phase != GatePhase.unlocking;
     public function take-keys() {
         if root.gate && !root.resting {
             password.focus-field();
@@ -248,58 +274,42 @@ export component GateWindow inherits Window {
                     drop-shadow-offset-y: 14px;
                 }
             }
-            Shaker {
-                count: root.s.failures;
-                Surface {
-                    width: 400px; height: card.preferred-height; radius: 32px; opacity: root.s.leaving ? 0 : 1;
-                    animate opacity { duration: root.fade; }
-                    card := VerticalLayout {
-                        cache-rendering-hint: true; padding: Theme.spacing-large; padding-top: 22px; spacing: Theme.spacing-large;
-                        HorizontalLayout {
-                            alignment: center; spacing: Theme.spacing-small;
-                            if !root.login: Icon { cross-axis-self-alignment: center; name: "lock"; size: 20px; tint: Theme.text; }
-                            Label { text: root.s.date; font-size: round(17 * Theme.text-scale) * 1px; font-weight: 600; horizontal-stretch: 0; }
+            GateCard {
+                count: root.s.asked.failures; card-width: 400px; leaving: root.s.leaving; fade: root.fade;
+                GateTitle { text: root.s.date; locked: !root.login; }
+                if root.login && Gate.users.length > 1: AccountMenu {
+                    names: Gate.users; current <=> Gate.state.user; enabled: root.interactive;
+                    picked(index) => {
+                        Gate.pick-user(index);
+                        password.focus-field();
+                    }
+                }
+                password := GatePassword {
+                    draft <=> root.draft; asked: root.s.asked;
+                    placeholder: root.login && Gate.users.length == 1 ? "Password for " + Gate.users[0] : "Password";
+                    checking-text: root.login ? "Logging in…" : "Checking…";
+                    accepted => { Gate.submit(root.output, root.draft); }
+                    cancelled => { root.escape(); }
+                }
+                if root.login: HorizontalLayout {
+                    spacing: Theme.spacing-tiny;
+                    if Gate.sessions.length > 1: SelectMenu {
+                        options: Gate.sessions; current <=> Gate.state.session; enabled: root.interactive;
+                        selected(index) => {
+                            Gate.pick-session(index);
+                            password.focus-field();
                         }
-                        if root.login && Gate.users.length > 1: HorizontalLayout {
-                            alignment: center;
-                            SelectMenu {
-                                options: Gate.users; current: root.s.user; enabled: root.interactive; max-width: 364px;
-                                selected(index) => {
-                                    Gate.pick-user(index);
-                                    password.focus-field();
-                                }
-                            }
-                        }
-                        password := GatePassword {
-                            draft <=> root.draft;
-                            placeholder: root.login && Gate.users.length == 1 ? "Password for " + Gate.users[0] : "Password";
-                            phase: root.s.phase; prompt: root.s.prompt; prompt-visible: root.s.prompt-visible;
-                            checking-text: root.login ? "Logging in…" : "Checking…"; message: root.s.message;
-                            message-is-error: root.s.message-is-error; caps-lock: root.s.caps-lock;
-                            accepted => { Gate.submit(root.output, root.draft); }
-                            cancelled => { root.escape(); }
-                        }
-                        if root.login: HorizontalLayout {
-                            spacing: Theme.spacing-tiny;
-                            if Gate.sessions.length > 1: SelectMenu {
-                                options: Gate.sessions; current: root.s.session; enabled: root.interactive;
-                                selected(index) => {
-                                    Gate.pick-session(index);
-                                    password.focus-field();
-                                }
-                            }
-                            Rectangle { horizontal-stretch: 1; }
-                            for act in [
-                                { action: SessionAction.sleep, icon: "sleep", label: "Sleep" },
-                                { action: SessionAction.restart, icon: "restart", label: "Restart" },
-                                { action: SessionAction.power-off, icon: "power", label: "Power off" },
-                            ]: IconButton {
-                                enabled: root.interactive; icon: act.icon; label: act.label;
-                                clicked => {
-                                    Gate.power(act.action);
-                                    password.focus-field();
-                                }
-                            }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    for act in [
+                        { action: SessionAction.sleep, icon: "sleep", label: "Sleep" },
+                        { action: SessionAction.restart, icon: "restart", label: "Restart" },
+                        { action: SessionAction.power-off, icon: "power", label: "Power off" },
+                    ]: IconButton {
+                        enabled: root.interactive; icon: act.icon; label: act.label;
+                        clicked => {
+                            Gate.power(act.action);
+                            password.focus-field();
                         }
                     }
                 }

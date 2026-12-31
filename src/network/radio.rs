@@ -41,7 +41,7 @@ pub fn available() -> bool {
 
 /// Whether every radio is blocked.
 pub fn airplane() -> bool {
-    RADIOS.with(|r| r.borrow().values().all(|b| *b)) && available()
+    RADIOS.with_borrow(|r| r.values().all(|b| *b)) && available()
 }
 
 /// Blocks or unblocks every radio; from the panel (`shown`), which shows it already, the
@@ -64,7 +64,7 @@ fn heard(event: Event) {
         }
     });
     let on = airplane();
-    if osd::changed("airplane", Some(on as u8 as f64)) && event.op == OP_CHANGE {
+    if osd::changed("airplane", Some((0, on))) && event.op == OP_CHANGE {
         osd::show("airplane", if on { "Airplane mode on" } else { "Airplane mode off" }, "");
     }
     super::nm::publish();

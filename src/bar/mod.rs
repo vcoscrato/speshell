@@ -4,25 +4,27 @@
 //! holds, and keeping `gap` more from the windows. `left`, `center` and `right` have its
 //! widgets (widgets.slint), a clock in the center staying in the middle of the screen. With
 //! `enabled` off there is none, and the panels open on their own.
-pub mod activity;
+
+pub mod dashboard;
 pub mod floating;
 pub mod panels;
+pub mod pill;
 pub mod tooltip;
 pub mod tray;
 mod tray_menu;
 
 use std::cell::RefCell;
 
-use slint::{ComponentHandle, ModelRc, SharedString};
+use slint::{ComponentHandle, ModelRc};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer};
 
 use crate::core::{
     behind,
-    settings::{self, BarOutline, BarPosition, BarWidget},
+    settings::{self, BarOutline, BarPosition},
     windows,
 };
 use crate::platform::{self, LayerSpec, with_spec};
-use crate::{BarState, BarWidgets, BarWindow};
+use crate::{BarState, BarWidget, BarWidgets, BarWindow};
 
 /// Where the bar sits, as [Bar] has it. Without the bar it takes no room, and what would sit by
 /// it has the whole screen.
@@ -56,10 +58,8 @@ fn has(groups: &[Vec<BarWidget>], widget: BarWidget) -> bool {
     groups.iter().flatten().any(|w| *w == widget)
 }
 
-type Names = ModelRc<SharedString>;
-
-fn names(groups: &[Vec<BarWidget>]) -> ModelRc<Names> {
-    let groups: Vec<Names> = groups.iter().map(|group| ModelRc::from(&*group.iter().map(|w| w.name().into()).collect::<Vec<_>>())).collect();
+fn model(groups: &[Vec<BarWidget>]) -> ModelRc<ModelRc<BarWidget>> {
+    let groups: Vec<_> = groups.iter().map(|group| ModelRc::from(&**group)).collect();
     ModelRc::from(&*groups)
 }
 
@@ -92,10 +92,10 @@ fn widgets() -> BarWidgets {
     BarWidgets {
         clock_centered: clock.is_some(),
         activity_first: has(&widgets.left, BarWidget::Activity) || has(&before, BarWidget::Activity),
-        left: names(&widgets.left),
-        before: names(&before),
-        after: names(&after),
-        right: names(&widgets.right),
+        left: model(&widgets.left),
+        before: model(&before),
+        after: model(&after),
+        right: model(&widgets.right),
         ..anywhere()
     }
 }
@@ -108,7 +108,7 @@ fn dashboard_widgets() -> BarWidgets {
     let button = |w: &BarWidget| !matches!(w, Launcher | Workspaces | Clock | Weather | Media | Activity | Tray);
     let groups = [&widgets.left, &widgets.center, &widgets.right].into_iter().flatten();
     let buttons = groups.map(|group| group.iter().copied().filter(button).collect::<Vec<_>>()).filter(|group| !group.is_empty());
-    BarWidgets { right: names(&buttons.collect::<Vec<_>>()), ..anywhere() }
+    BarWidgets { right: model(&buttons.collect::<Vec<_>>()), ..anywhere() }
 }
 
 /// Whether there is a bar.
@@ -210,7 +210,7 @@ pub fn origin(monitor: &str) -> (f32, f32) {
 pub fn rect(monitor: &str) -> (f32, f32, f32, f32) {
     let p = place();
     let (screen_width, screen_height) = platform::screen_size(Some(monitor));
-    let width = BARS.with(|bars| bars.borrow().iter().find(|(m, _)| m == monitor).map_or(0, |(_, bar)| asked(bar)) as i32);
+    let width = BARS.with_borrow(|bars| bars.iter().find(|(m, _)| m == monitor).map_or(0, |(_, bar)| asked(bar)) as i32);
     let (left, width) = if width == 0 { (0, screen_width) } else { ((screen_width - width) / 2, width) };
     let top = if p.top { p.margin } else { screen_height - p.margin - p.height };
     (left as f32, top as f32, width as f32, p.height as f32)
@@ -251,9 +251,7 @@ fn follow_outputs() {
             let keep = names.contains(monitor);
             if !keep {
                 tooltip::hide_for(bar.window());
-                let _ = bar.hide();
-                windows::remove(bar.window());
-                platform::release(bar.window());
+                windows::close(bar.window());
             } else {
                 arrange(bar, &p);
                 if !bar.window().is_visible() {
@@ -271,7 +269,7 @@ fn follow_outputs() {
         }
     });
     panels::follow();
-    activity::follow();
+    pill::follow();
 }
 
 /// [Bar] changed: the bars come or go, each takes its new place and widgets, and what hangs from

@@ -21,7 +21,7 @@ use wayland_protocols::ext::idle_notify::v1::client::{
     ext_idle_notifier_v1::ExtIdleNotifierV1,
 };
 
-use super::{Noop, Region, Shell, Surf, WindowKind, event_loop, region};
+use super::{Noop, Region, Shell, event_loop, region, spec::WindowKind, surface::Surf};
 
 /// A watch from `watch_idle`, which ends when it drops.
 pub struct IdleWatch(u64);
@@ -82,13 +82,6 @@ impl Notify {
     }
 }
 
-impl Drop for Notify {
-    fn drop(&mut self) {
-        self.watches.clear();
-        self.notifier.destroy();
-    }
-}
-
 thread_local! {
     static NOTIFY: RefCell<Option<Notify>> = const { RefCell::new(None) };
     static INHIBIT_SUPPORTED: Cell<bool> = const { Cell::new(false) };
@@ -98,16 +91,12 @@ thread_local! {
 }
 
 fn with<T>(f: impl FnOnce(&mut Notify) -> Option<T>) -> Option<T> {
-    NOTIFY.with(|n| n.borrow_mut().as_mut().and_then(f))
+    NOTIFY.with_borrow_mut(|n| n.as_mut().and_then(f))
 }
 
 pub(super) fn init(conn: &Connection, globals: &GlobalList, qh: &QueueHandle<Shell>, seat: Option<&WlSeat>) {
     let Ok(notifier) = globals.bind::<ExtIdleNotifierV1, _, _>(qh, 1..=2, Noop) else { return };
     NOTIFY.set(Some(Notify { conn: conn.clone(), qh: qh.clone(), notifier, seat: seat.cloned(), watches: Vec::new(), last_id: 0 }));
-}
-
-pub(super) fn clear() {
-    NOTIFY.set(None);
 }
 
 pub(super) fn bind_seat(seat: &WlSeat) {
@@ -228,7 +217,7 @@ impl Shell {
         };
         let bar = |s: &&Surf| matches!(&s.adapter.kind, WindowKind::Layer(spec) if spec.borrow().exclusive_zone > 0);
         let bars = self.surfaces.iter().filter(bar).filter_map(Surf::surface);
-        let mut lasting = bars.chain(self.stills.iter().map(|s| s.layer.wl_surface()));
+        let mut lasting = bars.chain(self.wallpaper.stills.iter().map(|s| s.layer.wl_surface()));
         let held = self.idle.inhibitor.as_ref().map(|(surface, _)| surface);
         if held.is_some_and(|held| lasting.clone().any(|s| s == held)) {
             return;
@@ -290,16 +279,7 @@ impl Shell {
     }
 }
 
-impl Drop for Idle {
-    fn drop(&mut self) {
-        self.hold(None);
-        if let Some(manager) = &self.manager {
-            manager.destroy();
-        }
-    }
-}
-
-pub struct IdleWatchData(u64);
+struct IdleWatchData(u64);
 
 impl Dispatch2<ExtIdleNotificationV1, Shell> for IdleWatchData {
     fn event(&self, _: &mut Shell, _: &ExtIdleNotificationV1, event: ext_idle_notification_v1::Event, _: &Connection, _: &QueueHandle<Shell>) {

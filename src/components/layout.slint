@@ -1,7 +1,7 @@
 // What panels are laid out with: titles, sections, setting and device rows, notices and empty states.
 import { Theme } from "theme.slint";
 import { Icon, Label, LabelRole, FocusRing, Chip } from "base.slint";
-import { Pressable, Button, Action } from "controls.slint";
+import { Pressable, Button, ButtonKind, ToggleSwitch, Action } from "controls.slint";
 
 // The top of a panel: its name, and what it does as a whole at the right.
 export component PanelTitle inherits HorizontalLayout {
@@ -33,26 +33,40 @@ export component SectionHeader {
     }
 }
 
-export component SettingRow {
+// Something to turn on and off, by its name.
+export component SwitchRow {
     in property <string> label;
     in property <string> caption;
-    in property <bool> enabled: true;
+    in property <bool> checked;
+    callback toggled(bool);
     min-height: max(Theme.control-height, layout.min-height); preferred-height: max(Theme.control-height, layout.preferred-height);
     layout := HorizontalLayout {
         padding-left: Theme.spacing-tiny; spacing: Theme.spacing-medium;
         VerticalLayout {
-            alignment: center; spacing: Theme.spacing-micro; horizontal-stretch: 1; opacity: root.enabled ? 1 : Theme.disabled-opacity;
+            alignment: center; spacing: Theme.spacing-micro; horizontal-stretch: 1;
             Label { text: root.label; font-weight: 600; }
             if root.caption != "": Label { role: LabelRole.caption; text: root.caption; wrap: word-wrap; }
         }
-        VerticalLayout {
-            alignment: center; horizontal-stretch: 0;
-            @children
+        ToggleSwitch {
+            cross-axis-self-alignment: center; label: root.label; checked: root.checked;
+            toggled(on) => { root.toggled(on); }
         }
     }
 }
 
-// One of a list to pick from: a device, a network, a layout. What it can do beside being picked
+// The switch at the end of a panel's title, for all that the panel is about.
+export component HeaderSwitch inherits HorizontalLayout {
+    in property <string> label;
+    in property <bool> checked;
+    callback toggled(bool);
+    padding-left: Theme.spacing-tiny;
+    ToggleSwitch {
+        cross-axis-self-alignment: center; label: root.label; checked: root.checked;
+        toggled(on) => { root.toggled(on); }
+    }
+}
+
+// One of a list to pick from: a device, a network, a layout. What can be done with it beside picking it
 // shows while the pointer or the keyboard is on it.
 export component DeviceRow inherits Pressable {
     in property <string> title;
@@ -62,15 +76,18 @@ export component DeviceRow inherits Pressable {
     // The icon this one is a part of, shown faint behind it.
     in property <string> whole;
     in property <bool> current;
-    in property <bool> show-actions;
     in property <bool> secured;
     in property <int> battery: -1;
     in property <bool> busy;
-    in property <[Action]> actions;
-    callback action(string);
-    property <int> focused-action: -1;
-    property <bool> revealed: root.show-actions || root.hovered || root.focused || root.focused-action >= 0;
-    changed actions => { root.focused-action = -1; }
+    // What its button says, if it has one.
+    in property <string> action;
+    in property <ButtonKind> action-kind;
+    in property <bool> action-enabled: true;
+    in property <bool> show-action;
+    callback acted();
+    property <bool> action-focused;
+    property <bool> revealed: root.show-action || root.hovered || root.focused || root.action-focused;
+    changed action => { if root.action == "" { root.action-focused = false; } }
     picks: !root.current; pick-x: disc.absolute-position.x; pick-y: disc.absolute-position.y; pick-width: disc.width;
     pick-height: disc.height; min-height: layout.min-height; preferred-height: layout.preferred-height; accessible-role: button;
     accessible-label: root.title; accessible-description: root.detail; accessible-checkable: true; accessible-checked: root.current;
@@ -91,7 +108,7 @@ export component DeviceRow inherits Pressable {
                 Label { role: LabelRole.title; text: root.title; accessible-role: none; }
                 if root.detail != "": Label { role: LabelRole.caption; text: root.detail; color: root.detail-color; accessible-role: none; }
             }
-            if root.battery >= 0 && (!root.revealed || root.show-actions || root.actions.length == 0): HorizontalLayout {
+            if root.battery >= 0 && (!root.revealed || root.show-action || root.action == ""): HorizontalLayout {
                 cross-axis-self-alignment: center; cross-axis-alignment: center; spacing: Theme.spacing-tiny; horizontal-stretch: 0;
                 padding-right: Theme.spacing-tiny;
                 Icon {
@@ -100,21 +117,17 @@ export component DeviceRow inherits Pressable {
                 }
                 Label { text: root.battery + "%"; font-weight: 600; color: root.battery > 15 ? Theme.subtext : Theme.error; }
             }
-            if root.actions.length > 0: Rectangle {
+            if root.action != "": Rectangle {
                 cross-axis-self-alignment: center; horizontal-stretch: 0; min-width: root.revealed ? trailing.min-width : 0px;
                 preferred-width: root.revealed ? trailing.preferred-width : 0px; clip: true;
                 opacity: root.revealed ? 1 : 0;
                 animate opacity { duration: Theme.anim-fast; }
                 trailing := HorizontalLayout {
-                    spacing: Theme.spacing-tiny; alignment: end;
-                    for action[index] in root.actions: Button {
-                        text: action.text; icon: action.icon; kind: action.kind;
-                        enabled: !action.disabled;
-                        clicked => { root.action(action.id); }
-                        changed focused => {
-                            if self.focused { root.focused-action = index; }
-                            else if root.focused-action == index { root.focused-action = -1; }
-                        }
+                    alignment: end;
+                    Button {
+                        text: root.action; kind: root.action-kind; enabled: root.action-enabled;
+                        clicked => { root.acted(); }
+                        changed focused => { root.action-focused = self.focused; }
                     }
                 }
             }
@@ -122,7 +135,7 @@ export component DeviceRow inherits Pressable {
                 cross-axis-self-alignment: center; padding-right: Theme.spacing-tiny;
                 Icon { name: "lock"; size: 16px; tint: Theme.subtext; }
             }
-            if root.current && !root.busy && root.actions.length == 0: HorizontalLayout {
+            if root.current && !root.busy && root.action == "": HorizontalLayout {
                 cross-axis-self-alignment: center; padding-right: Theme.spacing-tiny;
                 Icon { name: "check"; size: 20px; tint: Theme.highlight; }
             }
@@ -174,7 +187,7 @@ export component Notice inherits Rectangle {
             spacing: Theme.spacing-tiny; alignment: center;
             for action in root.actions: Button {
                 cross-axis-self-alignment: center;
-                text: action.text; icon: action.icon; kind: action.kind; enabled: !action.disabled;
+                text: action.text; icon: action.icon; kind: action.kind;
                 clicked => { root.action(action.id); }
             }
         }

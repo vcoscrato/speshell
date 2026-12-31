@@ -3,6 +3,9 @@ import { Label, LabelRole } from "../components/base.slint";
 import { IconButton, Slider } from "../components/controls.slint";
 import { DeviceRow, PanelTitle, EmptyState } from "../components/layout.slint";
 
+// The speakers, or the microphones.
+export enum AudioKind { output, input }
+
 export struct AudioDevice { name: string, label: string, icon: string, current: bool }
 
 export struct AudioApp { key: string, label: string, icon: image, volume: float, muted: bool }
@@ -16,11 +19,11 @@ export global Audio {
     in property <[AudioDevice]> outputs;
     in property <[AudioDevice]> inputs;
     in property <[AudioApp]> apps;
-    callback set-volume(bool, float);
-    callback toggle-mute(bool);
-    callback step-volume(bool, int);
-    callback pick(bool, string);
-    callback cycle(bool);
+    callback set-volume(AudioKind, float);
+    callback toggle-mute(AudioKind);
+    callback step-volume(AudioKind, int);
+    callback pick(AudioKind, string);
+    callback cycle(AudioKind);
     callback set-app-volume(string, float);
     callback toggle-app-mute(string);
     public pure function level(end: AudioEndpoint) -> string { (end.muted ? "Muted · " : "") + round(end.volume) + "%" }
@@ -48,7 +51,8 @@ component AppVolume inherits HorizontalLayout {
 }
 
 export component AudioPanel inherits VerticalLayout {
-    in property <bool> output: true;
+    in property <AudioKind> kind;
+    property <bool> output: root.kind == AudioKind.output;
     property <AudioState> s: Audio.state;
     property <AudioEndpoint> ep: root.output ? root.s.output : root.s.input;
     property <float> volume: root.ep.volume;
@@ -70,13 +74,13 @@ export component AudioPanel inherits VerticalLayout {
             spacing: Theme.spacing-tiny;
             IconButton {
                 icon: root.ep.icon; label: (root.ep.muted ? "Unmute " : "Mute ") + (root.output ? "speaker" : "microphone"); icon-size: 20px;
-                clicked => { Audio.toggle-mute(root.output); }
+                clicked => { Audio.toggle-mute(root.kind); }
             }
             Slider {
                 value <=> root.level;
                 label: root.output ? "Speaker volume" : "Microphone volume"; step: root.s.step;
                 fill: root.ep.muted ? Theme.overlay : Theme.accent;
-                changed(percent) => { Audio.set-volume(root.output, percent); }
+                changed(percent) => { Audio.set-volume(root.kind, percent); }
             }
         }
     }
@@ -91,7 +95,7 @@ export component AudioPanel inherits VerticalLayout {
     if root.s.available && (root.count > 1 || !root.ep.present): VerticalLayout {
         for device in root.output ? Audio.outputs : Audio.inputs: DeviceRow {
             title: device.label; icon: device.icon; current: device.current;
-            clicked => { if !device.current { Audio.pick(root.output, device.name); } }
+            clicked => { if !device.current { Audio.pick(root.kind, device.name); } }
         }
     }
     if root.output && root.s.available && root.ep.present && Audio.apps.length > 0: VerticalLayout {

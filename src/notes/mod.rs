@@ -61,10 +61,7 @@ impl State {
     }
 
     fn save_previews(&self) {
-        let data = serde_json::to_vec(&self.previews).expect("note names serialize");
-        if let Err(e) = files::write_atomic(&notes_dir().join(".preview.json"), data) {
-            eprintln!("speshell: could not remember note views: {e}");
-        }
+        files::save_json(&notes_dir().join(".preview.json"), &self.previews);
     }
 
     fn prune_previews(&mut self) {
@@ -81,7 +78,7 @@ thread_local! {
 }
 
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
-    STATE.with(|s| f(&mut s.borrow_mut()))
+    STATE.with_borrow_mut(f)
 }
 /// Shows `error` in the drawer. False, for the caller to return.
 fn fail(error: String) -> bool {
@@ -102,7 +99,7 @@ fn truncate_chars(s: &str, max: usize) -> &str {
 /// The name a note about that has.
 fn note_name(raw: &str) -> String {
     let cleaned: String = raw.chars().map(|c| if c.is_control() || c == '/' { '_' } else { c }).collect();
-    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let collapsed = crate::notifications::text::compact(&cleaned);
     let base = truncate_chars(&collapsed, MAX_NAME_CHARS).trim();
     if base.is_empty() || base == "." || base == ".." { "Note" } else { base }.into()
 }
@@ -220,9 +217,14 @@ fn prepare_dir() -> std::io::Result<Vec<String>> {
     Ok(list)
 }
 
-fn load_note(name: &str, remember: bool) {
-    if remember {
-        let _ = files::write_atomic(&notes_dir().join(".active"), name);
+/// Has the drawer open on this note next time.
+fn remember(name: &str) {
+    let _ = files::write_atomic(&notes_dir().join(".active"), name);
+}
+
+fn load_note(name: &str, opened: bool) {
+    if opened {
+        remember(name);
     }
     let read = fs::read_to_string(note_path(name));
     with(|st| {
@@ -254,7 +256,7 @@ fn ensure_loaded() -> bool {
             let pref = if list.iter().any(|n| n == &rem) { rem.clone() } else { list[0].clone() };
             with(|st| {
                 st.tabs = list;
-                st.previews = fs::read(notes_dir().join(".preview.json")).ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default();
+                st.previews = files::read_json(&notes_dir().join(".preview.json")).unwrap_or_default();
                 st.prune_previews();
             });
             load_note(&pref, pref != rem);
@@ -365,7 +367,7 @@ fn save() -> bool {
                 st.error.clear();
                 if let Some(copy) = copy {
                     st.tabs = list_disk();
-                    let _ = files::write_atomic(&notes_dir().join(".active"), &copy);
+                    remember(&copy);
                     st.error = format!("{name} changed outside Speshell. Your edits are in {copy}.");
                     st.current = copy;
                 }
@@ -463,7 +465,7 @@ fn rename(raw: &str) -> Result<(), String> {
     rename_file(&note_path(&old), &note_path(name)).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists { "That name is already taken.".into() } else { format!("Could not rename {old}. {e}") }
     })?;
-    let _ = files::write_atomic(&notes_dir().join(".active"), name);
+    remember(name);
     with(|st| {
         st.tabs.retain(|n| n != &old);
         if st.previews.remove(&old) {
@@ -491,10 +493,8 @@ fn purge_pending() {
 
 fn delete_note(name: &str) -> bool {
     ensure_loaded();
-    let (idx, is_cur) = match with(|st| (st.tabs.iter().position(|t| t == name), st.tabs.len(), st.current == name)) {
-        (Some(idx), 2.., is_cur) => (idx, is_cur),
-        _ => return false,
-    };
+    let place = with(|st| (st.tabs.iter().position(|t| t == name), st.tabs.len(), st.current == name));
+    let (Some(idx), 2.., is_cur) = place else { return false };
     if is_cur && (!flush() || with(|st| st.current != name)) {
         return false;
     }
@@ -550,7 +550,7 @@ fn undo_delete() -> bool {
 }
 
 fn handle_ipc(args: &str) -> Option<String> {
-    let (cmd, rest) = args.trim().split_once(char::is_whitespace).map_or((args.trim(), ""), |(c, r)| (c, r.trim()));
+    let (cmd, rest) = ipc::verb(args);
     Some(match cmd {
         "" | "toggle" | "open" | "new" if rest.is_empty() && crate::lock::engaged() => crate::lock::REFUSAL.into(),
         "" | "toggle" | "open" | "close" | "new" if rest.is_empty() => {

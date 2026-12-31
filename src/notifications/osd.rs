@@ -37,7 +37,8 @@ const MARGIN: i32 = 64;
 #[derive(Default)]
 struct State {
     levels: Vec<(&'static str, Rc<Source>)>,
-    seen: HashMap<String, f64>,
+    /// The level and the switch last heard of, each by its key.
+    seen: HashMap<String, (i32, bool)>,
     quiet_until: HashMap<String, Instant>,
     window: Option<OsdWindow>,
     shown: String,
@@ -52,15 +53,15 @@ thread_local! {
 }
 
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
-    STATE.with(|s| f(&mut s.borrow_mut()))
+    STATE.with_borrow_mut(f)
 }
 
 fn window() -> Option<OsdWindow> {
-    STATE.with(|s| s.borrow().window.as_ref().map(|w| w.clone_strong()))
+    with(|s| s.window.as_ref().map(|w| w.clone_strong()))
 }
 
 fn source(key: &str) -> Option<Rc<Source>> {
-    STATE.with(|s| s.borrow().levels.iter().find(|(k, _)| *k == key).map(|(_, src)| src.clone()))
+    with(|s| s.levels.iter().find(|(k, _)| *k == key).map(|(_, src)| src.clone()))
 }
 
 pub fn register_level(key: &'static str, read: impl Fn() -> Option<Level> + 'static, set: impl Fn(f32) + 'static) {
@@ -124,14 +125,15 @@ pub fn quiet(key: &str) {
     });
 }
 
-pub fn changed(key: &str, value: Option<f64>) -> bool {
+/// Whether a level, or whether it is muted or on, isn't what was last heard of `key`. None forgets it.
+pub fn changed(key: &str, now: Option<(i32, bool)>) -> bool {
     with(|s| {
-        let before = match value {
-            Some(v) => s.seen.insert(key.to_string(), v),
+        let before = match now {
+            Some(now) => s.seen.insert(key.to_string(), now),
             None => s.seen.remove(key),
         };
         let quiet = s.quiet_until.get(key).is_some_and(|until| Instant::now() < *until);
-        matches!((before, value), (Some(b), Some(v)) if b != v) && !quiet
+        before.zip(now).is_some_and(|(before, now)| before != now) && !quiet
     })
 }
 
@@ -139,7 +141,7 @@ fn present() {
     let Some(w) = window() else { return };
     let screen = compositor::focused_output();
     with(|s| s.screen.clone_from(&screen));
-    platform::update_spec(w.window(), |s| s.output = (!screen.is_empty()).then_some(screen));
+    platform::update_spec(w.window(), |s| s.output = platform::output(screen));
     with(|s| s.gone.stop());
     if w.window().is_visible() {
         w.set_shown(true);
@@ -169,7 +171,7 @@ pub fn placed() -> Option<(String, (f32, f32))> {
 }
 
 fn dismiss() {
-    if STATE.with(|s| s.borrow().hovered) {
+    if with(|s| s.hovered) {
         return;
     }
     let Some(w) = window() else { return };
@@ -205,7 +207,7 @@ fn hovered(on: bool) {
 }
 
 fn set(value: f32) {
-    let key = STATE.with(|s| s.borrow().shown.clone());
+    let key = with(|s| s.shown.clone());
     let Some(source) = source(&key) else { return };
     (source.set)(value);
     if let Some(level) = (source.read)() {
@@ -233,11 +235,9 @@ pub fn start() {
         LayerSpec { namespace: "speshell-osd".into(), layer: Layer::Overlay, anchor: Anchor::BOTTOM, margin: (0, 0, MARGIN, 0), ..Default::default() },
         || OsdWindow::new().expect("osd window"),
     );
-    let room = made.global::<crate::Shadow>().get_room() as i32;
-    platform::update_spec(made.window(), |s| s.room = (room, room, room, room));
     let osd = made.global::<Osd>();
     osd.set_state(OsdState { icon: "info".into(), maximum: 100.0, ..Default::default() });
     crate::slint_set!(osd, on_set => set, on_hovered => hovered);
-    windows::add("osd", windows::Win::Osd(made.clone_strong()));
+    windows::add_with_room("osd", windows::Win::Osd(made.clone_strong()));
     with(|s| s.window = Some(made));
 }

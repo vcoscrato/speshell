@@ -119,6 +119,11 @@ impl<'a> Frame<'a> {
         self
     }
 
+    /// All of what this draws into.
+    pub fn whole(&self) -> Rect {
+        Rect::new(0.0, 0.0, self.size.0, self.size.1)
+    }
+
     /// Draws in straight alpha, as Slint takes images: each draw writes its color divided by its
     /// alpha, so each pixel must be one draw's over the cleared texture.
     pub fn straight(self) -> Self {
@@ -133,8 +138,8 @@ impl<'a> Frame<'a> {
 
     /// Fills a table with what a shader works out for each of its texels.
     pub fn fill<S: Shader<Base = ()>>(&self, table: &Texture, shader: S) {
-        let size = (table.width as f32, table.height as f32);
-        self.layer(table, size).replace(shader.at(Rect::new(0.0, 0.0, size.0, size.1)));
+        let layer = self.layer(table, (table.width as f32, table.height as f32));
+        layer.replace(shader.at(layer.whole()));
     }
 
     /// Sets what the draws that follow share.

@@ -1,18 +1,12 @@
 const int CURRENTS = 3;
 
-void over(inout vec3 col, inout float a, vec3 c, float k) {
-    col = mix(col, c, k);
-    a = mix(a, 1.0, k);
-}
-
 vec4 draw() {
     vec2 p = pos;
     vec2 c = panel.xy + panel.zw * 0.5;
     vec2 h = panel.zw * 0.5;
     vec2 rel = p - c;
     float t = time;
-    vec3 col = vec3(0.0);
-    float a = 0.0;
+    vec4 sum = vec4(0.0);
     float dp = sdRoundRect(rel, h, radius);
     float off = cover(dp - 3.0);
     if (dp < 1.0)
@@ -41,7 +35,7 @@ vec4 draw() {
         float f = w - abs(d - wave);
         float k = cover(f) * (0.17 - 0.04 * fj);
         float thread = cover(1.1 - abs(d - wave + w * 0.55)) * step(0.15, tt) * step(tt, 0.85) * 0.22;
-        over(col, a, theme.sky, max(k, thread * cover(f)));
+        sum = over(sum, theme.sky, max(k, thread * cover(f)));
     }
     // ── Mist: tiny glints drifting round ──
     for (int i = 0; i < MIST; i++) {
@@ -49,7 +43,7 @@ vec4 draw() {
         float dm = length(p - m.xy);
         if (dm > m.z + 2.0)
             continue;
-        over(col, a, foam, cover(m.z - dm) * m.w);
+        sum = over(sum, foam, cover(m.z - dm) * m.w);
     }
     // ── Orbs: held water, wobbling as it drifts; nearer ones bigger and quicker ──
     for (int i = 0; i < ORBS; i++) {
@@ -78,7 +72,7 @@ vec4 draw() {
         w = mix(w, foam, cover(0.2 - length(n - vec2(-0.36, -0.4))) * step(5.5, sz));
         w = mix(w, foam, cover(0.07 - length(n - vec2(0.38, 0.5))) * step(10.0, sz));
         vec3 orb = mix(mix(deep, mid, 0.3), w, cover(body - 1.2));
-        over(col, a, orb, cover(body) * mix(0.55, 1.0, z));
+        sum = over(sum, orb, cover(body) * mix(0.55, 1.0, z));
     }
-    return vec4(col, a) * off;
+    return sum * off;
 }

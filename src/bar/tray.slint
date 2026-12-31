@@ -36,7 +36,7 @@ export component TrayIcon inherits Rectangle {
     // Its menu can open without a click, and the icons move as others come and go.
     property <length> menu-x: root.menu-open && root.visible ? root.center-x : 0px;
     changed menu-x => { if root.menu-x > 0px { Panels.align(PanelName.tray-menu, root.monitor, root.menu-x); } }
-    width: root.size; height: root.size; border-radius: min(10px, root.size / 3);
+    width: root.size; height: root.size; border-radius: Theme.tile-radius(root.size);
     background: root.menu-open || touch.has-hover ? Theme.card : Theme.card.with-alpha(0);
     animate background { duration: Theme.anim-fast; }
     if root.item.icon.width > 0: Image {

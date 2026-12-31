@@ -9,6 +9,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, TextMergeWithOffset};
 use slint::StyledText;
 
 use super::tex;
+use crate::core::launch::is_link;
 use crate::{NoteBlock, NoteKind};
 
 /// Stands for the next argument in a template of Slint's.
@@ -17,10 +18,6 @@ const ARG: char = '\u{e541}';
 /// The characters of a bare URL that Markdown would take for emphasis, and the Unicode
 /// noncharacters that replace them while it parses.
 const MASKED: [(char, char); 3] = [('_', '\u{fdd0}'), ('*', '\u{fdd1}'), ('~', '\u{fdd2}')];
-
-fn is_http(url: &str) -> bool {
-    url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).is_some_and(|rest| !rest.is_empty())
-}
 
 /// The first bare URL in `text`. Balanced parentheses belong to it, as in `/wiki/Foo_(bar)`,
 /// and the punctuation of the sentence around it does not.
@@ -41,7 +38,7 @@ fn find_url(text: &str) -> Option<std::ops::Range<usize>> {
             false
         });
         let url = rest[..end.unwrap_or(rest.len())].trim_end_matches(['.', ',', ';', ':']);
-        is_http(url).then(|| start..start + url.len())
+        is_link(url).then(|| start..start + url.len())
     })
 }
 
@@ -162,7 +159,7 @@ impl Preview {
     }
 
     fn open_link(&mut self, url: &str) {
-        self.open(if is_http(url) && !self.within_link() { Close::Link(url.into()) } else { Close::Nothing });
+        self.open(if is_link(url) && !self.within_link() { Close::Link(url.into()) } else { Close::Nothing });
     }
 
     fn text(&mut self, mut text: &str) {

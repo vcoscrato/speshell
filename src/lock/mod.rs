@@ -12,13 +12,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use slint::SharedString;
+use slint::{ComponentHandle, SharedString};
 
-use crate::GatePhase;
-use crate::core::{files, ipc, paths, windows, within};
+use crate::core::{accounts, files, ipc, paths, windows, within};
 use crate::gate::{self, Secret, Told};
+use crate::notifications::{self, Weight};
 use crate::platform::{self, LockEvent};
 use crate::power::session;
+use crate::{GatePhase, GatePrompt};
 
 const SERVICE: &str = "login";
 
@@ -27,6 +28,8 @@ const LOOK_WAIT: Duration = Duration::from_millis(100);
 
 /// How long sleep the shell asks for waits for the compositor to confirm the lock.
 const SLEEP_WAIT: Duration = Duration::from_secs(5);
+
+const OPENED_FIRST: &str = "The screen was unlocked before it locked, so the system stays awake.";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 enum Phase {
@@ -42,6 +45,13 @@ enum Phase {
     Opening { confirmed: bool },
     /// Unlock asked of the compositor.
     Releasing,
+}
+
+impl Phase {
+    /// Whether the compositor confirmed the lock and still holds it.
+    fn confirmed(self) -> bool {
+        matches!(self, Self::Locked | Self::Opening { confirmed: true })
+    }
 }
 
 struct Conversation {
@@ -73,7 +83,7 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::default();
 }
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
-    STATE.with(|s| f(&mut s.borrow_mut()))
+    STATE.with_borrow_mut(f)
 }
 
 fn phase() -> Phase {
@@ -94,7 +104,7 @@ pub fn engaged() -> bool {
 
 /// Whether the compositor confirmed the current lock and still holds it.
 pub fn confirmed() -> bool {
-    matches!(phase(), Phase::Locked | Phase::Opening { confirmed: true })
+    phase().confirmed()
 }
 
 fn marker() -> Option<PathBuf> {
@@ -127,16 +137,12 @@ pub fn lock() {
             set_phase(Phase::Locked);
             return publish();
         }
-        Phase::Releasing => return begin(),
-        Phase::Lost => {
-            with(|s| s.retry.stop());
-            return begin();
-        }
+        Phase::Releasing | Phase::Lost => return begin(),
         Phase::Unlocked => {}
         Phase::Locking | Phase::Locked => return,
     }
     if !platform::lock_supported() {
-        return crate::notifications::notice("lock", "Could not lock the screen", "The compositor has no session lock.", true, false);
+        return notifications::notice("lock", "Could not lock the screen", "The compositor has no session lock.", Weight::Always);
     }
     let turn = with(|s| {
         (s.told, s.conversation, s.retries, s.phase) = (Told::default(), None, 0, Phase::Locking);
@@ -157,7 +163,10 @@ pub fn lock() {
 }
 
 fn begin() {
-    set_phase(Phase::Locking);
+    with(|s| {
+        s.retry.stop();
+        s.phase = Phase::Locking;
+    });
     platform::lock_session();
     gate::show();
     publish();
@@ -204,7 +213,7 @@ pub fn before_sleep(budget: Duration) {
 fn sleep_ran_out() {
     if with(|s| s.sleep_until.take()).is_some() {
         eprintln!("speshell: the session lock was not confirmed before sleep");
-        crate::notifications::notice("lock", "Could not lock the screen", "The system went to sleep before the compositor locked the screen.", true, true);
+        notifications::notice("lock", "Could not lock the screen", "The system went to sleep before the compositor locked the screen.", Weight::Critical);
         session::release_sleep();
     }
 }
@@ -229,7 +238,6 @@ pub fn resumed() {
         s.sleep_until = None;
     });
     if phase() == Phase::Lost {
-        with(|s| s.retry.stop());
         begin();
     }
 }
@@ -244,7 +252,7 @@ fn on_lock_event(event: &LockEvent) {
                 _ => return,
             }
             if with(|s| std::mem::take(&mut s.retries)) > 0 {
-                crate::notifications::dismiss_notice("lock");
+                notifications::dismiss_notice("lock");
             }
             eprintln!("speshell: session locked");
             // Closed only now, unseen: sooner, they would be gone from the screen before the lock covers it.
@@ -290,14 +298,14 @@ fn lost(was_locked: bool) {
     eprintln!("speshell: the compositor {} the session lock; asking again in {delay:?}", if was_locked { "ended" } else { "refused" });
     if retries == 1 {
         let body = if was_locked { "The compositor ended the session lock. Trying again." } else { "The compositor refused the session lock. Trying again." };
-        crate::notifications::notice("lock", "Could not lock the screen", body, true, true);
+        notifications::notice("lock", "Could not lock the screen", body, Weight::Critical);
     }
     with(|s| {
         s.retry.start(slint::TimerMode::SingleShot, delay, || {
             if phase() == Phase::Lost {
                 begin();
             }
-        })
+        });
     });
     publish();
 }
@@ -317,7 +325,7 @@ pub fn open() {
         s.retry.stop();
     });
     if !confirmed {
-        settle(Err("The screen was unlocked before it locked, so the system stays awake."));
+        settle(Err(OPENED_FIRST));
     }
     publish();
     gate::leave(|| {
@@ -336,12 +344,12 @@ fn finish_unlock() {
     gate::release_all();
     write_marker(false);
     session::set_locked_hint(false);
-    settle(Err("The screen was unlocked before it locked, so the system stays awake."));
+    settle(Err(OPENED_FIRST));
     release_sleep_if_held();
-    crate::notifications::dismiss_notice("lock");
+    notifications::dismiss_notice("lock");
     publish();
     eprintln!("speshell: session unlocked");
-    crate::bar::panels::follow_workspace();
+    crate::bar::dashboard::follow_workspace();
     polkit::resume();
 }
 
@@ -435,12 +443,15 @@ fn publish() {
         let (prompt, visible) = s.conversation.as_ref().and_then(|c| c.asking.clone()).unwrap_or_default();
         let phase = auth_phase(s);
         gate::set(|g| {
-            g.phase = phase;
-            g.prompt = prompt.into();
-            g.prompt_visible = visible;
-            g.message = s.told.text.as_str().into();
-            g.message_is_error = s.told.is_error;
-            g.failures = s.failures;
+            g.asked = GatePrompt {
+                phase,
+                prompt: prompt.into(),
+                prompt_visible: visible,
+                message: s.told.text.as_str().into(),
+                message_is_error: s.told.is_error,
+                failures: s.failures,
+                caps_lock: g.asked.caps_lock,
+            };
         });
     });
 }
@@ -454,7 +465,7 @@ fn describe() -> String {
         format!(
             "phase={:?}, confirmed={}, supported={}, auth={:?}, failures={}, retries={}, sleep={sleep}, screens=[{}], polkit=({})",
             s.phase,
-            matches!(s.phase, Phase::Locked | Phase::Opening { confirmed: true }),
+            s.phase.confirmed(),
             platform::lock_supported(),
             auth_phase(s),
             s.failures,
@@ -481,11 +492,11 @@ pub const COMMAND: ipc::Command = ipc::Command::new("lock", "[get | status]", |a
 .early();
 
 pub fn start() {
-    with(|s| s.user = pam::current_user());
+    with(|s| s.user = accounts::current_user());
     gate::start(crate::GateRole::Lock);
     windows::publish("lock.actions", |w| {
         if let windows::Win::Gate(w) = w {
-            crate::slint_set!(slint::ComponentHandle::global::<crate::Gate>(w),
+            crate::slint_set!(w.global::<crate::Gate>(),
                 on_submit => |o, t| submit(&o, t), on_cancel => cancel,
             );
         }

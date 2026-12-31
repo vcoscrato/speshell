@@ -1,4 +1,4 @@
-import { AudioPanel } from "../audio/audio.slint";
+import { AudioKind, AudioPanel } from "../audio/audio.slint";
 import { MediaPanel } from "../audio/media.slint";
 import { ClockPanel } from "../clock/clock.slint";
 import { TimerPanel } from "../clock/timer.slint";
@@ -28,8 +28,8 @@ export component PanelBody inherits VerticalLayout {
     if root.name == PanelName.timer: TimerPanel { }
     if root.name == PanelName.power: PowerPanel { }
     if root.name == PanelName.battery: BatteryPanel { }
-    if root.name == PanelName.audio: AudioPanel { output: true; }
-    if root.name == PanelName.microphone: AudioPanel { output: false; }
+    if root.name == PanelName.audio: AudioPanel { kind: AudioKind.output; }
+    if root.name == PanelName.microphone: AudioPanel { kind: AudioKind.input; }
     if root.name == PanelName.media: MediaPanel { }
     if root.name == PanelName.notifications: NotificationsPanel { list-room: root.list(480px * max(1, Theme.text-scale), 80px); }
     if root.name == PanelName.network: NetworkPanel { list-room: root.list(330px, 150px + Network.rows * 58px); }

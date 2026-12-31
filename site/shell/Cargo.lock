@@ -3671,7 +3671,6 @@ name = "speshell-web"
 version = "0.1.0"
 dependencies = [
  "async-channel",
- "chrono",
  "enumflags2",
  "futures-lite",
  "gl",

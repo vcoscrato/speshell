@@ -25,7 +25,7 @@ fn draft_path() -> PathBuf {
 
 /// The last dictations, newest first.
 pub fn all() -> Vec<Dictation> {
-    fs::read(path()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    files::read_json(&path()).unwrap_or_default()
 }
 
 pub(super) fn draft(words: &str) {
@@ -39,9 +39,7 @@ pub(super) fn keep(words: String) {
         kept.retain(|d| d.text != words);
         kept.insert(0, Dictation { text: words, at: SystemTime::now() });
         kept.truncate(KEPT);
-        if let Ok(bytes) = serde_json::to_vec(&kept) {
-            let _ = files::write_atomic(&path(), bytes);
-        }
+        files::save_json(&path(), &kept);
     }
     let _ = fs::remove_file(draft_path());
 }

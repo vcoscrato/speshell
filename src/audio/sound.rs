@@ -1,43 +1,30 @@
-//! Default speaker and microphone volume/mute and device switching over pipewire-pulse's
-//! native Unix socket, driven by PulseAudio subscribe events.
+//! Default speaker and microphone volume/mute and device switching over pipewire-pulse
+//! (pulse.rs), driven by PulseAudio subscribe events.
 
-use std::{
-    cell::{Cell, RefCell},
-    collections::HashMap,
-    ffi::CString,
-    os::unix::net::UnixStream,
-    path::PathBuf,
-    rc::Rc,
-    time::Duration,
-};
+use std::{cell::RefCell, ffi::CString, rc::Rc, time::Duration};
 
-use async_io::Async;
-use futures_lite::{AsyncReadExt, AsyncWriteExt};
-use pulseaudio::protocol::{self as pa, Command, CommandTag, SubscriptionEventFacility, SubscriptionMask, TagStructRead};
+use pulseaudio::protocol::{self as pa, Command, SubscriptionEventFacility, TagStructRead};
 use slint::{ModelRc, VecModel};
 
-use super::apps;
+use super::{
+    apps,
+    pulse::{self, Conn},
+};
 use crate::bar::panels;
 use crate::core::{Task, ipc, settings, watch, windows};
 use crate::launcher::Ask;
 use crate::notifications::osd;
-use crate::{AudioDevice, AudioEndpoint, AudioState, PanelName};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Output,
-    Input,
-}
+use crate::{AudioDevice, AudioEndpoint, AudioKind as Kind, AudioState, PanelName};
 
 impl Kind {
     const ALL: [Kind; 2] = [Kind::Output, Kind::Input];
 
-    fn of(output: bool) -> Self {
-        if output { Kind::Output } else { Kind::Input }
-    }
-
     fn key(self) -> &'static str {
         if self == Kind::Output { "output" } else { "input" }
+    }
+
+    fn noun(self) -> &'static str {
+        if self == Kind::Output { "speaker" } else { "microphone" }
     }
 
     /// The devices it switches between, and what they're called.
@@ -140,125 +127,6 @@ impl Device {
     }
 }
 
-type Reply = Result<Vec<u8>, String>;
-
-struct Conn {
-    stream: Async<UnixStream>,
-    version: Cell<u16>,
-    seq: Cell<u32>,
-    pending: RefCell<HashMap<u32, async_channel::Sender<Reply>>>,
-    out: RefCell<Vec<u8>>,
-    writing: Cell<bool>,
-}
-
-impl Conn {
-    fn send(self: &Rc<Self>, command: &Command) -> async_channel::Receiver<Reply> {
-        let seq = self.seq.get();
-        self.seq.set(seq.wrapping_add(1) & 0x7fff_ffff);
-        let (tx, rx) = async_channel::bounded(1);
-        if pa::write_command_message(&mut *self.out.borrow_mut(), seq, command, self.version.get()).is_err() {
-            let _ = tx.try_send(Err("could not encode the request".into()));
-            return rx;
-        }
-        self.pending.borrow_mut().insert(seq, tx);
-        if !self.writing.replace(true) {
-            let this = self.clone();
-            let _ = slint::spawn_local(async move {
-                loop {
-                    let chunk = std::mem::take(&mut *this.out.borrow_mut());
-                    if chunk.is_empty() || (&this.stream).write_all(&chunk).await.is_err() {
-                        break;
-                    }
-                }
-                this.writing.set(false);
-            });
-        }
-        rx
-    }
-
-    async fn call(self: &Rc<Self>, command: Command) -> Reply {
-        self.send(&command).recv().await.unwrap_or_else(|_| Err("the sound server went away".into()))
-    }
-
-    async fn request<T: TagStructRead>(self: &Rc<Self>, command: Command) -> Result<T, String> {
-        let payload = self.call(command).await?;
-        let version = self.version.get();
-        T::read(&mut pa::TagStructReader::new(&mut payload.as_slice(), version), version).map_err(|e| e.to_string())
-    }
-
-    fn answer(&self, seq: u32, reply: Reply) {
-        if let Some(tx) = self.pending.borrow_mut().remove(&seq) {
-            let _ = tx.try_send(reply);
-        }
-    }
-
-    async fn read(self: Rc<Self>) {
-        let mut head = [0u8; pa::DESCRIPTOR_SIZE];
-        while (&self.stream).read_exact(&mut head).await.is_ok() {
-            let Ok(descriptor) = pa::read_descriptor(&mut head.as_slice()) else { break };
-            if descriptor.length as usize > pa::MAX_MEMBLOCKQ_LENGTH {
-                break;
-            }
-            let mut body = vec![0u8; descriptor.length as usize];
-            if (&self.stream).read_exact(&mut body).await.is_err() {
-                break;
-            }
-            if descriptor.channel != u32::MAX {
-                continue;
-            }
-            let mut rest = body.as_slice();
-            let mut ts = pa::TagStructReader::new(&mut rest, self.version.get());
-            let (Ok(tag), Ok(seq)) = (ts.read_enum::<CommandTag>(), ts.read_u32()) else { continue };
-            match tag {
-                CommandTag::Error => self.answer(seq, Err(format!("server error {}", ts.read_u32().unwrap_or(0)))),
-                CommandTag::SubscribeEvent => {
-                    if let Ok(event) = ts.read::<pa::SubscriptionEvent>() {
-                        heard(event.event_facility);
-                    }
-                }
-                CommandTag::Reply => self.answer(seq, Ok(rest.to_vec())),
-                _ => {}
-            }
-        }
-        self.pending.borrow_mut().clear();
-        lost(&self);
-    }
-}
-
-fn socket() -> Option<PathBuf> {
-    if let Some(path) = std::env::var("PULSE_SERVER").ok().and_then(|s| s.strip_prefix("unix:").map(PathBuf::from)) {
-        return Some(path);
-    }
-    let dir =
-        std::env::var_os("PULSE_RUNTIME_PATH").map(PathBuf::from).or_else(|| std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("pulse")))?;
-    Some(dir.join("native"))
-}
-
-async fn connect() -> Result<Rc<Conn>, String> {
-    let path = socket().ok_or("no PulseAudio socket")?;
-    let stream = Async::<UnixStream>::connect(&path).await.map_err(|e| format!("{}: {e}", path.display()))?;
-    let conn = Rc::new(Conn {
-        stream,
-        version: Cell::new(pa::MAX_VERSION),
-        seq: Cell::new(0),
-        pending: RefCell::default(),
-        out: RefCell::default(),
-        writing: Cell::new(false),
-    });
-    let _ = slint::spawn_local(conn.clone().read());
-    let cookie = pulseaudio::cookie_path_from_env().and_then(|p| std::fs::read(p).ok()).unwrap_or_else(|| vec![0; 256]);
-    let auth: pa::AuthReply =
-        conn.request(Command::Auth(pa::AuthParams { version: pa::MAX_VERSION, supports_shm: false, supports_memfd: false, cookie })).await?;
-    conn.version.set(auth.version.min(pa::MAX_VERSION));
-    let mut props = pa::Props::new();
-    props.set(pa::Prop::ApplicationName, c"Speshell");
-    props.set(pa::Prop::ApplicationId, c"speshell");
-    let _: pa::SetClientNameReply = conn.request(Command::SetClientName(props)).await?;
-    let heard = SubscriptionMask::SINK | SubscriptionMask::SOURCE | SubscriptionMask::SERVER | SubscriptionMask::SINK_INPUT;
-    conn.call(Command::Subscribe(heard)).await?;
-    Ok(conn)
-}
-
 #[derive(Default)]
 enum Phase {
     Connecting,
@@ -304,7 +172,7 @@ thread_local! {
 }
 
 fn with<T>(f: impl FnOnce(&mut Sound) -> T) -> T {
-    SOUND.with(|s| f(&mut s.borrow_mut()))
+    SOUND.with_borrow_mut(f)
 }
 
 fn conn() -> Option<Rc<Conn>> {
@@ -372,8 +240,8 @@ impl Sound {
         let end = self.end(kind);
         let percent = end.current().map_or(0, Device::percent);
         let before = std::mem::replace(&mut end.percent, percent);
-        let (device, encoded) = match end.current() {
-            Some(d) => (d.name.clone(), Some(if kind == Kind::Output { percent as f64 } else { 0.0 } + if d.muted { 1000.0 } else { 0.0 })),
+        let (device, reads) = match end.current() {
+            Some(d) => (d.name.clone(), Some((if kind == Kind::Output { percent } else { 0 }, d.muted))),
             None => (String::new(), None),
         };
         let key = kind.key();
@@ -382,7 +250,7 @@ impl Sound {
             osd::quiet(key);
             osd::changed(key, None);
         }
-        osd::changed(key, encoded).then_some(before as f32)
+        osd::changed(key, reads).then_some(before as f32)
     }
 }
 
@@ -418,6 +286,11 @@ fn publish() {
     }
 }
 
+/// What the server answers, or None once it is said why it didn't.
+async fn ask_for<T: TagStructRead>(what: &str, conn: &Rc<Conn>, command: Command) -> Option<T> {
+    conn.request(command).await.inspect_err(|e| eprintln!("speshell: sound: {what}: {e}")).ok()
+}
+
 fn fetch(what: u8) {
     let start = with(|s| {
         s.due |= what;
@@ -430,45 +303,35 @@ fn fetch(what: u8) {
         loop {
             let what = with(|s| std::mem::take(&mut s.due));
             let Some(conn) = conn().filter(|_| what != 0) else { break };
-            if what & SERVER != 0 {
-                match conn.request::<pa::ServerInfo>(Command::GetServerInfo).await {
-                    Ok(info) => {
-                        let name = |n: Option<CString>| n.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        with(|s| {
-                            s.end(Kind::Output).default = name(info.default_sink_name);
-                            s.end(Kind::Input).default = name(info.default_source_name);
-                        });
-                    }
-                    Err(e) => eprintln!("speshell: sound: server info: {e}"),
-                }
+            if what & SERVER != 0
+                && let Some(info) = ask_for::<pa::ServerInfo>("server info", &conn, Command::GetServerInfo).await
+            {
+                let name = |n: Option<CString>| n.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                with(|s| {
+                    s.end(Kind::Output).default = name(info.default_sink_name);
+                    s.end(Kind::Input).default = name(info.default_source_name);
+                });
             }
-            if what & SINKS != 0 {
-                match conn.request::<pa::SinkInfoList>(Command::GetSinkInfoList).await {
-                    Ok(sinks) => {
-                        let outputs = sinks.iter().map(|s| Device::new(s.index, &s.name, &s.description, s.cvolume, s.muted, &s.props)).collect();
-                        with(|s| s.end(Kind::Output).devices = outputs);
-                    }
-                    Err(e) => eprintln!("speshell: sound: sinks: {e}"),
-                }
+            if what & SINKS != 0
+                && let Some(sinks) = ask_for::<pa::SinkInfoList>("sinks", &conn, Command::GetSinkInfoList).await
+            {
+                let outputs = sinks.iter().map(|s| Device::new(s.index, &s.name, &s.description, s.cvolume, s.muted, &s.props)).collect();
+                with(|s| s.end(Kind::Output).devices = outputs);
             }
-            if what & SOURCES != 0 {
-                match conn.request::<pa::SourceInfoList>(Command::GetSourceInfoList).await {
-                    Ok(sources) => {
-                        let inputs = sources
-                            .iter()
-                            .filter(|s| s.monitor_of_sink_index.is_none())
-                            .map(|s| Device::new(s.index, &s.name, &s.description, s.cvolume, s.muted, &s.props))
-                            .collect();
-                        with(|s| s.end(Kind::Input).devices = inputs);
-                    }
-                    Err(e) => eprintln!("speshell: sound: sources: {e}"),
-                }
+            if what & SOURCES != 0
+                && let Some(sources) = ask_for::<pa::SourceInfoList>("sources", &conn, Command::GetSourceInfoList).await
+            {
+                let inputs = sources
+                    .iter()
+                    .filter(|s| s.monitor_of_sink_index.is_none())
+                    .map(|s| Device::new(s.index, &s.name, &s.description, s.cvolume, s.muted, &s.props))
+                    .collect();
+                with(|s| s.end(Kind::Input).devices = inputs);
             }
-            if what & STREAMS != 0 {
-                match conn.request::<pa::SinkInputInfoList>(Command::GetSinkInputInfoList).await {
-                    Ok(streams) => apps::read(&streams),
-                    Err(e) => eprintln!("speshell: sound: streams: {e}"),
-                }
+            if what & STREAMS != 0
+                && let Some(streams) = ask_for::<pa::SinkInputInfoList>("streams", &conn, Command::GetSinkInputInfoList).await
+            {
+                apps::read(&streams);
             }
             if what != STREAMS {
                 publish();
@@ -478,7 +341,7 @@ fn fetch(what: u8) {
     });
 }
 
-fn heard(facility: SubscriptionEventFacility) {
+pub(super) fn heard(facility: SubscriptionEventFacility) {
     match facility {
         SubscriptionEventFacility::Sink => fetch(SINKS),
         SubscriptionEventFacility::Source => fetch(SOURCES),
@@ -493,7 +356,7 @@ fn reconnect() {
         return;
     }
     let _ = slint::spawn_local(async {
-        match connect().await {
+        match pulse::connect().await {
             Ok(conn) => {
                 with(|s| {
                     (s.phase, s.failures) = (Phase::Ready(conn), 0);
@@ -519,7 +382,7 @@ fn reconnect() {
     });
 }
 
-fn lost(closed: &Rc<Conn>) {
+pub(super) fn lost(closed: &Rc<Conn>) {
     if with(|s| {
         let is_current = matches!(&s.phase, Phase::Ready(cur) if Rc::ptr_eq(cur, closed));
         if is_current {
@@ -622,8 +485,8 @@ pub fn asks() -> Vec<Ask> {
     let audio = settings::get().audio.clone();
     let of = |kind: Kind| {
         let (quick, names) = kind.settings(&audio);
-        let output = kind == Kind::Output;
-        let (what, panel) = if output { ("speaker", PanelName::Audio) } else { ("microphone", PanelName::Microphone) };
+        let what = kind.noun();
+        let panel = if kind == Kind::Output { PanelName::Audio } else { PanelName::Microphone };
         let mute = level(kind).map(|(percent, muted)| {
             let does = if muted { "Unmute" } else { "Mute" };
             let flip = move || {
@@ -686,7 +549,7 @@ fn command(kind: Kind, args: &str) -> Option<String> {
     Some(match result {
         Some((percent, muted)) => format!("{percent}%{}", if muted { " muted" } else { "" }),
         None if conn().is_none() => "error: no sound server".to_string(),
-        None => format!("error: no {}", if kind == Kind::Output { "speaker" } else { "microphone" }),
+        None => format!("error: no {}", kind.noun()),
     })
 }
 
@@ -728,19 +591,17 @@ pub fn start() {
     windows::publish("audio.lists", move |w| {
         crate::slint_set!(w.global::<crate::Audio>(),
             set_outputs => ModelRc::from(outputs.clone()), set_inputs => ModelRc::from(inputs.clone()),
-            on_set_volume => |o, p| { change_device(Kind::of(o), true, Some(p.round() as i32)); },
-            on_toggle_mute => |o| { change_device(Kind::of(o), true, None); },
-            on_step_volume => |o, d| { step_volume(Kind::of(o), d, true); },
-            on_pick => |o, n| pick(Kind::of(o), &n), on_cycle => |o| cycle(Kind::of(o)),
+            on_set_volume => |kind, p| { change_device(kind, true, Some(p.round() as i32)); },
+            on_toggle_mute => |kind| { change_device(kind, true, None); },
+            on_step_volume => |kind, d| { step_volume(kind, d, true); },
+            on_pick => |kind, n| pick(kind, &n), on_cycle => cycle,
             set_apps => ModelRc::from(apps::list()),
             on_set_app_volume => |app, p| apps::set_volume(&app, p.round() as i32), on_toggle_app_mute => |app| apps::toggle_mute(&app),
         );
     });
     settings::on_change(|_| publish());
-    if let Some(path) = socket()
-        && let (Some(dir), Some(name)) = (path.parent(), path.file_name())
-    {
-        let watch = watch::file_task(dir, name.to_owned(), || {
+    if let Some(path) = pulse::socket() {
+        let watch = watch::file_task(&path, || {
             with(|s| s.failures = 0);
             reconnect();
         });

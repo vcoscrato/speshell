@@ -89,7 +89,7 @@ thread_local! {
 
 /// The effects' side of the shell's GL context, made on first use (the context must be current).
 pub fn gpu() -> Rc<Gpu> {
-    GPU.with(|g| g.borrow_mut().get_or_insert_with(|| Rc::new(Gpu::new())).clone())
+    GPU.with_borrow_mut(|g| g.get_or_insert_with(|| Rc::new(Gpu::new())).clone())
 }
 
 /// A texture, and the framebuffer that draws into it when it is a layer.

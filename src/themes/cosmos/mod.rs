@@ -83,20 +83,24 @@ impl Default for CosmosInteractions {
     }
 }
 
+const MOTE: f64 = 0.0;
+const GLINT: f64 = 1.0;
+const CONSTELLATION: f64 = 2.0;
+
 const FREE: Bit = Bit { room: 10000.0, keep_off: Rect::new(0.0, 0.0, 0.0, 0.0) };
 
 impl ParticlesOnly<Bit, CosmosInteractions> {
     fn mote(&mut self, x: f64, y: f64, vx: f64, vy: f64) {
-        self.bits.emit(0.0, Spawn::at(x, y, rnd(0.5, 0.9), rnd(4.0, 7.0).round()).vel(vx, vy).drag(2.0).z(1.0));
+        self.bits.emit(MOTE, Spawn::at(x, y, rnd(0.5, 0.9), rnd(4.0, 7.0).round()).vel(vx, vy).drag(2.0).z(1.0));
     }
 
     fn glint(&mut self, x: f64, y: f64, size: f64) {
-        self.bits.emit(1.0, Spawn::at(x, y, 0.4, size).z(2.0));
+        self.bits.emit(GLINT, Spawn::at(x, y, 0.4, size).z(2.0));
     }
 
     fn constellation(&mut self, x: f64, y: f64, size: f64, life: f64, room: f64, area: Option<Rect>) {
         let keep_off = area.map_or(FREE.keep_off, |a| Rect::new(a.x - x as f32, a.y - y as f32, a.w, a.h));
-        self.bits.emit_as(2.0, Spawn::at(x, y, life, size).z(1.0), Bit { room: room as f32, keep_off });
+        self.bits.emit_as(CONSTELLATION, Spawn::at(x, y, life, size).z(1.0), Bit { room: room as f32, keep_off });
     }
 }
 
@@ -372,7 +376,7 @@ impl WallpaperBody for CosmosWallpaper {
         if sweep < 1.0 {
             let ring = if sweep > 0.0 { 1.0 - sweep.powi(4) } else { 0.0 };
             let (circle, lens) = ((eased * reach) as f32, (40.0 * (1.0 - sweep * 0.6)) as f32);
-            frame.draw(Portal { source: self.outgoing.smooth(), circle, lens, ring: ring as f32, outside: true }.at(Rect::new(0.0, 0.0, w, h)));
+            frame.draw(Portal { source: self.outgoing.smooth(), circle, lens, ring: ring as f32, outside: true }.at(frame.whole()));
         }
         let k = if sweep == 0.0 { flare } else { (1.0 - sweep * 1.6).max(0.0) };
         if k > 0.001 {

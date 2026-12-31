@@ -26,7 +26,7 @@ impl Secret {
 
 impl Drop for Secret {
     fn drop(&mut self) {
-        for b in self.0.iter_mut() {
+        for b in &mut self.0 {
             // SAFETY: a valid, aligned byte of our own buffer; volatile so it isn't elided.
             unsafe { ptr::write_volatile(b, 0) };
         }

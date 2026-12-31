@@ -1,6 +1,6 @@
 import { Theme } from "../components/theme.slint";
-import { Icon, BarButton, FocusRing, Label, LabelRole } from "../components/base.slint";
-import { IconButton, Pressable, Slider } from "../components/controls.slint";
+import { Icon, Label, LabelRole } from "../components/base.slint";
+import { IconButton, Slider } from "../components/controls.slint";
 import { EmptyState } from "../components/layout.slint";
 
 export struct MediaState {
@@ -35,7 +35,7 @@ export global Media {
 }
 
 // What plays, by its picture.
-component CoverArt inherits Rectangle {
+export component CoverArt inherits Rectangle {
     in property <length> side;
     in property <length> radius;
     width: root.side; height: root.side; border-radius: root.radius; clip: true; background: Media.cover.width > 0 ? transparent : Theme.accent;
@@ -46,26 +46,6 @@ component CoverArt inherits Rectangle {
 component PlayButton inherits IconButton {
     icon: Media.state.playing ? "media-pause" : "media-play"; label: Media.state.playing ? "Pause" : "Play";
     clicked => { Media.toggle(); }
-}
-
-// One hit target, including the playback indicator. The full transport lives in the panel.
-export component NowPlayingButton inherits BarButton {
-    property <MediaState> s: Media.state;
-    label: root.s.title + (root.s.detail != "" ? " · " + root.s.detail : "")
-        + (root.s.playing ? "  ·  Right-click to pause" : "  ·  Right-click to play");
-    right-clicked => { Media.toggle(); }
-    art := CoverArt { side: min(24px, root.size - Theme.spacing-tiny); radius: 6px; }
-    Rectangle {
-        x: art.x + art.width - self.width + 5px; y: art.y + art.height - self.height + 4px; width: 13px; height: self.width;
-        border-radius: self.width / 2; background: root.s.playing ? Theme.accent : Theme.text;
-        if root.s.playing: HorizontalLayout {
-            width: self.preferred-width; alignment: center; spacing: 1px; cross-axis-alignment: center;
-            for h in [0.27, 0.5, 0.35]: Rectangle {
-                width: 1.5px; height: parent.height * h; border-radius: 0.75px; background: Theme.text-on-accent;
-            }
-        }
-        if !root.s.playing: Icon { name: "media-play"; size: parent.width * 0.62; tint: Theme.bg; }
-    }
 }
 
 // Where the track is, to move it by.

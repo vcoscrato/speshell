@@ -29,6 +29,13 @@ pub enum Reason {
     Closed = 3,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Urgency {
+    Low,
+    Normal,
+    Critical,
+}
+
 pub enum Picture {
     Pixels { width: u32, height: u32, rowstride: usize, alpha: bool, data: Vec<u8> },
     Named(String),
@@ -40,7 +47,7 @@ pub struct Incoming {
     pub summary: String,
     pub body: String,
     pub actions: Vec<(String, String)>,
-    pub urgency: u8,
+    pub urgency: Urgency,
     pub timeout: i32,
     pub desktop_entry: String,
     /// Spec 1.2 priority order: image-data, image-path, app_icon, icon_data.
@@ -240,7 +247,11 @@ impl Server {
             summary: cut(summary),
             body: cut(body),
             actions: actions.as_chunks::<2>().0.iter().map(|p| (p[0].clone(), cut(p[1].clone()))).collect(),
-            urgency: hints.urgency.unwrap_or(1).clamp(0, 2) as u8,
+            urgency: match hints.urgency {
+                Some(..=0) => Urgency::Low,
+                None | Some(1) => Urgency::Normal,
+                Some(2..) => Urgency::Critical,
+            },
             timeout: expire_timeout,
             desktop_entry: hints.desktop_entry.unwrap_or_default(),
             pictures,
@@ -302,14 +313,14 @@ thread_local! {
 }
 
 fn send(signals: impl IntoIterator<Item = Signal>) {
-    QUEUE.with(|q| q.borrow_mut().extend(signals));
+    QUEUE.with_borrow_mut(|q| q.extend(signals));
     if SENDING.replace(true) {
         return;
     }
     let _ = slint::spawn_local(async {
         let conn = bus::session().await.ok();
         let emitter = conn.as_ref().and_then(|c| SignalEmitter::new(c, PATH).ok());
-        while let Some(signal) = QUEUE.with(|q| q.borrow_mut().pop_front()) {
+        while let Some(signal) = QUEUE.with_borrow_mut(|q| q.pop_front()) {
             let Some(e) = &emitter else { continue };
             let _ = match signal {
                 Signal::Closed(id, reason) => Server::notification_closed(e, id, reason as u32).await,

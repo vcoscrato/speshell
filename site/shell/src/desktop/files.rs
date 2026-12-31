@@ -1,7 +1,7 @@
 //! The computer's files: the site's own, a day in the calendar, and the sky outside.
 use std::{fmt::Write as _, fs, path::Path};
 
-use chrono::{Local, NaiveTime, TimeDelta, Timelike as _};
+use jiff::{RoundMode, ToSpan, Unit, ZonedDateTime, civil::{DateTime, DateTimeRound, Time}};
 use serde_json::{Value, json};
 
 /// Puts the site's files on the disk: the text of each, by path; those the browser fetches come empty.
@@ -14,7 +14,7 @@ pub fn fill(files: &str) {
 }
 
 /// Days from today, start and length in minutes, and what and where.
-const EVENTS: [(i64, u32, u32, &str, &str); 13] = [
+const EVENTS: [(i64, i64, i64, &str, &str); 13] = [
     (0, 9 * 60 + 30, 30, "Stand-up", "https://meet.google.com/abc-defg-hij"),
     (0, 13 * 60, 60, "Lunch with Ana", "Corner Café"),
     (0, 16 * 60, 45, "Design review", "https://zoom.us/j/5550100"),
@@ -32,12 +32,11 @@ const EVENTS: [(i64, u32, u32, &str, &str); 13] = [
 
 /// The events, and a call that starts in a few minutes, for there to be one to join.
 fn calendar() -> String {
-    let now = Local::now().naive_local();
-    let today = now.date();
+    let now = ZonedDateTime::now().datetime();
     let mut out = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Speshell//Site//EN\r\n");
-    let mut add = |n: usize, start: chrono::NaiveDateTime, minutes: u32, what: &str, place: &str| {
-        let time = |t: chrono::NaiveDateTime| t.format("%Y%m%dT%H%M%S").to_string();
-        let end = start + TimeDelta::minutes(minutes.into());
+    let mut add = |n: usize, start: DateTime, minutes: i64, what: &str, place: &str| {
+        let time = |t: DateTime| t.strftime("%Y%m%dT%H%M%S").to_string();
+        let end = start + minutes.minutes();
         let _ = write!(
             out,
             "BEGIN:VEVENT\r\nUID:{n}@example.org\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:{}\r\nDTEND:{}\r\nSUMMARY:{what}\r\nLOCATION:{place}\r\nEND:VEVENT\r\n",
@@ -45,13 +44,13 @@ fn calendar() -> String {
             time(end)
         );
     };
-    let soon = now + TimeDelta::minutes(4);
-    // On the next five minutes, as calls are.
-    let soon = soon - TimeDelta::minutes(i64::from(soon.minute() % 5)) + TimeDelta::minutes(5) - TimeDelta::seconds(i64::from(soon.second()));
+    // On five minutes, as calls are.
+    let fives = DateTimeRound::new().smallest(Unit::Minute).increment(5).mode(RoundMode::Ceil);
+    let soon = (now + 4.minutes()).round(fives).expect("a time");
     add(100, soon, 30, "Weekly catch-up", "https://meet.google.com/abc-defg-hij");
     for (n, (days, at, minutes, what, place)) in EVENTS.into_iter().enumerate() {
-        let start = (today + TimeDelta::days(days)).and_time(NaiveTime::from_num_seconds_from_midnight_opt(at * 60, 0).expect("a time"));
-        let clash = days == 0 && (start - soon).num_minutes().abs() < 60;
+        let start = (now.date() + days.days()).to_datetime(Time::midnight()) + at.minutes();
+        let clash = days == 0 && start.duration_since(soon).as_mins().abs() < 60;
         if !clash {
             add(n, start, minutes, what, place);
         }
@@ -62,9 +61,9 @@ fn calendar() -> String {
 /// The forecast as Open-Meteo gives it: a mild day with rain in the evening.
 pub fn weather() -> Value {
     const HOUR: i64 = 3600;
-    let now = Local::now();
-    let offset = i64::from(now.offset().local_minus_utc());
-    let midnight = (now.timestamp() + offset).div_euclid(24 * HOUR) * 24 * HOUR - offset;
+    let now = ZonedDateTime::now();
+    let offset = i64::from(now.offset().seconds());
+    let midnight = (now.timestamp().as_second() + offset).div_euclid(24 * HOUR) * 24 * HOUR - offset;
     let this = i64::from(now.hour());
     let degrees = |h: i64| 14.0 + 5.0 * ((h as f64 - 9.0) / 24.0 * std::f64::consts::TAU).sin();
     let up = |h: i64| i32::from((7..19).contains(&(h % 24)));
@@ -80,7 +79,7 @@ pub fn weather() -> Value {
     json!({
         "utc_offset_seconds": offset,
         "current": {
-            "time": now.timestamp(),
+            "time": now.timestamp().as_second(),
             "temperature_2m": degrees(this),
             "apparent_temperature": degrees(this) - 1.2,
             "relative_humidity_2m": 64,

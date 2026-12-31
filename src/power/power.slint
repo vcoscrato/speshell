@@ -1,7 +1,7 @@
 import { Theme, Tone } from "../components/theme.slint";
 import { Icon, Label, LabelRole, Mark, FocusRing, ProgressBar } from "../components/base.slint";
-import { Pressable, IconButton, ToggleSwitch, SegmentedControl } from "../components/controls.slint";
-import { PanelTitle, SectionHeader, SettingRow, DeviceRow, Notice } from "../components/layout.slint";
+import { Pressable, IconButton, SegmentedControl } from "../components/controls.slint";
+import { PanelTitle, SectionHeader, SwitchRow, DeviceRow, Notice } from "../components/layout.slint";
 
 export struct PeripheralBattery { name: string, icon: string, percent: int }
 
@@ -48,7 +48,7 @@ component PowerModeRow inherits VerticalLayout {
         padding-left: Theme.spacing-tiny; spacing: Theme.spacing-medium;
         Label { text: "Mode"; font-weight: 600; color: Theme.subtext; horizontal-stretch: 0; }
         SegmentedControl {
-            horizontal-stretch: 1; options: ["Saver", "Balanced", "Maximum"]; current: Power.state.mode;
+            horizontal-stretch: 1; options: ["Saver", "Balanced", "Maximum"]; current <=> Power.state.mode;
             selected(i) => { Power.pick-mode(i); }
         }
     }
@@ -79,9 +79,9 @@ export component BatteryPanel inherits VerticalLayout {
         Rectangle { horizontal-stretch: 1; }
     }
     PowerModeRow {}
-    if Power.battery.on-battery || Power.state.keep-awake: SettingRow {
-        label: "Keep awake"; caption: "Pauses automatic dim, lock and sleep.";
-        ToggleSwitch { label: "Keep awake"; checked: Power.state.keep-awake; toggled(_) => { Power.toggle-keep-awake(); } }
+    if Power.battery.on-battery || Power.state.keep-awake: SwitchRow {
+        label: "Keep awake"; caption: "Pauses automatic dim, lock and sleep."; checked: Power.state.keep-awake;
+        toggled => { Power.toggle-keep-awake(); }
     }
     if Power.peripherals.length > 0: VerticalLayout {
         SectionHeader { title: "Devices"; }
@@ -151,12 +151,9 @@ export component PowerPanel inherits VerticalLayout {
             Power.run(action);
         } else if root.armed != action {
             root.armed = action;
-            if countdown.running {
-                countdown.restart();
-            } else { countdown.start(); }
-            if guard.running {
-                guard.restart();
-            } else { guard.start(); }
+            // Starts them when they are stopped, and over again when they run.
+            countdown.start(); countdown.restart();
+            guard.start(); guard.restart();
         } else if !guard.running { root.disarm(); Power.run(action); }
     }
     function disarm() {

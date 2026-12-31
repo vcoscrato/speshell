@@ -1,6 +1,12 @@
 //! Launching apps in isolated systemd scopes and locating binaries/terminals.
 
-use std::{ffi::OsString, os::unix::fs::PermissionsExt, path::Path, process::Stdio, sync::OnceLock};
+use std::{
+    ffi::OsString,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{Command, Stdio},
+    sync::OnceLock,
+};
 
 // Applications must inherit the session environment from before GL vendor selection.
 static START_ENV: OnceLock<Vec<(OsString, OsString)>> = OnceLock::new();
@@ -9,22 +15,30 @@ pub fn keep_start_env() {
     START_ENV.get_or_init(|| std::env::vars_os().collect());
 }
 
-pub fn start_env() -> Option<&'static [(OsString, OsString)]> {
-    START_ENV.get().map(Vec::as_slice)
-}
-
-pub fn run(name: &str, argv: &[String], dir: Option<&str>) {
-    let safe: String = name.chars().take(160).map(|c| if c.is_ascii_alphanumeric() || "_.:".contains(c) { c } else { '_' }).collect();
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let mut command = std::process::Command::new("systemd-run");
-    command.args(["--user", "--scope", "--quiet", "--collect", &format!("--unit=app-speshell-{safe}-{nanos:x}"), "--"]).args(argv);
+/// A command with the environment the shell was started with.
+pub fn program(name: &str) -> Command {
+    let mut command = Command::new(name);
     if let Some(env) = START_ENV.get() {
         command.env_clear().envs(env.iter().cloned());
     }
+    command
+}
+
+/// A command in a systemd scope of its own, which goes on when Speshell's service stops.
+pub fn scoped(name: &str, argv: &[String]) -> Command {
+    let safe: String = name.chars().take(160).map(|c| if c.is_ascii_alphanumeric() || "_.:".contains(c) { c } else { '_' }).collect();
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let mut command = program("systemd-run");
+    command.args(["--user", "--scope", "--quiet", "--collect", &format!("--unit=app-speshell-{safe}-{nanos:x}"), "--"]).args(argv);
+    command
+}
+
+pub fn run(name: &str, argv: &[String], dir: Option<&str>) {
+    let mut command = scoped(name, argv);
     if let Some(dir) = dir {
         command.current_dir(dir);
     }
-    if let Err(e) = detach(command, true) {
+    if let Err(e) = detach(command, Stdio::null(), true) {
         eprintln!("speshell: could not start {name}: {e}");
     }
 }
@@ -33,7 +47,7 @@ pub fn open(target: &str) {
     run("xdg-open", &["xdg-open".into(), target.into()], None);
 }
 
-pub fn detach(mut command: std::process::Command, quiet: bool) -> std::io::Result<()> {
+pub fn detach(mut command: Command, input: Stdio, quiet: bool) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
     // Double-fork so the event loop reaps only the intermediate child.
     // SAFETY: only async-signal-safe calls run between fork and exec.
@@ -45,7 +59,7 @@ pub fn detach(mut command: std::process::Command, quiet: bool) -> std::io::Resul
         });
     }
     let mut command = super::adopt(command);
-    command.stdin(Stdio::null());
+    command.stdin(input);
     if quiet {
         command.stdout(Stdio::null()).stderr(Stdio::null());
     }
@@ -89,9 +103,14 @@ fn terminal(preferred: &str, installed: impl Fn(&str) -> bool) -> Option<Vec<Str
     None
 }
 
+/// Whether a text begins as the address of a web page does.
+pub fn is_link(text: &str) -> bool {
+    text.strip_prefix("https://").or_else(|| text.strip_prefix("http://")).is_some_and(|rest| !rest.is_empty())
+}
+
 pub fn in_terminal(name: &str, args: &[String], dir: Option<&str>) {
     if !try_terminal(name, args, dir) {
-        crate::notifications::toast("No terminal found", "Set $TERMINAL or install a terminal emulator.", &[], None);
+        crate::notifications::toast("No terminal found", "Set $TERMINAL or install a terminal emulator.");
     }
 }
 

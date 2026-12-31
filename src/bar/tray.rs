@@ -1,39 +1,45 @@
 //! System tray: `org.kde.StatusNotifierWatcher` server + `StatusNotifierItem` host,
 //! per-item signal subscriptions, ARGB32 pixmap & icon theme resolution, dbusmenu dropdowns,
-//! and hidden-app detection. The drives (drives/) stand before the apps, with menus of Speshell's own.
+//! and hidden-app detection. The drives (drives.rs) stand before the apps, with menus of Speshell's own.
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc, time::Duration};
+use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
 
 use i_slint_core::graphics::{ImageInner, SharedImageBuffer};
 use image::{RgbaImage, imageops};
+use serde::Serialize;
 use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use zbus::{
     Connection,
     fdo::RequestNameReply,
     interface,
     object_server::SignalEmitter,
-    zvariant::{OwnedValue, Value},
+    zvariant::{DynamicType, OwnedValue, Value},
 };
 
 use crate::bar::{
-    panels,
+    dashboard, panels,
     tray_menu::{self, Menu},
 };
-use crate::core::{Task, bus, compositor, icon_theme, ipc, windows, within};
+use crate::core::{
+    Task,
+    apps::{self, App},
+    bus, compositor, icon_theme, ipc,
+    pictures::Decoded,
+    windows, within,
+};
 use crate::drives;
-use crate::launcher::apps::{self, App};
 use crate::{PanelName, TrayItemData};
 
-const WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
+/// Its name on the bus and its interface.
+const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
-const WATCHER_IFACE: &str = "org.kde.StatusNotifierWatcher";
 const SNI_KDE: &str = "org.kde.StatusNotifierItem";
 const SNI_FDO: &str = "org.freedesktop.StatusNotifierItem";
-const TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const TIMEOUT: Duration = Duration::from_secs(2);
 /// Twice the size the bar shows, for sharp icons on a scaled display.
 const SHOWN_PX: u32 = 36;
-const ICON_PX: u32 = 24;
-const ICON_MAX_PX: u32 = 64;
+pub(super) const ICON_PX: u32 = 24;
+pub(super) const ICON_MAX_PX: u32 = 64;
 
 // ── org.kde.StatusNotifierWatcher ─────────────────────────────────────────────
 
@@ -108,12 +114,12 @@ fn announce(key: String, came: bool) {
 
 // ── Host state ────────────────────────────────────────────────────────────────
 
-/// Where an item is on the bus.
+/// Where an item, or its menu, is on the bus.
 #[derive(Clone, Default)]
-struct Address {
-    owner: String,
-    path: String,
-    iface: &'static str,
+pub(super) struct Address {
+    pub owner: String,
+    pub path: String,
+    pub iface: &'static str,
 }
 
 /// An app's icon, ready to show.
@@ -188,7 +194,7 @@ thread_local! {
     static MODEL: Rc<VecModel<TrayItemData>> = Rc::new(VecModel::default());
 }
 fn with<T>(f: impl FnOnce(&mut Host) -> T) -> T {
-    HOST.with(|h| f(&mut h.borrow_mut()))
+    HOST.with_borrow_mut(f)
 }
 
 /// What `f` takes from the item `key`, if it is still there.
@@ -277,7 +283,7 @@ fn load_icon(item: &Item, which: usize) {
     let _ = slint::spawn_local(async move {
         let wanted = name.clone();
         let loaded = blocking::unblock(move || icon_theme::load(&wanted, ICON_PX, Some(Path::new(&theme_path)), ICON_MAX_PX)).await;
-        let Some(picture) = loaded.and_then(icon_theme::Decoded::into_image).and_then(|i| picture(&i, SHOWN_PX)) else { return };
+        let Some(picture) = loaded.and_then(Decoded::into_image).and_then(|i| picture(&i, SHOWN_PX)) else { return };
         let icon = |i: &mut Item| {
             let icon = &mut i.icons[which];
             icon.name == name && {
@@ -294,7 +300,7 @@ fn load_icon(item: &Item, which: usize) {
 // ── Per-item lifecycle & signal watcher ───────────────────────────────────────
 
 /// Takes in changed properties, and loads the icons they name.
-fn apply_props(it: &mut Item, props: &HashMap<String, OwnedValue>) {
+fn apply_props(it: &mut Item, props: &bus::Props) {
     if let Some(v) = bus::get(props, "Id") {
         it.id = v;
     }
@@ -441,7 +447,7 @@ fn watch_item(conn: Connection, key: String, bus_name: String, Address { owner, 
             streams.extend(vanished(bus_name).await);
         }
         let read = async || within(TIMEOUT, bus::properties(&conn, &owner, &path, iface)).await;
-        let take_in = |props: &HashMap<String, OwnedValue>| {
+        let take_in = |props: &bus::Props| {
             of_item(&key, |i| apply_props(i, props));
             sync_model();
         };
@@ -472,13 +478,19 @@ fn watch_item(conn: Connection, key: String, bus_name: String, Address { owner, 
 
 // ── Actions ───────────────────────────────────────────────────────────────────
 
-fn tell_item<B: serde::Serialize + zbus::zvariant::DynamicType + 'static>(key: &str, method: &'static str, body: B) {
-    let Some(Address { owner, path, iface }) = of_item(key, |i| i.at.clone()) else { return };
+/// Calls an app, whatever it answers.
+pub(super) fn tell(Address { owner, path, iface }: Address, method: &'static str, body: impl Serialize + DynamicType + 'static) {
     let _ = slint::spawn_local(async move {
         if let Ok(conn) = bus::session().await {
             let _ = bus::tell(&conn, &owner, &path, iface, method, &body).await;
         }
     });
+}
+
+fn tell_item(key: &str, method: &'static str, body: impl Serialize + DynamicType + 'static) {
+    if let Some(at) = of_item(key, |i| i.at.clone()) {
+        tell(at, method, body);
+    }
 }
 
 fn open_item_menu(key: &str, screen: &str, x: Option<f32>) {
@@ -522,9 +534,9 @@ fn activate_item(key: &str, screen: &str, x: Option<f32>) {
     if only_menu && has_menu {
         return open_item_menu(key, screen, x);
     }
-    let from_dashboard = panels::dashboard_on(screen);
+    let from_dashboard = dashboard::is_on(screen);
     // Its menu, should it come to that, has the keyboard if the panels have it now.
-    let x = x.filter(|_| !(from_dashboard && panels::holds()));
+    let x = x.filter(|_| !(from_dashboard && dashboard::holds()));
     panels::close();
     let (left, notes) = (panels::state(), crate::notes::placed());
     let (key, screen) = (key.to_string(), screen.to_string());
@@ -546,7 +558,7 @@ fn activate_item(key: &str, screen: &str, x: Option<f32>) {
             && !crate::lock::engaged()
         {
             if from_dashboard {
-                panels::open_dashboard(PanelName::None, &screen);
+                dashboard::open(PanelName::None, &screen);
             }
             open_item_menu(&key, &screen, x);
         }
@@ -602,8 +614,8 @@ fn register_external(service: &str) {
 }
 
 async fn join_watcher(conn: &Connection, host: &str) {
-    let _ = bus::tell(conn, WATCHER_NAME, WATCHER_PATH, WATCHER_IFACE, "RegisterStatusNotifierHost", &(host,)).await;
-    if let Ok(items) = bus::property::<Vec<String>>(conn, WATCHER_NAME, WATCHER_PATH, WATCHER_IFACE, "RegisteredStatusNotifierItems").await {
+    let _ = bus::tell(conn, WATCHER, WATCHER_PATH, WATCHER, "RegisterStatusNotifierHost", &(host,)).await;
+    if let Ok(items) = bus::property::<Vec<String>>(conn, WATCHER, WATCHER_PATH, WATCHER, "RegisteredStatusNotifierItems").await {
         for service in items {
             register_external(&service);
         }
@@ -616,9 +628,9 @@ async fn run_service() -> zbus::Result<()> {
     conn.request_name(host_name.as_str()).await?;
     conn.object_server().at(WATCHER_PATH, Watcher).await?;
 
-    let (mut owner, mut changes) = bus::Owner::follow(&conn, WATCHER_NAME).await?;
-    if bus::queue_name(&conn, WATCHER_NAME).await? == RequestNameReply::InQueue {
-        let mut items = bus::signals(&conn, |r| r.sender(WATCHER_NAME)?.path(WATCHER_PATH)?.interface(WATCHER_IFACE)).await?;
+    let (mut owner, mut changes) = bus::Owner::follow(&conn, WATCHER).await?;
+    if bus::queue_name(&conn, WATCHER).await? == RequestNameReply::InQueue {
+        let mut items = bus::signals(&conn, |r| r.sender(WATCHER)?.path(WATCHER_PATH)?.interface(WATCHER)).await?;
         join_watcher(&conn, &host_name).await;
         while let Some(msg) = bus::next_owned(&mut changes, std::slice::from_mut(&mut items)).await {
             if !owner.heard(&msg) {

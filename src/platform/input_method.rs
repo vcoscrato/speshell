@@ -63,13 +63,6 @@ impl InputMethod {
     }
 }
 
-impl Drop for InputMethod {
-    fn drop(&mut self) {
-        self.drop_method();
-        self.manager.destroy();
-    }
-}
-
 /// `text` in pieces of at most `PIECE` bytes, split between characters.
 fn pieces(text: &str) -> impl Iterator<Item = &str> {
     let mut rest = text;
@@ -92,7 +85,7 @@ thread_local! {
 }
 
 fn with<T>(f: impl FnOnce(&mut InputMethod) -> T) -> Option<T> {
-    IME.with(|i| i.borrow_mut().as_mut().map(f))
+    IME.with_borrow_mut(|i| i.as_mut().map(f))
 }
 
 pub(super) fn init(conn: &Connection, globals: &GlobalList, qh: &QueueHandle<Shell>, seat: Option<&WlSeat>) {
@@ -112,10 +105,6 @@ pub(super) fn init(conn: &Connection, globals: &GlobalList, qh: &QueueHandle<She
     }));
     // Held from the start: Hyprland activates an input method only for fields focused after it exists.
     with(|i| i.method().is_some());
-}
-
-pub(super) fn clear() {
-    IME.set(None);
 }
 
 pub(super) fn bind_seat(seat: &WlSeat) {

@@ -148,12 +148,12 @@ export component Calendar inherits VerticalLayout {
                 border-width: d.chosen && !d.today ? Theme.outline-width : 0px; border-color: Theme.highlight;
             }
             if d.busy: Rectangle {
-                y: parent.height - min(11px, (parent.height - round(13 * Theme.text-scale) * 1px) / 2); width: 4px; height: 4px; border-radius: 2px;
+                y: parent.height - min(11px, (parent.height - Theme.font-title) / 2); width: 4px; height: 4px; border-radius: 2px;
                 background: d.today ? Theme.text-on-accent : Theme.highlight;
             }
             pick := TouchArea { enabled: Agenda.state.available; mouse-cursor: self.enabled ? pointer : default; clicked => { Clock.choose(d.number); } }
             Label {
-                horizontal-alignment: center; text: d.number; font-size: round(13 * Theme.text-scale) * 1px;
+                horizontal-alignment: center; text: d.number; font-size: Theme.font-title;
                 font-weight: d.today ? 700 : floor(i / 7) == root.s.today-week ? 600 : 500;
                 color: d.today ? Theme.text-on-accent : d.weekend ? Theme.subtext : Theme.text;
             }

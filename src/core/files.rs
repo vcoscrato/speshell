@@ -6,6 +6,7 @@ use std::{
     path::Path,
 };
 
+use serde::{Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
 /// Stage beside the destination so the final rename stays on one filesystem.
@@ -21,6 +22,18 @@ pub fn stage(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<NamedTempFile> 
 pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
     stage(path, bytes)?.persist(path)?;
     Ok(())
+}
+
+/// What a state file holds, unless it is missing or broken.
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+/// Keeps a state file. The shell goes on without one it can't write.
+pub fn save_json(path: &Path, state: &impl Serialize) {
+    if let Err(e) = serde_json::to_vec(state).map_err(io::Error::from).and_then(|bytes| write_atomic(path, bytes)) {
+        eprintln!("speshell: could not save {}: {e}", path.display());
+    }
 }
 
 /// Seed a missing file without replacing one another writer just created.

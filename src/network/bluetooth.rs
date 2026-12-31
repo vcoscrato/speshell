@@ -58,7 +58,7 @@ fn bluez() -> Mirror {
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    STATE.with(|s| f(&mut s.borrow_mut()))
+    STATE.with_borrow_mut(f)
 }
 
 struct Adapter {
@@ -282,8 +282,7 @@ fn cancel_pairing() {
 }
 
 fn command(args: &str) -> Option<String> {
-    let (verb, rest) = args.trim().split_once(' ').unwrap_or((args.trim(), ""));
-    let rest = rest.trim();
+    let (verb, rest) = ipc::verb(args);
     let adapter = adapter();
     if !matches!(verb, "" | "status") && adapter.is_none() {
         return Some("error: no bluetooth adapter here".into());

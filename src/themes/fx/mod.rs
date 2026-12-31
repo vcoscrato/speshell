@@ -5,6 +5,8 @@ pub mod clock;
 pub mod gpu;
 pub mod host;
 pub mod knob;
+#[cfg(feature = "paint")]
+mod painting;
 pub mod particles;
 #[cfg(feature = "diagnostics")]
 mod scenes;
@@ -63,6 +65,16 @@ pub fn random() -> f64 {
     // Each RandomState is keyed afresh, so hashing nothing gives a new number each time.
     let bits = std::collections::hash_map::RandomState::new().build_hasher().finish();
     (bits >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// A random index into `n` things.
+pub fn random_index(n: usize) -> usize {
+    ((random() * n as f64) as usize).min(n - 1)
+}
+
+/// Eases 0..1 in and out.
+pub fn smooth(t: f64) -> f64 {
+    t * t * (3.0 - 2.0 * t)
 }
 
 pub fn rnd(a: f64, b: f64) -> f64 {

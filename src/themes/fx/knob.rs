@@ -32,9 +32,11 @@ pub trait KnobEffect {
     fn set(&mut self, hand: &Hand);
     fn advance(&mut self, dt: f64);
     fn animating(&self) -> bool;
-    fn set_frame_rate(&mut self, fps: u32);
+    fn set_frame_rate(&mut self, _fps: u32) {}
     /// The scene's time for it.
-    fn time(&self) -> f32;
+    fn time(&self) -> f32 {
+        0.0
+    }
     /// Where it draws, from the thumb's top left.
     fn bounds(&self) -> Rect;
     /// Draws it with the thumb's top left at `at`.
@@ -43,29 +45,29 @@ pub trait KnobEffect {
 
 /// `glow` runs to 1 over 150 ms while pressed or hovered and back after; while `animated`,
 /// glowing and checked, an EffectClock gives `time`, 0 otherwise.
-pub struct KnobStage {
-    pub hand: Hand,
-    pub glow: Animated,
+struct KnobStage {
+    hand: Hand,
+    glow: Animated,
     animated: bool,
     clock: Option<EffectClock>,
     frame_rate: u32,
 }
 
 impl KnobStage {
-    pub fn new(hand: &Hand, animated: bool) -> KnobStage {
+    fn new(hand: &Hand, animated: bool) -> KnobStage {
         let glow = if hand.pressed || hand.hovered { 1.0 } else { 0.0 };
         let mut stage = KnobStage { hand: *hand, glow: Animated::new(glow, 0.15), animated, clock: None, frame_rate: 0 };
         stage.follow_clock();
         stage
     }
 
-    pub fn set(&mut self, hand: &Hand) {
+    fn set(&mut self, hand: &Hand) {
         self.hand = *hand;
         self.glow.set(if hand.pressed || hand.hovered { 1.0 } else { 0.0 });
         self.follow_clock();
     }
 
-    pub fn set_frame_rate(&mut self, fps: u32) {
+    fn set_frame_rate(&mut self, fps: u32) {
         self.frame_rate = fps;
         if let Some(c) = &mut self.clock {
             c.frame_rate = fps;
@@ -79,7 +81,7 @@ impl KnobStage {
         }
     }
 
-    pub fn advance(&mut self, dt: f64) {
+    fn advance(&mut self, dt: f64) {
         self.glow.advance(dt);
         self.follow_clock();
         if let Some(c) = &mut self.clock {
@@ -87,11 +89,11 @@ impl KnobStage {
         }
     }
 
-    pub fn time(&self) -> f32 {
+    fn time(&self) -> f32 {
         self.clock.map_or(0.0, |c| c.clock as f32)
     }
 
-    pub fn animating(&self) -> bool {
+    fn animating(&self) -> bool {
         self.glow.running() || self.clock.is_some()
     }
 }
@@ -231,6 +233,8 @@ params! {
         glow: f32,
         /// 1 on a switch that is off.
         dim: f32,
+        /// Which way it last went: 1 right, -1 left, and between them while it turns.
+        heading: f32,
         /// The switch it is on, on the frame; empty on a slider. A slider's track shows how far it has
         /// come. A switch is only on or off, so what it shows fills all of it alike.
         body: Rect,
@@ -243,12 +247,20 @@ pub struct SimpleKnob {
     bounds: fn(&Hand) -> Rect,
     stage: KnobStage,
     dim: Animated,
+    heading: Animated,
     trail: Option<Trail>,
 }
 
 impl SimpleKnob {
     pub fn new<S: Shader<Base = Thumb>>(hand: &Hand, bounds: fn(&Hand) -> Rect) -> Self {
-        Self { source: S::SOURCE, bounds, stage: KnobStage::new(hand, false), dim: Animated::new(dim(hand), 0.0), trail: None }
+        Self {
+            source: S::SOURCE,
+            bounds,
+            stage: KnobStage::new(hand, false),
+            dim: Animated::new(dim(hand), 0.0),
+            heading: Animated::new(1.0, 0.0),
+            trail: None,
+        }
     }
 
     /// Runs the scene's time while it glows.
@@ -260,6 +272,12 @@ impl SimpleKnob {
     /// Dims over `seconds` instead of at once.
     pub fn dims_over(mut self, seconds: f32) -> Self {
         self.dim = Animated::new(self.dim.value, seconds);
+        self
+    }
+
+    /// Turns round over `seconds` instead of at once.
+    pub fn turns_over(mut self, seconds: f32) -> Self {
+        self.heading = Animated::new(self.heading.value, seconds);
         self
     }
 
@@ -275,6 +293,10 @@ fn dim(hand: &Hand) -> f32 {
 
 impl KnobEffect for SimpleKnob {
     fn set(&mut self, hand: &Hand) {
+        let moved = hand.travel - self.stage.hand.travel;
+        if moved.abs() > 0.4 {
+            self.heading.set(moved.signum());
+        }
         self.stage.set(hand);
         self.dim.set(dim(hand));
         if let Some(trail) = &mut self.trail {
@@ -285,13 +307,14 @@ impl KnobEffect for SimpleKnob {
     fn advance(&mut self, dt: f64) {
         self.stage.advance(dt);
         self.dim.advance(dt);
+        self.heading.advance(dt);
         if let Some(trail) = &mut self.trail {
             trail.advance(dt);
         }
     }
 
     fn animating(&self) -> bool {
-        self.stage.animating() || self.dim.running() || self.trail.as_ref().is_some_and(Trail::running)
+        self.stage.animating() || self.dim.running() || self.heading.running() || self.trail.as_ref().is_some_and(Trail::running)
     }
 
     fn set_frame_rate(&mut self, fps: u32) {
@@ -315,6 +338,7 @@ impl KnobEffect for SimpleKnob {
             lag: self.trail.as_ref().map_or(0.0, |t| h.travel - t.value()),
             glow: self.stage.glow.value,
             dim: self.dim.value,
+            heading: self.heading.value,
             body: h.switch_area.map_or(Rect::default(), |a| Rect::new(at.0 + a.x, at.1 + a.y, a.w, a.h)),
         };
         let mut packed = Packed::default();

@@ -2,7 +2,7 @@
 //! offer, read on request, and what Speshell offers itself, served from memory.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fs::File,
     io::Write,
     os::{
@@ -44,6 +44,10 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 /// A selection's data: each format by MIME type.
 pub type Formats = Vec<(String, Arc<[u8]>)>;
 
+fn text_of(formats: &Formats) -> Option<&Arc<[u8]>> {
+    formats.iter().find(|(mime, _)| TEXT.contains(&mime.as_str())).map(|(_, text)| text)
+}
+
 /// What a selection holds.
 #[derive(Clone, Default)]
 pub enum Selection {
@@ -54,6 +58,13 @@ pub enum Selection {
     /// Nothing: its owner cleared it or went away.
     #[default]
     Empty,
+}
+
+impl Selection {
+    /// Whether it is what Speshell offered as `loan`.
+    fn is(&self, loan: &Arc<Formats>) -> bool {
+        matches!(self, Self::Ours(held) if Arc::ptr_eq(held, loan))
+    }
 }
 
 /// Another client's selection, withdrawn when its last handle drops.
@@ -121,19 +132,14 @@ impl Clipboard {
     }
 }
 
-impl Drop for Clipboard {
-    fn drop(&mut self) {
-        self.release();
-        self.manager.destroy();
-    }
-}
-
 thread_local! {
     static CLIPBOARD: RefCell<Option<Clipboard>> = const { RefCell::new(None) };
+    /// What a paste that is Speshell's own doing gives in place of the clipboard.
+    static LOCAL: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 
 fn with<T>(f: impl FnOnce(&mut Clipboard) -> Option<T>) -> Option<T> {
-    CLIPBOARD.with(|c| c.borrow_mut().as_mut().and_then(f))
+    CLIPBOARD.with_borrow_mut(|c| c.as_mut().and_then(f))
 }
 
 fn slot(kind: Kind) -> Option<usize> {
@@ -160,10 +166,6 @@ pub(super) fn init(conn: &Connection, globals: &GlobalList, qh: &QueueHandle<She
     if let Some(seat) = seat {
         bind_seat(seat, qh);
     }
-}
-
-pub(super) fn clear() {
-    CLIPBOARD.set(None);
 }
 
 pub(super) fn bind_seat(seat: &WlSeat, qh: &QueueHandle<Shell>) {
@@ -222,7 +224,7 @@ pub fn lend(formats: Formats, primary: bool) -> Option<(Arc<Formats>, Receiver<(
 
 /// Whether the clipboard still holds a loan.
 pub fn lends(loan: &Arc<Formats>) -> bool {
-    with(|c| matches!(&c.held[0], Selection::Ours(held) if Arc::ptr_eq(held, loan)).then_some(())).is_some()
+    with(|c| c.held[0].is(loan).then_some(())).is_some()
 }
 
 /// Ends a loan: empties what still offers it.
@@ -230,14 +232,10 @@ pub fn take_back(loan: &Arc<Formats>) {
     with(|c| {
         let device = c.device.as_ref()?;
         for slot in 0..2 {
-            if !matches!(&c.held[slot], Selection::Ours(held) if Arc::ptr_eq(held, loan)) {
+            if !c.held[slot].is(loan) {
                 continue;
             }
-            if slot == 0 {
-                device.set_selection(None);
-            } else {
-                device.set_primary_selection(None);
-            }
+            select(device, slot, None);
             c.held[slot] = Selection::Empty;
             if let Some(source) = c.sources[slot].take() {
                 source.destroy();
@@ -247,11 +245,19 @@ pub fn take_back(loan: &Arc<Formats>) {
     });
 }
 
+fn select(device: &ExtDataControlDeviceV1, slot: usize, source: Option<&ExtDataControlSourceV1>) {
+    if slot == 0 {
+        device.set_selection(source);
+    } else {
+        device.set_primary_selection(source);
+    }
+}
+
 fn offer(slot: usize, formats: Arc<Formats>, read: Option<Sender<()>>) -> bool {
     with(|c| {
         let device = c.device.as_ref()?;
         let mut served = (*formats).clone();
-        if let Some(text) = served.iter().find(|(mime, _)| TEXT.contains(&mime.as_str())).map(|(_, data)| data.clone()) {
+        if let Some(text) = text_of(&formats) {
             for alias in TEXT.into_iter().filter(|alias| formats.iter().all(|(mime, _)| mime != alias)) {
                 served.push((alias.into(), text.clone()));
             }
@@ -261,11 +267,7 @@ fn offer(slot: usize, formats: Arc<Formats>, read: Option<Sender<()>>) -> bool {
         for mime in names.into_iter().chain([OWN.into()]) {
             source.offer(mime);
         }
-        if slot == 0 {
-            device.set_selection(Some(&source));
-        } else {
-            device.set_primary_selection(Some(&source));
-        }
+        select(device, slot, Some(&source));
         if let Some(old) = c.sources[slot].replace(source) {
             old.destroy();
         }
@@ -277,24 +279,13 @@ fn offer(slot: usize, formats: Arc<Formats>, read: Option<Sender<()>>) -> bool {
 }
 
 /// Offers `text` as the clipboard, or as the primary selection.
-pub fn copy(text: &str, kind: Kind) {
-    let formats = vec![(TEXT[0].to_string(), Arc::from(text.as_bytes()))];
-    match slot(kind) {
-        Some(0) => {
-            set(formats);
-        }
-        Some(slot) => {
-            offer(slot, Arc::new(formats), None);
-        }
-        None => {}
+pub(super) fn copy(text: &str, kind: Kind) {
+    if let Some(slot) = slot(kind) {
+        offer(slot, Arc::new(vec![(TEXT[0].into(), text.as_bytes().into())]), None);
     }
 }
 
-thread_local! {
-    static LOCAL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
-}
-
-/// Insert through TextInput's native undo stack without changing the system clipboard.
+/// Has `paste` put `text` in, as a paste a TextInput can undo, with the clipboard left alone.
 pub fn paste_local(text: &'static str, paste: impl FnOnce()) {
     let previous = LOCAL.replace(Some(text));
     paste();
@@ -308,7 +299,7 @@ pub(super) fn paste(kind: Kind) -> Option<String> {
     }
     let held = with(|c| Some(c.held[slot(kind)?].clone()))?;
     let bytes = match held {
-        Selection::Ours(formats) => formats.iter().find(|(mime, _)| TEXT.contains(&mime.as_str()))?.1.to_vec(),
+        Selection::Ours(formats) => text_of(&formats)?.to_vec(),
         Selection::Theirs(offer) => offer.read_now(TEXT.into_iter().find(|text| offer.mimes.iter().any(|mime| mime == text))?)?,
         Selection::Empty => return None,
     };

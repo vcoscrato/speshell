@@ -5,11 +5,12 @@ use std::{cell::RefCell, io, time::Duration};
 use futures_lite::future::zip;
 use image::RgbaImage;
 use slint::{ComponentHandle, Image};
-use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
+use smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity;
 
 use super::{Tool, recorder};
 use crate::core::{compositor, pictures::Pixels, windows};
-use crate::platform::{self, LayerSpec, Shot, capture, with_spec};
+use crate::platform::{self, LayerSpec, Shot, capture, film::Area, with_spec};
+use crate::themes::palette;
 use crate::{SelectArea, SelectWindow};
 
 const WAIT: Duration = Duration::from_millis(300);
@@ -18,16 +19,14 @@ const WAIT: Duration = Duration::from_millis(300);
 pub struct Picked {
     pub output: String,
     still: Pixels,
-    /// In pixels of the still: left, top, width, height.
-    area: (u32, u32, u32, u32),
-    /// Pixels to a point.
-    density: f32,
+    /// In pixels of the still, which are the screen's.
+    area: Area,
 }
 
 impl Picked {
-    fn of(output: String, still: Pixels, density: f32) -> Self {
+    fn of(output: String, still: Pixels) -> Self {
         let area = (0, 0, still.width(), still.height());
-        Self { output, still, area, density }
+        Self { output, still, area }
     }
 
     /// Its pixels; slow, for a thread.
@@ -43,14 +42,9 @@ impl Picked {
         [p.r, p.g, p.b]
     }
 
-    /// What the recorder takes it by: its screen's name when it is all of it, else where it is among the screens, in points.
-    pub fn source(&self) -> String {
-        if self.area == (0, 0, self.still.width(), self.still.height()) {
-            return self.output.clone();
-        }
-        let (left, top) = platform::screen_origin(Some(&self.output));
-        let [x, y, w, h] = [self.area.0, self.area.1, self.area.2, self.area.3].map(|v| (v as f32 / self.density).round() as i32);
-        format!("{w}x{h}+{}+{}", left + x, top + y)
+    /// Which part of the screen it is, unless it is all of it.
+    pub fn part(&self) -> Option<Area> {
+        (self.area != (0, 0, self.still.width(), self.still.height())).then_some(self.area)
     }
 }
 
@@ -68,11 +62,7 @@ thread_local! {
 
 pub fn start() {
     platform::on_outputs_changed(fit_screens);
-    platform::on_closed(|closed| {
-        if WINDOWS.with_borrow(|w| w.iter().any(|(_, w)| std::ptr::eq(w.window(), closed))) {
-            close(None);
-        }
-    });
+    windows::on_closed("select", || close(None));
     fit_screens();
 }
 
@@ -101,8 +91,7 @@ fn fit_screens() {
         close(None);
     }
     for (_, window) in gone {
-        windows::remove(window.window());
-        platform::release(window.window());
+        windows::close(window.window());
     }
     for output in outputs {
         if WINDOWS.with_borrow(|w| w.iter().all(|(of, _)| *of != output)) {
@@ -122,7 +111,7 @@ pub async fn screen() -> io::Result<Picked> {
 /// Every screen, whole.
 pub async fn screens() -> io::Result<Vec<Picked>> {
     let shots = shots().await?;
-    let screens = shots.iter().map(|s| Picked::of(s.output.clone(), s.pixels().clone(), 1.0)).collect();
+    let screens = shots.iter().map(|s| Picked::of(s.output.clone(), s.pixels().clone())).collect();
     drop(shots);
     platform::sweep();
     Ok(screens)
@@ -145,7 +134,7 @@ pub async fn pick(tool: Tool) -> io::Result<Option<Picked>> {
             let Some((_, window)) = windows.iter().find(|(of, _)| *of == shot.output) else { continue };
             crate::slint_set!(window,
                 set_still => shot.image(), set_pixel => tool == Tool::Color, set_active => false,
-                set_whole => tool.spec().screen_mode, set_tool => tool.spec().label.into(), set_glyph => tool.spec().icon.into(),
+                set_whole => tool.takes_screen(), set_tool => tool.spec().label.into(), set_glyph => tool.spec().icon.into(),
                 set_window_under => SelectArea::default(),
             );
             let _ = window.show();
@@ -161,15 +150,7 @@ pub async fn pick(tool: Tool) -> io::Result<Option<Picked>> {
 }
 
 fn make(output: &str) -> SelectWindow {
-    let spec = LayerSpec {
-        namespace: "speshell-select".into(),
-        layer: Layer::Overlay,
-        anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-        exclusive_zone: -1,
-        keyboard: KeyboardInteractivity::Exclusive,
-        output: Some(output.into()),
-        ..Default::default()
-    };
+    let spec = LayerSpec { keyboard: KeyboardInteractivity::Exclusive, ..LayerSpec::over("speshell-select", output) };
     let window = with_spec(spec, || SelectWindow::new().expect("select window"));
     let (pointed_on, picked_on) = (output.to_string(), output.to_string());
     crate::slint_set!(window,
@@ -199,7 +180,8 @@ fn pointed(output: &str, x: f32, y: f32) {
                 let density = density(window, still);
                 let at = |v: f32, most: u32| ((v * density) as u32).min(most - 1);
                 let p = still.as_slice()[(at(y, still.height()) * still.width() + at(x, still.width())) as usize];
-                crate::slint_set!(window, set_under => slint::Color::from_rgb_u8(p.r, p.g, p.b), set_hex => format!("#{:02x}{:02x}{:02x}", p.r, p.g, p.b).into());
+                let color = slint::Color::from_rgb_u8(p.r, p.g, p.b);
+                crate::slint_set!(window, set_under => color, set_hex => palette::hex(color).into());
             } else {
                 let holds = |[l, t, wide, high]: &[f32; 4]| (*l..l + wide).contains(&x) && (*t..t + high).contains(&y);
                 let area = open.areas.iter().find(|(on, area)| on == output && holds(area)).map(|(_, area)| *area);
@@ -215,7 +197,7 @@ fn picked(output: &str, area: &SelectArea) {
         let (_, window) = windows.iter().find(|(of, _)| of == output)?;
         let still = OPEN.with_borrow(|open| open.as_ref()?.shots.iter().find(|s| s.output == output).map(|s| s.pixels().clone()))?;
         let density = density(window, &still);
-        let whole = Picked::of(output.into(), still, density);
+        let whole = Picked::of(output.into(), still);
         let (wide, high) = (whole.area.2, whole.area.3);
         let px = |v: f32, most: u32| ((v * density).round().max(0.0) as u32).min(most);
         let (x, y) = (px(area.x, wide - 1), px(area.y, high - 1));

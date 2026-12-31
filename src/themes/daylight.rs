@@ -1,7 +1,7 @@
 //! Whether the sun is up here, worked out from the date and the place, without asking anyone.
 use std::f64::consts::TAU;
 
-use chrono::{Local, NaiveTime, TimeZone};
+use jiff::{Timestamp, ToSpan, tz::TimeZone};
 
 /// Whether the sun is up, and when that changes, in seconds since 1970.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,7 +12,7 @@ pub struct Sun {
 
 impl Sun {
     pub fn now() -> Sun {
-        Sun::over(crate::weather::place().or_else(zone_city), Local::now().timestamp())
+        Sun::over(crate::weather::place().or_else(zone_city), Timestamp::now().as_second())
     }
 
     fn over(place: Option<(f64, f64)>, now: i64) -> Sun {
@@ -25,7 +25,7 @@ impl Sun {
     /// When the sun next rises, or sets; None where it won't in the next day or so.
     pub fn next(rises: bool) -> Option<i64> {
         let place = crate::weather::place().or_else(zone_city);
-        let mut sun = Sun::over(place, Local::now().timestamp());
+        let mut sun = Sun::over(place, Timestamp::now().as_second());
         for _ in 0..3 {
             let then = Sun::over(place, sun.until);
             if sun.up != rises && then.up == rises {
@@ -68,8 +68,8 @@ impl Sun {
     /// Seven to seven, where the place isn't known.
     fn by_the_clock(now: i64) -> Sun {
         let at = |days: i64, hour| {
-            let day = Local.timestamp_opt(now, 0).single()?.date_naive() + chrono::Days::new(days as u64);
-            Some(day.and_time(NaiveTime::from_hms_opt(hour, 0, 0)?).and_local_timezone(Local).earliest()?.timestamp())
+            let day = Timestamp::from_second(now).ok()?.to_zoned_datetime(TimeZone::system()).date().saturating_add(days.days());
+            Some(day.at(hour, 0, 0, 0).to_zoned_datetime(TimeZone::system()).ok()?.timestamp().as_second())
         };
         let turns = [(at(0, 7), false), (at(0, 19), true), (at(1, 7), false)];
         let next = turns.into_iter().find_map(|(turn, up)| turn.filter(|t| now < *t).map(|until| Sun { up, until }));
@@ -103,10 +103,9 @@ fn coordinates(text: &str) -> Option<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::DateTime;
 
     fn at(time: &str, place: &str) -> (bool, i64) {
-        let now = DateTime::parse_from_rfc3339(time).unwrap().timestamp();
+        let now = time.parse::<Timestamp>().unwrap().as_second();
         let (latitude, longitude) = coordinates(place).unwrap();
         let sun = Sun::at(now, latitude, longitude);
         (sun.up, sun.until)
@@ -116,7 +115,7 @@ mod tests {
     fn the_sun_rises_and_sets_when_the_almanac_says() {
         let near = |time: &str, place, up, turn: &str| {
             let (is_up, until) = at(time, place);
-            let turn = DateTime::parse_from_rfc3339(turn).unwrap().timestamp();
+            let turn = turn.parse::<Timestamp>().unwrap().as_second();
             assert!(is_up == up && (until - turn).abs() <= 60, "{time} {place}: up={is_up}, {} s off", until - turn);
         };
         near("2026-12-22T12:00:00-03:00", "-2332-04637", true, "2026-12-22T18:52:48-03:00");

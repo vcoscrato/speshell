@@ -10,8 +10,6 @@ float tearX(float y) {
     return mix(tearAt(i), tearAt(i + 1.0), y - 0.5 - i);
 }
 
-vec4 traits(int i) { return texelFetch(tear, ivec2(i, 1), 0); }
-
 vec4 draw() {
     vec2 p = pos;
     float t = u.progress;
@@ -160,10 +158,10 @@ vec4 draw() {
         float wb = w;
         {
             for (int i = 0; i < FORKS; i++) {
-                vec4 f0 = traits(2 * i);
+                vec4 f0 = traits(tear, 2 * i);
                 if (p.y < f0.y - 30.0)
                     continue;
-                vec4 f1 = traits(2 * i + 1);
+                vec4 f1 = traits(tear, 2 * i + 1);
                 float len = f1.w - f0.y;
                 float fw = 8.0 * (1.0 - 0.55 * s);
                 float df = min(min(sdSeg(p, f0.xy, f0.zw), sdSeg(p, f0.zw, f1.xy)), sdSeg(p, f1.xy, f1.zw));

@@ -40,16 +40,16 @@ thread_local! {
 }
 
 pub fn keep_awake() -> bool {
-    STATE.with(|s| s.borrow().keep_awake)
+    STATE.with_borrow(|s| s.keep_awake)
 }
 
 /// Whether idling turned the displays off.
 pub fn screen_off() -> bool {
-    STATE.with(|s| s.borrow().screen_off)
+    STATE.with_borrow(|s| s.screen_off)
 }
 
 pub fn set_keep_awake(on: bool) {
-    STATE.with(|s| s.borrow_mut().keep_awake = on);
+    STATE.with_borrow_mut(|s| s.keep_awake = on);
     platform::set_idle_inhibited(on);
     sync();
     super::publish();
@@ -73,7 +73,7 @@ pub fn describe() -> String {
 }
 
 fn login() -> bool {
-    STATE.with(|s| s.borrow().login)
+    STATE.with_borrow(|s| s.login)
 }
 
 /// Watches each stage `[Idle]` sets while idling runs; a watch whose timeout stays the same
@@ -89,18 +89,18 @@ pub fn sync() {
     ];
     for (i, stage) in STAGES.into_iter().enumerate() {
         let want = (idling && minutes[i] > 0.0).then(|| (minutes[i] * 60_000.0).clamp(1.0, u32::MAX as f64) as u32);
-        let had = STATE.with(|s| s.borrow().watches[i].as_ref().map(|(ms, _)| *ms));
+        let had = STATE.with_borrow(|s| s.watches[i].as_ref().map(|(ms, _)| *ms));
         if had == want {
             continue;
         }
         unwatch(i, stage);
         let watch = want.and_then(|ms| Some((ms, platform::watch_idle(ms, move |idle| idled(stage, idle))?)));
-        STATE.with(|s| s.borrow_mut().watches[i] = watch);
+        STATE.with_borrow_mut(|s| s.watches[i] = watch);
     }
 }
 
 fn unwatch(i: usize, stage: Stage) {
-    if STATE.with(|s| s.borrow_mut().watches[i].take()).is_some() {
+    if STATE.with_borrow_mut(|s| s.watches[i].take()).is_some() {
         idled(stage, false);
     }
 }
@@ -147,7 +147,7 @@ pub fn about_to_sleep() {
 }
 
 pub fn start_login() {
-    STATE.with(|s| s.borrow_mut().login = true);
+    STATE.with_borrow_mut(|s| s.login = true);
     super::session::on_resume(restart);
     sync();
 }

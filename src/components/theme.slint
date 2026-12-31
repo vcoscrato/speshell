@@ -55,12 +55,14 @@ export global Theme {
     out property <int> title-weight: lettering != "" ? 400 : 600;
     // A size in the lettering: a theme's own is drawn larger, to look as large.
     public pure function lettered(size: length) -> length {
-        round(size * (lettering != "" ? 1.13 : 1) * text-scale / 1px) * 1px
+        scaled(size * (lettering != "" ? 1.13 : 1))
     }
-    out property <length> font-caption: round(11 * text-scale) * 1px;
-    out property <length> font-body: round(12 * text-scale) * 1px;
-    out property <length> font-title: round(13 * text-scale) * 1px;
-    out property <length> font-large: round(15 * text-scale) * 1px;
+    // What is as large as the text beside it.
+    public pure function scaled(size: length) -> length { round(size * text-scale / 1px) * 1px }
+    out property <length> font-caption: scaled(11px);
+    out property <length> font-body: scaled(12px);
+    out property <length> font-title: scaled(13px);
+    out property <length> font-large: scaled(15px);
     out property <length> line-caption: round(font-caption * 1.4 / 1px) * 1px;
     out property <length> line-body: round(font-body * 1.4 / 1px) * 1px;
     out property <length> line-title: round(font-title * 1.4 / 1px) * 1px;
@@ -84,6 +86,8 @@ export global Theme {
     out property <length> border-radius: 12px;
     out property <length> card-radius: 18px;
     out property <length> surface-radius: 22px;
+    // The corners of a button on the bar, by its size.
+    public pure function tile-radius(size: length) -> length { min(10px, size / 3) }
     out property <length> border-width: 1px;
     out property <length> outline-width: 2px;
     out property <float> tint-strong: 0.2;

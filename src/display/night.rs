@@ -45,12 +45,12 @@ fn save(key: &str, value: &str) -> Result<(), String> {
 }
 
 fn set_enabled(on: bool) -> Result<(), String> {
-    save("enabled", if on { "true" } else { "false" })
+    save("enabled", &on.to_string())
 }
 
 fn error() -> String {
     FAILED.with_borrow(|failed| match failed.as_slice() {
-        [] => ERROR.with(|e| e.borrow().clone()),
+        [] => ERROR.with_borrow(Clone::clone),
         [one] => format!("{one} kept its colours: another app holds them, or it has none to set"),
         _ => format!("{} kept their colours: another app holds them, or they have none to set", failed.join(", ")),
     })

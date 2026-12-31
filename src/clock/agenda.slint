@@ -51,7 +51,7 @@ component EventRow inherits Rectangle {
     HorizontalLayout {
         spacing: Theme.spacing-medium;
         VerticalLayout {
-            width: round(46 * Theme.text-scale) * 1px; alignment: center; opacity: root.event.over ? 0.55 : 1;
+            width: Theme.scaled(46px); alignment: center; opacity: root.event.over ? 0.55 : 1;
             Label { text: root.event.from; font-weight: 600; }
             if root.event.to != "": Label { role: LabelRole.caption; text: root.event.to; }
         }

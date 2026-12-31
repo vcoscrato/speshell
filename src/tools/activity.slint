@@ -1,0 +1,14 @@
+import { Tone } from "../components/theme.slint";
+
+export enum ActivityKind { recording, clips, sharing, dictation }
+
+// A chip beside the clock while a tool works or a screen is shared.
+export struct ActivityChipData { kind: ActivityKind, label: string, elapsed: string, icon: string, tone: Tone, busy: bool, tooltip: string }
+
+export global Activity {
+    in property <[ActivityChipData]> chips;
+    // Those to show without the bar too: not a dictation, which has its card.
+    in property <[ActivityChipData]> lasting;
+    // A click, or a right click, on a chip.
+    callback act(ActivityKind, bool);
+}

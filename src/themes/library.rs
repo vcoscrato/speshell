@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::{files, paths, settings::Ini};
+use crate::core::{files, ini::Ini, paths};
 use crate::themes::{fx, palette};
 
 pub const DEFAULT: &str = "cosmos";
@@ -183,7 +183,7 @@ pub struct Library {
     pub dirs: [PathBuf; 2],
 }
 
-#[derive(Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq, Eq)]
 pub struct Saved {
     pub theme: String,
     pub wallpaper: String,
@@ -229,8 +229,7 @@ struct RawSaved {
 }
 
 pub fn read_saved(mut s: Saved) -> Saved {
-    let Ok(raw) = std::fs::read_to_string(state_path()) else { return s };
-    let Ok(v) = serde_json::from_str::<RawSaved>(&raw) else { return s };
+    let Some(v) = files::read_json::<RawSaved>(&state_path()) else { return s };
     if !v.theme.is_empty() {
         s.theme = v.theme;
         s.wallpaper = v.wallpaper;
@@ -271,7 +270,7 @@ pub fn save(saved: &Saved, theme: &Theme, version: Version) -> std::io::Result<b
     if std::fs::read_to_string(state_path()).is_ok_and(|old| old == text) {
         return Ok(false);
     }
-    files::write_atomic(&state_path(), &text).map(|_| true)
+    files::write_atomic(&state_path(), &text).map(|()| true)
 }
 
 fn title(name: &str) -> String {
@@ -310,7 +309,7 @@ impl Library {
         let mut wallpapers: Vec<Wallpaper> = Vec::new();
         for dir in &dirs {
             let Ok(entries) = std::fs::read_dir(dir) else { continue };
-            let mut folders: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir() && !p.ends_with("common")).collect();
+            let mut folders: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
             folders.sort();
             for folder in folders {
                 let id = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -388,17 +387,13 @@ impl Library {
 
     pub fn random_theme(&self, current: &str) -> Option<String> {
         let pool: Vec<&Theme> = self.themes.iter().filter(|t| t.id != current).collect();
-        (!pool.is_empty()).then(|| pool[random_index(pool.len())].id.clone())
+        (!pool.is_empty()).then(|| pool[fx::random_index(pool.len())].id.clone())
     }
 
     pub fn random_wallpaper<'a>(&'a self, id: &str, version: Version, current: Option<&Path>) -> Option<&'a Wallpaper> {
         let pool: Vec<&Wallpaper> = self.wallpapers_of(id).filter(|w| w.fits(version) && Some(w.path.as_path()) != current).collect();
-        (!pool.is_empty()).then(|| pool[random_index(pool.len())])
+        (!pool.is_empty()).then(|| pool[fx::random_index(pool.len())])
     }
-}
-
-fn random_index(n: usize) -> usize {
-    ((fx::random() * n as f64) as usize).min(n - 1)
 }
 
 #[cfg(test)]

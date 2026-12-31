@@ -4,15 +4,6 @@ void put(inout vec4 o, vec3 c, float d) { o = over(o, c, clamp(0.5 - d * u.width
 
 float box(vec2 p, vec2 lo, vec2 hi) { return sdRoundRect(p - (lo + hi) * 0.5, (hi - lo) * 0.5, 0.0); }
 
-float heart(vec2 p) {
-    // A unit tall, its point at the origin.
-    p.x = abs(p.x);
-    if (p.x + p.y > 1.0)
-        return length(p - vec2(0.25, 0.75)) - 0.35355;
-    vec2 e = p - vec2(0.0, 1.0), f = p - 0.5 * max(p.x + p.y, 0.0);
-    return sqrt(min(dot(e, e), dot(f, f))) * sign(p.x - p.y);
-}
-
 vec4 draw() {
     // From the middle of its foot, with y up and its walls a unit apart.
     vec2 p = vec2(local.x, u.rect.w * 0.5 - local.y) / u.width;
@@ -28,7 +19,7 @@ vec4 draw() {
     vec2 c = vec2((fract(p.x / 0.126 + 0.5 * mod(line, 2.0)) - 0.5) * 0.126, fract(v) * 0.098 - 0.068);
     put(o, dark, max(max(abs(length(c) - 0.063) - 0.007, c.y), roof));
     put(o, trim, length(p - vec2(0.0, 0.800)) - 0.122);
-    put(o, rose, heart((p - vec2(0.0, 0.728)) / 0.150) * 0.150);
+    put(o, rose, sdHeart((p - vec2(0.0, 0.728)) / 0.150) * 0.150);
     put(o, trim, max(abs(slope) - 0.028, 0.575 - p.y));
     put(o, wall, box(p, vec2(-0.500, 0.0), vec2(0.500, 0.625)));
     put(o, trim, box(p, vec2(-0.530, 0.600), vec2(0.530, 0.645)));

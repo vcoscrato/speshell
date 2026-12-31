@@ -67,7 +67,7 @@ thread_local! {
 }
 
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
-    STATE.with(|s| f(&mut s.borrow_mut()))
+    STATE.with_borrow_mut(f)
 }
 
 pub const PANEL: panels::Panel = panels::Panel {
@@ -90,7 +90,7 @@ fn shown(shown: bool) {
 }
 
 pub fn playing() -> bool {
-    STATE.with(|s| s.borrow().shown.view.playing)
+    with(|s| s.shown.view.playing)
 }
 
 pub fn on_playing_changed(f: impl Fn(bool) + 'static) {
@@ -152,7 +152,7 @@ fn position(s: &State) -> i64 {
 }
 
 fn publish_position() {
-    let seconds = STATE.with(|s| position(&s.borrow())) as f32 / 1e6;
+    let seconds = with(|s| position(s)) as f32 / 1e6;
     windows::publish("media.position", move |w| w.global::<crate::Media>().set_position(seconds));
 }
 
@@ -193,7 +193,7 @@ fn show((track, position): (Track, i64)) {
     let Some(path) = paths::from_file_url(&art) else { return publish_cover(Image::default()) };
     let _ = slint::spawn_local(async move {
         let cover = pictures::within(path, COVER_SIZE, COVER_SIZE).await;
-        if STATE.with(|s| s.borrow().shown.art == art) {
+        if with(|s| s.shown.art == art) {
             publish_cover(cover.map(Image::from_rgba8).unwrap_or_default());
         }
     });
@@ -207,15 +207,12 @@ fn changed() {
             {
                 show(track);
             }
-        })
+        });
     });
 }
 
 fn call(method: &'static str) {
-    let Some((conn, name)) = STATE.with(|s| {
-        let s = s.borrow();
-        (!s.shown.player.is_empty()).then(|| Some((s.conn.clone()?, s.shown.player.clone()))).flatten()
-    }) else {
+    let Some((conn, name)) = with(|s| (!s.shown.player.is_empty()).then(|| Some((s.conn.clone()?, s.shown.player.clone()))).flatten()) else {
         return;
     };
     let _ = slint::spawn_local(async move {
@@ -264,8 +261,7 @@ fn seek(seconds: f32) {
 }
 
 fn describe() -> String {
-    STATE.with(|s| {
-        let s = s.borrow();
+    with(|s| {
         if s.conn.is_none() {
             return "no session bus".into();
         }
@@ -273,7 +269,7 @@ fn describe() -> String {
             return "nothing playing".into();
         }
         let state = if s.shown.view.playing { "playing" } else { "paused" };
-        let at = format!("{}/{}", position(&s) / 1_000_000, s.shown.length / 1_000_000);
+        let at = format!("{}/{}", position(s) / 1_000_000, s.shown.length / 1_000_000);
         format!("{state}: {} · {} ({at} s) on {}", s.shown.view.title, s.shown.view.detail, s.shown.player.trim_start_matches(PREFIX))
     })
 }

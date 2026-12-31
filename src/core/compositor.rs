@@ -18,7 +18,7 @@ use std::{
 };
 
 use async_io::Async;
-use futures_lite::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, io::BufReader};
+use futures_lite::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, future::zip, io::BufReader};
 use serde::{Deserialize, de::DeserializeOwned};
 use slint::{ModelRc, VecModel};
 
@@ -144,20 +144,6 @@ struct RawClient {
     fullscreen: i64,
 }
 
-#[derive(Deserialize)]
-struct RawLayers {
-    levels: HashMap<String, Vec<RawLayer>>,
-}
-
-#[derive(Deserialize)]
-struct RawLayer {
-    namespace: String,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-}
-
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawMouse {
@@ -198,6 +184,13 @@ async fn configure(lua: &str) -> Result<(), String> {
     match answer.trim() {
         "ok" => Ok(()),
         error => Err(error.strip_prefix("error:").unwrap_or(error).trim().to_string()),
+    }
+}
+
+/// Sets one of the shell's own rules, where a refusal only leaves the desktop without it.
+async fn set_rule(lua: &str) {
+    if let Err(e) = configure(lua).await {
+        eprintln!("speshell: {NAME}: {e}");
     }
 }
 
@@ -264,7 +257,7 @@ pub fn on_devices_changed(f: impl Fn() + 'static) {
 
 /// The screen with the focus, or the first screen while the compositor hasn't said.
 pub fn focused_output() -> String {
-    let focused = FOCUSED.with(|f| f.borrow().clone());
+    let focused = FOCUSED.with_borrow(Clone::clone);
     if !focused.is_empty() { focused } else { crate::platform::outputs().into_iter().next().unwrap_or_default() }
 }
 
@@ -277,7 +270,7 @@ fn set_focused(name: &str) {
 // ── Workspaces ──
 
 fn model(monitor: &str) -> Rc<VecModel<Workspace>> {
-    MODELS.with(|m| m.borrow_mut().entry(monitor.to_string()).or_default().clone())
+    MODELS.with_borrow_mut(|m| m.entry(monitor.to_string()).or_default().clone())
 }
 
 fn workspaces(monitors: &[RawMonitor], all: &[RawWorkspace]) -> HashMap<String, Vec<Workspace>> {
@@ -309,7 +302,7 @@ fn workspaces_changed() {
 }
 
 async fn read_workspaces() {
-    let (Some(monitors), Some(all)) = futures_lite::future::zip(json::<Vec<RawMonitor>>("monitors"), json::<Vec<RawWorkspace>>("workspaces")).await else {
+    let (Some(monitors), Some(all)) = zip(json::<Vec<RawMonitor>>("monitors"), json::<Vec<RawWorkspace>>("workspaces")).await else {
         return;
     };
     for (monitor, list) in workspaces(&monitors, &all) {
@@ -341,58 +334,34 @@ pub fn keep_room(room: Option<(String, i32)>) {
 }
 
 fn apply_room() {
-    ROOM_SYNC.with(|c| {
-        c.run(async || {
-            if let Err(e) = configure(&room_rule().await).await {
-                eprintln!("speshell: {NAME}: {e}");
-            }
-        })
-    });
+    ROOM_SYNC.with(|c| c.run(async || set_rule(&room_rule().await).await));
 }
 
 /// What floats moves and grows by itself. Animated by Hyprland too, it would trail behind the pointer that drags it,
 /// and stretch with each new line. The rule's name has one take the place of the last.
 fn keep_floating_still() {
-    let _ = slint::spawn_local(async {
-        let rule = "hl.layer_rule({ name = 'speshell-floating', match = { namespace = 'speshell-(dictation|activity)' }, no_anim = true })";
-        if let Err(e) = configure(rule).await {
-            eprintln!("speshell: {NAME}: {e}");
-        }
-    });
+    let rule = "hl.layer_rule({ name = 'speshell-floating', match = { namespace = 'speshell-(dictation|activity)' }, no_anim = true })";
+    let _ = slint::spawn_local(set_rule(rule));
 }
 
 /// What of the shell a recording is not to have: all that comes over the windows, not the wallpaper, the bar or the lock.
 const LEFT_OUT: [&str; 12] = ["panel", "notes", "launcher", "activity", "tooltip", "toasts", "osd", "dictation", "select", "annotate", "auth", "config-error"];
 
-pub fn leaves_out(namespace: &str) -> bool {
-    namespace.strip_prefix("speshell-").is_some_and(|name| LEFT_OUT.contains(&name))
-}
-
 /// Whether it leaves them out now. To others who look at the screen, they are black.
 pub fn leaving_out() -> bool {
-    available() && LEAVES_OUT.get() == Some(true)
+    LEAVES_OUT.get() == Some(true)
 }
 
-/// Has the compositor leave those out of what it draws for the recorder's plugin, or no longer.
-pub fn leave_out(on: bool) {
-    if LEAVES_OUT.replace(Some(on)) != Some(on) && available() {
-        let _ = slint::spawn_local(left_out(on));
+/// Has the compositor leave those out of the workspaces it draws for the recorder, or no longer, once this is done.
+pub async fn leave_out(on: bool) {
+    if available() && LEAVES_OUT.replace(Some(on)) != Some(on) {
+        apply_left_out().await;
     }
 }
 
-/// The same, done once this is.
-pub async fn left_out(on: bool) {
-    let rule = format!("hl.layer_rule({{ name = 'speshell-unseen', match = {{ namespace = 'speshell-({})' }}, no_screen_share = {on} }})", LEFT_OUT.join("|"));
-    if let Err(e) = configure(&rule).await {
-        eprintln!("speshell: {NAME}: {e}");
-    }
-}
-
-/// Where those on a screen are, among all the screens.
-pub async fn left_out_on(screen: &str) -> Option<Vec<crate::platform::Rect>> {
-    let mut screens: HashMap<String, RawLayers> = json("layers").await?;
-    let layers = screens.remove(screen)?.levels.into_values().flatten();
-    Some(layers.filter(|l| leaves_out(&l.namespace)).map(|l| (l.x, l.y, l.w, l.h)).collect())
+async fn apply_left_out() {
+    let (left_out, on) = (LEFT_OUT.join("|"), leaving_out());
+    set_rule(&format!("hl.layer_rule({{ name = 'speshell-unseen', match = {{ namespace = 'speshell-({left_out})' }}, no_screen_share = {on} }})")).await;
 }
 
 /// The config's Lua holds on to the rule, for this shell to take it back, or the next after a crash. One that is tried out
@@ -405,7 +374,7 @@ fn no_room() -> String {
 /// A rule of its own beside the user's for that workspace, which it goes by for the other sides.
 async fn room_rule() -> String {
     let Some((workspace, room)) = ROOM.with_borrow(Clone::clone) else { return no_room() };
-    let (rules, gaps) = futures_lite::future::zip(json::<Vec<RawWorkspaceRule>>("workspacerules"), json::<RawGaps>("getoption general:gaps_out")).await;
+    let (rules, gaps) = zip(json::<Vec<RawWorkspaceRule>>("workspacerules"), json::<RawGaps>("getoption general:gaps_out")).await;
     let own = rules.unwrap_or_default().into_iter().filter(|r| r.enabled && r.workspace_string == workspace).filter_map(|r| r.gaps_out).next_back();
     let sides = || gaps?.css.split(' ').map(|side| side.parse().ok()).collect::<Option<Vec<i32>>>()?.try_into().ok();
     let [top, right, bottom, left] = own.or_else(sides).unwrap_or_default();
@@ -443,8 +412,8 @@ fn on_event(line: &[u8]) {
             DEVICE_LISTENERS.with(Listeners::notify);
             apply_room();
             keep_floating_still();
-            if LEAVES_OUT.get() == Some(true) {
-                let _ = slint::spawn_local(left_out(true));
+            if leaving_out() {
+                let _ = slint::spawn_local(apply_left_out());
             }
             RELOAD_LISTENERS.with(Listeners::notify);
         }
@@ -491,22 +460,19 @@ fn parse_windows(monitors: &[RawMonitor], clients: &[RawClient]) -> Vec<Window> 
 
 /// The open windows, the most recently focused first.
 pub async fn open_windows() -> Vec<Window> {
-    if !available() {
-        return Vec::new();
-    }
-    let (monitors, clients) = futures_lite::future::zip(json::<Vec<RawMonitor>>("monitors"), json::<Vec<RawClient>>("clients")).await;
-    parse_windows(&monitors.unwrap_or_default(), &clients.unwrap_or_default())
+    let (monitors, clients) = monitors_and_clients().await;
+    parse_windows(&monitors, &clients)
+}
+
+async fn monitors_and_clients() -> (Vec<RawMonitor>, Vec<RawClient>) {
+    let (monitors, clients) = zip(json("monitors"), json("clients")).await;
+    (monitors.unwrap_or_default(), clients.unwrap_or_default())
 }
 
 /// The windows in sight, by screen, the one in front first: left, top, width and height on it, in points.
 pub async fn window_areas() -> Vec<(String, [f32; 4])> {
-    if !available() {
-        return Vec::new();
-    }
-    let (monitors, clients) = futures_lite::future::zip(json::<Vec<RawMonitor>>("monitors"), json::<Vec<RawClient>>("clients")).await;
-    let monitors = monitors.unwrap_or_default();
+    let (monitors, clients) = monitors_and_clients().await;
     let mut found: Vec<_> = clients
-        .unwrap_or_default()
         .iter()
         .filter(|c| c.mapped != Some(false))
         .filter_map(|c| {
@@ -557,9 +523,6 @@ pub async fn focus_process(pid: u32) -> bool {
 }
 
 async fn focus_latest(wanted: impl Fn(&RawClient) -> bool) -> bool {
-    if !available() {
-        return false;
-    }
     let clients = json::<Vec<RawClient>>("clients").await.unwrap_or_default();
     let window = clients.iter().filter(|c| wanted(c)).min_by_key(|c| c.focus_history_id.unwrap_or(i64::MAX));
     let Some(address) = window.and_then(|c| c.address.as_deref()) else { return false };
@@ -667,7 +630,7 @@ pub fn set_displays_powered(on: bool) {
 
 // ── Input devices ──
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Devices {
     /// The keyboard's layouts as XKB layout and variant.
     pub layouts: Vec<(String, String)>,
@@ -752,19 +715,12 @@ pub fn start() {
     });
     apply_room();
     keep_floating_still();
-    listen();
+    follow();
 }
 
-/// Follows only the focused screen, displays and keyboard layouts, as a login prompt needs.
+/// Follows the focused screen, the displays and the keyboard layouts, all a login prompt needs. It reads the state each
+/// time it connects to the compositor's events.
 pub fn follow() {
-    if !available() {
-        return;
-    }
-    listen();
-}
-
-/// Reads the state each time it connects to the compositor's events, then follows them.
-fn listen() {
     let Some(path) = socket(".socket2.sock") else { return };
     let _ = slint::spawn_local(async move {
         let mut retry = 1;
@@ -784,7 +740,7 @@ fn listen() {
                         line.clear();
                     }
                 }
-                Err(e) if retry == 1 => eprintln!("speshell: Hyprland events: {e}"),
+                Err(e) if retry == 1 => eprintln!("speshell: {NAME} events: {e}"),
                 Err(_) => {}
             }
             async_io::Timer::after(Duration::from_secs(retry)).await;

@@ -1,7 +1,7 @@
 //! Following a file through inotify on the shell's loop.
 
 use std::{
-    ffi::{CString, OsStr, OsString},
+    ffi::{CString, OsStr},
     fs::File,
     os::{
         fd::{AsRawFd, FromRawFd},
@@ -24,14 +24,17 @@ pub fn matching(dir: &Path, pred: impl Fn(&OsStr) -> bool + 'static, changed: im
     }
 }
 
-/// Like `file`, returning a `Task` handle that cancels the watch on drop.
-pub fn file_task(dir: &Path, name: OsString, changed: impl Fn() + 'static) -> Option<super::Task> {
-    matching_task(dir, move |n| n == name, changed)
+/// Runs `changed` once a burst of changes to the file at `path` has settled.
+pub fn file(path: &Path, changed: impl Fn() + 'static) {
+    if let Some(task) = file_task(path, changed) {
+        std::mem::forget(task);
+    }
 }
 
-/// Runs `changed` once a burst of changes to `dir`/`name` has settled.
-pub fn file(dir: &Path, name: OsString, changed: impl Fn() + 'static) {
-    matching(dir, move |n| n == name, changed);
+/// Like `file`, returning a `Task` handle that cancels the watch on drop.
+pub fn file_task(path: &Path, changed: impl Fn() + 'static) -> Option<super::Task> {
+    let name = path.file_name()?.to_os_string();
+    matching_task(path.parent()?, move |n| n == name, changed)
 }
 
 /// Like `matching`, returning a `Task` handle that cancels the watch on drop.

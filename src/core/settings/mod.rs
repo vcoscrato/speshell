@@ -11,13 +11,17 @@ use std::{
 };
 
 use crate::Tone;
-use crate::core::{Listeners, Task, files, paths, watch};
+use crate::core::{
+    Listeners, Task, files,
+    ini::{self, Diagnostic, trim},
+    paths, watch,
+};
+use schema::parse;
 pub use schema::*;
-use schema::{Line, parse, parse_line, trim};
 
+/// Whether config.ini has read valid yet. Later errors leave it so, as the settings in effect are.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
-    Loading,
     Valid,
     Invalid,
 }
@@ -33,7 +37,7 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State {
-        phase: Phase::Loading,
+        phase: Phase::Invalid,
         settings: Rc::new(Settings::default()),
         source: String::new(),
         errors: Vec::new(),
@@ -50,19 +54,19 @@ pub fn path() -> PathBuf {
 }
 
 pub fn get() -> Rc<Settings> {
-    STATE.with(|s| s.borrow().settings.clone())
+    STATE.with_borrow(|s| s.settings.clone())
 }
 
 pub fn phase() -> Phase {
-    STATE.with(|s| s.borrow().phase)
+    STATE.with_borrow(|s| s.phase)
 }
 
 pub fn feedback() -> (String, Tone) {
-    STATE.with(|s| s.borrow().feedback.clone())
+    STATE.with_borrow(|s| s.feedback.clone())
 }
 
 pub fn set_feedback(text: impl Into<String>, tone: Tone) {
-    STATE.with(|s| s.borrow_mut().feedback = (text.into(), tone));
+    STATE.with_borrow_mut(|s| s.feedback = (text.into(), tone));
     notify_phase();
 }
 
@@ -78,7 +82,7 @@ pub fn when_valid(f: impl FnOnce() + 'static) {
     if phase() == Phase::Valid {
         f();
     } else {
-        VALID_ONCE.with(|l| l.borrow_mut().push(Box::new(f)));
+        VALID_ONCE.with_borrow_mut(|l| l.push(Box::new(f)));
     }
 }
 
@@ -133,10 +137,7 @@ fn sync_target_watch() {
         if s.target_watch.as_ref().map(|(p, _)| p) == target.as_ref() {
             return;
         }
-        s.target_watch = target.and_then(|t| {
-            let (dir, name) = (t.parent()?, t.file_name()?);
-            watch::file_task(dir, name.to_os_string(), changed_outside).map(|task| (t, task))
-        });
+        s.target_watch = target.and_then(|t| watch::file_task(&t, changed_outside).map(|task| (t, task)));
     });
 }
 
@@ -176,14 +177,13 @@ pub fn load() {
 fn changed_outside() {
     sync_target_watch();
     match phase() {
-        Phase::Loading => {}
         Phase::Invalid => load(),
         Phase::Valid => {
             let Ok(text) = fs::read_to_string(path()) else { return };
             if trim(&text).is_empty() {
                 return;
             }
-            if STATE.with(|s| s.borrow().source == text) {
+            if STATE.with_borrow(|s| s.source == text) {
                 // Nothing new, or a mistake undone.
                 return set_feedback("", Tone::Neutral);
             }
@@ -222,7 +222,6 @@ pub fn error_report() -> String {
 
 pub fn describe() -> String {
     match phase() {
-        Phase::Loading => "loading".into(),
         Phase::Valid => format!("valid: {}", path().display()),
         Phase::Invalid => error_report(),
     }
@@ -231,54 +230,6 @@ pub fn describe() -> String {
 pub fn open_config() {
     set_feedback("", Tone::Neutral);
     crate::core::launch::edit(&path());
-}
-
-fn set_ini_property(text: &str, section_name: &str, key_name: &str, new_value: &str) -> String {
-    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut lines: Vec<&str> = text.lines().collect();
-    if text.ends_with('\n') {
-        lines.push("");
-    }
-    let mut section_start: Option<usize> = None;
-    let mut section_end = lines.len();
-    for (i, line) in lines.iter().enumerate() {
-        if let Line::Section(Ok(name)) = parse_line(line) {
-            if section_start.is_some() {
-                section_end = i;
-                break;
-            }
-            if name == section_name {
-                section_start = Some(i);
-            }
-        }
-    }
-    let clean_val: String = new_value.replace(['\r', '\n'], " ");
-    let clean_val = clean_val.trim();
-    let replacement = if clean_val.is_empty() { format!("{key_name} =") } else { format!("{key_name} = {clean_val}") };
-    if let Some(start) = section_start {
-        for entry in &mut lines[start + 1..section_end] {
-            if matches!(parse_line(entry), Line::Entry(Ok((k, _))) if k == key_name) {
-                *entry = &replacement;
-                return lines.join(newline);
-            }
-        }
-        let mut insert_at = section_end;
-        while insert_at > start + 1 && trim(lines[insert_at - 1]).is_empty() {
-            insert_at -= 1;
-        }
-        lines.insert(insert_at, &replacement);
-        return lines.join(newline);
-    }
-    if lines.last().is_some_and(|l| !trim(l).is_empty()) {
-        lines.push("");
-    }
-    let header = format!("[{section_name}]");
-    lines.push(&header);
-    lines.push(&replacement);
-    if text.ends_with('\n') {
-        lines.push("");
-    }
-    lines.join(newline)
 }
 
 pub fn set_property(section: &str, key: &str, value: &str) -> Result<(), String> {
@@ -300,7 +251,7 @@ fn edit_file(path: &Path, section: &str, key: &str, value: &str) -> Result<(Sett
     }
     let validate = |text: &str| parse(text).map_err(|errs| errs[0].text());
     validate(&base)?;
-    let next = set_ini_property(&base, section, key, value);
+    let next = ini::set(&base, section, key, value);
     let parsed = validate(&next)?;
     if next != base {
         let save_error = |e| format!("Could not save settings to config.ini: {e}");
@@ -315,7 +266,6 @@ fn edit_file(path: &Path, section: &str, key: &str, value: &str) -> Result<(Sett
 pub const COMMAND: crate::core::ipc::Command = crate::core::ipc::Command::new("config", "[status]", |args| {
     Some(match (args, phase()) {
         ("", _) => describe(),
-        ("status", Phase::Loading) => "loading".into(),
         ("status", Phase::Valid) => "valid".into(),
         ("status", Phase::Invalid) => "invalid".into(),
         _ => return None,
@@ -324,10 +274,9 @@ pub const COMMAND: crate::core::ipc::Command = crate::core::ipc::Command::new("c
 .early();
 
 pub fn start() {
-    let dir = paths::config_dir();
-    let _ = fs::create_dir_all(&dir);
+    let _ = fs::create_dir_all(paths::config_dir());
     load();
-    watch::file(&dir, "config.ini".into(), changed_outside);
+    watch::file(&path(), changed_outside);
 }
 
 #[cfg(test)]
@@ -353,7 +302,7 @@ mod tests {
 
     #[test]
     fn bar_widgets_are_grouped_and_each_has_one_place() {
-        use BarWidget::*;
+        use crate::BarWidget::*;
         let bar = |text: &str| parse(&format!("[Bar]\n{text}")).map(|s| s.bar.widgets);
         // One moved to the left leaves its usual group, and an empty part is empty.
         let widgets = bar("left = launcher | clock, network |\ncenter =").unwrap();
@@ -370,27 +319,6 @@ mod tests {
         assert!(parse("[Tools]\ndictationModel = parakeet\ndictationIdleMinutes = 5").is_ok());
         assert!(parse("[Tools]\ndictationLanguages = en").is_err());
         assert!(parse("[Tools]\ndictationLanguages =").is_ok());
-    }
-
-    #[test]
-    fn set_ini_property_replaces_existing_key() {
-        let ini = "# comment\n[Power]\nmode = balanced\nsaverOnBattery = true\n";
-        let out = set_ini_property(ini, "Power", "mode", "saver");
-        assert_eq!(out, "# comment\n[Power]\nmode = saver\nsaverOnBattery = true\n");
-    }
-
-    #[test]
-    fn set_ini_property_inserts_into_existing_section_before_blank_lines() {
-        let ini = "[Power]\nsaverOnBattery = true\n\n[Bar]\nheight = 32\n";
-        let out = set_ini_property(ini, "Power", "mode", "maximum");
-        assert_eq!(out, "[Power]\nsaverOnBattery = true\nmode = maximum\n\n[Bar]\nheight = 32\n");
-    }
-
-    #[test]
-    fn set_ini_property_appends_missing_section() {
-        let ini = "[Bar]\nheight = 32";
-        let out = set_ini_property(ini, "Power", "mode", "saver");
-        assert_eq!(out, "[Bar]\nheight = 32\n\n[Power]\nmode = saver");
     }
 
     #[test]

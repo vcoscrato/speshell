@@ -8,7 +8,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use chrono::{DateTime, FixedOffset, NaiveDate};
+use jiff::{
+    Timestamp,
+    civil::{Date, DateTime},
+    tz::Offset,
+};
 use serde::Deserialize;
 use slint::{ModelRc, VecModel};
 
@@ -18,10 +22,10 @@ use crate::core::{self, Task, ipc, paths, settings, windows};
 use crate::themes;
 use crate::{PanelName, WeatherDay, WeatherHour, WeatherPhase, WeatherSky, WeatherState};
 
-const REFRESH_INTERVAL: Duration = Duration::from_secs(30 * 60);
-const RETRY_INTERVAL: Duration = Duration::from_secs(2 * 60);
-const STALE_AFTER: Duration = Duration::from_secs(15 * 60);
-const EXPIRE_AFTER: Duration = Duration::from_secs(24 * 3600);
+const REFRESH_INTERVAL: Duration = Duration::from_mins(30);
+const RETRY_INTERVAL: Duration = Duration::from_mins(2);
+const STALE_AFTER: Duration = Duration::from_mins(15);
+const EXPIRE_AFTER: Duration = Duration::from_hours(24);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(22);
 
 /// Why the last fetch gave no forecast.
@@ -77,7 +81,7 @@ thread_local! {
 }
 
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
-    STATE.with(|s| f(&mut s.borrow_mut()))
+    STATE.with_borrow_mut(f)
 }
 
 fn is_us_locale(locale: &str) -> bool {
@@ -154,7 +158,7 @@ struct GeocodeHit {
 #[derive(Deserialize)]
 struct ForecastReply {
     #[serde(default)]
-    utc_offset_seconds: i64,
+    utc_offset_seconds: i32,
     current: CurrentReply,
     hourly: HourlyReply,
     daily: DailyReply,
@@ -212,14 +216,6 @@ fn parse_geocode(bytes: &[u8]) -> Result<Spot, Trouble> {
     Ok(Spot { latitude: f.latitude, longitude: f.longitude, place: join_place(f.name.as_deref(), f.admin1.as_deref()) })
 }
 
-fn spot_tz(utc_offset: i64) -> FixedOffset {
-    FixedOffset::east_opt(utc_offset as i32).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap())
-}
-
-fn spot_hm(ts: i64, tz: FixedOffset) -> String {
-    DateTime::from_timestamp(ts, 0).map_or_else(|| "–".into(), |dt| dt.with_timezone(&tz).format("%H:%M").to_string())
-}
-
 fn view(s: &State, now_secs: i64) -> (WeatherState, Vec<WeatherHour>, Vec<WeatherDay>) {
     let base = WeatherState {
         enabled: s.enabled,
@@ -232,18 +228,19 @@ fn view(s: &State, now_secs: i64) -> (WeatherState, Vec<WeatherHour>, Vec<Weathe
     let Some((_, r)) = &s.forecast else {
         return (base, Vec::new(), Vec::new());
     };
-    let tz = spot_tz(r.utc_offset_seconds);
+    let offset = Offset::from_seconds(r.utc_offset_seconds).unwrap_or(Offset::UTC);
+    let there = |seconds: i64| -> Option<DateTime> { Some(offset.to_datetime(Timestamp::from_second(seconds).ok()?)) };
+    let time = |seconds| there(seconds).map_or_else(|| "–".into(), |at| at.strftime("%H:%M").to_string());
     let h_len = r.hourly.time.len().min(r.hourly.temperature_2m.len()).min(r.hourly.weather_code.len());
     let ahead = || (0..h_len).filter(|&i| r.hourly.time[i] + 3600 > now_secs).skip(1);
     let sky = |i: usize| wmo(r.hourly.weather_code[i], r.hourly.is_day.get(i).copied().unwrap_or(1) == 1).1;
-    let hour = |ts| DateTime::from_timestamp(ts, 0).map_or_else(String::new, |dt| dt.with_timezone(&tz).format("%H").to_string());
     let (condition, now_sky) = wmo(r.current.weather_code, r.current.is_day == 1);
     let now = WeatherHour { time: "Now".into(), sky: now_sky, temp: temp(r.current.temperature_2m).into(), ..Default::default() };
     let hours = std::iter::once(now)
         .chain(ahead().take(6).map(|i| {
             let rain = r.hourly.precipitation_probability.get(i).and_then(|v| *v).unwrap_or(0.0);
             WeatherHour {
-                time: hour(r.hourly.time[i]).into(),
+                time: there(r.hourly.time[i]).map_or_else(String::new, |at| at.strftime("%H").to_string()).into(),
                 sky: sky(i),
                 temp: temp(r.hourly.temperature_2m[i]).into(),
                 rain: format!("{}%", rain.round() as i64).into(),
@@ -261,14 +258,14 @@ fn view(s: &State, now_secs: i64) -> (WeatherState, Vec<WeatherHour>, Vec<Weathe
     let turn = ahead().take(12).find(|&i| falls(sky(i)).is_some() != falls(now_sky).is_some());
     let outlook = turn.map_or_else(
         || format!("Feels like {}", temp(r.current.apparent_temperature)),
-        |i| format!("{} from {}", falls(sky(i)).unwrap_or("Dry"), spot_hm(r.hourly.time[i], tz)),
+        |i| format!("{} from {}", falls(sky(i)).unwrap_or("Dry"), time(r.hourly.time[i])),
     );
 
     let d_len = r.daily.time.len().min(r.daily.temperature_2m_max.len()).min(r.daily.temperature_2m_min.len()).min(r.daily.weather_code.len());
-    let active: Vec<(usize, NaiveDate)> = (0..d_len)
+    let active: Vec<(usize, Date)> = (0..d_len)
         .filter_map(|i| {
             let ts = r.daily.time[i];
-            (ts + 86_400 > now_secs).then(|| DateTime::from_timestamp(ts, 0).map(|dt| (i, dt.with_timezone(&tz).date_naive()))).flatten()
+            (ts + 86_400 > now_secs).then(|| Some((i, there(ts)?.date()))).flatten()
         })
         .take(7)
         .collect();
@@ -283,7 +280,7 @@ fn view(s: &State, now_secs: i64) -> (WeatherState, Vec<WeatherHour>, Vec<Weathe
             let start = ((low - w_low) / span).clamp(0.0, 1.0) as f32;
             let width = ((high - low) / span).clamp(0.0, 1.0 - start as f64) as f32;
             WeatherDay {
-                name: if idx == 0 { "Today".into() } else { date.format("%a").to_string().into() },
+                name: if idx == 0 { "Today".into() } else { date.strftime("%a").to_string().into() },
                 today: idx == 0,
                 sky: wmo(r.daily.weather_code[i], true).1,
                 low: temp(low).into(),
@@ -300,8 +297,8 @@ fn view(s: &State, now_secs: i64) -> (WeatherState, Vec<WeatherHour>, Vec<Weathe
         (sr > now_secs).then_some((true, sr)).or_else(|| (ss > now_secs).then_some((false, ss)))
     });
     let (sun_icon, sun_time) = match next_sun {
-        Some((true, ts)) => ("weather-sunrise", spot_hm(ts, tz)),
-        Some((false, ts)) => ("weather-sunset", spot_hm(ts, tz)),
+        Some((true, ts)) => ("weather-sunrise", time(ts)),
+        Some((false, ts)) => ("weather-sunset", time(ts)),
         None => ("", String::new()),
     };
     let state = WeatherState {
@@ -449,7 +446,7 @@ fn is_stale(s: &mut State) -> bool {
 }
 
 fn handle_ipc(args: &str) -> Option<String> {
-    let (cmd, rest) = args.split_once(' ').map_or((args, ""), |(c, r)| (c, r.trim()));
+    let (cmd, rest) = ipc::verb(args);
     Some(match cmd {
         "" | "status" => with(|s| {
             if !s.enabled {
@@ -493,13 +490,13 @@ pub const PANEL: panels::Panel = panels::Panel {
 fn shown(shown: bool) {
     if shown {
         if with(is_stale) {
-            refresh()
+            refresh();
         } else {
-            publish()
+            publish();
         }
         with(|s| {
             if s.enabled {
-                s.panel_timer.start(slint::TimerMode::Repeated, Duration::from_secs(60), publish)
+                s.panel_timer.start(slint::TimerMode::Repeated, Duration::from_secs(60), publish);
             }
         });
     } else {
@@ -522,9 +519,9 @@ pub fn start() {
     });
     crate::power::session::on_resume(|| {
         if with(is_stale) {
-            refresh()
+            refresh();
         } else if with(|s| s.enabled) {
-            publish()
+            publish();
         }
     });
     settings::on_change(|s| {

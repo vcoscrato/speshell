@@ -10,16 +10,20 @@ use std::{
 use crate::core::{self, compositor, files, paths, settings};
 use crate::{lock, notifications, themes};
 
+fn sound(name: &str) -> PathBuf {
+    paths::shell_dir().join(format!("sounds/{name}.ogg"))
+}
+
 pub fn timer() {
-    play(paths::shell_dir().join("sounds/timer.ogg"), settings::get().sounds.timer);
+    play(sound("timer"), settings::get().sounds.timer);
 }
 
 pub fn screenshot() {
-    play(paths::shell_dir().join("sounds/screenshot.ogg"), settings::get().sounds.screenshot);
+    play(sound("screenshot"), settings::get().sounds.screenshot);
 }
 
 pub fn critical_battery() {
-    play(paths::shell_dir().join("sounds/battery.ogg"), settings::get().sounds.critical_battery);
+    play(sound("battery"), settings::get().sounds.critical_battery);
 }
 
 /// Relaunch and crash recovery keep the session. Concurrent logins have separate markers.

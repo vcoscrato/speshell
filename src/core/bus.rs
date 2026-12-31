@@ -207,7 +207,7 @@ pub fn changed(msg: &Message) -> Option<(String, Props)> {
     msg.body().deserialize::<(String, Props, Vec<String>)>().ok().map(|(iface, props, _)| (iface, props))
 }
 
-pub fn owner_changed(msg: &Message) -> bool {
+fn owner_changed(msg: &Message) -> bool {
     let header = msg.header();
     header.interface().is_some_and(|i| i == DRIVER) && header.member().is_some_and(|m| m == "NameOwnerChanged")
 }
@@ -386,7 +386,7 @@ impl Mirror {
             self.0.waiting.borrow_mut().push(cx.waker().clone());
             Poll::Pending
         })
-        .await
+        .await;
     }
 
     pub async fn call<R: DeserializeOwned + Type>(&self, path: &str, iface: &str, method: &str, body: &(impl Serialize + DynamicType)) -> zbus::Result<R> {
@@ -599,9 +599,9 @@ impl Inbox {
             while let Some(msg) = next_owned(owners, streams).await {
                 held.push_back(msg);
             }
-            std::future::pending().await
+            std::future::pending::<()>().await;
         };
-        futures_lite::future::or(calls, hold).await
+        futures_lite::future::or(calls, hold).await;
     }
 }
 

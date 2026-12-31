@@ -7,7 +7,7 @@ pub mod idle;
 pub mod lid;
 pub mod session;
 
-use std::{cell::RefCell, os::unix::fs::MetadataExt, path::PathBuf};
+use std::{cell::RefCell, os::unix::fs::MetadataExt, path::PathBuf, process::Stdio};
 
 use crate::bar::panels;
 use crate::core::{
@@ -17,7 +17,7 @@ use crate::core::{
     watch, windows,
 };
 use crate::launcher::Ask;
-use crate::notifications;
+use crate::notifications::{self, Weight};
 use crate::{PanelName, PowerState, SessionAction};
 
 const PROFILES: &str = "org.freedesktop.UPower.PowerProfiles";
@@ -50,7 +50,7 @@ thread_local! {
     static POWER: RefCell<Power> = RefCell::default();
 }
 fn with<T>(f: impl FnOnce(&mut Power) -> T) -> T {
-    POWER.with(|p| f(&mut p.borrow_mut()))
+    POWER.with_borrow_mut(f)
 }
 
 /// As the panel lists them.
@@ -171,23 +171,34 @@ fn run(action: SessionAction) -> bool {
     }
     set_phase(Phase::Running(action));
     let _ = slint::spawn_local(async move {
-        // Each with what to say when it fails without saying why.
-        let (done, failure) = match action {
-            SessionAction::None | SessionAction::Lock => (Ok(()), ""),
-            SessionAction::Sleep => (sleep("Suspend").await, "Could not suspend the system."),
-            SessionAction::Hibernate => (sleep("Hibernate").await, "Could not hibernate the system."),
-            SessionAction::LogOut => (log_out().await, "Could not log out."),
-            SessionAction::Restart => (session::manager("Reboot").await, "Could not restart the system."),
-            SessionAction::PowerOff => (session::manager("PowerOff").await, "Could not power off the system."),
+        let done = match action {
+            SessionAction::None | SessionAction::Lock => Ok(()),
+            SessionAction::Sleep => sleep("Suspend").await,
+            SessionAction::Hibernate => sleep("Hibernate").await,
+            SessionAction::LogOut => log_out().await,
+            SessionAction::Restart => session::manager("Reboot").await,
+            SessionAction::PowerOff => session::manager("PowerOff").await,
         };
         let Err(why) = done else { return set_phase(Phase::Idle) };
         // The panel says so where it shows. Asked by a key or the launcher, nobody has it open.
         if !panels::shows(PanelName::Power) {
-            notifications::notice("power", failure, &why, true, false);
+            notifications::notice("power", failure(action), &why, Weight::Always);
         }
-        set_phase(Phase::Failed(if why.is_empty() { failure.into() } else { why }));
+        set_phase(Phase::Failed(if why.is_empty() { failure(action).into() } else { why }));
     });
     true
+}
+
+/// What to say of an action that failed without saying why.
+pub fn failure(action: SessionAction) -> &'static str {
+    match action {
+        SessionAction::None | SessionAction::Lock => "",
+        SessionAction::Sleep => "Could not suspend the system.",
+        SessionAction::Hibernate => "Could not hibernate the system.",
+        SessionAction::LogOut => "Could not log out.",
+        SessionAction::Restart => "Could not restart the system.",
+        SessionAction::PowerOff => "Could not power off the system.",
+    }
 }
 
 /// What the launcher finds.
@@ -244,8 +255,7 @@ fn profiles_heard(news: News) {
 fn follow_updates() {
     let Ok(exe) = std::env::current_exe() else { return };
     with(|p| p.exe = exe.clone());
-    let (Some(dir), Some(name)) = (exe.parent(), exe.file_name()) else { return };
-    watch::file(dir, name.to_os_string(), || {
+    watch::file(&exe, || {
         let file = |path: PathBuf| path.metadata().map(|m| (m.dev(), m.ino()));
         let updated = matches!((file("/proc/self/exe".into()), file(with(|p| p.exe.clone()))), (Ok(own), Ok(there)) if own != there);
         if with(|p| std::mem::replace(&mut p.updated, updated)) == updated {
@@ -253,12 +263,7 @@ fn follow_updates() {
         }
         publish();
         if updated && notifications::shows_toast(false) {
-            notifications::toast(
-                "Speshell was updated",
-                "Relaunch it to use the new version.",
-                &[("relaunch", "Relaunch")],
-                Some(std::rc::Rc::new(|_| relaunch())),
-            );
+            notifications::toast_with("Speshell was updated", "Relaunch it to use the new version.", &[("relaunch", "Relaunch")], |_| relaunch());
         }
     });
 }
@@ -274,17 +279,14 @@ fn relaunch() {
             return;
         }
         let exe = with(|p| p.exe.clone());
-        let mut waiter = std::process::Command::new("sh");
+        let mut waiter = launch::program("sh");
         waiter
             .args(["-c", "while kill -0 \"$0\" 2>/dev/null; do sleep 0.05; done; exec \"$@\""])
             .arg(std::process::id().to_string())
             .arg(exe)
             .args(std::env::args_os().skip(1));
-        if let Some(env) = launch::start_env() {
-            waiter.env_clear().envs(env.iter().cloned());
-        }
         std::os::unix::process::CommandExt::process_group(&mut waiter, 0);
-        match launch::detach(waiter, false) {
+        match launch::detach(waiter, Stdio::null(), false) {
             Ok(()) => drop(slint::quit_event_loop()),
             Err(e) => set_phase(Phase::Failed(format!("Could not relaunch: {e}"))),
         }

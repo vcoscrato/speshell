@@ -17,7 +17,7 @@ use std::{
 };
 
 use slint::{ComponentHandle, Image, SharedString};
-use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
+use smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity;
 
 use crate::clock;
 use crate::core::{compositor, pictures, windows};
@@ -52,7 +52,7 @@ struct Veil(VeilWindow);
 
 impl Veil {
     fn new(output: &str) -> Self {
-        let spec = LayerSpec { namespace: "speshell-veil".into(), input: false, ..over(output) };
+        let spec = LayerSpec { input: false, ..LayerSpec::over("speshell-veil", output) };
         Self(platform::with_spec(spec, || VeilWindow::new().expect("veil window")))
     }
 
@@ -72,16 +72,13 @@ impl Veil {
 
 impl Drop for Veil {
     fn drop(&mut self) {
-        let _ = self.0.hide();
-        platform::release(self.0.window());
+        windows::close(self.0.window());
     }
 }
 
 impl Drop for Screen {
     fn drop(&mut self) {
-        let _ = self.window.hide();
-        windows::remove(self.window.window());
-        platform::release(self.window.window());
+        windows::close(self.window.window());
     }
 }
 
@@ -131,13 +128,13 @@ fn role() -> GateRole {
 }
 
 fn screens<T>(f: impl FnOnce(&mut Vec<Screen>) -> T) -> T {
-    SCREENS.with(|s| f(&mut s.borrow_mut()))
+    SCREENS.with_borrow_mut(f)
 }
 fn pictures<T>(f: impl FnOnce(&mut Vec<Picture>) -> T) -> T {
-    PICTURES.with(|p| f(&mut p.borrow_mut()))
+    PICTURES.with_borrow_mut(f)
 }
 fn timers<T>(f: impl FnOnce(&mut Timers) -> T) -> T {
-    TIMERS.with(|t| f(&mut t.borrow_mut()))
+    TIMERS.with_borrow_mut(f)
 }
 fn clear_face(screen: &Screen) {
     if let Some((face, _)) = &screen.face {
@@ -157,7 +154,7 @@ pub fn start(role: GateRole) {
     set(|s| {
         s.role = role;
         s.leaving = false;
-        s.caps_lock = platform::caps_lock();
+        s.asked.caps_lock = platform::caps_lock();
     });
     windows::publish("gate.actions", |w| {
         if let windows::Win::Gate(w) = w {
@@ -167,7 +164,7 @@ pub fn start(role: GateRole) {
             });
         }
     });
-    platform::on_caps_lock(|on| set(|s| s.caps_lock = on));
+    platform::on_caps_lock(|on| set(|s| s.asked.caps_lock = on));
     platform::on_outputs_changed(follow_outputs);
     platform::on_closed(|window| drop_screens(|screen| std::ptr::eq(screen.window.window(), window)));
     compositor::on_focus_changed(|| claim(&compositor::focused_output(), ""));
@@ -258,7 +255,7 @@ pub fn leave(then: impl FnOnce() + 'static) {
             if let Some(then) = then.take() {
                 then();
             }
-        })
+        });
     });
 }
 
@@ -386,25 +383,12 @@ fn place_gate(draft: Option<SharedString>) {
     set_gate(&output);
 }
 
-/// A layer over all of `output`.
-fn over(output: &str) -> LayerSpec {
-    LayerSpec {
-        layer: Layer::Overlay,
-        anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-        exclusive_zone: -1,
-        output: Some(output.into()),
-        ..Default::default()
-    }
-}
-
 /// A screen for `output`: a session lock surface for the lock, an overlay over the private
 /// host for the login.
 fn make(output: &str) -> Screen {
     let (prefix, window) = match role() {
         GateRole::Lock => ("lock", platform::with_lock(output, || GateWindow::new().expect("lock window"))),
-        GateRole::Login => {
-            ("greeter", platform::with_spec(LayerSpec { namespace: "speshell-greeter".into(), ..over(output) }, || GateWindow::new().expect("login window")))
-        }
+        GateRole::Login => ("greeter", platform::with_spec(LayerSpec::over("speshell-greeter", output), || GateWindow::new().expect("login window"))),
     };
     window.set_output(output.into());
     window.set_resting(RESTING.get());
@@ -475,10 +459,10 @@ fn rest(resting: bool) {
 }
 
 fn tick() {
-    let now = chrono::Local::now();
+    let now = clock::now();
     set(|s| {
         (s.hour_turn, s.minute_turn) = clock::hands(&now);
-        s.date = now.format("%A, %-d %B").to_string().into();
+        s.date = now.strftime("%A, %-d %B").to_string().into();
     });
     // Slint doesn't see the themed face's hands, which only move as it's drawn.
     screens(|s| s.iter().filter(|s| s.window.get_gate()).for_each(|s| s.window.window().request_redraw()));

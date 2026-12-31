@@ -11,7 +11,7 @@ use crate::themes::fx::{
     gpu::{Sampler, Texture},
     knob::{Hand, KnobEffect, Smoothed, Spring, out_back},
     particles::{Particle, Particles, Spawn},
-    random, rnd,
+    random, random_index, rnd,
     shader::{lighter, mix, shaders},
     stage::{Animated, Hands, LauncherBody, LauncherStage, Owed, ParticlesOnly, WallpaperBody, WallpaperStage},
     target::{Frame, InteractionEffect},
@@ -174,12 +174,6 @@ impl KnobEffect for SugarKnob {
         self.moving || self.near.running() || self.trail.running() || [&self.scrape, &self.squeeze, &self.lift].iter().any(|a| a.running())
     }
 
-    fn set_frame_rate(&mut self, _fps: u32) {}
-
-    fn time(&self) -> f32 {
-        0.0
-    }
-
     fn bounds(&self) -> Rect {
         let (h, s) = (self.hand, self.hand.size);
         match h.switch_area {
@@ -231,14 +225,9 @@ pub fn knob(hand: &Hand) -> impl KnobEffect + use<> {
 
 // ── Interactions ──
 
-#[derive(Default)]
-struct SugarInteract {
-    piped: Owed,
-}
-
-impl InteractionEffect for ParticlesOnly<Bit, SugarInteract> {
+impl InteractionEffect for ParticlesOnly<Bit, Owed> {
     fn slide(&mut self, at: (f32, f32), dx: f32) {
-        if dx > 0.0 && self.state.piped.trigger(dx as f64, 70.0) {
+        if dx > 0.0 && self.state.trigger(dx as f64, 70.0) {
             self.bits.emit(SPARKLE, Spawn::at(at.0 as f64 - rnd(10.0, 30.0), at.1 as f64 - rnd(2.0, 5.0), 0.35, rnd(7.0, 10.0).round()));
         }
     }
@@ -270,7 +259,7 @@ impl InteractionEffect for ParticlesOnly<Bit, SugarInteract> {
 }
 
 pub fn interactions(look: Look, clock: EffectClock) -> impl InteractionEffect {
-    ParticlesOnly::<Bit, SugarInteract>::new(look, Particles::new(Bit {}, clock))
+    ParticlesOnly::<Bit, Owed>::new(look, Particles::new(Bit {}, clock))
 }
 
 // ── Launcher transition ──
@@ -337,7 +326,7 @@ impl SugarLauncher {
     fn plan_bites(&mut self) {
         let mut sides = [0, 1, 2, 3];
         for i in (1..sides.len()).rev() {
-            sides.swap(i, ((random() * (i + 1) as f64) as usize).min(i));
+            sides.swap(i, random_index(i + 1));
         }
         let side_pt = |side: i32, t: f64, off: f64| match side {
             0 => (t, -off),
@@ -418,7 +407,7 @@ impl LauncherBody for SugarLauncher {
                 self.next_glint -= dt;
                 if self.next_glint <= 0.0 && !self.cherry_spots.is_empty() {
                     self.next_glint = rnd(2.2, 4.5);
-                    let s = self.cherry_spots[((random() * self.cherry_spots.len() as f64) as usize).min(self.cherry_spots.len() - 1)];
+                    let s = self.cherry_spots[random_index(self.cherry_spots.len())];
                     self.bits.emit(
                         SPARKLE,
                         Spawn::at(
@@ -487,8 +476,7 @@ struct SugarWallpaper {
 
 impl WallpaperBody for SugarWallpaper {
     fn render(&mut self, frame: &Frame, _: &WallpaperStage) {
-        let (w, h) = frame.size;
-        frame.draw(Glaze { source: self.outgoing.smooth(), seed: self.seed }.at(Rect::new(0.0, 0.0, w, h)));
+        frame.draw(Glaze { source: self.outgoing.smooth(), seed: self.seed }.at(frame.whole()));
     }
 }
 

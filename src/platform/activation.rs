@@ -28,7 +28,7 @@ pub(super) fn ask(done: impl FnOnce(Option<String>) + 'static) -> u64 {
 }
 
 fn finish(id: u64, token: Option<String>) {
-    if let Some(done) = PENDING.with(|p| p.borrow_mut().1.remove(&id)) {
+    if let Some(done) = PENDING.with_borrow_mut(|p| p.1.remove(&id)) {
         done(token);
     }
 }
@@ -36,7 +36,7 @@ fn finish(id: u64, token: Option<String>) {
 impl Shell {
     /// Asks the compositor for request `id`'s token, with the last input's serial and the
     /// surface of `window`; without xdg-activation, there is none.
-    pub(super) fn request_token(&mut self, id: u64, window: Option<Rc<LayerWindow>>) {
+    pub(super) fn request_token(&self, id: u64, window: Option<Rc<LayerWindow>>) {
         let Some(activation) = &self.activation else { return finish(id, None) };
         let surface = window.and_then(|w| self.surfaces.iter().find(|s| Rc::ptr_eq(&s.adapter, &w))?.surface().cloned());
         let seat_and_serial = self.seat_state.seats().next().zip((self.serial != 0).then_some(self.serial));

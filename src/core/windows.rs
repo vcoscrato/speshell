@@ -7,6 +7,8 @@ use std::{cell::RefCell, rc::Rc};
 
 use slint::ComponentHandle;
 
+use crate::platform;
+
 /// Calls multiple setter/handler methods on a Slint global or component handle.
 #[macro_export]
 macro_rules! slint_set {
@@ -45,7 +47,7 @@ macro_rules! windows {
 
 windows! {
     Bar(BarWindow),
-    Activity(ActivityWindow),
+    Pill(PillWindow),
     Launcher(LauncherWindow),
     Panel(PanelWindow),
     Notes(NotesWindow),
@@ -70,15 +72,34 @@ thread_local! {
 /// Keeps `win` by `name` and gives it every part's state.
 pub fn add(name: impl Into<String>, win: Win) {
     let win = Rc::new(win);
-    for apply in STATES.with(|s| s.borrow().iter().map(|(_, a)| a.clone()).collect::<Vec<_>>()) {
+    for apply in STATES.with_borrow(|s| s.iter().map(|(_, a)| a.clone()).collect::<Vec<_>>()) {
         apply(&win);
     }
-    WINDOWS.with(|w| w.borrow_mut().push((name.into(), win)));
+    WINDOWS.with_borrow_mut(|w| w.push((name.into(), win)));
 }
 
-/// Lets go of a window, as its part drops it.
-pub fn remove(window: &slint::Window) {
-    WINDOWS.with(|w| w.borrow_mut().retain(|(_, win)| !std::ptr::eq(win.window(), window)));
+/// Keeps `win` by `name`, with room around it for its shadow.
+pub fn add_with_room(name: impl Into<String>, win: Win) {
+    let room = win.global::<crate::Shadow>().get_room() as i32;
+    platform::update_spec(win.window(), |spec| spec.room = (room, room, room, room));
+    add(name, win);
+}
+
+/// Closes a window for good, as its part drops it.
+pub fn close(window: &slint::Window) {
+    let _ = window.hide();
+    WINDOWS.with_borrow_mut(|w| w.retain(|(_, win)| !std::ptr::eq(win.window(), window)));
+    platform::release(window);
+}
+
+/// Calls `gone` when the compositor closes the window kept by `name`, or one of those kept by `name:output`.
+pub fn on_closed(name: &'static str, gone: impl Fn() + 'static) {
+    platform::on_closed(move |closed| {
+        let ours = |n: &str| n.split(':').next() == Some(name);
+        if WINDOWS.with_borrow(|w| w.iter().any(|(n, win)| ours(n) && std::ptr::eq(win.window(), closed))) {
+            gone();
+        }
+    });
 }
 
 /// Publishes a part's state as `apply`, which sets it on a window: on every window now,
@@ -99,17 +120,17 @@ pub fn publish(key: &'static str, apply: impl Fn(&Win) + 'static) {
 
 /// Every window, in the order they came.
 pub fn all() -> Vec<Rc<Win>> {
-    WINDOWS.with(|w| w.borrow().iter().map(|(_, win)| win.clone()).collect())
+    WINDOWS.with_borrow(|w| w.iter().map(|(_, win)| win.clone()).collect())
 }
 
 /// The window kept by `name`.
 pub fn named(name: &str) -> Option<Rc<Win>> {
-    WINDOWS.with(|w| w.borrow().iter().find(|(n, _)| n == name).map(|(_, win)| win.clone()))
+    WINDOWS.with_borrow(|w| w.iter().find(|(n, _)| n == name).map(|(_, win)| win.clone()))
 }
 
 /// The names windows are kept by.
 pub fn names() -> Vec<String> {
-    WINDOWS.with(|w| w.borrow().iter().map(|(n, _)| n.clone()).collect())
+    WINDOWS.with_borrow(|w| w.iter().map(|(n, _)| n.clone()).collect())
 }
 
 /// Asks every shown window for a frame (an effect's rate changed, say).

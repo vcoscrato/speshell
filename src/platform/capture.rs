@@ -1,7 +1,7 @@
 //! What the screens show, over wlr-screencopy (Hyprland and sway offer it). The compositor draws it into a texture of
 //! ours where the driver lets it, so that it can be shown without a trip through memory, and into shared memory else.
 
-use std::{cell::OnceCell, collections::HashSet, os::fd::AsFd, sync::Arc, time::Duration};
+use std::{cell::OnceCell, collections::HashSet, sync::Arc, time::Duration};
 
 use glow::HasContext;
 use slint::{Image, Rgba8Pixel};
@@ -28,7 +28,7 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
     zwp_linux_dmabuf_v1::{self, ZwpLinuxDmabufV1},
 };
 
-use super::{Noop, Shell, event_loop::ask, gl};
+use super::{Noop, Shell, dmabuf, event_loop::ask, gl};
 use crate::core::{compositor, pictures::Pixels};
 use crate::themes::fx::gpu::{Gpu, Texture, gpu};
 
@@ -76,10 +76,25 @@ struct Offer {
     texture: Option<(u32, u32, u32)>,
 }
 
-enum Into {
+/// What the compositor draws into.
+enum Canvas {
     /// Its pixels, their format, and how many make a row.
     Memory(SlotPool, Buffer, Format, u32),
-    Texture(Texture, ZwpLinuxBufferParamsV1, Option<WlBuffer>),
+    Texture(Texture, Lent),
+}
+
+/// A texture as the compositor knows it, until the capture is over.
+struct Lent {
+    params: ZwpLinuxBufferParamsV1,
+    /// Once the compositor made it.
+    buffer: Option<WlBuffer>,
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        self.params.destroy();
+        self.buffer.iter().for_each(WlBuffer::destroy);
+    }
 }
 
 struct Capture {
@@ -88,7 +103,7 @@ struct Capture {
     /// The size it is to have, unless that was asked for.
     expected: Option<(WlOutput, (u32, u32))>,
     offer: Offer,
-    into: Option<Into>,
+    canvas: Option<Canvas>,
     upside_down: bool,
     done: async_channel::Sender<Shot>,
 }
@@ -96,10 +111,6 @@ struct Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         self.frame.destroy();
-        if let Some(Into::Texture(_, params, buffer)) = &self.into {
-            params.destroy();
-            buffer.iter().for_each(WlBuffer::destroy);
-        }
     }
 }
 
@@ -168,7 +179,7 @@ impl Shell {
                 output: name,
                 expected,
                 offer: Offer::default(),
-                into: None,
+                canvas: None,
                 upside_down: false,
                 done: done.clone(),
             });
@@ -201,11 +212,11 @@ impl Shell {
         }
         gl::make_current();
         let texture = gpu().canvas(width, height);
-        let export = gl::export(texture.id).filter(|e| self.captures.known.contains(&(format, e.modifier)))?;
+        let memory = dmabuf::export(texture.id).filter(|memory| self.captures.known.contains(&(format, memory.modifier)))?;
         let params = self.captures.dmabuf.as_ref()?.create_params(&self.qh, CaptureData);
-        params.add(export.fd.as_fd(), 0, export.offset, export.stride, (export.modifier >> 32) as u32, export.modifier as u32);
+        memory.describe(&params);
         params.create(width as i32, height as i32, format, zwp_linux_buffer_params_v1::Flags::empty());
-        self.captures.under_way[i].into = Some(Into::Texture(texture, params, None));
+        self.captures.under_way[i].canvas = Some(Canvas::Texture(texture, Lent { params, buffer: None }));
         Some(())
     }
 
@@ -216,7 +227,7 @@ impl Shell {
         let mut pool = SlotPool::new((stride as usize * height as usize).max(1), &self.shm).ok()?;
         let (buffer, _) = pool.create_buffer(width as i32, height as i32, stride as i32, format).ok()?;
         capture.frame.copy(buffer.wl_buffer());
-        capture.into = Some(Into::Memory(pool, buffer, format, width));
+        capture.canvas = Some(Canvas::Memory(pool, buffer, format, width));
         Some(())
     }
 }
@@ -253,19 +264,18 @@ impl Dispatch2<ZwlrScreencopyFrameV1, Shell> for CaptureData {
 
 impl Dispatch2<ZwpLinuxBufferParamsV1, Shell> for CaptureData {
     fn event(&self, shell: &mut Shell, on: &ZwpLinuxBufferParamsV1, event: zwp_linux_buffer_params_v1::Event, _: &Connection, _: &QueueHandle<Shell>) {
-        let mine = |c: &Capture| matches!(&c.into, Some(Into::Texture(_, params, _)) if params == on);
+        let mine = |c: &Capture| matches!(&c.canvas, Some(Canvas::Texture(_, lent)) if lent.params == *on);
         let Some(i) = shell.captures.under_way.iter().position(mine) else { return };
         match event {
             zwp_linux_buffer_params_v1::Event::Created { buffer } => {
                 let capture = &mut shell.captures.under_way[i];
                 capture.frame.copy(&buffer);
-                if let Some(Into::Texture(_, _, into)) = &mut capture.into {
-                    *into = Some(buffer);
+                if let Some(Canvas::Texture(_, lent)) = &mut capture.canvas {
+                    lent.buffer = Some(buffer);
                 }
             }
             _ => {
-                on.destroy();
-                shell.captures.under_way[i].into = None;
+                shell.captures.under_way[i].canvas = None;
                 if shell.offer_memory(i).is_none() {
                     shell.captures.under_way.swap_remove(i);
                 }
@@ -331,7 +341,7 @@ impl Gpu {
 }
 
 /// How to read a pixel of a format.
-fn reader(format: Format) -> Option<fn(u32) -> Rgba8Pixel> {
+pub(super) fn reader(format: Format) -> Option<fn(u32) -> Rgba8Pixel> {
     match format {
         Format::Xrgb8888 | Format::Argb8888 => Some(|p| Rgba8Pixel::new((p >> 16) as u8, (p >> 8) as u8, p as u8, 255)),
         Format::Xbgr8888 | Format::Abgr8888 => Some(|p| Rgba8Pixel::new(p as u8, (p >> 8) as u8, (p >> 16) as u8, 255)),
@@ -344,20 +354,18 @@ fn reader(format: Format) -> Option<fn(u32) -> Rgba8Pixel> {
 impl Capture {
     fn shot(&mut self) -> Option<Shot> {
         let output = self.output.clone();
-        if let Some(Into::Memory(..)) = &self.into {
-            let pixels = self.read()?;
-            return Some(Shot { output, size: (pixels.width(), pixels.height()), texture: OnceCell::new(), pixels: pixels.into() });
+        match self.canvas.take()? {
+            Canvas::Memory(pool, buffer, format, width) => {
+                let pixels = self.read(pool, &buffer, format, width)?;
+                Some(Shot { output, size: (pixels.width(), pixels.height()), texture: OnceCell::new(), pixels: pixels.into() })
+            }
+            Canvas::Texture(texture, _) => Some(Shot { output, size: (texture.width, texture.height), texture: texture.into(), pixels: OnceCell::new() }),
         }
-        let Some(Into::Texture(texture, params, buffer)) = self.into.take() else { return None };
-        params.destroy();
-        buffer.iter().for_each(WlBuffer::destroy);
-        Some(Shot { output, size: (texture.width, texture.height), texture: texture.into(), pixels: OnceCell::new() })
     }
 
-    fn read(&mut self) -> Option<Pixels> {
-        let Some(Into::Memory(pool, buffer, format, width)) = &mut self.into else { return None };
-        let (read, width, height, stride) = (reader(*format)?, *width, buffer.height() as u32, buffer.stride() as usize);
-        let bytes = buffer.canvas(pool)?;
+    fn read(&self, mut pool: SlotPool, buffer: &Buffer, format: Format, width: u32) -> Option<Pixels> {
+        let (read, height, stride) = (reader(format)?, buffer.height() as u32, buffer.stride() as usize);
+        let bytes = buffer.canvas(&mut pool)?;
         let mut pixels = Pixels::new(width, height);
         for (y, row) in pixels.make_mut_slice().chunks_exact_mut(width as usize).enumerate() {
             let from = if self.upside_down { height as usize - 1 - y } else { y } * stride;

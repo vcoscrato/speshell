@@ -1,18 +1,9 @@
 //! Process lifetime, reaping and communication on the shell loop.
-use async_io::Async;
 use std::{
     cell::Cell,
     ffi::OsStr,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    os::fd::{AsRawFd, OwnedFd},
 };
-
-/// The shell's proportional set size, in KB.
-pub fn pss_kb() -> u64 {
-    std::fs::read_to_string("/proc/self/smaps_rollup")
-        .ok()
-        .and_then(|s| s.lines().find(|l| l.starts_with("Pss:")).and_then(|l| l.split_whitespace().nth(1)?.parse().ok()))
-        .unwrap_or(0)
-}
 
 /// A command whose exit and output are awaited on the shell's loop: async-process reaps its
 /// child through a pidfd, its driver a task on the loop, so no thread waits on one. A child
@@ -53,19 +44,6 @@ fn drive() {
         let mut driver = Box::pin(async_process::driver());
         let _ = driver.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
         let _ = slint::spawn_local(driver);
-    }
-}
-
-/// Resolves once process `pid` has ended, whoever started it (as a recorder a shell before
-/// this one did): a pidfd on the loop.
-pub async fn exited(pid: i32) {
-    // SAFETY: pidfd_open takes a pid and flags and returns a new descriptor, which is owned here.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
-    if fd < 0 {
-        return;
-    }
-    if let Ok(pidfd) = Async::new(unsafe { OwnedFd::from_raw_fd(fd) }) {
-        let _ = pidfd.readable().await;
     }
 }
 

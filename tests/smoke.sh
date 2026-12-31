@@ -19,7 +19,8 @@ if [[ ${1:-} == --bare ]]; then shift; exec "$@"; fi
 python /fixtures.py > /out/services.log 2>&1 &
 if (( $# )); then exec "$@"; fi
 
-shell() { timeout 10 speshell "$@"; }
+# shellcheck source=common.sh
+source /common.sh
 
 expect() {
     local expected=$1 actual
@@ -50,7 +51,13 @@ cat >/usr/local/bin/pw-play <<'PLAYER'
 file=${!#}
 test -s "$file" && echo "$file" >>/tmp/cues
 PLAYER
-chmod +x /usr/local/bin/pw-play
+# There is no systemd to give what the shell starts a scope of its own.
+cat >/usr/local/bin/systemd-run <<'SCOPE'
+#!/bin/bash
+while [[ $1 != -- ]]; do shift; done
+exec "${@:2}"
+SCOPE
+chmod +x /usr/local/bin/{pw-play,systemd-run}
 : >/tmp/cues
 printf '[Bar]\nheight = invalid\n' > "$config"
 speshell --no-duplicate > /out/shell.log 2>&1 &
@@ -122,7 +129,7 @@ for theme in cosmos fire; do
     shell panel open clock
     # Wait for the compositor to configure and draw the surface.
     sleep 0.6
-    [[ $(shell msg snap panel "/out/$theme.png") == *" saved"* ]]
+    snap panel "$theme"
     shell panel close
 done
 
@@ -160,10 +167,9 @@ for name in ("screen", "snapshot"):
         scene wallpaper christmas outgoing=/out/fx/paint/water/dark/polar-night.png incoming=/out/fx/paint/fire/dark/ember-dusk.png times=0.1,0.45
     fi
 fi
-# Start a virtual keyboard, give the compositor time to bind it, then type.
-wtype -k Shift_L -s 400 -k Shift_L -s 150 '=2+3' -s 250
-[[ $(shell msg snap launcher /out/launcher.png) == *" saved"* ]]
-wtype -k Shift_L -s 400 -k Return -s 250
+keys '=2+3'
+snap launcher launcher
+keys -k Return
 [[ $(timeout 3 wl-paste --no-newline) == 5 ]]
 
 # Capture the isolated output and verify the native clipboard receives the saved PNG.
@@ -189,12 +195,12 @@ wl-copy 'https://example.org/clip'
 wait_for_reply $'link\thttps://example.org/clip|image\tImage · 1920 × 1080|text\t5' history
 shell launcher open
 sleep 1
-[[ $(shell msg snap launcher /out/launcher-home.png) == *" saved"* ]]
+snap launcher launcher-home
 shell launcher close
 shell clipboard open
-wtype -k Shift_L -s 400 -k Shift_L -s 150 '5' -s 200
-[[ $(shell msg snap launcher /out/launcher-clipboard.png) == *" saved"* ]]
-wtype -k Shift_L -s 400 -k Tab -k Return -s 300
+keys '5'
+snap launcher launcher-clipboard
+keys -k Tab -k Return
 [[ $(timeout 3 wl-paste --no-newline) == 5 ]]
 [[ $(wl-paste --list-types | sort | paste -sd,) == 'STRING,TEXT,UTF8_STRING,application/x-speshell-self,text/plain,text/plain;charset=utf-8' ]]
 wait_for_reply $'text\t5|link' history
@@ -206,25 +212,25 @@ foot --app-id=paste sh -c 'cat > /out/pasted.txt' >/out/foot-paste.log 2>&1 &
 focused_app() { swaymsg -t get_tree | jq -r '.. | objects | select(.focused == true) | .app_id'; }
 wait_for_reply paste focused_app
 shell clipboard open
-wtype -k Shift_L -s 400 -k Shift_L -s 150 'example' -s 200
-[[ $(shell msg snap launcher /out/launcher-clipboard-link.png) == *" saved"* ]]
-wtype -k Shift_L -s 400 -k Return -s 600 -k Return
+keys 'example'
+snap launcher launcher-clipboard-link
+keys -k Return -s 600 -k Return
 wait_for_reply https://example.org/clip cat /out/pasted.txt
 swaymsg -q '[app_id=paste] kill'
 # Shift+Delete forgets an entry.
 shell clipboard open
-wtype -k Shift_L -s 400 -k Shift_L -s 150 'example' -s 200 -M shift -k Delete -m shift -s 300
+keys 'example' -s 200 -M shift -k Delete -m shift
 shell launcher close
 wait_for_reply $'text\t5|image' history
 # Clearing the history takes a second press.
 shell clipboard open
-wtype -k Shift_L -s 400 -k Shift_L -s 150 -M ctrl -M shift -k Delete -m shift -m ctrl -s 300
-[[ $(shell msg snap launcher /out/launcher-clear.png) == *" saved"* ]]
+keys -M ctrl -M shift -k Delete -m shift -m ctrl
+snap launcher launcher-clear
 [[ $(history) == $'text\t5|image'* ]]
-wtype -k Shift_L -s 400 -k Shift_L -s 150 -M ctrl -M shift -k Delete -m shift -m ctrl -s 300
+keys -M ctrl -M shift -k Delete -m shift -m ctrl
 cleared() { [[ -z $(history) ]] && echo yes; }
 wait_for_reply yes cleared
-[[ $(shell msg snap launcher /out/launcher-cleared.png) == *" saved"* ]]
+snap launcher launcher-cleared
 shell launcher close
 
 # Notes takes the keyboard, but no space from the tiled terminal. Check a
@@ -236,63 +242,62 @@ shell notes open
 sleep 0.5
 [[ $(shell msg snap notes /out/notes.png) == "480x1120 saved"* ]]
 [[ $(writer_size) == 1920x1040 ]]
-notes_keys() { wtype -k Shift_L -s 400 -k Shift_L -s 100 "$@" -s 200; }
-notes_keys 'ab' -k Left -k Tab -M shift -k Tab -m shift 'X'
+keys 'ab' -k Left -k Tab -M shift -k Tab -m shift 'X'
 expect aXb msg notes get
-notes_keys -M ctrl -k n -m ctrl 'first' -k Return -M ctrl -k Tab -m ctrl 'second' -k F2 'Roadmap' -k Return
+keys -M ctrl -k n -m ctrl 'first' -k Return -M ctrl -k Tab -m ctrl 'second' -k F2 'Roadmap' -k Return
 expect $'first\n    second' msg notes get Roadmap
-notes_keys -M ctrl -k 2 -m ctrl
+keys -M ctrl -k 2 -m ctrl
 expect 'Olá, world!' msg notes get
-notes_keys -M ctrl -k 1 -m ctrl
+keys -M ctrl -k 1 -m ctrl
 expect $'first\n    second' msg notes get
-notes_keys -M ctrl -k p -m ctrl 'scratch' -k Down -k Return
+keys -M ctrl -k p -m ctrl 'scratch' -k Down -k Return
 expect aXb msg notes get
-notes_keys -M ctrl -k p -m ctrl 'road' -k Return -M ctrl -k f -m ctrl 'SECOND' -k Escape -M ctrl -k c -m ctrl
+keys -M ctrl -k p -m ctrl 'road' -k Return -M ctrl -k f -m ctrl 'SECOND' -k Escape -M ctrl -k c -m ctrl
 wait_for_reply second timeout 3 wl-paste --no-newline
-notes_keys -M ctrl -k e -m ctrl
-[[ $(shell msg snap notes /out/notes-preview.png) == *" saved"* ]]
+keys -M ctrl -k e -m ctrl
+snap notes notes-preview
 # Only Roadmap is in preview. Typing there must leave its text alone.
-notes_keys -k Tab -M ctrl -k End -m ctrl '!' -M shift -k Tab -m shift 'ignored'
+keys -k Tab -M ctrl -k End -m ctrl '!' -M shift -k Tab -m shift 'ignored'
 expect 'Olá, world!!' msg notes get Scratch
 expect $'first\n    second' msg notes get
 shell notes close
 shell notes open
-notes_keys -M ctrl -k p -m ctrl -k Escape -k F2 'Plan' -k Return 'ignored'
+keys -M ctrl -k p -m ctrl -k Escape -k F2 'Plan' -k Return 'ignored'
 expect $'first\n    second' msg notes get Plan
 expect ok msg notes delete Plan
 expect ok msg notes undo
 expect ok msg notes select Plan
-notes_keys 'ignored'
+keys 'ignored'
 expect $'first\n    second' msg notes get
-notes_keys -M ctrl -M shift -k c -m shift -m ctrl -s 400 'returned' -k Return
+keys -M ctrl -M shift -k c -m shift -m ctrl -s 400 'returned' -k Return
 wait_for_reply $'first\n    second' timeout 3 wl-paste --no-newline
 wait_for_reply returned cat /out/after-notes.txt
 shell launcher open
-notes_keys 'scratchpad' -s 200 -k Return -s 500 '!'
+keys 'scratchpad' -s 200 -k Return -s 500 '!'
 expect 'aX!b' msg notes get
 shell notes close
 shell notes new
-notes_keys 'undo this' -M ctrl -k period -m ctrl -k Up -k Return
+keys 'undo this' -M ctrl -k period -m ctrl -k Up -k Return
 [[ $(shell msg notes list) != *Note* ]]
-notes_keys -M ctrl -k z -m ctrl
+keys -M ctrl -k z -m ctrl
 expect 'undo this' msg notes get Note
 shell notes toggle
 swaymsg -q '[app_id=writer] kill'
 
 # Enter Tools by keyboard. A theme name there must stay local, even on Enter.
 shell launcher open
-wtype -k Shift_L -s 400 -k Shift_L -s 150 -k Tab -k Right -k Right -k Right -k Return -s 150 'fire' -s 200 -k Return -s 150
+keys -k Tab -k Right -k Right -k Right -k Return -s 150 'fire' -s 200 -k Return
 expect cosmos theme get
-[[ $(shell msg snap launcher /out/launcher-no-match.png) == *" saved"* ]]
+snap launcher launcher-no-match
 # Return to global search and open a panel by an alias.
-wtype -k Shift_L -s 400 -k Escape -s 150 'calendar' -s 150 -k Return -s 500
-[[ $(shell msg snap panel /out/launcher-calendar.png) == *" saved"* ]]
+keys -k Escape -s 150 'calendar' -s 150 -k Return -s 200
+snap panel launcher-calendar
 shell panel close
 
 # The Network button is on the right of the bottom bar. Check the composited
 # position, since a panel snapshot alone would also pass for a centered panel.
 shell launcher open
-wtype -k Shift_L -s 400 -k Shift_L -s 150 'network' -s 150 -k Return -s 800
+keys 'network' -s 150 -k Return -s 500
 grim -g '0,900 1920x100' /out/launcher-network.png
 shell panel close
 shell panel open network
@@ -311,17 +316,17 @@ assert launcher and launcher[0] > 1200 and launcher == ipc, (launcher, ipc)
 
 # Browse without applying, then filter and commit a theme.
 shell launcher open
-wtype -k Shift_L -s 400 -k Shift_L -s 150 '!theme' -s 100 -k Down -s 300
+keys '!theme' -s 100 -k Down
 expect cosmos theme get
-[[ $(shell msg snap launcher /out/launcher-themes.png) == *" saved"* ]]
-wtype -k Shift_L -s 400 ' fire' -s 200 -k Return
+snap launcher launcher-themes
+keys ' fire' -s 200 -k Return
 wait_for_reply fire shell theme get
 
 # Tab chooses the full screen. An area would wait for someone to pick it.
 shell launcher open
-wtype -k Shift_L -s 400 -k Shift_L -s 150 'screen' -s 300
-[[ $(shell msg snap launcher /out/launcher-tools.png) == *" saved"* ]]
-wtype -k Shift_L -s 400 -k Tab -s 100 -k Return
+keys 'screen'
+snap launcher launcher-tools
+keys -k Tab -s 100 -k Return
 for _ in {1..60}; do
     captures=(/root/Pictures/Screenshots/*.png)
     if (( ${#captures[@]} == 2 )); then break; fi
@@ -335,8 +340,8 @@ wait_for_reply 'playing: Test Tone' shell msg media
 # The fixture has no cover, duration or skip actions. Tab must reach playback directly.
 shell panel open media
 sleep 0.5
-[[ $(shell msg snap panel /out/media.png) == *" saved"* ]]
-wtype -k Shift_L -s 400 -k Tab -s 150 -k Return
+snap panel media
+keys -k Tab -s 150 -k Return
 wait_for_reply 'paused: Test Tone' shell msg media
 shell panel close
 expect ok msg media toggle
@@ -360,19 +365,19 @@ mv "$config.new" "$config"
 drawing_wallpaper() { [[ $(shell msg theme) != *'not drawn'* ]] && echo yes; }
 wait_for_reply yes drawing_wallpaper
 shell theme open
-wtype -k Shift_L -s 400 -k Shift_L -s 150 -k Down -s 150 -k Down -s 800
-[[ $(shell msg snap launcher /out/theme-preview.png) == *" saved"* ]]
-wtype -k Shift_L -s 400 -k Escape -s 150 -k Escape -s 350
+keys -k Down -s 150 -k Down -s 500
+snap launcher theme-preview
+keys -k Escape -s 150 -k Escape -s 50
 expect cosmos theme get
 shell theme open
-wtype -k Shift_L -s 400 -k Shift_L -s 150 'fire' -s 150 -k Tab -k Return -s 200 'valley' -s 200
+keys 'fire' -s 150 -k Tab -k Return -s 200 'valley'
 expect cosmos theme get
-[[ $(shell msg snap launcher /out/launcher-wallpapers.png) == *" saved"* ]]
-wtype -k Shift_L -s 400 -k Escape -s 150 -k Tab -k Return -s 150 'valley' -s 150 -k Return
+snap launcher launcher-wallpapers
+keys -k Escape -s 150 -k Tab -k Return -s 150 'valley' -s 150 -k Return
 wait_for_reply "$other" shell wallpaper get
 expect fire theme get
 shell wallpaper open
-wtype -k Shift_L -s 400 -k Shift_L -s 150 'ember' -s 150 -k Return
+keys 'ember' -s 150 -k Return
 wait_for_reply /speshell/themes/fire/dark/ember-dusk.jpg shell wallpaper get
 shell theme set cosmos
 
@@ -404,7 +409,7 @@ if ! grep -Fxq '*Plan' <<< "$(second msg notes list)"; then
     [[ $(second msg notes select Plan) == ok ]]
 fi
 second notes open
-notes_keys 'ignored' -k Return '!'
+keys 'ignored' -k Return '!'
 [[ $(second msg notes get) == $'first\n    second!' ]]
 [[ $(second msg quit) == bye ]]
 echo 'Speshell smoke test passed'

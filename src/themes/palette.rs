@@ -1,10 +1,9 @@
 //! Colors shared by Slint, the theme effects, the greeter and matugen.
 use std::sync::LazyLock;
 
-use serde_json::{Map, Value, json};
 use slint::Color;
 
-use crate::core::settings::Ini;
+use crate::core::ini::Ini;
 
 /// Declares the palette by the names theme.ini, matugen and the effects' shaders give its colors.
 macro_rules! palette {
@@ -55,7 +54,7 @@ pub fn parse_hex(text: &str) -> Option<Color> {
     u32::from_str_radix(digits, 16).ok().map(|n| Color::from_argb_encoded(0xff00_0000 | n))
 }
 
-fn hex(c: Color) -> String {
+pub(crate) fn hex(c: Color) -> String {
     format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue())
 }
 
@@ -83,11 +82,11 @@ pub fn from_colors<'a>(named: impl IntoIterator<Item = (&'a str, &'a str)>) -> P
 }
 
 /// The color, or the nearest one toward the text that reads on the panel.
-fn readable(color: Color, base: Color, text: Color) -> Color {
+pub(super) fn readable(color: Color, base: Color, text: Color) -> Color {
     (0..10).map(|i| mix(color, text, i as f32 / 10.0)).find(|c| contrast(*c, base) >= 4.5).unwrap_or(text)
 }
 
-const WHITE: Color = Color::from_rgb_u8(255, 255, 255);
+pub(super) const WHITE: Color = Color::from_rgb_u8(255, 255, 255);
 
 impl Palette {
     /// Whether it writes dark on light.
@@ -156,7 +155,7 @@ fn luminance(c: Color) -> f64 {
     0.2126 * lin(c.red()) + 0.7152 * lin(c.green()) + 0.0722 * lin(c.blue())
 }
 
-fn contrast(a: Color, b: Color) -> f64 {
+pub(super) fn contrast(a: Color, b: Color) -> f64 {
     let (la, lb) = (luminance(a), luminance(b));
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
@@ -205,85 +204,4 @@ roles! { p, reads;
 /// The colors `t` of the way from some to others.
 pub fn blend(from: &Roles, to: &Roles, t: f32) -> Roles {
     std::array::from_fn(|i| to[i].mix(&from[i], t))
-}
-
-/// Export named colors, tints, Material roles and base16 for matugen.
-pub fn app_palette(p: &Palette) -> (String, bool) {
-    let dark = !p.is_light();
-    let deep = if dark { p.crust } else { p.text };
-    let bright = if dark { p.text } else { p.base };
-    // Apps write in the hues, which on a light panel only read once deepened.
-    let hue = |c: Color| if dark { c } else { readable(c, p.base, p.text) };
-    let slot = |c: Color| json!({ "default": { "color": hex(c) }, "dark": { "color": hex(c) }, "light": { "color": hex(c) } });
-
-    let mut colors: Map<String, Value> = p.colors().map(|(name, c)| (name.into(), slot(c))).collect();
-    let mut set = |name: String, c: Color| colors.insert(name, slot(c));
-    for (name, hue) in p.colors() {
-        if ["red", "peach", "yellow", "green", "teal", "sky", "blue", "pink", "accent"].contains(&name) {
-            for percent in [15, 30, 50] {
-                set(format!("{name}_{percent}"), mix(p.base, hue, percent as f32 / 100.0));
-            }
-        }
-    }
-    for (role, c) in [
-        // Chromium darkens a tab strip that a white tab wouldn't show on, and turns cream orange.
-        ("frame", if contrast(p.base, WHITE) < 1.3 { p.surface0 } else { p.base }),
-        ("source_color", p.accent),
-        ("surface_tint", p.accent),
-        ("background", p.base),
-        ("surface", p.base),
-        ("surface_dim", p.base),
-        ("surface_bright", p.surface1),
-        ("surface_container_lowest", p.crust),
-        ("surface_container_low", p.mantle),
-        ("surface_container", p.surface0),
-        ("surface_container_high", p.surface1),
-        ("surface_container_highest", p.surface2),
-        ("surface_variant", p.surface0),
-        ("on_background", p.text),
-        ("on_surface", p.text),
-        ("on_surface_variant", p.subtext0),
-        ("outline", p.overlay0),
-        ("outline_variant", p.surface1),
-        ("inverse_surface", p.text),
-        ("inverse_on_surface", p.base),
-        ("inverse_primary", mix(p.accent, deep, 0.4)),
-        ("shadow", Color::from_rgb_u8(0, 0, 0)),
-        ("scrim", Color::from_rgb_u8(0, 0, 0)),
-    ] {
-        set(role.into(), c);
-    }
-    for (role, fill) in [("primary", p.accent), ("secondary", p.blue), ("tertiary", p.pink), ("error", p.red)] {
-        set(role.into(), fill);
-        set(format!("on_{role}"), readable_on(fill, bright, deep));
-        set(format!("{role}_container"), mix(p.base, fill, 0.3));
-        set(format!("on_{role}_container"), p.text);
-        if role != "error" {
-            set(format!("{role}_fixed"), mix(fill, p.text, 0.6));
-            set(format!("{role}_fixed_dim"), mix(fill, p.text, 0.3));
-            set(format!("on_{role}_fixed"), deep);
-            set(format!("on_{role}_fixed_variant"), mix(deep, fill, 0.4));
-        }
-    }
-    let base16 = [
-        p.base,
-        p.mantle,
-        p.surface0,
-        p.surface1,
-        p.surface2,
-        p.text,
-        p.rosewater,
-        p.subtext1,
-        hue(p.red),
-        hue(p.peach),
-        hue(p.yellow),
-        hue(p.green),
-        hue(p.teal),
-        hue(p.blue),
-        hue(p.pink),
-        hue(p.accent),
-    ];
-    let base16: Map<String, Value> = base16.iter().enumerate().map(|(i, c)| (format!("base0{i:x}"), slot(*c))).collect();
-    let root = json!({ "mode": if dark { "dark" } else { "light" }, "is_dark_mode": dark, "colors": colors, "base16": base16 });
-    (serde_json::to_string_pretty(&root).unwrap_or_default(), dark)
 }

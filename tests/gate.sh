@@ -7,6 +7,8 @@ set -euo pipefail
 out=/out/gate
 rm -rf "$out"
 mkdir -p "$out"
+# shellcheck source=common.sh
+source /common.sh
 logs() {
     local log
     for log in "$out"/*.log; do
@@ -30,9 +32,6 @@ wait_for() {
     done
     fail "Timed out waiting for $what"
 }
-
-# Type through a fresh virtual keyboard once the compositor has bound it.
-keys() { wtype -k Shift_L -s 400 -k Shift_L -s 150 "$@" -s 300; }
 
 outputs() { swaymsg -t get_outputs | jq -r '.[].name'; }
 
@@ -179,11 +178,7 @@ caps=$!
 sleep 1
 grim -o "$first" "$out/login-caps.png"
 wait "$caps"
-python -c '
-from PIL import Image, ImageChops
-a, b = (Image.open(f"/out/gate/{n}.png").convert("RGB") for n in ("login", "login-caps"))
-assert ImageChops.difference(a, b).getbbox(), "Caps Lock changed nothing"
-'
+differ "$out/login.png" "$out/login-caps.png" 'Caps Lock changed nothing'
 keys 'abcdef' -k Return -k Return
 expect_login '["create_session","tester"] ["post_auth_message_response","abcdef"] '"$started"
 jq -e '.type == "start_session" and .cmd == ["beta-session", "--flag", "two words"]
@@ -298,7 +293,6 @@ prepare() { mock EmitSignal sssav org.freedesktop.login1.Manager PrepareForSleep
 inhibited() { [[ $(inhibitors) == "$1" ]]; }
 hinted() { [[ $(hint) == "b $1" ]]; }
 slept_with() { [[ $(slept) == "$1" ]]; }
-shell() { timeout 10 speshell "$@"; }
 state_is() { [[ $(shell msg lock get) == "$1" ]]; }
 status_has() { [[ $(shell msg lock status) == *"$1"* ]]; }
 gate_output() { shell msg lock status | grep -o '[A-Za-z0-9-]*\*' | tr -d '*'; }
@@ -337,22 +331,14 @@ for shot in 1 2; do
     grim -o "$(gate_output)" "$out/clock-$shot.png"
     sleep 1.5
 done
-python -c '
-from PIL import Image, ImageChops
-a, b = (Image.open(f"/out/gate/clock-{n}.png").convert("RGB") for n in (1, 2))
-assert ImageChops.difference(a, b).getbbox(), "the clock froze"
-'
+differ "$out/clock-1.png" "$out/clock-2.png" 'the clock froze'
 # Without effects its hands still move with the minute.
 shell msg mode saver >/dev/null
 sleep 1
 grim -o "$(gate_output)" "$out/clock-3.png"
 sleep $((62 - 10#$(date +%S)))
 grim -o "$(gate_output)" "$out/clock-4.png"
-python -c '
-from PIL import Image, ImageChops
-a, b = (Image.open(f"/out/gate/clock-{n}.png").convert("RGB") for n in (3, 4))
-assert ImageChops.difference(a, b).getbbox(), "the hands stopped"
-'
+differ "$out/clock-3.png" "$out/clock-4.png" 'the hands stopped'
 shell msg mode balanced >/dev/null
 # A wrong password keeps the session locked.
 keys 'wrong' -k Return
@@ -474,11 +460,7 @@ grim -o "$(gate_output)" "$out/unlock-software.png"
 # Resting after 30 s idle, the first key still types.
 sleep 31
 grim -o "$(gate_output)" "$out/unlock-resting.png"
-python -c '
-from PIL import Image, ImageChops
-a, b = (Image.open(f"/out/gate/{n}.png").convert("RGB") for n in ("unlock-software", "unlock-resting"))
-assert ImageChops.difference(a, b).getbbox(), "the lock never rested"
-'
+differ "$out/unlock-software.png" "$out/unlock-resting.png" 'the lock never rested'
 keys 'abc'
 swaymsg -q output "$(gate_output)" unplug
 keys 'def' -k Return

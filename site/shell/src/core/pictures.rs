@@ -82,6 +82,32 @@ pub fn decode_cover(path: &Path, w: u32, h: u32) -> Option<Vec<u8>> {
     rows(&loaded(&address(path, false)).or_else(|| loaded(&address(path, true)))?, w, h)
 }
 
+pub enum Decoded {
+    Svg(PathBuf),
+    Pixels(Pixels),
+}
+
+impl Decoded {
+    pub fn into_image(self) -> Option<Image> {
+        match self {
+            Self::Svg(path) => Image::load_from_svg_data(&std::fs::read(path).ok()?).ok(),
+            Self::Pixels(pixels) => Some(Image::from_rgba8(pixels)),
+        }
+    }
+}
+
+pub fn pixels(image: image::RgbaImage, _: u32) -> Decoded {
+    Decoded::Pixels(Pixels::clone_from_slice(image.as_raw(), image.width(), image.height()))
+}
+
+pub fn decode_file(path: &Path, _: u32) -> Option<Decoded> {
+    Some(Decoded::Svg(path.to_path_buf()))
+}
+
+pub fn decode_bytes(raw: &[u8], max: u32) -> Option<Decoded> {
+    Some(pixels(image::load_from_memory(raw).ok()?.into_rgba8(), max))
+}
+
 /// A picture that was brought.
 pub fn open(path: &Path) -> Option<Image> {
     let there = loaded(&address(path, false))?;

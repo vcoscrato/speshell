@@ -1,6 +1,6 @@
 // Interactive controls: buttons, text fields, switches, segmented controls, menus, sliders.
 import { Theme } from "theme.slint";
-import { Icon, Label, FocusRing, PopupFrame, Tooltip, Keys } from "base.slint";
+import { Icon, Label, LineInput, FocusRing, PopupFrame, Tooltip, Keys } from "base.slint";
 import { Fx, ThemeKnob } from "fx.slint";
 
 export component Pressable {
@@ -55,7 +55,7 @@ export component Pressable {
 
 export enum ButtonKind { secondary, primary, danger, flat }
 
-export struct Action { id: string, text: string, icon: string, kind: ButtonKind, disabled: bool }
+export struct Action { id: string, text: string, icon: string, kind: ButtonKind }
 
 export component Button inherits Pressable {
     in property <string> text;
@@ -133,28 +133,23 @@ export component IconButton inherits Pressable {
 }
 
 export component Field {
-    in-out property <string> text;
+    in-out property <string> text <=> input.text;
     in property <string> placeholder;
     in property <string> icon;
     in property <bool> password;
-    in property <bool> enabled: true;
     out property <bool> has-focus: input.has-focus;
     callback accepted(string);
     callback edited(string);
     callback cancelled();
-    public function cursor-to-end() {
-        input.set-selection-offsets(2147483647, 2147483647);
-    }
     min-height: Theme.control-height; max-height: self.min-height;
-    min-width: Theme.control-height * 3; preferred-width: Theme.panel-width; horizontal-stretch: 1;
-    opacity: root.enabled ? 1 : Theme.disabled-opacity; forward-focus: input;
+    min-width: Theme.control-height * 3; preferred-width: Theme.panel-width; horizontal-stretch: 1; forward-focus: input;
     Rectangle {
         border-radius: Theme.border-radius; background: Theme.control-fill; border-width: Theme.outline-width;
         border-color: input.has-focus ? Theme.highlight : Theme.highlight.with-alpha(0);
         animate border-color { duration: Theme.anim-fast; }
     }
-    hover := TouchArea {
-        enabled: root.enabled; mouse-cursor: MouseCursor.text;
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
         clicked => { input.focus(); }
         HorizontalLayout {
             padding-left: Theme.spacing-medium; padding-right: Theme.spacing-medium;
@@ -164,26 +159,14 @@ export component Field {
                 tint: input.has-focus ? Theme.highlight : Theme.subtext;
                 animate tint { duration: Theme.anim-fast; }
             }
-            Rectangle {
-                clip: true;
-                input := TextInput {
-                    width: 100%; height: 100%;
-                    text <=> root.text;
-                    enabled: root.enabled; vertical-alignment: center; input-type: root.password ? InputType.password : InputType.text;
-                    font-family: Theme.font-family; font-size: Theme.font-body; color: Theme.text;
-                    selection-background-color: Theme.accent; selection-foreground-color: Theme.text-on-accent;
-                    accessible-label: root.placeholder; accessible-placeholder-text: root.placeholder;
-                    accepted => { root.accepted(self.text); }
-                    edited => { root.edited(self.text); }
-                    key-pressed(event) => {
-                        if event.text != Key.Escape { return reject; }
-                        root.cancelled();
-                        accept
-                    }
-                }
-                Label {
-                    width: 100%; height: 100%; visible: root.text == "" && input.preedit-text == ""; text: root.placeholder;
-                    color: Theme.subtext;
+            input := LineInput {
+                placeholder: root.placeholder; input-type: root.password ? InputType.password : InputType.text;
+                accepted => { root.accepted(self.text); }
+                edited => { root.edited(self.text); }
+                key-pressed(event) => {
+                    if event.text != Key.Escape { return reject; }
+                    root.cancelled();
+                    accept
                 }
             }
         }
@@ -214,10 +197,9 @@ export component PromptField inherits HorizontalLayout {
     Button { kind: primary; text: root.button-text; clicked => { root.submitted(field.text); } }
 }
 
+// It turns once what it switches has: a click only asks.
 export component ToggleSwitch inherits Pressable {
-    // For system radios, wait for the service to report the new state.
-    in property <bool> controlled;
-    in-out property <bool> checked;
+    in property <bool> checked;
     in property <string> label;
     callback toggled(bool);
     property <length> thumb: 20px;
@@ -228,7 +210,6 @@ export component ToggleSwitch inherits Pressable {
     accessible-checkable: true; accessible-checked: root.checked;
     clicked => {
         let next = !root.checked;
-        if !root.controlled { root.checked = next; }
         root.toggled(next);
         Fx.toggle(root.absolute-position.x, root.absolute-position.y, root.width, root.height, next);
     }
@@ -252,18 +233,16 @@ export component ToggleSwitch inherits Pressable {
     FocusRing { shown: root.focused; border-radius: self.height / 2; }
 }
 
-// One choice among short options (with optional parallel icon names).
+// One choice among short options.
 export component SegmentedControl {
     in property <[string]> options;
-    in property <[string]> icons;
     in-out property <int> current: -1;
-    in property <bool> enabled: true;
     callback selected(int);
     function pick(index: int) {
         root.choose(index, root.absolute-position.x + root.inset + (index + 0.5) * root.segment-width, root.absolute-position.y + root.height / 2);
     }
     function choose(index: int, at-x: length, at-y: length) {
-        if root.enabled && index >= 0 && index < root.options.length && index != root.current {
+        if index >= 0 && index < root.options.length && index != root.current {
             Fx.pick(root.absolute-position.x + root.inset + index * root.segment-width, root.absolute-position.y + root.inset, root.segment-width, root.height - root.inset * 2, at-x, at-y);
             root.current = index;
             root.selected(index);
@@ -276,9 +255,9 @@ export component SegmentedControl {
     min-height: 30px + root.inset * 2; max-height: self.min-height;
     min-width: root.options.length * Theme.control-height + root.inset * 2;
     preferred-width: root.options.length * (root.base-widest * Theme.text-scale + Theme.spacing-small * 2) + root.inset * 2;
-    horizontal-stretch: 0; opacity: root.enabled ? 1 : Theme.disabled-opacity; forward-focus: focus; accessible-role: radio-group;
+    horizontal-stretch: 0; forward-focus: focus; accessible-role: radio-group;
     focus := FocusScope {
-        enabled: root.enabled; focus-on-click: false;
+        focus-on-click: false;
         key-pressed(event) => {
             if event.text == Key.RightArrow || event.text == Key.UpArrow {
                 root.pick(root.current < 0 ? 0 : root.current + 1);
@@ -299,27 +278,23 @@ export component SegmentedControl {
         }
         for option[index] in root.options: cell := Rectangle {
             property <bool> selected: index == root.current;
-            property <string> icon: index < root.icons.length ? root.icons[index] : "";
             x: root.inset + index * root.segment-width; y: root.inset; width: root.segment-width; height: root.height - root.inset * 2;
             property <color> ink: self.selected ? Theme.text-on-accent : segment.has-hover ? Theme.text : Theme.subtext;
             border-radius: 10px;
-            background: segment.has-hover && !self.selected && root.enabled ? Theme.control-fill : Theme.control-fill.with-alpha(0);
+            background: segment.has-hover && !self.selected ? Theme.control-fill : Theme.control-fill.with-alpha(0);
             animate background { duration: Theme.anim-fast; }
             accessible-role: radio-button; accessible-label: option; accessible-checkable: true; accessible-checked: self.selected;
             accessible-action-default => { root.pick(index); }
             init => { root.base-widest = max(root.base-widest, content.preferred-width / max(0.5, Theme.text-scale)); }
             content := HorizontalLayout {
                 padding-left: Theme.spacing-tiny; padding-right: Theme.spacing-tiny; spacing: Theme.spacing-tiny; alignment: center;
-                if cell.icon != "": Icon {
-                    cross-axis-self-alignment: center; name: cell.icon; size: 16px; tint: cell.ink;
-                }
                 Label {
                     horizontal-alignment: center; text: option; font-weight: 600; color: cell.ink;
                     animate color { duration: Theme.anim; }
                 }
             }
             segment := TouchArea {
-                enabled: root.enabled; mouse-cursor: pointer;
+                mouse-cursor: pointer;
                 clicked => { root.choose(index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
             }
         }
@@ -330,14 +305,13 @@ export component SegmentedControl {
 export component SelectMenu inherits Pressable {
     in property <[string]> options;
     in-out property <int> current: -1;
-    in property <string> placeholder;
     // The narrowest its menu gets.
     in property <length> menu-width: Theme.panel-width / 2;
     callback selected(int);
     property <bool> open: popup.is-open;
     property <int> highlighted;
     property <bool> valid: root.current >= 0 && root.current < root.options.length;
-    property <string> shown-text: root.valid ? root.options[root.current] : root.placeholder;
+    property <string> shown-text: root.valid ? root.options[root.current] : "";
     function show-menu() {
         if root.options.length == 0 {
             return;
@@ -372,7 +346,7 @@ export component SelectMenu inherits Pressable {
     }
     row := HorizontalLayout {
         padding-left: Theme.spacing-medium; padding-right: Theme.spacing-medium; spacing: Theme.spacing-tiny;
-        Label { text: root.shown-text; font-weight: 600; color: root.valid ? Theme.text : Theme.subtext; }
+        Label { text: root.shown-text; font-weight: 600; }
         Icon {
             cross-axis-self-alignment: center; name: "chevron-down"; size: Theme.icon-tiny;
             tint: root.hovered || root.open ? Theme.text : Theme.subtext; transform-rotation: root.open ? 180deg : 0deg;

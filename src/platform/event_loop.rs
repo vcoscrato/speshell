@@ -3,13 +3,17 @@
 
 use std::{
     cell::{Cell, RefCell},
-    time::Duration,
+    rc::Rc,
+    time::{Duration, Instant},
 };
 
 use async_signal::{Signal, Signals};
 use calloop_wayland_source::WaylandSource;
 use futures_lite::StreamExt;
-use slint::Window;
+use slint::{
+    PlatformError, Window,
+    platform::{Clipboard, EventLoopProxy, Platform, WindowAdapter},
+};
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use wayland_client::{
     Connection, QueueHandle,
@@ -20,10 +24,10 @@ use wayland_client::{
 use crate::themes::wallpaper::Source;
 
 use super::{
-    Shell, SlintPlatform, gl,
+    Shell, clipboard, film,
     listeners::{Shade, emit_caps_lock, emit_outputs_changed},
     proxy::Proxy,
-    sync_pending,
+    sync_pending, window,
 };
 
 /// Something asked of the shell. One with a key replaces any still waiting under it: only
@@ -41,6 +45,8 @@ flags! {
     LOCK_SUPPORTED => lock_supported,
     GAMMA_SUPPORTED => gamma_supported,
     CAPS_LOCK => caps_lock,
+    FILM_SUPPORTED => film_supported,
+    FILM_WITHOUT_SHELL_SUPPORTED => film_without_shell_supported,
 }
 
 thread_local! {
@@ -127,14 +133,19 @@ pub fn scale_of(name: &str) -> f64 {
     OUTPUTS.with_borrow(|o| o.iter().find(|o| o.name == name).map_or(1.0, |o| o.scale))
 }
 
-/// The logical size of the output `name`, or of the first one.
-pub fn screen_size(name: Option<&str>) -> (i32, i32) {
-    OUTPUTS.with_borrow(|o| o.iter().find(|o| Some(o.name.as_str()) == name).or(o.first()).map_or((1920, 1080), |o| o.size))
+/// What `of` takes from the output `name`, or from the first one; None without any.
+fn of_output<T>(name: Option<&str>, of: impl FnOnce(&Output) -> T) -> Option<T> {
+    OUTPUTS.with_borrow(|o| o.iter().find(|o| Some(o.name.as_str()) == name).or(o.first()).map(of))
 }
 
-/// Where an output begins among the others.
+/// The logical size of the output `name`, or of the first one.
+pub fn screen_size(name: Option<&str>) -> (i32, i32) {
+    of_output(name, |o| o.size).unwrap_or((1920, 1080))
+}
+
+/// Where the output `name`, or the first one, begins among the others.
 pub fn screen_origin(name: Option<&str>) -> (i32, i32) {
-    OUTPUTS.with_borrow(|o| o.iter().find(|o| Some(o.name.as_str()) == name).or(o.first()).map_or((0, 0), |o| o.at))
+    of_output(name, |o| o.at).unwrap_or_default()
 }
 
 /// The place on an output nearest to one: the pointer stops there.
@@ -148,7 +159,34 @@ pub(super) fn on_outputs((x, y): (f64, f64)) -> (f64, f64) {
 }
 
 pub fn on_exit(f: impl FnOnce() + 'static) {
-    EXIT_LISTENERS.with(|l| l.borrow_mut().push(Box::new(f)));
+    EXIT_LISTENERS.with_borrow_mut(|l| l.push(Box::new(f)));
+}
+
+/// What Slint asks of the platform it runs on.
+struct SlintPlatform {
+    start: Instant,
+    proxy: Proxy,
+}
+
+impl Platform for SlintPlatform {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Ok(window::create())
+    }
+    fn duration_since_start(&self) -> Duration {
+        self.start.elapsed()
+    }
+    fn run_event_loop(&self) -> Result<(), PlatformError> {
+        LOOP.take().expect("platform::init comes first").run()
+    }
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
+        Some(Box::new(self.proxy.clone()))
+    }
+    fn set_clipboard_text(&self, text: &str, kind: Clipboard) {
+        clipboard::copy(text, kind);
+    }
+    fn clipboard_text(&self, kind: Clipboard) -> Option<String> {
+        clipboard::paste(kind)
+    }
 }
 
 struct EventLoop {
@@ -160,19 +198,20 @@ struct EventLoop {
 /// Connects to the compositor and sets up the loop that `slint::run_event_loop_until_quit`
 /// then runs.
 pub fn init() {
-    let (proxy, posted) = SlintPlatform::install();
+    let (proxy, posted) = Proxy::new();
+    slint::platform::set_platform(Box::new(SlintPlatform { start: Instant::now(), proxy: proxy.clone() })).expect("Slint platform");
     let conn = Connection::connect_to_env().expect("Wayland");
     let (globals, queue) = registry_queue_init(&conn).expect("Wayland registry");
-    if gl::wanted() {
-        gl::pick_vendor(&conn, &globals);
-    }
     let qh = queue.handle();
     let inner: calloop::EventLoop<'static, Shell> = calloop::EventLoop::try_new().expect("event loop");
     WaylandSource::new(conn.clone(), queue).insert(inner.handle()).expect("Wayland source");
     {
         let proxy = proxy.clone();
-        inner.handle().insert_source(posted, move |_, _, _| proxy.run_posted()).expect("event loop proxy");
+        inner.handle().insert_source(posted, move |(), (), _| proxy.run_posted()).expect("event loop proxy");
     }
+    let (films, without_shell) = film::supported(&globals);
+    FILM_SUPPORTED.set(films);
+    FILM_WITHOUT_SHELL_SUPPORTED.set(without_shell);
     let shell = Shell::new(conn, &globals, qh, inner.handle());
     LOCK_SUPPORTED.set(shell.lock.supported());
     GAMMA_SUPPORTED.set(shell.gamma.supported());
@@ -186,10 +225,6 @@ pub fn init() {
     }
 }
 
-pub(super) fn run() -> ! {
-    LOOP.take().expect("platform::init comes first").run()
-}
-
 impl EventLoop {
     fn run(mut self) -> ! {
         let shell = &mut self.shell;
@@ -201,7 +236,7 @@ impl EventLoop {
                 for (_, f) in ASKED.take() {
                     f(shell);
                 }
-                if shell.take_outputs_changed() {
+                if std::mem::take(&mut shell.outputs_changed) {
                     OUTPUTS.set(shell.outputs());
                     emit_outputs_changed();
                 }

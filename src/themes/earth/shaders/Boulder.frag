@@ -46,21 +46,15 @@ vec2 vertex() {
     return cornerOf(vec4(at - e, at + vec2(e, max(e, size + 56.0))));
 }
 #else
-void over(inout vec3 col, inout float a, vec3 c, float k) {
-    col = mix(col, c, k);
-    a = mix(a, 1.0, k);
-}
-
 const vec3 LIGHT3 = vec3(-0.42, -0.62, 0.66);
 const int FACES = 14;
 
-void drawChip(inout vec3 col, inout float a, vec2 p, vec2 pos, float size, float ang, float seed,
-              vec2 light, vec3 lit, vec3 shade, float alpha) {
+vec4 overChip(vec4 under, vec2 p, vec2 pos, float size, float ang, float seed, vec2 light, vec3 lit, vec3 shade, float alpha) {
     vec2 o = p - pos;
     if (dot(o, o) > size * size * 2.5)
-        return;
+        return under;
     vec4 c = chip(o, size, ang, seed, light, lit, shade);
-    over(col, a, c.rgb, c.a * alpha);
+    return over(under, c.rgb, c.a * alpha);
 }
 
 vec3 hash3(float x) { return vec3(hash(vec2(x, 1.3)), hash(vec2(x, 2.9)), hash(vec2(x, 4.7))); }
@@ -75,8 +69,7 @@ vec4 draw() {
     vec2 p = pos, middle = boulder.xy;
     float size = boulder.z, fi = boulder.w;
     float seed = motion.x, rise = motion.y, drop = motion.z;
-    vec3 col = vec3(0.0);
-    float a = 0.0;
+    vec4 sum = vec4(0.0);
     vec2 light = normalize(vec2(-0.45, -1.0));
     vec2 rel = p - middle;
     float above = 1.0 - smoothstep(-0.75, 0.75, p.y - ground);
@@ -92,7 +85,7 @@ vec4 draw() {
     }
     for (int m = 0; m < 2; m++) {
         if (m < moons && moonNear[m] < 0.0)
-            drawChip(col, a, p, moonPos[m], mix(4.2, 3.2, float(m)) * rise * (1.0 - drop), time * 2.0 + float(m),
+            sum = overChip(sum, p, moonPos[m], mix(4.2, 3.2, float(m)) * rise * (1.0 - drop), time * 2.0 + float(m),
                      fi * 3.0 + float(m), light, stone_mid, stone_dark, above);
     }
     if (size > 13.0 && rise >= 1.0 && drop <= 0.0 && abs(rel.x) < size && rel.y > 0.0 && rel.y < size + 50.0) {
@@ -103,7 +96,7 @@ vec4 draw() {
             vec2 g = vec2((hash(vec2(fi + fj, cycle)) - 0.5) * size, size * 0.6 + 50.0 * age * age);
             float gs = mix(3.2, 1.6, age);
             float grain = cover(gs - max(abs(rel.x - g.x), abs(rel.y - g.y))) * (1.0 - age * age);
-            over(col, a, stone_light, grain);
+            sum = over(sum, stone_light, grain);
         }
     }
     if (size > 13.0 && abs(rel.y - size * 1.15) < size * 0.6 && abs(rel.x) < size * 1.8) {
@@ -111,7 +104,7 @@ vec4 draw() {
         float ring = abs(length(er) - 1.0) * size;
         float ra = atan(er.y, er.x);
         float gaps = step(0.42, vnoise(vec2(ra * 2.5 - time * 1.4 * (mod(fi, 2.0) * 2.0 - 1.0), fi * 3.0)));
-        over(col, a, mix(stone_light, stone_mid, step(0.0, er.y)), cover(1.6 - ring) * gaps * 0.45 * rise * (1.0 - drop) * above);
+        sum = over(sum, mix(stone_light, stone_mid, step(0.0, er.y)), cover(1.6 - ring) * gaps * 0.45 * rise * (1.0 - drop) * above);
     }
     if (dot(rel, rel) <= size * size * 2.8) {
         vec3 squash = vec3(1.15, 0.85, 0.95) * mix(vec3(0.9), vec3(1.1), hash3(fi + 9.0));
@@ -158,14 +151,14 @@ vec4 draw() {
             vec3 face = mix(stoneTone(nNext, fi * 31.0 + kNext), stoneTone(nTop, fi * 31.0 + kTop), clamp(seam + 0.5, 0.0, 1.0));
             face = mix(face, mix(face, stone_edge, 0.3), clamp(1.0 - seam, 0.0, 1.0) * step(14.0, size));
             vec3 c = mix(stone_edge, face, clamp(d - 0.9, 0.0, 1.0));
-            over(col, a, c, clamp(d + 0.5, 0.0, 1.0) * above);
+            sum = over(sum, c, clamp(d + 0.5, 0.0, 1.0) * above);
         }
     }
     for (int m = 0; m < 2; m++) {
         if (m < moons && moonNear[m] >= 0.0)
-            drawChip(col, a, p, moonPos[m], mix(4.2, 3.2, float(m)) * rise * (1.0 - drop), time * 2.0 + float(m),
+            sum = overChip(sum, p, moonPos[m], mix(4.2, 3.2, float(m)) * rise * (1.0 - drop), time * 2.0 + float(m),
                      fi * 3.0 + float(m), light, stone_light, stone_mid, above);
     }
-    return vec4(col, a) * shown();
+    return sum * shown();
 }
 #endif

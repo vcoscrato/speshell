@@ -10,6 +10,7 @@ use crate::themes::fx::{
     particles::{Particle, Particles, Spawn},
     random, rnd,
     shader::{lighter, mix, shaders},
+    smooth,
     stage::{Hands, LauncherBody, LauncherStage, Owed, ParticlesOnly, WallpaperBody, WallpaperStage, switch_thumb},
     target::{Frame, InteractionEffect},
 };
@@ -57,22 +58,17 @@ pub fn knob(hand: &Hand) -> impl KnobEffect + use<> {
 
 // ── Interactions ──
 
-#[derive(Default)]
-struct Glitter {
-    shed: Owed,
-}
-
-impl ParticlesOnly<Bit, Glitter> {
+impl ParticlesOnly<Bit, Owed> {
     /// A flake tossed up that flutters down.
     fn toss(&mut self, x: f64, y: f64, vx: f64, vy: f64, life: f64) {
         self.bits.emit(FLAKE, Spawn::at(x, y, life, rnd(5.0, 9.0)).vel(vx, vy).gravity(330.0).drag(2.4).spin(rnd(0.0, 360.0), rnd(-200.0, 200.0)));
     }
 }
 
-impl InteractionEffect for ParticlesOnly<Bit, Glitter> {
+impl InteractionEffect for ParticlesOnly<Bit, Owed> {
     fn slide(&mut self, at: (f32, f32), dx: f32) {
         let ((x, y), back) = ((at.0 as f64, at.1 as f64), -(dx as f64).signum());
-        for _ in 0..self.state.shed.drain((dx as f64).abs(), 40.0, 11.0) {
+        for _ in 0..self.state.drain((dx as f64).abs(), 40.0, 11.0) {
             self.toss(x + back * rnd(4.0, 9.0), y + rnd(-4.0, 4.0), back * rnd(10.0, 45.0), rnd(-70.0, -20.0), rnd(0.45, 0.75));
         }
     }
@@ -115,7 +111,7 @@ impl InteractionEffect for ParticlesOnly<Bit, Glitter> {
 }
 
 pub fn interactions(look: Look, clock: EffectClock) -> impl InteractionEffect {
-    ParticlesOnly::<Bit, Glitter>::new(look, Particles::new(Bit {}, clock))
+    ParticlesOnly::<Bit, Owed>::new(look, Particles::new(Bit {}, clock))
 }
 
 // ── Launcher transition ──
@@ -265,8 +261,8 @@ impl WallpaperBody for OvernightWallpaper {
     fn render(&mut self, frame: &Frame, stage: &WallpaperStage) {
         let t = stage.clock.clock / TURN_TIME;
         // The corner lifts slowly, then the page goes over.
-        let turn = (t * t * (3.0 - 2.0 * t)).powf(1.15) as f32;
-        frame.draw(Page { source: self.outgoing.smooth(), turn }.at(Rect::new(0.0, 0.0, frame.size.0, frame.size.1)));
+        let turn = smooth(t).powf(1.15) as f32;
+        frame.draw(Page { source: self.outgoing.smooth(), turn }.at(frame.whole()));
     }
 }
 

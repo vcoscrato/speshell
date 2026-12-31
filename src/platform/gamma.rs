@@ -15,7 +15,7 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{Connection, Proxy, QueueHandle, globals::GlobalList, protocol::wl_output::WlOutput};
 
-use super::{Noop, Shell, listeners, memfd};
+use super::{Noop, Shell, listeners, memfd_of};
 
 struct Control {
     output: WlOutput,
@@ -80,15 +80,14 @@ impl Gamma {
 
 impl Shell {
     pub(super) fn set_night_light(&mut self, kelvin: Option<u32>) {
-        let outputs: Vec<_> = self.output_state.outputs().collect();
-        self.gamma.set(kelvin, outputs.into_iter(), &self.qh);
+        self.gamma.set(kelvin, self.output_state.outputs(), &self.qh);
         let _ = self.conn.flush();
     }
 }
 
 /// A colour temperature as the red, green and blue gains of the white point, after Tanner
 /// Helland's fit of the black body (hyprsunset's), scaled so 6500 K changes nothing.
-pub fn gains(kelvin: u32) -> [f64; 3] {
+fn gains(kelvin: u32) -> [f64; 3] {
     let fit = |kelvin: u32| {
         let t = kelvin as f64 / 100.0;
         let (r, g, b) = if t <= 66.0 {
@@ -116,14 +115,13 @@ fn apply(c: &Control, kelvin: Option<u32>) {
             table.extend_from_slice(&v.to_ne_bytes());
         }
     }
-    match memfd(c"speshell-gamma", &table) {
+    match memfd_of(c"speshell-gamma", &table) {
         Ok(file) => c.control.set_gamma(file.as_fd()),
         Err(e) => eprintln!("speshell: gamma: memfd: {e}"),
     }
 }
 
-/// User data of a gamma control.
-pub struct GammaData;
+struct GammaData;
 
 impl Dispatch2<ZwlrGammaControlV1, Shell> for GammaData {
     fn event(&self, shell: &mut Shell, control: &ZwlrGammaControlV1, event: zwlr_gamma_control_v1::Event, conn: &Connection, _: &QueueHandle<Shell>) {

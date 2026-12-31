@@ -22,7 +22,6 @@ i-slint-core = { version = "=1.19.1", features = ["svg", "image-decoders"] }
 i-slint-renderer-femtovg = "=1.19.1"
 futures-lite = "2"
 async-channel = "2"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std", "wasmbind"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 shlex = "2"

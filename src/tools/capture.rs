@@ -1,12 +1,6 @@
 //! What each tool does with what is picked.
 
-use std::{
-    fs::{self, File},
-    io,
-    path::PathBuf,
-    process::{Command, Stdio},
-    rc::Rc,
-};
+use std::{fs, io, path::PathBuf, process::Stdio};
 
 use futures_lite::AsyncWriteExt;
 
@@ -17,27 +11,10 @@ use super::{
     toast_open,
 };
 use crate::core::{self, files, launch, paths, settings};
-use crate::{clipboard, notifications};
-
-pub(super) fn program(name: &str) -> Command {
-    let mut cmd = Command::new(name);
-    if let Some(env) = launch::start_env() {
-        cmd.env_clear().envs(env.iter().cloned());
-    }
-    cmd
-}
-
-pub(super) fn lock(name: &str) -> io::Result<Option<File>> {
-    let file = File::create(paths::own_runtime_dir().join(name))?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(fs::TryLockError::WouldBlock) => Ok(None),
-        Err(fs::TryLockError::Error(e)) => Err(e),
-    }
-}
+use crate::{clipboard, clock, notifications, themes::palette};
 
 /// A folder of ours in the user's own of that kind.
-pub(super) async fn folder(kind: &str, name: &str) -> io::Result<PathBuf> {
+async fn folder(kind: &str, name: &str) -> io::Result<PathBuf> {
     let dir = core::command("xdg-user-dir")
         .arg(kind.to_uppercase())
         .output()
@@ -54,7 +31,7 @@ pub(super) async fn folder(kind: &str, name: &str) -> io::Result<PathBuf> {
 
 pub(super) async fn destination(kind: &str, name: &str, stem: &str, extension: &str) -> io::Result<PathBuf> {
     let dir = folder(kind, name).await?;
-    let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S_%3f");
+    let stamp = clock::now().strftime("%Y-%m-%d_%H-%M-%S_%3f");
     Ok(dir.join(format!("{stem}_{stamp}.{extension}")))
 }
 
@@ -79,27 +56,22 @@ async fn screenshot(picked: Picked) -> io::Result<()> {
     crate::audio::cues::screenshot();
     let title = if clipboard::copy_image(&png) { "Screenshot copied" } else { "Screenshot saved without copying" };
     let saved = format!("Saved as {}", basename(&path));
-    notifications::toast(
-        title,
-        &saved,
-        &[("edit", "Draw on it")],
-        Some(Rc::new(move |act| {
-            if act == "edit" {
-                let path = PathBuf::from(&path);
-                let _ = slint::spawn_local(async move {
-                    if let Err(e) = super::annotate::open(path).await {
-                        notifications::toast("Could not open the screenshot", &e.to_string(), &[], None);
-                    }
-                });
-            }
-        })),
-    );
+    notifications::toast_with(title, &saved, &[("edit", "Draw on it")], move |act| {
+        if act == "edit" {
+            let path = PathBuf::from(&path);
+            let _ = slint::spawn_local(async move {
+                if let Err(e) = super::annotate::open(path).await {
+                    notifications::toast("Could not open the screenshot", &e.to_string());
+                }
+            });
+        }
+    });
     Ok(())
 }
 
 async fn read_text(picked: Picked) -> io::Result<()> {
     let picture = blocking::unblock(move || png(&picked.crop())).await?;
-    let mut reader = program("tesseract");
+    let mut reader = launch::program("tesseract");
     let languages = &settings::get().tools.ocr_languages;
     reader.args(["stdin", "stdout", "-l", if languages.is_empty() { "eng" } else { languages }, "--psm", "6"]);
     let mut reader = core::with_pdeathsig(reader).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
@@ -114,10 +86,10 @@ async fn read_text(picked: Picked) -> io::Result<()> {
     let value = String::from_utf8_lossy(&output.stdout).replace('\u{c}', "");
     let text = value.trim_end_matches(['\r', '\n']);
     if text.is_empty() {
-        notifications::toast("No text found", "Try a larger area or sharper text.", &[], None);
+        notifications::toast("No text found", "Try a larger area or sharper text.");
     } else {
         copy(text)?;
-        notifications::toast("Text copied", &preview(text), &[], None);
+        notifications::toast("Text copied", &preview(text));
     }
     Ok(())
 }
@@ -142,14 +114,14 @@ async fn read_code() -> io::Result<()> {
         found = blocking::unblock(move || codes(&picked.crop())).await;
     }
     let Some(text) = found.first() else {
-        notifications::toast("No code found", "Drag around the whole QR code or barcode.", &[], None);
+        notifications::toast("No code found", "Drag around the whole QR code or barcode.");
         return Ok(());
     };
     copy(text)?;
-    if text.starts_with("http://") || text.starts_with("https://") {
+    if launch::is_link(text) {
         toast_open("Link copied", &preview(text), text);
     } else {
-        notifications::toast("Code copied", &preview(text), &[], None);
+        notifications::toast("Code copied", &preview(text));
     }
     Ok(())
 }
@@ -163,9 +135,9 @@ async fn clip() -> io::Result<()> {
     if Take::Clips.since().is_some() {
         return recorder::save_clip().await;
     }
-    recorder::start(Take::Clips, &focused()?).await?;
+    recorder::record(Take::Clips, focused()?, None).await?;
     let about = format!("Clip again to save the last {} seconds.", recorder::KEPT);
-    notifications::toast("Clips are on", &about, &[], None);
+    notifications::toast("Clips are on", &about);
     Ok(())
 }
 
@@ -177,19 +149,22 @@ pub(super) async fn run(tool: Tool, screen: bool) -> io::Result<()> {
         return clip().await;
     }
     if tool == Tool::Record && screen {
-        return recorder::start(Take::Recording, &focused()?).await;
+        return recorder::record(Take::Recording, focused()?, None).await;
     }
     let picked = if screen { Some(select::screen().await?) } else { select::pick(tool).await? };
     let Some(picked) = picked else { return Ok(()) };
     match tool {
-        Tool::Record => recorder::start(Take::Recording, &picked.source()).await,
+        Tool::Record => {
+            let area = picked.part();
+            recorder::record(Take::Recording, picked.output, area).await
+        }
         Tool::Screenshot => screenshot(picked).await,
         Tool::Ocr => read_text(picked).await,
         Tool::Color => {
             let [r, g, b] = picked.color();
-            let value = format!("#{r:02x}{g:02x}{b:02x}");
+            let value = palette::hex(slint::Color::from_rgb_u8(r, g, b));
             copy(&value)?;
-            notifications::toast("Color copied", &value, &[], None);
+            notifications::toast("Color copied", &value);
             Ok(())
         }
         Tool::Qr | Tool::Clip | Tool::Dictate => Ok(()),

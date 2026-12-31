@@ -18,14 +18,13 @@ use serde_json::json;
 use crate::{notifications, platform};
 
 /// The programs there are. What the shell only looks for does nothing.
-const PROGRAMS: [(&str, fn(Run)); 11] = [
+const PROGRAMS: [(&str, fn(Run)); 10] = [
     ("/proc/self/exe", dictation::worker),
     ("curl", curl),
     ("nmcli", network::nmcli),
     ("pw-record", dictation::record),
     ("sh", |_| still_here()),
     ("systemd-run", launch),
-    ("gpu-screen-recorder", drop),
     ("speshell-system", drop),
     ("terminal", drop),
     ("tesseract", drop),
@@ -53,7 +52,7 @@ fn soon(ms: u64, f: impl FnOnce() + 'static) {
 
 /// For what would end the session, or the computer.
 fn still_here() {
-    notifications::toast("Still here", "On your computer, that would have done it. This one is a web page.", &[], None);
+    notifications::toast("Still here", "On your computer, that would have done it. This one is a web page.");
 }
 
 /// `systemd-run … -- program arguments`, as the shell starts apps: the page has them.

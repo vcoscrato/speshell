@@ -1,7 +1,7 @@
 import { Theme } from "../components/theme.slint";
 import { Label, LabelRole, ScrollView } from "../components/base.slint";
-import { Button, ButtonKind, IconButton, ToggleSwitch, Field, PromptField } from "../components/controls.slint";
-import { PanelTitle, SectionHeader, DeviceRow, Notice, EmptyState } from "../components/layout.slint";
+import { Button, ButtonKind, IconButton, Field, PromptField } from "../components/controls.slint";
+import { PanelTitle, HeaderSwitch, SectionHeader, DeviceRow, Notice, EmptyState } from "../components/layout.slint";
 
 export struct WifiNetwork { name: string, icon: string, saved: bool, secured: bool, busy: bool }
 
@@ -95,12 +95,9 @@ export component NetworkPanel inherits VerticalLayout {
                 : "Scan for Wi-Fi networks";
             clicked => { Network.scan-wifi(); }
         }
-        if root.net.wifi-device: HorizontalLayout {
-            padding-left: Theme.spacing-tiny;
-            ToggleSwitch {
-                cross-axis-self-alignment: center; label: "Wi-Fi"; controlled: true; checked: root.net.wifi-enabled;
-                toggled(on) => { Network.set-wifi-enabled(on); }
-            }
+        if root.net.wifi-device: HeaderSwitch {
+            label: "Wi-Fi"; checked: root.net.wifi-enabled;
+            toggled(on) => { Network.set-wifi-enabled(on); }
         }
     }
     if root.net.airplane: Notice {
@@ -109,32 +106,27 @@ export component NetworkPanel inherits VerticalLayout {
     if root.net.wired != "": DeviceRow { title: root.net.wired; detail: "Wired"; icon: "network-wired"; current: true; enabled: false; }
     if root.net.connected != "": DeviceRow {
         title: root.net.connected; detail: root.net.connected-detail; icon: root.net.connected-icon; whole: "wifi"; current: true;
-        enabled: false; show-actions: true;
-        actions: [{ id: "disconnect", text: "Disconnect", kind: ButtonKind.secondary }];
-        action(_) => { Network.disconnect-wifi(); }
+        enabled: false; action: "Disconnect"; show-action: true;
+        acted => { Network.disconnect-wifi(); }
     }
     if root.net.connecting != "" && root.net.connected == "": DeviceRow {
         title: root.net.connecting; detail: "Connecting…"; icon: "wifi"; busy: true; enabled: false;
     }
     for vpn in Network.vpns: DeviceRow {
         property <bool> prompting: Network.vpn-prompt.uuid == vpn.uuid && Network.vpn-prompt.kind != VpnPromptKind.none;
-        show-actions: true;
+        show-action: true;
         title: vpn.name; detail: vpn.subtitle; icon: "vpn"; current: vpn.connected; busy: vpn.busy;
-        actions: vpn.connected && !vpn.busy ? [{ id: "disconnect", text: "Disconnect", kind: ButtonKind.secondary }]
-            : vpn.error != "" && vpn.can-retry ? [{ id: "retry", text: "Enter password", kind: ButtonKind.secondary }]
-            : self.prompting ? [{ id: "cancel", text: "Cancel", kind: ButtonKind.secondary }]
-            : !vpn.busy ? [{ id: "connect", text: "Connect", kind: ButtonKind.secondary }]
-            : [];
+        property <bool> asks-again: vpn.error != "" && vpn.can-retry;
+        action: vpn.connected && !vpn.busy ? "Disconnect" : self.asks-again ? "Enter password" : self.prompting ? "Cancel" : vpn.busy ? "" : "Connect";
         clicked => {
             if self.prompting {
                 Network.vpn-cancel();
             } else if !vpn.connected && !vpn.busy { Network.vpn-connect(vpn.uuid, false); }
         }
-        action(id) => {
-            if id == "disconnect" { Network.vpn-disconnect(vpn.uuid); }
-            else if id == "cancel" { Network.vpn-cancel(); }
-            else if id == "retry" { Network.vpn-connect(vpn.uuid, true); }
-            else if id == "connect" { Network.vpn-connect(vpn.uuid, false); }
+        acted => {
+            if vpn.connected && !vpn.busy { Network.vpn-disconnect(vpn.uuid); }
+            else if self.prompting && !self.asks-again { Network.vpn-cancel(); }
+            else { Network.vpn-connect(vpn.uuid, self.asks-again); }
         }
         if self.prompting && Network.vpn-prompt.message != "": Label {
             role: LabelRole.caption; text: Network.vpn-prompt.message;
@@ -158,22 +150,16 @@ export component NetworkPanel inherits VerticalLayout {
         if vpn.error != "": Label { role: LabelRole.caption; text: vpn.error; color: Theme.error; wrap: word-wrap; }
     }
     if Network.tailscale.visible: DeviceRow {
-        show-actions: true;
+        show-action: true;
         title: "Tailscale"; detail: Network.tailscale.detail; icon: "vpn"; current: Network.tailscale.connected;
         busy: Network.tailscale.busy;
-        actions: Network.tailscale.needs-login ? []
-            : Network.tailscale.connected && !Network.tailscale.busy ? [{ id: "disconnect", text: "Disconnect", kind: ButtonKind.secondary }]
-            : !Network.tailscale.busy ? [{ id: "connect", text: "Connect", kind: ButtonKind.secondary }]
-            : [];
+        action: Network.tailscale.needs-login || Network.tailscale.busy ? "" : Network.tailscale.connected ? "Disconnect" : "Connect";
         clicked => {
             if !Network.tailscale.connected && !Network.tailscale.busy && !Network.tailscale.needs-login {
                 Network.tailscale-set-up(true);
             }
         }
-        action(id) => {
-            if id == "disconnect" { Network.tailscale-set-up(false); }
-            else if id == "connect" { Network.tailscale-set-up(true); }
-        }
+        acted => { Network.tailscale-set-up(!Network.tailscale.connected); }
         if Network.tailscale.needs-login: HorizontalLayout {
             spacing: Theme.spacing-tiny; alignment: start;
             Button { kind: primary; text: "Open login"; clicked => { Network.tailscale-open-login(); } }
@@ -197,13 +183,11 @@ export component NetworkPanel inherits VerticalLayout {
             max-height: root.list-room; spacing: 0px;
             for net in Network.networks: DeviceRow {
                 secured: net.secured; title: net.name; detail: net.busy ? "Connecting…" : ""; icon: net.icon; whole: "wifi"; busy: net.busy;
-                actions: net.saved && !net.busy ? [{ id: "forget", text: "Forget", kind: ButtonKind.danger }] : [];
+                action: net.saved && !net.busy ? "Forget" : ""; action-kind: danger;
                 clicked => {
                     if !net.busy { Network.activate-wifi(net.name); }
                 }
-                action(id) => {
-                    if id == "forget" { Network.forget-wifi(net.name); }
-                }
+                acted => { Network.forget-wifi(net.name); }
                 if root.net.password-for == net.name: PromptField {
                     placeholder: "Password";
                     submitted(text) => { Network.connect-wifi-password(net.name, text); }

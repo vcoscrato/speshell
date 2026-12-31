@@ -47,6 +47,40 @@ pub async fn within(path: PathBuf, w: u32, h: u32) -> Option<Pixels> {
     .await
 }
 
+/// A picture as a thread leaves it for the loop. A drawing stays a path, as Slint draws it at any size.
+pub enum Decoded {
+    Svg(PathBuf),
+    Pixels(Pixels),
+}
+
+impl Decoded {
+    pub fn into_image(self) -> Option<Image> {
+        match self {
+            Self::Svg(path) => Image::load_from_path(&path).ok(),
+            Self::Pixels(pixels) => Some(Image::from_rgba8(pixels)),
+        }
+    }
+}
+
+/// A picture made to fit in `max` × `max` when it is larger.
+pub fn pixels(image: image::RgbaImage, max: u32) -> Decoded {
+    let image = if image.width() > max || image.height() > max { DynamicImage::ImageRgba8(image).thumbnail(max, max).to_rgba8() } else { image };
+    Decoded::Pixels(Pixels::clone_from_slice(image.as_raw(), image.width(), image.height()))
+}
+
+/// The picture in a file, as `pixels` has it; slow, for a thread.
+pub fn decode_file(path: &Path, max: u32) -> Option<Decoded> {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz")) {
+        return Some(Decoded::Svg(path.to_path_buf()));
+    }
+    Some(pixels(read(path)?.into_rgba8(), max))
+}
+
+/// The same of the bytes of a file.
+pub fn decode_bytes(raw: &[u8], max: u32) -> Option<Decoded> {
+    Some(pixels(image::load_from_memory(raw).ok()?.into_rgba8(), max))
+}
+
 /// A small picture as it is, at once.
 pub fn open(path: &Path) -> Option<Image> {
     Image::load_from_path(path).ok()

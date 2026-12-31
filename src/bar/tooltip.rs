@@ -84,7 +84,7 @@ fn show(owner: (usize, f32, f32), screen: String, rect: (f32, f32, f32, f32), te
 /// The tooltip goes.
 pub fn hide() {
     OWNER.set(None);
-    if let Some(tip) = WINDOW.with(|w| w.borrow().as_ref().map(|t| t.clone_strong())) {
+    if let Some(tip) = WINDOW.with_borrow(|w| w.as_ref().map(|t| t.clone_strong())) {
         let _ = tip.hide();
     }
 }
@@ -110,7 +110,7 @@ fn origin(win: &Win) -> Option<Origin> {
                 Some((monitor, origin, Some(super::at_top())))
             }))
         }
-        Win::Activity(_) => Some(Box::new(|| super::activity::placed().map(|(screen, at, high)| (screen, at, Some(high))))),
+        Win::Pill(_) => Some(Box::new(|| super::pill::placed().map(|(screen, at, high)| (screen, at, Some(high))))),
         Win::Panel(_) => Some(Box::new(|| super::panels::placed().map(|(screen, at)| (screen, at, None)))),
         Win::Notes(_) => Some(Box::new(|| crate::notes::placed().map(|(screen, at)| (screen, at, None)))),
         Win::Launcher(_) => Some(Box::new(|| crate::launcher::placed().map(|(screen, at)| (screen, at, None)))),

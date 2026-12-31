@@ -19,7 +19,3 @@ pub async fn exited(_: i32) {}
 pub fn writer(stdin: std::process::ChildStdin) -> Option<std::fs::File> {
     stdin.into_inner().ok().map(Into::into)
 }
-
-pub fn pss_kb() -> u64 {
-    0
-}

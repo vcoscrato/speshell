@@ -2,8 +2,8 @@
 use slint::{ModelRc, VecModel};
 use std::rc::Rc;
 
-use super::apps::Extra;
 use super::preview::Picture;
+use super::rank::Extra;
 use super::search::{Action, row};
 use crate::LauncherScope as Scope;
 use crate::clipboard::{self, Kind};
@@ -15,18 +15,19 @@ use crate::themes::{
 use crate::tools::{ToolRow, dictation::recent};
 
 fn tool(t: ToolRow) -> Extra {
-    let action = Action::Tool { tool: t.tool, mode: t.mode, secondary: t.secondary_mode, busy: t.busy };
-    let (mut result, entry) = row(t.title, t.about, t.icon, "TOOLS", action);
+    let action = Action::Tool { tool: t.tool, mode: t.mode, secondary: t.secondary.map(|(mode, ..)| mode), busy: t.busy };
+    let (mut result, entry) = row(t.title, t.about, t.icon, action);
     result.primary = t.primary.into();
-    result.secondary = t.secondary_label.into();
-    result.secondary_symbol = t.secondary_icon.into();
+    if let Some((_, icon, label)) = t.secondary {
+        (result.secondary, result.secondary_symbol) = (label.into(), icon.into());
+    }
     result.busy = t.busy;
-    Extra::new(Scope::Tools, (result, entry), format!("tool:{}", t.id), t.title, "", t.keywords, 0.0)
+    Extra::new(Scope::Tools, (result, entry), format!("tool:{}", t.spec.id), t.title, "", t.spec.keywords, 0.0)
 }
 
 pub(super) fn tools() -> Vec<Extra> {
     let mut extras: Vec<_> = crate::tools::rows().into_iter().map(tool).collect();
-    let (mut timer, entry) = row("Timer", "Set a countdown and follow it as it runs.", "timer", "TOOLS", Action::NewTimer);
+    let (mut timer, entry) = row("Timer", "Set a countdown and follow it as it runs.", "timer", Action::NewTimer);
     timer.primary = "New timer".into();
     extras.push(Extra::new(Scope::Tools, (timer, entry), "tool:timer".into(), "Timer", "", "countdown alarm", 0.0));
     extras
@@ -36,26 +37,26 @@ pub(super) fn tools() -> Vec<Extra> {
 pub(super) fn dictations() -> impl Iterator<Item = Extra> {
     recent::all().into_iter().enumerate().map(|(n, d)| {
         let about = format!("Dictated {}", crate::notifications::ago(d.at));
-        let (mut result, entry) = row(&crate::tools::preview(&d.text), &about, "text", "DICTATION", Action::Dictation(d.text));
+        let (mut result, entry) = row(&crate::tools::preview(&d.text), &about, "text", Action::Dictation(d.text));
         (result.secondary, result.secondary_symbol) = ("Copy".into(), "copy".into());
         Extra::new(Scope::All, (result, entry), format!("dictation:{n}"), "", "dictation", "dictate voice speech", -(n as f64))
     })
 }
 
 pub(super) fn notes() -> impl Iterator<Item = Extra> {
-    let pair = row("Notes", "Resume writing", "notes", "NOTES", Action::Note(String::new()));
+    let pair = row("Notes", "Resume writing", "notes", Action::Note(String::new()));
     let drawer = Extra::new(Scope::All, pair, "notes".into(), "Notes", "", "notepad scratchpad", 0.0);
     std::iter::once(drawer).chain(crate::notes::titles().into_iter().map(|name| {
-        let pair = row(&name, "Open in Notes", "notes", "NOTES", Action::Note(name.clone()));
+        let pair = row(&name, "Open in Notes", "notes", Action::Note(name.clone()));
         Extra::new(Scope::All, pair, format!("note:{name}"), &name, "", "", -5.0)
     }))
 }
 
 pub(super) fn panels() -> impl Iterator<Item = Extra> {
-    let pair = row("Dashboard", "The clock, controls and notifications in one place", "apps", "PANELS", Action::Dashboard);
+    let pair = row("Dashboard", "The clock, controls and notifications in one place", "apps", Action::Dashboard);
     let dashboard = Extra::new(Scope::All, pair, "dashboard".into(), "Dashboard", "", "overview control center", 0.0);
     std::iter::once(dashboard).chain(crate::bar::panels::available().map(|p| {
-        let pair = row(p.title, p.description, p.icon, "PANELS", Action::Panel(p.name));
+        let pair = row(p.title, p.description, p.icon, Action::Panel(p.name));
         Extra::new(Scope::All, pair, format!("panel:{}", p.id), p.title, p.id, p.words, 0.0)
     }))
 }
@@ -79,7 +80,7 @@ pub(super) fn theme_finds(library: &Library) -> Vec<Extra> {
         .iter()
         .map(|t| {
             let about = summary(t).map_or_else(|| "Theme".to_string(), |s| format!("Theme  ·  {s}"));
-            let (mut find, show) = row(&t.name, &about, "check", "THEMES", Action::ShowTheme(t.id.clone()));
+            let (mut find, show) = row(&t.name, &about, "check", Action::ShowTheme(t.id.clone()));
             (find.icon, find.swatches) = (themes::emblem(&t.id), swatches(t));
             find.primary = "Preview".into();
             Extra::new(Scope::All, (find, show), format!("show-theme:{}", t.id), &t.name, &t.id, "theme", -50.0)
@@ -106,7 +107,7 @@ pub(super) fn themes(library: &Library) -> Vec<Extra> {
             } else {
                 "Default wallpaper and palette".to_string()
             };
-            let (mut result, mut entry) = row(&t.name, &detail, "check", "THEMES", Action::Theme(t.id.clone()));
+            let (mut result, mut entry) = row(&t.name, &detail, "check", Action::Theme(t.id.clone()));
             result.in_use = t.id == active.id;
             result.palette_only = !themes::draws_wallpaper();
             result.primary = if result.palette_only { "Apply colors and effects".into() } else { format!("Apply {}", t.name).into() };
@@ -144,7 +145,6 @@ pub(super) fn wallpapers(library: &Library, id: &str) -> Vec<Extra> {
                 &w.title,
                 &format!("Wallpaper · {} colors", w.version.map_or(theme.name.clone(), |v| format!("{} {}", theme.name, v.name()))),
                 "photo",
-                "WALLPAPERS",
                 Action::Wallpaper(w.path.clone()),
             );
             result.in_use = active.wallpaper.as_ref() == Some(&w.path);
@@ -174,7 +174,7 @@ pub(super) fn clipboard() -> Vec<Extra> {
                     Kind::Image => "photo",
                     Kind::Data => "clipboard",
                 };
-                let (mut result, mut entry) = row(&e.title, &e.about(), symbol, "CLIPBOARD", Action::Clipboard(e.id));
+                let (mut result, mut entry) = row(&e.title, &e.about(), symbol, Action::Clipboard(e.id));
                 result.primary = if paste { "Paste" } else { "Copy" }.into();
                 result.primary_symbol = "clipboard".into();
                 if paste {

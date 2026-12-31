@@ -25,7 +25,7 @@ POLY(sdDecal, DECAL, 6)
 
 vec4 car(vec4 o, vec2 p) {
     float s = u.size * 1.16, ground = s * 0.34;
-    float face = abs(u.face) < 0.16 ? 0.16 * (u.face < 0.0 ? -1.0 : 1.0) : u.face;
+    float face = abs(u.heading) < 0.16 ? 0.16 * (u.heading < 0.0 ? -1.0 : 1.0) : u.heading;
     float lean = clamp(u.lag / 26.0, -1.0, 1.0);
     vec2 c = vec2(p.x / face, ground - p.y) / s;
     // The body squats on its rear wheels as it pulls away; the wheels stay on the ground.
@@ -55,7 +55,7 @@ vec4 car(vec4 o, vec2 p) {
         vec2 w = (c - vec2(i == 0 ? -0.50 : 0.50, 0.155)) * s;
         float r = s * 0.168;
         o = over(o, theme.crust, cover(r - length(w)));
-        vec2 q = rot(w * vec2(1.0, -1.0), -u.travel / r * sign(u.face));
+        vec2 q = rot(w * vec2(1.0, -1.0), -u.travel / r * sign(u.heading));
         float a = abs(mod(atan(q.y, q.x) + TAU / 6.0, TAU / 3.0) - TAU / 6.0) * length(q);
         o = over(o, mix(theme.crust, theme.rosewater, 0.35), cover(r * 0.62 - length(w)));
         o = over(o, theme.rosewater, cover(min(r * 0.62 - length(w), r * 0.17 - a)));
@@ -67,7 +67,7 @@ vec4 car(vec4 o, vec2 p) {
 vec4 draw() {
     vec2 p = pos - u.center;
     vec4 o = vec4(0.0);
-    if (u.slider) {
+    if (u.body.z == 0.0) {
         // ── The rail: one smooth stroke from yellow to orange, with a glint running along it ──
         float hb = u.size * 0.22, len = u.travel + u.size * 0.5, x = p.x + len;
         float rail = sdRoundRect(vec2(p.x + len * 0.5, p.y), vec2(len * 0.5, hb), hb);

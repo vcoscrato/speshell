@@ -52,7 +52,7 @@ fn frame(payload: &[u8]) -> Vec<u8> {
 }
 
 /// A request as greetd reads it; an answer's bytes are zeroed when the frame goes.
-pub fn encode(request: &Request) -> Secret {
+fn encode(request: &Request) -> Secret {
     let payload = match request {
         Request::CreateSession { username } => json!({ "type": "create_session", "username": username }),
         Request::Answer(None) => json!({ "type": "post_auth_message_response", "response": null }),
@@ -75,7 +75,7 @@ pub fn encode(request: &Request) -> Secret {
     Secret::from_bytes(frame(payload.to_string().as_bytes()))
 }
 
-pub fn decode(payload: &[u8]) -> Result<Response, String> {
+fn decode(payload: &[u8]) -> Result<Response, String> {
     let v: Value = serde_json::from_slice(payload).map_err(|e| format!("greetd said something unreadable: {e}"))?;
     let text = |key: &str| v[key].as_str().unwrap_or_default().to_string();
     match v["type"].as_str() {

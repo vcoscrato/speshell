@@ -1,8 +1,8 @@
 //! Checking a password with PAM, as a login does, on a thread of its own. The conversation
 //! answers PAM's first hidden question with the password typed; any other question (a one-time
 //! code, a new password) goes to the screen, and the thread waits for its answer. What PAM
-//! says comes back as it says it. libpam is called directly: six functions and two structs,
-//! where a crate would wrap the same calls in a password-only conversation.
+//! says comes back as it says it. libpam is called directly, as a crate would wrap the same few
+//! calls in a password-only conversation.
 
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
@@ -220,64 +220,4 @@ pub fn check(service: &str, user: &str, first: Option<Secret>, tell: impl Fn(Eve
         (conversation.tell)(Event::Done(outcome));
     });
     Check { answers }
-}
-
-/// The account name the shell runs as.
-pub fn current_user() -> String {
-    user_by_uid(unsafe { libc::getuid() }).map_or_else(|| std::env::var("USER").unwrap_or_default(), |(name, _)| name)
-}
-
-/// A user's account name and full name, by uid.
-pub fn user_by_uid(uid: u32) -> Option<(String, String)> {
-    // SAFETY: getpwuid_r fills `pw` with pointers into `buf`, read before either goes.
-    unsafe {
-        let mut pw: libc::passwd = std::mem::zeroed();
-        let mut found: *mut libc::passwd = ptr::null_mut();
-        let mut buf = vec![0 as c_char; 16 * 1024];
-        if libc::getpwuid_r(uid, &mut pw, buf.as_mut_ptr(), buf.len(), &mut found) != 0 || found.is_null() || pw.pw_name.is_null() {
-            return None;
-        }
-        let name = CStr::from_ptr(pw.pw_name).to_string_lossy().into_owned();
-        let full = if pw.pw_gecos.is_null() {
-            String::new()
-        } else {
-            CStr::from_ptr(pw.pw_gecos).to_string_lossy().split(',').next().unwrap_or("").trim().to_string()
-        };
-        Some((name.clone(), if full.is_empty() { name } else { full }))
-    }
-}
-
-/// The uids of a group's members (both supplementary `gr_mem` and primary `pw_gid` in /etc/passwd).
-pub fn group_members(gid: u32) -> Vec<u32> {
-    let mut uids = Vec::new();
-    unsafe {
-        let mut gr: libc::group = std::mem::zeroed();
-        let mut found: *mut libc::group = ptr::null_mut();
-        let mut buf = vec![0 as c_char; 64 * 1024];
-        if libc::getgrgid_r(gid, &mut gr, buf.as_mut_ptr(), buf.len(), &mut found) == 0 && !found.is_null() && !gr.gr_mem.is_null() {
-            let mut member = gr.gr_mem;
-            while !(*member).is_null() {
-                let mut pw: libc::passwd = std::mem::zeroed();
-                let mut user: *mut libc::passwd = ptr::null_mut();
-                let mut pbuf = vec![0 as c_char; 16 * 1024];
-                if libc::getpwnam_r(*member, &mut pw, pbuf.as_mut_ptr(), pbuf.len(), &mut user) == 0 && !user.is_null() && !uids.contains(&pw.pw_uid) {
-                    uids.push(pw.pw_uid);
-                }
-                member = member.add(1);
-            }
-        }
-    }
-    if let Ok(passwd) = std::fs::read_to_string("/etc/passwd") {
-        for line in passwd.lines() {
-            let mut fields = line.split(':');
-            if let (Some(_), Some(_), Some(uid), Some(pgid)) = (fields.next(), fields.next(), fields.next(), fields.next())
-                && pgid.parse::<u32>() == Ok(gid)
-                && let Ok(uid) = uid.parse::<u32>()
-                && !uids.contains(&uid)
-            {
-                uids.push(uid);
-            }
-        }
-    }
-    uids
 }

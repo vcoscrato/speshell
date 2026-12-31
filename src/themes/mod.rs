@@ -3,6 +3,7 @@
 //! and SPESHELL_FX allow a temporary preview without updating that selection.
 //! A theme with a light version wears it from sunrise to sunset, unless [Appearance] mode
 //! or a switch by hand says otherwise.
+mod apps;
 pub mod controls;
 mod daylight;
 pub mod fx;
@@ -11,6 +12,7 @@ pub mod palette;
 mod skies;
 pub mod wallpaper;
 
+use jiff::{Timestamp, tz::TimeZone};
 use slint::Image;
 use std::{
     cell::{Cell, RefCell},
@@ -19,7 +21,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::core::{Coalesce, Listeners, ipc::Command, launch, paths, settings, watch, windows};
+use crate::clock;
+use crate::core::{
+    Listeners,
+    ipc::{self, Command},
+    settings, watch, windows,
+};
+use crate::notifications::{self, Weight};
 use crate::platform::{self, gl};
 use daylight::Sun;
 use library::{Held, Library, Saved, Version};
@@ -84,15 +92,12 @@ thread_local! {
     static DRAWN: Cell<bool> = const { Cell::new(false) };
     static PREWARM: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
     static REPORTED: RefCell<String> = const { RefCell::new(String::new()) };
-    /// What `write_palette` gives the apps next.
-    static EXPORT: RefCell<(String, bool)> = RefCell::default();
-    static EXPORTING: Coalesce = Coalesce::default();
     static TURN: slint::Timer = slint::Timer::default();
     static MODE: Cell<settings::ThemeMode> = const { Cell::new(settings::ThemeMode::Auto) };
 }
 
 pub fn active() -> Rc<Active> {
-    ACTIVE.with(|a| a.borrow().clone()).expect("themes::start")
+    ACTIVE.with_borrow(Clone::clone).expect("themes::start")
 }
 
 /// Changes whenever `active` does, for what follows the theme every frame.
@@ -106,11 +111,11 @@ fn set_active(active: Active) {
 }
 
 pub fn saved() -> Saved {
-    SAVED.with(|s| s.borrow().clone())
+    SAVED.with_borrow(Clone::clone)
 }
 
 pub fn is_asking() -> bool {
-    ASKED.with(|a| a.borrow().is_some())
+    ASKED.with_borrow(|a| a.is_some())
 }
 
 pub fn on_change(f: impl Fn() + 'static) {
@@ -139,7 +144,7 @@ pub fn draws_wallpaper() -> bool {
 const NO_WALLPAPER: &str = "Speshell doesn't draw the wallpaper: [Appearance] drawWallpaper is false";
 
 fn is_past(time: i64) -> bool {
-    chrono::Local::now().timestamp() >= time
+    Timestamp::now().as_second() >= time
 }
 
 /// The version to wear: the one in the settings, the one held by hand, or the day's.
@@ -196,7 +201,7 @@ fn follow_the_sun(follow: bool) -> Result<(), String> {
         Version::Light => settings::ThemeMode::Light,
         Version::Dark => settings::ThemeMode::Dark,
     })?;
-    SAVED.with(|s| s.borrow_mut().held = None);
+    SAVED.with_borrow_mut(|s| s.held = None);
     follow_day();
     Ok(())
 }
@@ -215,7 +220,7 @@ fn follow_day_with(library: &Library) {
         if !auto {
             return timer.stop();
         }
-        let wait = (Sun::now().until - chrono::Local::now().timestamp()).clamp(1, 6 * 3600);
+        let wait = (Sun::now().until - Timestamp::now().as_second()).clamp(1, 6 * 3600);
         timer.start(slint::TimerMode::SingleShot, Duration::from_secs(wait as u64), follow_day);
     });
 }
@@ -226,10 +231,10 @@ fn publish_versions() {
     let auto = settings::get().appearance.mode == settings::ThemeMode::Auto;
     let (available, light) = (a.has_light, a.version == Version::Light);
     // A version held by hand may be the one the sun's next turn brings, so this is when the other comes.
-    let turn = Sun::next(!light).filter(|_| auto).and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|t| t.with_timezone(&chrono::Local));
+    let turn = Sun::next(!light).filter(|_| auto).and_then(|t| Timestamp::from_second(t).ok()).map(|t| clock::hour(&t.to_zoned_datetime(TimeZone::system())));
     let next = match (turn, light) {
-        (Some(at), true) => format!("Dark at {}", at.format("%H:%M")),
-        (Some(at), false) => format!("Light at {}", at.format("%H:%M")),
+        (Some(at), true) => format!("Dark at {at}"),
+        (Some(at), false) => format!("Light at {at}"),
         (None, true) => "Stays light".into(),
         (None, false) => "Stays dark".into(),
     };
@@ -242,7 +247,7 @@ fn publish_versions() {
 
 fn selection(library: &Library) -> (String, Option<PathBuf>, bool) {
     let saved = saved();
-    let asked = ASKED.with(|a| a.borrow().clone()).or_else(|| std::env::var("SPESHELL_FX").ok().and_then(|n| fx::Theme::named(&n)).map(|t| t.id().to_string()));
+    let asked = ASKED.with_borrow(Clone::clone).or_else(|| std::env::var("SPESHELL_FX").ok().and_then(|n| fx::Theme::named(&n)).map(|t| t.id().to_string()));
     let path = |id: &str| library.wallpaper_for(id, version_of(library.theme(id)), &saved).map(|w| w.path.clone());
     match asked.filter(|id| library.has(id)) {
         Some(id) => (id.clone(), path(&id), false),
@@ -305,7 +310,7 @@ fn wear(library: &Library, instant: bool, again: bool) {
     let (id, wallpaper, selected) = selection(library);
     let theme = library.theme(&id);
     let version = version_of(theme);
-    let worn = ACTIVE.with(|a| a.borrow().as_ref().map(|a| (a.id.clone(), a.version, a.wallpaper.clone())));
+    let worn = ACTIVE.with_borrow(|a| a.as_ref().map(|a| (a.id.clone(), a.version, a.wallpaper.clone())));
     if !again && worn.as_ref().is_some_and(|w| w.0 == id && w.1 == version && w.2 == wallpaper) {
         return;
     }
@@ -321,7 +326,7 @@ fn wear(library: &Library, instant: bool, again: bool) {
     publish_versions();
     show_wallpaper(instant || first, again);
     if selected {
-        export_palette();
+        apps::export();
         report(theme);
     }
     if switched {
@@ -358,8 +363,8 @@ fn wear_palette(p: &palette::Palette, font: &str, instant: bool) {
         };
         let since = Instant::now();
         timer.start(slint::TimerMode::Repeated, Duration::from_millis(8), move || {
-            let t = (since.elapsed().as_secs_f32() / BLEND.as_secs_f32()).min(1.0);
-            show_colors(palette::blend(&from, &to, t * t * (3.0 - 2.0 * t)));
+            let t = since.elapsed().div_duration_f64(BLEND).min(1.0);
+            show_colors(palette::blend(&from, &to, fx::smooth(t) as f32));
             if t >= 1.0 {
                 BLENDING.with(slint::Timer::stop);
             }
@@ -423,7 +428,7 @@ pub fn shuffle(id: &str) -> Result<(), String> {
 /// Wears a theme given whole (used by the greeter).
 pub fn put_on(active: Active) {
     wear_palette(&active.palette, &active.font, true);
-    let switched = ACTIVE.with(|a| a.borrow().is_some());
+    let switched = ACTIVE.with_borrow(|a| a.is_some());
     set_active(active);
     if switched {
         notify_switched();
@@ -456,7 +461,7 @@ fn reply(done: Result<(), String>) -> String {
 }
 
 fn theme_verb(args: &str) -> Option<String> {
-    let (verb, rest) = args.split_once(' ').map_or((args, ""), |(v, r)| (v, r.trim()));
+    let (verb, rest) = ipc::verb(args);
     Some(match verb {
         "" => describe(),
         "get" => saved().theme,
@@ -477,7 +482,7 @@ fn theme_verb(args: &str) -> Option<String> {
 }
 
 fn wallpaper_verb(args: &str) -> Option<String> {
-    let (verb, rest) = args.split_once(' ').map_or((args, ""), |(v, r)| (v, r.trim()));
+    let (verb, rest) = ipc::verb(args);
     Some(match verb {
         "" | "get" => saved().wallpaper,
         "set" if rest.is_empty() => return None,
@@ -539,18 +544,15 @@ pub fn start() {
             follow_day();
         }
     });
-    let state = library::state_path();
-    if let (Some(dir), Some(name)) = (state.parent(), state.file_name()) {
-        watch::file(dir, name.to_os_string(), || {
-            let read = library::read_saved(saved());
-            if read != saved() {
-                let library = Library::scan();
-                ASKED.set(None);
-                keep(&library, reconcile(&library, read, false));
-                wear(&library, false, false);
-            }
-        });
-    }
+    watch::file(&library::state_path(), || {
+        let read = library::read_saved(saved());
+        if read != saved() {
+            let library = Library::scan();
+            ASKED.set(None);
+            keep(&library, reconcile(&library, read, false));
+            wear(&library, false, false);
+        }
+    });
     controls::start();
 }
 
@@ -570,66 +572,6 @@ fn show_wallpaper(instant: bool, force: bool) {
     wallpaper::show(draw.then(|| wallpaper_source(&active)), active.look(), instant, force);
 }
 
-fn export_palette() {
-    EXPORT.set(palette::app_palette(&active().palette));
-    EXPORTING.with(|e| {
-        e.run(async || {
-            let (text, dark) = EXPORT.with_borrow(Clone::clone);
-            if let Err(e) = write_palette(&text, dark).await {
-                crate::notifications::notice("app-themes", "Apps did not take the theme", &e, false, false);
-            }
-        })
-    });
-}
-
-async fn write_palette(text: &str, dark: bool) -> Result<(), String> {
-    let path = paths::data_dir().join("palette.json");
-    if std::fs::read_to_string(&path).is_ok_and(|t| t.trim_end_matches('\n') == text) {
-        return Ok(());
-    }
-    let next = path.with_extension("json.next");
-    std::fs::create_dir_all(paths::data_dir()).and_then(|_| std::fs::write(&next, format!("{text}\n"))).map_err(|e| e.to_string())?;
-    let mode = if dark { "dark" } else { "light" };
-    if launch::has_command("gsettings") {
-        let _ = crate::core::command("gsettings").args(["set", "org.gnome.desktop.interface", "color-scheme", &format!("prefer-{mode}")]).status().await;
-    }
-    let config_home = paths::config_home();
-    if config_home.join("matugen/config.toml").is_file() && launch::has_command("matugen") {
-        let out = crate::core::command("matugen")
-            .arg("json")
-            .arg(&next)
-            .args(["-m", mode, "-q"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .output()
-            .await
-            .map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            let _ = std::fs::remove_file(&next);
-            let errors = strip_escapes(String::from_utf8_lossy(&out.stderr).trim());
-            return Err(if errors.is_empty() { format!("matugen exited with {}", out.status.code().unwrap_or(-1)) } else { errors });
-        }
-    }
-    std::fs::rename(&next, &path).map_err(|e| e.to_string())?;
-    eprintln!("speshell: palette.json: {mode}");
-    Ok(())
-}
-
-fn strip_escapes(text: &str) -> String {
-    let mut out = String::new();
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' && chars.peek() == Some(&'[') {
-            chars.next();
-            while chars.next().is_some_and(|c| c.is_ascii_digit() || c == ';') {}
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 fn report(theme: &library::Theme) {
     if theme.errors.is_empty() {
         return;
@@ -642,7 +584,7 @@ fn report(theme: &library::Theme) {
     REPORTED.set(key);
     let message = format!("Problems in theme '{}'", theme.name);
     slint::Timer::single_shot(Duration::ZERO, move || {
-        crate::notifications::notice("theme", &message, &errors, false, false);
+        notifications::notice("theme", &message, &errors, Weight::Usual);
     });
 }
 

@@ -36,7 +36,3 @@ pub fn check(_: &str, _: &str, _: Option<Secret>, tell: impl Fn(Event) + Send + 
     slint::Timer::single_shot(Duration::from_millis(450), move || tell(Event::Done(Outcome::Success)));
     Check
 }
-
-pub fn current_user() -> String {
-    "you".into()
-}

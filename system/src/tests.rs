@@ -41,7 +41,7 @@ impl Fixture {
         let root = self.root.path();
         let db = alpm::Alpm::new(root.to_str().unwrap(), self.host.home.join("db").to_str().unwrap())?;
         let machine = Machine { db, caches: vec![root.display().to_string()] };
-        Plan::build(&self.host, Config::load(&self.host)?, state, &machine, &remove.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        Plan::build(&self.host, Config::load(&self.host)?, state, &machine, &remove.iter().map(std::string::ToString::to_string).collect::<Vec<_>>())
     }
 }
 

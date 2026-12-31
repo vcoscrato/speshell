@@ -97,6 +97,15 @@ float sdLeaf(vec2 p, float r, float d) {
     return ((p.y - b) * d > p.x * b) ? length(p - vec2(0.0, b)) : length(p - vec2(-d, 0.0)) - r;
 }
 
+// A heart a unit tall, its point at the origin.
+float sdHeart(vec2 p) {
+    p.x = abs(p.x);
+    if (p.x + p.y > 1.0)
+        return length(p - vec2(0.25, 0.75)) - 0.35355;
+    vec2 e = p - vec2(0.0, 1.0), f = p - 0.5 * max(p.x + p.y, 0.0);
+    return sqrt(min(dot(e, e), dot(f, f))) * sign(p.x - p.y);
+}
+
 vec2 boltCorner(float k, float P, float A, float seed) {
     return vec2((k + 0.4 * (hash(vec2(k, seed + 5.0)) - 0.5)) * P,
                 (mod(k, 2.0) * 2.0 - 1.0) * mix(0.3, 1.0, hash(vec2(k, seed))) * A);

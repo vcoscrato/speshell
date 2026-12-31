@@ -10,12 +10,9 @@ use std::{cell::RefCell, io, os::unix::net::UnixStream, path::Path, time::Durati
 use async_io::Async;
 use futures_lite::{AsyncWriteExt, io::BufReader};
 
+use super::http::{MAX_BODY, Response};
 use crate::TailscaleState;
-use crate::core::{
-    Task,
-    http::{MAX_BODY, Response},
-    launch, windows, within,
-};
+use crate::core::{Task, launch, windows, within};
 
 const SOCKET: &str = "/var/run/tailscale/tailscaled.sock";
 /// How long tailscaled has to answer a request (its headers) or finish an error reply.
@@ -57,7 +54,7 @@ thread_local! {
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    STATE.with(|s| f(&mut s.borrow_mut()))
+    STATE.with_borrow_mut(f)
 }
 
 fn backend() -> u64 {
@@ -258,8 +255,8 @@ pub fn describe() -> String {
 }
 
 fn publish() {
-    let state = with(|s| {
-        let state = if let Phase::Up(state) = s.phase { state } else { 0 };
+    let state = backend();
+    let shown = with(|s| {
         let detail = match (&s.switch, state) {
             _ if !s.auth_url.is_empty() => "Finish signing in in your browser",
             (Some(switch), _) if !switch.up => "Disconnecting…",
@@ -277,11 +274,7 @@ fn publish() {
             error: s.error.as_str().into(),
         }
     });
-    windows::publish("network.tailscale", move |w| w.global::<crate::Network>().set_tailscale(state.clone()));
-}
-
-pub fn start() {
-    refresh();
+    windows::publish("network.tailscale", move |w| w.global::<crate::Network>().set_tailscale(shown.clone()));
 }
 
 #[cfg(test)]

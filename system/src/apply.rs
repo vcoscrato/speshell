@@ -136,7 +136,7 @@ impl Plan {
             match change {
                 Change::Group { group, join } if *join == on => run(&mut command(true, "gpasswd", &[if on { "-a" } else { "-d" }, &self.host.user, group]))?,
                 Change::Linger(linger) if *linger == on => {
-                    run(&mut command(true, "loginctl", &[if on { "enable-linger" } else { "disable-linger" }, &self.host.user]))?
+                    run(&mut command(true, "loginctl", &[if on { "enable-linger" } else { "disable-linger" }, &self.host.user]))?;
                 }
                 _ => {}
             }

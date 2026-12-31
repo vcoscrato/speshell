@@ -6,5 +6,8 @@ const float BAND = 16.0;
 const int SLOTS = 8;
 const float REACH = 16.0;
 
+// A fork's texel or an ember's.
+vec4 traits(sampler2D tear, int i) { return texelFetch(tear, ivec2(i, 1), 0); }
+
 // How far each half is flung, `split` of the way through.
 float gapAt(float split) { return size.x * 0.72 * pow(split, 2.1); }

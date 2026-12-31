@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use crate::core::{ipc, paths};
+use crate::core::{ipc, paths, settings};
 
 static NAME: OnceLock<String> = OnceLock::new();
 
@@ -137,7 +137,7 @@ fn config_invalid() -> bool {
     if !matches!(ask("config status"), Reply::Answer(s) if s == "invalid") {
         return false;
     }
-    eprintln!("{}: config.ini is invalid, so Speshell is stopped until it is fixed: {}", name(), paths::config_dir().join("config.ini").display());
+    eprintln!("{}: config.ini is invalid, so Speshell is stopped until it is fixed: {}", name(), settings::path().display());
     true
 }
 

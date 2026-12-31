@@ -4,7 +4,15 @@ import { Pressable } from "../components/controls.slint";
 
 export enum LauncherScope { all, apps, windows, clipboard, tools, themes, wallpapers, commands }
 
-export struct LauncherSection { scope: LauncherScope, name: string, icon: string }
+export struct LauncherSection { scope: LauncherScope, icon: string }
+
+export global Scopes {
+    public pure function title(scope: LauncherScope) -> string {
+        return scope == LauncherScope.apps ? "Apps" : scope == LauncherScope.windows ? "Windows" : scope == LauncherScope.clipboard ? "Clipboard"
+            : scope == LauncherScope.tools ? "Tools" : scope == LauncherScope.themes ? "Themes" : scope == LauncherScope.wallpapers ? "Wallpapers"
+            : scope == LauncherScope.commands ? "Commands" : "";
+    }
+}
 
 export component Sections inherits Rectangle {
     in property <[LauncherSection]> items;
@@ -22,7 +30,7 @@ export component Sections inherits Rectangle {
         x: mod(i, root.columns) * self.width; y: floor(i / root.columns) * root.stride;
         width: root.width / root.columns; height: root.stride;
         control := Pressable {
-            width: 100%; height: 100%; focusable: false; accessible-role: button; accessible-label: item.name;
+            width: 100%; height: 100%; focusable: false; accessible-role: button; accessible-label: Scopes.title(item.scope);
             clicked => { root.choose(i); }
             Rectangle {
                 width: min(control.width - Theme.spacing-tiny, 104px * Theme.text-scale); height: control.height - Theme.spacing-medium;
@@ -31,7 +39,7 @@ export component Sections inherits Rectangle {
                 VerticalLayout {
                     alignment: center; spacing: 5px;
                     Icon { cross-axis-self-alignment: center; name: item.icon; size: 22px; tint: root.highlighted == i ? Theme.highlight : Theme.text; }
-                    Label { role: LabelRole.caption; text: item.name; horizontal-alignment: center; font-weight: 600; color: root.highlighted == i ? Theme.highlight : Theme.text; }
+                    Label { role: LabelRole.caption; text: Scopes.title(item.scope); horizontal-alignment: center; font-weight: 600; color: root.highlighted == i ? Theme.highlight : Theme.text; }
                 }
             }
         }

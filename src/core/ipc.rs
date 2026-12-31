@@ -12,7 +12,7 @@ use std::{
 use async_io::Async;
 use futures_lite::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, io::BufReader};
 
-use crate::core::{paths, pss_kb, settings, windows, within};
+use crate::core::{paths, settings, windows, within};
 
 /// A part of the shell that answers `speshell msg NAME ARGS`.
 pub struct Command {
@@ -56,6 +56,14 @@ pub fn switch(args: &str, on: bool, set: impl FnOnce(bool) -> Result<(), String>
     Some(set(want).map_or_else(|e| format!("error: {e}"), |()| word(want)))
 }
 
+/// The shell's proportional set size, in KB.
+fn pss_kb() -> u64 {
+    std::fs::read_to_string("/proc/self/smaps_rollup")
+        .ok()
+        .and_then(|s| s.lines().find(|l| l.starts_with("Pss:")).and_then(|l| l.split_whitespace().nth(1)?.parse().ok()))
+        .unwrap_or(0)
+}
+
 const PSS: Command = Command::new("pss", "", |_| Some(pss_kb().to_string())).early();
 #[cfg(feature = "diagnostics")]
 const FRAMES: Command = Command::new("frames", "", |_| Some(crate::platform::frames::report())).early();
@@ -77,7 +85,7 @@ pub const COMMANDS: &[Command] = &[
     crate::notes::COMMAND,
     crate::lock::COMMAND,
     crate::bar::panels::COMMAND,
-    crate::bar::panels::DASHBOARD,
+    crate::bar::dashboard::COMMAND,
     crate::clock::timers::COMMAND,
     crate::tools::COMMAND,
     crate::display::BRIGHTNESS,
@@ -198,8 +206,14 @@ async fn serve(stream: Async<UnixStream>) {
     within(Duration::from_secs(3), (&stream).write_all(answer.as_bytes())).await;
 }
 
+/// A command's first word, and the rest of it.
+pub fn verb(args: &str) -> (&str, &str) {
+    let args = args.trim();
+    args.split_once(char::is_whitespace).map_or((args, ""), |(verb, rest)| (verb, rest.trim_start()))
+}
+
 pub fn dispatch(line: &str) -> String {
-    let (name, args) = line.split_once(' ').map_or((line, ""), |(name, args)| (name, args.trim_start()));
+    let (name, args) = verb(line);
     let ready = settings::phase() == settings::Phase::Valid;
     let known = COMMANDS.iter().filter(|c| c.early || ready);
     if let Some(c) = known.clone().find(|c| c.name == name) {

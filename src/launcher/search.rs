@@ -1,7 +1,9 @@
 //! Search providers, `!` commands, configured bangs, `?` web search, and async icon loading.
 
 use std::{
+    borrow::Borrow,
     collections::{HashMap, HashSet},
+    hash::Hash,
     path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
@@ -11,12 +13,12 @@ use slint::{Image, Model, ModelRc, VecModel};
 
 use super::{
     actions,
-    apps::{self, Extra},
     asks::{self, Run},
     calc,
     preview::Picture,
+    rank::{self, Extra, Terms},
 };
-use crate::core::{compositor, icon_theme, paths, settings};
+use crate::core::{apps, compositor, icon_theme, paths, pictures::Decoded, settings};
 use crate::themes::{
     self,
     fx::Look,
@@ -67,6 +69,26 @@ pub(super) enum Action {
     NonActivatable,
 }
 
+impl Action {
+    /// What its button says, where the row has nothing better.
+    fn verb(&self) -> &'static str {
+        match self {
+            Action::CalcCopy(_) => "Copy",
+            Action::Web(_) => "Search",
+            Action::Window(_) | Action::Hidden(_) => "Switch",
+            Action::Terminal(_) => "Run",
+            Action::Complete(_) => "Complete",
+            _ => "Open",
+        }
+    }
+
+    /// Whether a title is enough to know what this opens.
+    fn speaks_for_itself(&self) -> bool {
+        use Action::{App, Dashboard, NewTimer, Note, Panel, ShowTheme, Theme, Tool};
+        matches!(self, App(_) | Tool { .. } | NewTimer | Panel(_) | Dashboard | Note(_) | Theme(_) | ShowTheme(_))
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Entry {
     /// What the preview shows large.
@@ -78,7 +100,6 @@ pub(super) struct Entry {
     pub completion: Option<String>,
     /// The icon theme's name for the row's icon, loaded once the row shows.
     icon_name: String,
-    badge: &'static str,
 }
 
 /// A built-in `!` command: what finds it, and what it does.
@@ -90,6 +111,47 @@ struct CommandSpec {
     icon: &'static str,
     keywords: &'static str,
     action: Action,
+}
+
+/// A map that keeps the `CAP` entries used last.
+struct Lru<K, V, const CAP: usize> {
+    map: HashMap<K, (V, u64)>,
+    clock: u64,
+}
+
+impl<K, V, const CAP: usize> Default for Lru<K, V, CAP> {
+    fn default() -> Self {
+        Self { map: HashMap::new(), clock: 0 }
+    }
+}
+
+impl<K: Hash + Eq, V, const CAP: usize> Lru<K, V, CAP> {
+    pub fn get<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+    {
+        self.clock += 1;
+        let clock = self.clock;
+        self.map.get_mut(key).map(|(value, used)| {
+            *used = clock;
+            &*value
+        })
+    }
+
+    pub fn insert(&mut self, key: K, value: V) {
+        if self.map.len() >= CAP
+            && !self.map.contains_key(&key)
+            && let Some(oldest) = self.map.values().map(|(_, used)| *used).min()
+        {
+            self.map.retain(|_, (_, used)| *used != oldest);
+        }
+        self.clock += 1;
+        self.map.insert(key, (value, self.clock));
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
 }
 
 pub(super) type ResultRow = (LauncherResult, Entry);
@@ -104,6 +166,8 @@ struct Parent {
 #[derive(Default)]
 pub(super) struct Search {
     pub apps: Rc<Vec<apps::App>>,
+    /// What finds each of them.
+    terms: Vec<Terms>,
     pub windows: Vec<compositor::Window>,
     pub usage: HashMap<String, f64>,
     pub shown: Vec<Entry>,
@@ -112,14 +176,14 @@ pub(super) struct Search {
     parent: Option<Parent>,
     commands: Vec<CommandSpec>,
     extras: Vec<Extra>,
-    /// What the notes say, read once a search is long enough to look in them: each line as `apps::lower` has it.
+    /// What the notes say, read once a search is long enough to look in them: each line as `rank::lower` has it.
     written: Option<Vec<(String, crate::notes::Line)>>,
     /// The row that waits for a second Enter, and since when.
     asked: Option<(usize, Instant)>,
     library: Library,
     /// The section indexed only while it shows (Clipboard, Themes or Wallpapers), if one is.
     indexed: Option<Scope>,
-    icons: apps::Lru<String, Option<Image>, ICON_CACHE_MAX>,
+    icons: Lru<String, Option<Image>, ICON_CACHE_MAX>,
     pending_icons: HashSet<String>,
 }
 
@@ -127,30 +191,22 @@ fn url_from_template(template: &str, query: &str) -> String {
     template.replace("{query}", &paths::url_encoded(query))
 }
 
-pub(super) fn row(title: &str, subtitle: &str, symbol: &str, badge: &'static str, action: Action) -> ResultRow {
+pub(super) fn row(title: &str, subtitle: &str, symbol: &str, action: Action) -> ResultRow {
     let result = LauncherResult {
         title: title.into(),
         subtitle: subtitle.into(),
         symbol: symbol.into(),
-        primary: match (badge, &action) {
-            (_, Action::Complete(_)) => "Complete",
-            ("WINDOW", _) => "Switch",
-            ("COMMAND", _) => "Run",
-            ("WEB", _) => "Search",
-            ("CALC", _) => "Copy",
-            _ => "Open",
-        }
-        .into(),
+        primary: action.verb().into(),
         bold: matches!(action, Action::CalcCopy(_)),
         activatable: !matches!(action, Action::NonActivatable),
         ..Default::default()
     };
-    (result, Entry { action, face: None, picture: None, thumbnail: None, completion: None, icon_name: String::new(), badge })
+    (result, Entry { action, face: None, picture: None, thumbnail: None, completion: None, icon_name: String::new() })
 }
 
 /// A row with an icon of the icon theme, or the apps glyph until that loads.
-fn themed_row(title: &str, subtitle: &str, icon: &str, badge: &'static str, action: Action) -> ResultRow {
-    let (result, entry) = row(title, subtitle, "apps", badge, action);
+fn themed_row(title: &str, subtitle: &str, icon: &str, action: Action) -> ResultRow {
+    let (result, entry) = row(title, subtitle, "apps", action);
     (result, Entry { icon_name: icon.into(), ..entry })
 }
 
@@ -164,14 +220,14 @@ fn simplify_rows(rows: &mut [ResultRow]) {
         }
     }
     for (row, entry) in rows {
-        if row.activatable && !row.busy && !duplicates.contains(&row.title) && matches!(entry.badge, "APP" | "TOOLS" | "PANELS" | "NOTES" | "THEMES") {
+        if row.activatable && !row.busy && !duplicates.contains(&row.title) && entry.action.speaks_for_itself() {
             row.subtitle = Default::default();
         }
     }
 }
 
 fn command_row(spec: &CommandSpec) -> ResultRow {
-    let (res, mut entry) = row(&spec.title, &format!("!{} · {}", spec.bang, spec.detail), spec.icon, "ACTION", spec.action.clone());
+    let (res, mut entry) = row(&spec.title, &format!("!{} · {}", spec.bang, spec.detail), spec.icon, spec.action.clone());
     entry.completion = Some(format!("!{}", spec.bang));
     (res, entry)
 }
@@ -180,26 +236,28 @@ fn command_entries(config: &settings::Launcher, commands: &[CommandSpec]) -> Vec
     let mut extras = Vec::new();
     for cmd in commands {
         let (scope, pair) = if matches!(cmd.action, Action::System(_)) {
-            (Scope::Commands, row(&cmd.title, &cmd.detail, cmd.icon, "COMMAND", cmd.action.clone()))
+            let (mut result, entry) = row(&cmd.title, &cmd.detail, cmd.icon, cmd.action.clone());
+            result.primary = "Run".into();
+            (Scope::Commands, (result, entry))
         } else {
             (Scope::All, command_row(cmd))
         };
         extras.push(Extra::new(scope, pair, format!("command:{}", cmd.bang), &cmd.title, cmd.bang, cmd.keywords, 0.0));
     }
     for (name, command) in &config.commands {
-        let pair = row(name, command, "command", "COMMAND", Action::Terminal(command.clone()));
+        let pair = row(name, command, "command", Action::Terminal(command.clone()));
         extras.push(Extra::new(Scope::Commands, pair, format!("terminal:{name}"), name, "", "terminal", 0.0));
     }
     extras
 }
 
 fn web_row(title: &str, subtitle: &str, url: String) -> ResultRow {
-    row(title, subtitle, "web-search", "WEB", Action::Web(url))
+    row(title, subtitle, "web-search", Action::Web(url))
 }
 
 fn bang_row(name: &str) -> ResultRow {
     let completion = format!("!{name} ");
-    let (res, mut entry) = row(&format!("!{name}"), "Type a search for this site · Tab to complete", "web-search", "WEB", Action::Complete(completion.clone()));
+    let (res, mut entry) = row(&format!("!{name}"), "Type a search for this site · Tab to complete", "web-search", Action::Complete(completion.clone()));
     entry.completion = Some(completion);
     (res, entry)
 }
@@ -347,11 +405,12 @@ impl Search {
     pub fn open(&mut self, window: &LauncherWindow) {
         let apps = apps::index();
         if !Rc::ptr_eq(&apps, &self.apps) {
+            self.terms = apps.iter().map(Terms::of).collect();
             self.apps = apps;
             self.icons.clear();
             self.pending_icons.clear();
         }
-        self.usage = apps::usage();
+        self.usage = rank::usage();
         self.windows.clear();
         self.extras.clear();
         self.parent = None;
@@ -391,17 +450,16 @@ impl Search {
         self.extras.extend(actions::notes());
         self.extras.extend(actions::theme_finds(&self.library));
         self.extras.extend(asks::all());
-        let has = |scope| self.commands.iter().any(|c| matches!(c.action, Action::Browse(s) if s == scope));
         let sections = [
-            (Scope::Apps, "Apps", "apps", true),
-            (Scope::Windows, "Windows", "copy", true),
-            (Scope::Clipboard, "Clipboard", "clipboard", has(Scope::Clipboard)),
-            (Scope::Tools, "Tools", "tools", true),
-            (Scope::Themes, "Themes", "palette", true),
-            (Scope::Commands, "Commands", "command", true),
+            (Scope::Apps, "apps"),
+            (Scope::Windows, "copy"),
+            (Scope::Clipboard, "clipboard"),
+            (Scope::Tools, "tools"),
+            (Scope::Themes, "palette"),
+            (Scope::Commands, "command"),
         ];
-        let sections: Vec<_> =
-            sections.into_iter().filter(|s| s.3).map(|(scope, name, icon, _)| LauncherSection { scope, name: name.into(), icon: icon.into() }).collect();
+        let there = |scope| scope != Scope::Clipboard || crate::clipboard::available();
+        let sections: Vec<_> = sections.into_iter().filter(|s| there(s.0)).map(|(scope, icon)| LauncherSection { scope, icon: icon.into() }).collect();
         window.set_sections(ModelRc::from(Rc::new(VecModel::from(sections))));
         window.set_nested(self.parent.is_some());
         for (name, _) in &settings::get().launcher.bangs {
@@ -504,12 +562,12 @@ impl Search {
             let workspace = if w.scratchpad { "Scratchpad".into() } else { format!("Workspace {}", w.workspace) };
             let id = app.map(|a| a.id.clone()).unwrap_or_else(|| format!("window:{}", w.app_id));
             let (title, subtitle) = if w.title.is_empty() { (name, workspace) } else { (w.title.as_str(), format!("{name}  ·  {workspace}")) };
-            let row = themed_row(title, &subtitle, app.map_or(&w.app_id, |a| &a.icon), "WINDOW", Action::Window(index));
+            let row = themed_row(title, &subtitle, app.map_or(&w.app_id, |a| &a.icon), Action::Window(index));
             self.extras.push(Extra::new(Scope::Windows, row, id, name, &w.title, &w.app_id, 1.0 + 1.0 / (index as f64 + 1.0)));
         }
         for index in crate::bar::tray::hidden_apps(&self.apps, &self.windows) {
             let app = &self.apps[index];
-            let row = themed_row(&app.name, "Hidden in the tray", &app.icon, "WINDOW", Action::Hidden(index));
+            let row = themed_row(&app.name, "Hidden in the tray", &app.icon, Action::Hidden(index));
             self.extras.push(Extra::new(Scope::Windows, row, app.id.clone(), &app.name, "", "", 1.0));
         }
         if window.get_scope() != Scope::All || !self.query.trim().is_empty() {
@@ -517,11 +575,11 @@ impl Search {
         }
     }
 
-    pub fn finish_icons(&mut self, decoded: Vec<(String, Option<icon_theme::Decoded>)>) -> bool {
+    pub fn finish_icons(&mut self, decoded: Vec<(String, Option<Decoded>)>) -> bool {
         let mut arrived = HashMap::new();
         for (name, dec) in decoded {
             self.pending_icons.remove(&name);
-            let img = dec.and_then(icon_theme::Decoded::into_image);
+            let img = dec.and_then(Decoded::into_image);
             self.icons.insert(name.clone(), img.clone());
             if let Some(img) = img {
                 arrived.insert(name, img);
@@ -543,13 +601,13 @@ impl Search {
         updated
     }
 
-    fn hit(&mut self, hit: apps::Hit, to_fetch: &mut Vec<String>) -> ResultRow {
+    fn hit(&mut self, hit: rank::Hit, to_fetch: &mut Vec<String>) -> ResultRow {
         let (mut result, entry) = match hit {
-            apps::Hit::App(i) => {
+            rank::Hit::App(i) => {
                 let app = &self.apps[i];
-                themed_row(&app.name, &app.subtitle, &app.icon, "APP", Action::App(i))
+                themed_row(&app.name, &app.subtitle, &app.icon, Action::App(i))
             }
-            apps::Hit::Extra(i) => self.extras[i].row.clone(),
+            rank::Hit::Extra(i) => self.extras[i].row.clone(),
         };
         let icon = &entry.icon_name;
         if !icon.is_empty() {
@@ -564,14 +622,14 @@ impl Search {
     }
 
     fn matches(&mut self, scope: Scope, query: &str, to_fetch: &mut Vec<String>) -> Vec<ResultRow> {
-        let apps = if matches!(scope, Scope::All | Scope::Apps) { self.apps.as_slice() } else { &[] };
+        let (apps, terms): (&[_], &[_]) = if matches!(scope, Scope::All | Scope::Apps) { (&self.apps, &self.terms) } else { (&[], &[]) };
         let browsing = query.is_empty() && !matches!(scope, Scope::All | Scope::Apps);
         let hits = if browsing || scope == Scope::Clipboard {
             // Browsing keeps the catalog's order, the active theme first, and a search of the clipboard the history's.
-            let words = apps::words(query);
-            self.extras.iter().enumerate().filter(|(_, e)| e.scope == scope && e.contains(&words)).map(|(i, _)| apps::Hit::Extra(i)).collect()
+            let words = rank::words(query);
+            self.extras.iter().enumerate().filter(|(_, e)| e.scope == scope && e.contains(&words)).map(|(i, _)| rank::Hit::Extra(i)).collect()
         } else {
-            apps::search_with_extras(apps, &self.extras, query, &self.usage, 100, |of| {
+            rank::search_with_extras(apps, terms, &self.extras, query, &self.usage, 100, |of| {
                 if scope == Scope::All { !query.is_empty() && !matches!(of, Scope::Clipboard | Scope::Themes | Scope::Wallpapers) } else { of == scope }
             })
         };
@@ -593,9 +651,9 @@ impl Search {
         }
         match calc::evaluate(trimmed) {
             calc::CalcResult::Ok { expression, result } => {
-                return vec![row(&result, &format!("{expression}  ·  Enter to copy"), "calculator", "CALC", Action::CalcCopy(result.clone()))];
+                return vec![row(&result, &format!("{expression}  ·  Enter to copy"), "calculator", Action::CalcCopy(result.clone()))];
             }
-            calc::CalcResult::Err { error } => return vec![row("Invalid expression", &error, "alert", "CALC", Action::NonActivatable)],
+            calc::CalcResult::Err { error } => return vec![row("Invalid expression", &error, "alert", Action::NonActivatable)],
             calc::CalcResult::NotCandidate => {}
         }
         let mut hits = self.matches(scope, trimmed, to_fetch);
@@ -610,13 +668,13 @@ impl Search {
     /// The first lines of the notes with these words, after everything found by its name.
     fn note_lines(&mut self, query: &str) -> Vec<ResultRow> {
         const MOST: usize = 5;
-        let words = apps::words(query);
-        if apps::letters(&words) < apps::ENOUGH {
+        let words = rank::words(query);
+        if rank::letters(&words) < rank::ENOUGH {
             return Vec::new();
         }
-        let read = || crate::notes::lines().map(|line| (apps::lower(&line.said), line)).collect();
-        let found = self.written.get_or_insert_with(read).iter().filter(|(text, _)| apps::begins_each(text, &words));
-        found.take(MOST).map(|(_, line)| row(&line.said, &format!("In {}", line.note), "notes", "LINE", Action::NoteLine(line.clone()))).collect()
+        let read = || crate::notes::lines().map(|line| (rank::lower(&line.said), line)).collect();
+        let found = self.written.get_or_insert_with(read).iter().filter(|(text, _)| rank::begins_each(text, &words));
+        found.take(MOST).map(|(_, line)| row(&line.said, &format!("In {}", line.note), "notes", Action::NoteLine(line.clone()))).collect()
     }
 
     pub fn run(&mut self, query: &str, window: &LauncherWindow) {
@@ -658,11 +716,11 @@ mod tests {
     #[test]
     fn compact_results_keep_disambiguation_and_errors() {
         let mut rows = [
-            row("Files", "Browse files", "folder", "APP", Action::App(0)),
-            row("Editor", "Text", "apps", "APP", Action::App(1)),
-            row("Editor", "Code", "apps", "APP", Action::App(2)),
-            row("Unavailable", "Missing executable", "alert", "TOOLS", Action::NonActivatable),
-            row("Run", "echo 42", "command", "COMMAND", Action::Terminal("echo 42".into())),
+            row("Files", "Browse files", "folder", Action::App(0)),
+            row("Editor", "Text", "apps", Action::App(1)),
+            row("Editor", "Code", "apps", Action::App(2)),
+            row("Unavailable", "Missing executable", "alert", Action::NonActivatable),
+            row("Run", "echo 42", "command", Action::Terminal("echo 42".into())),
         ];
         simplify_rows(&mut rows);
         assert_eq!(rows.map(|(r, _)| r.subtitle.to_string()), ["", "Text", "Code", "Missing executable", "echo 42"]);
@@ -687,9 +745,9 @@ mod tests {
 
     #[test]
     fn sections_use_the_global_index_without_leaking_other_results() {
-        let tool = row("Screenshot", "", "screenshot", "TOOLS", Action::NewTimer);
-        let panel = row("Display settings", "", "display", "PANELS", Action::Panel(PanelName::Display));
-        let theme = row("Fire", "", "palette", "THEMES", Action::Theme("fire".into()));
+        let tool = row("Screenshot", "", "screenshot", Action::NewTimer);
+        let panel = row("Display settings", "", "display", Action::Panel(PanelName::Display));
+        let theme = row("Fire", "", "palette", Action::Theme("fire".into()));
         let mut search = Search {
             extras: vec![
                 Extra::new(Scope::Tools, tool, "capture".into(), "Screenshot", "", "snapshot", 0.0),

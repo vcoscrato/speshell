@@ -1,5 +1,5 @@
 import { Theme } from "../components/theme.slint";
-import { Icon, Label, LabelRole, Chip, Surface, Shadow } from "../components/base.slint";
+import { Icon, Label, LabelRole, Chip, Popping, Surface, Shadow } from "../components/base.slint";
 import { Slider } from "../components/controls.slint";
 
 export struct OsdState {
@@ -27,11 +27,8 @@ export component OsdWindow inherits Window {
     widest := Label { visible: false; role: LabelRole.display; font-size: Theme.lettered(18px); text: "100"; }
     background: transparent; default-font-family: Theme.font-family; preferred-width: Theme.panel-width + Shadow.room * 2;
     preferred-height: 72px + Shadow.room * 2;
-    Rectangle {
-        x: Shadow.room; y: Shadow.room; width: parent.width - Shadow.room * 2; height: parent.height - Shadow.room * 2;
-        opacity: root.shown ? 1 : 0; transform-scale: root.shown ? 1 : 0.96;
-        animate opacity { duration: root.shown ? Theme.anim : Theme.anim-exit; easing: root.shown ? ease-out : ease-in; }
-        animate transform-scale { duration: root.shown ? Theme.anim : Theme.anim-exit; easing: root.shown ? ease-out-back : ease-in; }
+    Popping {
+        shown: root.shown;
         // The rest stands on it, not in it: a knob may reach over its edge.
         Surface { radius: 26px; }
         TouchArea {

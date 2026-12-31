@@ -7,7 +7,7 @@ use std::{
 };
 
 use slint::ComponentHandle;
-use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
+use smithay_client_toolkit::shell::wlr_layer::Layer;
 
 use crate::FxWindow;
 use crate::core::{
@@ -16,14 +16,14 @@ use crate::core::{
 };
 use crate::platform::{self, LayerSpec, gl};
 use crate::themes::{
-    fx::{self, Copy, Effect, Frame, Look, Rect, Shader, Texture, gpu, host::HostHandle},
+    fx::{self, Copy, Effect, Frame, Look, Shader, Texture, gpu, host::HostHandle},
     palette::{Palette, mix},
 };
 
 const FADE: f64 = 0.35;
 
 /// What a wallpaper shows: a picture, or Speshell's default in a theme's colors.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Source {
     File(PathBuf),
     Default([u8; 3], [u8; 3], [u8; 3]),
@@ -116,7 +116,7 @@ impl Effect for Change {
     }
 
     fn render(&mut self, frame: &Frame) {
-        frame.replace(Copy { source: self.incoming.nearest() }.at(Rect::new(0.0, 0.0, frame.size.0, frame.size.1)));
+        frame.replace(Copy { source: self.incoming.nearest() }.at(frame.whole()));
         if !self.transition.finished() {
             self.transition.render(frame);
         }
@@ -153,9 +153,9 @@ impl Effect for Fade {
     }
 
     fn render(&mut self, frame: &Frame) {
-        let t = (self.clock.clock / FADE).min(1.0) as f32;
-        let old = Copy { source: self.outgoing.nearest() }.at(Rect::new(0.0, 0.0, frame.size.0, frame.size.1));
-        frame.draw(old.opacity(1.0 - t * t * (3.0 - 2.0 * t)));
+        let t = (self.clock.clock / FADE).min(1.0);
+        let old = Copy { source: self.outgoing.nearest() }.at(frame.whole());
+        frame.draw(old.opacity(1.0 - fx::smooth(t) as f32));
     }
 
     fn animating(&self) -> bool {
@@ -194,8 +194,7 @@ impl Drop for Screen {
         p.effect = None;
         p.release();
         drop(p);
-        let _ = self.window.hide();
-        platform::release(self.window.window());
+        crate::core::windows::close(self.window.window());
     }
 }
 
@@ -216,7 +215,7 @@ fn start() {
     // before the event loop tears down their thread-local state.
     platform::on_exit(|| {
         SAFETY.set(None);
-        SCREENS.with(|s| s.borrow_mut().clear());
+        SCREENS.with_borrow_mut(|s| s.clear());
     });
     platform::on_wallpaper_shown(|output| {
         if let Some(screen) = screen(output) {
@@ -226,13 +225,13 @@ fn start() {
     });
     platform::on_outputs_changed(|| {
         let outputs: Vec<String> = platform::outputs();
-        SCREENS.with(|s| s.borrow_mut().retain(|s| outputs.contains(&s.output)));
+        SCREENS.with_borrow_mut(|s| s.retain(|s| outputs.contains(&s.output)));
         settle();
     });
 }
 
 fn screen(output: &str) -> Option<Rc<Screen>> {
-    SCREENS.with(|s| s.borrow().iter().find(|s| s.output == output).cloned())
+    SCREENS.with_borrow(|s| s.iter().find(|s| s.output == output).cloned())
 }
 
 /// Shows `source` on every screen, playing a transition unless `instant`, no effects, or speed is 0.
@@ -254,11 +253,11 @@ pub fn show(source: Option<Source>, look: Option<Look>, instant: bool, force: bo
     ASKED.set(asked);
     PENDING.set(Some(source.clone()));
     let outputs: Vec<String> = platform::outputs();
-    SCREENS.with(|s| s.borrow_mut().retain(|s| outputs.contains(&s.output)));
+    SCREENS.with_borrow_mut(|s| s.retain(|s| outputs.contains(&s.output)));
     for output in outputs {
         let screen = screen(&output).unwrap_or_else(|| {
             let made = make_screen(&output);
-            SCREENS.with(|s| s.borrow_mut().push(made.clone()));
+            SCREENS.with_borrow_mut(|s| s.push(made.clone()));
             made
         });
         screen.asked.set(asked);
@@ -320,16 +319,7 @@ fn finish(screen: &Screen) {
 }
 
 fn make_screen(output: &str) -> Rc<Screen> {
-    let spec = LayerSpec {
-        namespace: "speshell-wallpaper".into(),
-        layer: Layer::Background,
-        anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-        exclusive_zone: -1,
-        keyboard: KeyboardInteractivity::None,
-        input: false,
-        output: Some(output.to_string()),
-        ..LayerSpec::default()
-    };
+    let spec = LayerSpec { layer: Layer::Background, input: false, ..LayerSpec::over("speshell-wallpaper", output) };
     // The change covers the whole window, drawn over it once Slint has cleared it.
     let window = platform::with_spec(spec, || FxWindow::new().expect("wallpaper window"));
     let picture = Rc::new(RefCell::new(fx::Picture::<Option<Change>>::overlay(None)));
@@ -340,9 +330,7 @@ fn make_screen(output: &str) -> Rc<Screen> {
         picture.clone(),
         move |p| {
             if let Some(w) = fits.upgrade() {
-                let scale = w.window().scale_factor();
-                let size = w.window().size().to_logical(scale);
-                p.fit(size.width, size.height, scale);
+                p.fit_window(w.window());
             }
         },
         move |p| {
@@ -366,18 +354,18 @@ fn make_screen(output: &str) -> Rc<Screen> {
 }
 
 fn settle() {
-    let screens = SCREENS.with(|s| s.borrow().clone());
+    let screens = SCREENS.with_borrow(Clone::clone);
     if screens.iter().all(|s| s.covered())
         && let Some(source) = PENDING.take()
     {
         platform::set_wallpaper(Some(source));
         screens.iter().for_each(|s| s.shown.set(false));
     }
-    if PENDING.with(|p| p.borrow().is_some()) {
+    if PENDING.with_borrow(|p| p.is_some()) {
         return;
     }
-    SCREENS.with(|s| s.borrow_mut().retain(|s| !(s.ended() && s.shown.get())));
-    if SCREENS.with(|s| s.borrow().is_empty()) {
+    SCREENS.with_borrow_mut(|s| s.retain(|s| !(s.ended() && s.shown.get())));
+    if SCREENS.with_borrow(|s| s.is_empty()) {
         SAFETY.set(None);
         if crate::themes::effects_can_draw() {
             gl::make_current();
@@ -390,10 +378,10 @@ fn end_all() {
     if let Some(source) = PENDING.take() {
         platform::set_wallpaper(Some(source));
     }
-    SCREENS.with(|s| s.borrow_mut().clear());
+    SCREENS.with_borrow_mut(|s| s.clear());
     SAFETY.set(None);
 }
 
 pub fn playing() -> usize {
-    SCREENS.with(|s| s.borrow().len())
+    SCREENS.with_borrow(|s| s.len())
 }

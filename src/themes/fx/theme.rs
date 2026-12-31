@@ -6,7 +6,6 @@ pub struct Painting {
     /// The version it is for, light or dark; empty for both.
     pub version: &'static str,
     pub name: &'static str,
-    pub shader: &'static str,
     /// The part of it over the weather: its left, top and width, across a painting 1920 wide.
     pub weather: (u32, u32, u32),
 }
@@ -52,15 +51,8 @@ macro_rules! themes {
                 match self { $(Self::$variant => &[$(fx::theme::Painting {
                     version: concat!($(stringify!($version))?),
                     name: $painting,
-                    shader: include_str!(concat!(stringify!($module), "/shaders/", $painting, ".frag")),
                     weather: $weather,
                 }),+]),+ }
-            }
-
-            /// The shader of the skies over its clock and launcher.
-            #[cfg(feature = "paint")]
-            pub fn sky(self) -> &'static str {
-                match self { $(Self::$variant => include_str!(concat!(stringify!($module), "/shaders/sky.frag"))),+ }
             }
 
             /// The colors it mixes for itself.

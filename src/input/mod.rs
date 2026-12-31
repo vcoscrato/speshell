@@ -1,6 +1,6 @@
 //! Keyboard layouts and the touchpad switch, as the compositor keeps them.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
 
 use slint::{ModelRc, VecModel};
 
@@ -12,7 +12,7 @@ use crate::{KeyboardLayout, PanelName};
 #[derive(Default, PartialEq, Debug)]
 struct Devices {
     touchpads: Vec<String>,
-    layouts: Vec<(String, String)>,
+    layouts: Vec<KeyboardLayout>,
     active_index: usize,
 }
 
@@ -21,7 +21,6 @@ struct State {
     xkb_names: HashMap<String, String>,
     devices: Devices,
     touchpad_disabled: bool,
-    instance: String,
     refresh_timer: slint::Timer,
     coalesce: Coalesce,
 }
@@ -31,7 +30,7 @@ thread_local! {
     static LAYOUT_MODEL: Rc<VecModel<KeyboardLayout>> = Rc::new(VecModel::default());
 }
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
-    STATE.with(|s| f(&mut s.borrow_mut()))
+    STATE.with_borrow_mut(f)
 }
 
 fn parse_xkb_names(text: &str) -> HashMap<String, String> {
@@ -74,7 +73,7 @@ fn named(d: &compositor::Devices, xkb: &HashMap<String, String>) -> Devices {
             } else {
                 xkb.get(layout).cloned().unwrap_or_else(|| code.clone())
             };
-            (code, name)
+            KeyboardLayout { code: code.into(), name: name.into() }
         })
         .collect();
     Devices { touchpads: d.touchpads.clone(), layouts, active_index: d.active }
@@ -82,9 +81,9 @@ fn named(d: &compositor::Devices, xkb: &HashMap<String, String>) -> Devices {
 
 fn publish() {
     let (rows, active_index) = with(|s| {
-        let rows: Vec<KeyboardLayout> = s.devices.layouts.iter().map(|(c, n)| KeyboardLayout { code: c.as_str().into(), name: n.as_str().into() }).collect();
-        let idx = if rows.is_empty() { -1 } else { s.devices.active_index as i32 };
-        (rows, idx)
+        let rows = s.devices.layouts.clone();
+        let active_index = if rows.is_empty() { -1 } else { s.devices.active_index as i32 };
+        (rows, active_index)
     });
     LAYOUT_MODEL.with(|m| crate::components::sync_rows(m, rows));
     windows::publish("input.state", move |w| w.global::<crate::Input>().set_active_index(active_index));
@@ -121,15 +120,14 @@ fn step_layout(delta: i32) {
     }
 }
 
+/// Names the compositor session the touchpad is off in, for a shell that starts again in it.
+fn off_path() -> PathBuf {
+    paths::own_runtime_dir().join("touchpad-off")
+}
+
 fn set_touchpad(on: bool) {
-    let instance = with(|s| {
-        s.touchpad_disabled = !on;
-        s.instance.clone()
-    });
-    if !instance.is_empty() {
-        let path = paths::own_runtime_dir().join("touchpad-off");
-        let _ = std::fs::write(path, if on { "" } else { instance.as_str() });
-    }
+    with(|s| s.touchpad_disabled = !on);
+    let _ = std::fs::write(off_path(), if on { String::new() } else { compositor::session_id() });
     let _ = slint::spawn_local(switch_touchpads(on));
     osd::show(if on { "touchpad" } else { "touchpad-off" }, if on { "Touchpad on" } else { "Touchpad off" }, "");
 }
@@ -158,8 +156,8 @@ fn handle_keyboard_ipc(args: &str) -> Option<String> {
     Some(match parts.next().unwrap_or("") {
         "" | "status" if !compositor::available() => "unavailable".into(),
         "" | "status" => with(|s| {
-            let list: Vec<String> =
-                s.devices.layouts.iter().enumerate().map(|(i, (c, n))| format!("{}{c} ({n})", if i == s.devices.active_index { "*" } else { "" })).collect();
+            let one = |(i, l): (usize, &KeyboardLayout)| format!("{}{} ({})", if i == s.devices.active_index { "*" } else { "" }, l.code, l.name);
+            let list: Vec<String> = s.devices.layouts.iter().enumerate().map(one).collect();
             if list.is_empty() { "none".into() } else { list.join(", ") }
         }),
         "next" => {
@@ -207,10 +205,7 @@ pub fn start() {
     if !compositor::available() {
         return publish();
     }
-    let instance = compositor::session_id();
-    let off_path = paths::own_runtime_dir().join("touchpad-off");
-    let disabled = !instance.is_empty() && std::fs::read_to_string(off_path).is_ok_and(|t| t.trim() == instance);
-    with(|s| (s.instance, s.touchpad_disabled) = (instance, disabled));
+    with(|s| s.touchpad_disabled = std::fs::read_to_string(off_path()).is_ok_and(|t| t.trim() == compositor::session_id()));
     compositor::on_reloaded(|| {
         let _ = slint::spawn_local(async {
             read_devices().await;
@@ -220,12 +215,11 @@ pub fn start() {
         });
     });
     compositor::on_devices_changed(|| with(|s| s.refresh_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(50), refresh_devices)));
-    std::thread::spawn(|| {
-        let xkb = std::fs::read_to_string("/usr/share/X11/xkb/rules/evdev.lst").map(|t| parse_xkb_names(&t)).unwrap_or_default();
-        let _ = slint::invoke_from_event_loop(move || {
-            with(|s| s.xkb_names = xkb);
-            refresh_devices();
-        });
+    let _ = slint::spawn_local(async {
+        let read = || std::fs::read_to_string("/usr/share/X11/xkb/rules/evdev.lst").map(|t| parse_xkb_names(&t)).unwrap_or_default();
+        let xkb = blocking::unblock(read).await;
+        with(|s| s.xkb_names = xkb);
+        refresh_devices();
     });
 }
 
@@ -241,9 +235,7 @@ mod tests {
 
         let layouts = [("us", ""), ("br", "nodeadkeys"), ("de", "")].map(|(l, v)| (l.to_string(), v.to_string())).to_vec();
         let d = named(&compositor::Devices { layouts, active: 0, active_name: "English (US, intl.)".into(), touchpads: Vec::new() }, &xkb);
-        assert_eq!(
-            d.layouts,
-            vec![("US".into(), "English (US, intl.)".into()), ("BR".into(), "Portuguese (Brazil, no dead keys)".into()), ("DE".into(), "DE".into())]
-        );
+        let named: Vec<_> = d.layouts.iter().map(|l| (l.code.as_str(), l.name.as_str())).collect();
+        assert_eq!(named, [("US", "English (US, intl.)"), ("BR", "Portuguese (Brazil, no dead keys)"), ("DE", "DE")]);
     }
 }

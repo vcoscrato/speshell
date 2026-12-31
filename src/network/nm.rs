@@ -33,6 +33,7 @@ const DEVICES: &str = "/org/freedesktop/NetworkManager/Devices";
 const AP_DIR: &str = "/org/freedesktop/NetworkManager/AccessPoint";
 const SETTINGS_PATH: &str = "/org/freedesktop/NetworkManager/Settings";
 const WIFI: &str = "802-11-wireless";
+const WIFI_SECURITY: &str = "802-11-wireless-security";
 const KEEP: Duration = Duration::from_secs(600);
 
 const DEVICE_WIRED: u32 = 1;
@@ -43,8 +44,26 @@ const DEVICE_DISCONNECTED: u32 = 30;
 const DEVICE_PREPARE: u32 = 40;
 const DEVICE_DEACTIVATING: u32 = 110;
 const DEVICE_FAILED: u32 = 120;
-const ACTIVATING: u32 = 1;
-const ACTIVATED: u32 = 2;
+
+/// Whether a connection is up.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    Off,
+    Connecting,
+    On,
+    Leaving,
+}
+
+impl Link {
+    fn of(state: u32) -> Self {
+        match state {
+            1 => Link::Connecting,
+            2 => Link::On,
+            3 => Link::Leaving,
+            _ => Link::Off,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Join {
@@ -101,7 +120,7 @@ struct Active {
     kind: String,
     id: String,
     uuid: String,
-    state: u32,
+    link: Link,
     ap: String,
     profile: String,
     devices: Vec<OwnedObjectPath>,
@@ -232,7 +251,7 @@ fn nm() -> Mirror {
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    STATE.with(|s| f(&mut s.borrow_mut()))
+    STATE.with_borrow_mut(f)
 }
 
 fn path(p: &str) -> OwnedObjectPath {
@@ -267,7 +286,7 @@ fn actives() -> Vec<Active> {
             kind: text("Type"),
             id: text("Id"),
             uuid: text("Uuid"),
-            state: bus::get(&props, "State").unwrap_or(0),
+            link: Link::of(bus::get(&props, "State").unwrap_or(0)),
             ap: text("SpecificObject"),
             profile: text("Connection"),
             devices: bus::get(&props, "Devices").unwrap_or_default(),
@@ -276,13 +295,13 @@ fn actives() -> Vec<Active> {
     nm().each(ACTIVE).into_iter().map(active).collect()
 }
 
-fn wifi_active(actives: &[Active], state: u32) -> Option<&Active> {
-    actives.iter().find(|a| a.kind == WIFI && a.state == state)
+fn wifi_active(actives: &[Active], link: Link) -> Option<&Active> {
+    actives.iter().find(|a| a.kind == WIFI && a.link == link)
 }
 
 /// The connected Ethernet adapter's name.
 fn wired(actives: &[Active]) -> Option<String> {
-    let devices = actives.iter().filter(|a| a.state == ACTIVATED).flat_map(|a| &a.devices);
+    let devices = actives.iter().filter(|a| a.link == Link::On).flat_map(|a| &a.devices);
     devices
         .map(|path| nm().props(path, DEVICE))
         .find(|props| bus::get(props, "DeviceType") == Some(DEVICE_WIRED))
@@ -291,14 +310,18 @@ fn wired(actives: &[Active]) -> Option<String> {
 
 /// The connected access point.
 fn connected_ap(actives: &[Active]) -> Option<Point> {
-    let props = nm().props(&wifi_active(actives, ACTIVATED)?.ap, AP);
+    let props = nm().props(&wifi_active(actives, Link::On)?.ap, AP);
     (!props.is_empty()).then(|| Point::of("", &props))
 }
 
-pub fn vpns() -> Vec<(Profile, u32)> {
+fn is_vpn(kind: &str) -> bool {
+    matches!(kind, "vpn" | "wireguard")
+}
+
+pub fn vpns() -> Vec<(Profile, Link)> {
     let actives = actives();
-    let state = |p: &Profile| actives.iter().find(|a| a.uuid == p.uuid).map_or(0, |a| a.state);
-    let mut list: Vec<_> = with(|s| s.profiles.iter().filter(|p| p.kind == "vpn" || p.kind == "wireguard").map(|p| (p.clone(), state(p))).collect());
+    let link = |p: &Profile| actives.iter().find(|a| a.uuid == p.uuid).map_or(Link::Off, |a| a.link);
+    let mut list: Vec<_> = with(|s| s.profiles.iter().filter(|p| is_vpn(&p.kind)).map(|p| (p.clone(), link(p))).collect());
     list.sort_by(|(a, _), (b, _)| a.id.cmp(&b.id));
     list
 }
@@ -314,7 +337,7 @@ impl State {
 
     /// The connected Wi-Fi network's name, or nothing.
     fn connected(&self, actives: &[Active]) -> String {
-        let named = || wifi_active(actives, ACTIVATED).map(|a| self.profile_name(a));
+        let named = || wifi_active(actives, Link::On).map(|a| self.profile_name(a));
         connected_ap(actives).map(|ap| ap.name).filter(|name| !name.is_empty()).or_else(named).unwrap_or_default()
     }
 
@@ -334,7 +357,7 @@ impl State {
 
     /// The network being connected to, by Speshell or another program.
     fn connecting(&self, actives: &[Active]) -> String {
-        wifi_active(actives, ACTIVATING).map(|a| self.profile_name(a)).or_else(|| self.joining().map(str::to_string)).unwrap_or_default()
+        wifi_active(actives, Link::Connecting).map(|a| self.profile_name(a)).or_else(|| self.joining().map(str::to_string)).unwrap_or_default()
     }
 
     /// Takes the access points in range, the best of each name. Unless a scan just told them all,
@@ -445,7 +468,7 @@ async fn read_profile(path: String) -> Profile {
         kind: text("connection", "type"),
         ssid: settings.get(WIFI).and_then(|w| bus::get::<Vec<u8>>(w, "ssid")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default(),
         iface: text("connection", "interface-name"),
-        key_mgmt: text("802-11-wireless-security", "key-mgmt"),
+        key_mgmt: text(WIFI_SECURITY, "key-mgmt"),
     }
 }
 
@@ -465,7 +488,7 @@ fn device_changed(device: &str, state: u32, old: u32, reason: u32) {
 
 /// Follows the connected access point, whose strength the bar shows.
 fn follow_ap(actives: &[Active]) {
-    let ap = wifi_active(actives, ACTIVATED).map(|a| a.ap.clone()).filter(|path| path != "/");
+    let ap = wifi_active(actives, Link::On).map(|a| a.ap.clone()).filter(|path| path != "/");
     if with(|s| s.ap.as_ref().map(|(path, _)| path) == ap.as_ref()) {
         return;
     }
@@ -544,11 +567,11 @@ fn signal_icon(strength: u8) -> &'static str {
 fn bar_icon(actives: &[Active]) -> &'static str {
     if radio::airplane() {
         "airplane"
-    } else if actives.iter().any(|a| (a.kind == "vpn" || a.kind == "wireguard") && a.state == ACTIVATED) {
+    } else if actives.iter().any(|a| is_vpn(&a.kind) && a.link == Link::On) {
         "vpn"
     } else if wired(actives).is_some() {
         "network-wired"
-    } else if wifi_active(actives, ACTIVATED).is_some() {
+    } else if wifi_active(actives, Link::On).is_some() {
         connected_ap(actives).map_or("wifi", |ap| signal_icon(ap.strength))
     } else {
         "wifi-off"
@@ -726,7 +749,7 @@ fn connect(ap: Point, profile: Profile, password: Option<String>) {
         let done = async {
             if let Some(password) = password {
                 let mut settings = settings(&profile.path).await?;
-                settings.entry("802-11-wireless-security".into()).or_default().insert("psk".into(), Value::from(password).try_into()?);
+                settings.entry(WIFI_SECURITY.into()).or_default().insert("psk".into(), Value::from(password).try_into()?);
                 nm().call::<()>(&profile.path, PROFILE, "Update", &(settings,)).await?;
             }
             nm().call::<OwnedObjectPath>(ROOT, NM, "ActivateConnection", &(path(&profile.path), path(&ap.device), path("/"))).await
@@ -750,7 +773,7 @@ fn add(ap: Point, password: &str) {
         if !password.is_empty() {
             security.insert("psk", Value::from(password.to_string()));
         }
-        settings.insert("802-11-wireless-security", security);
+        settings.insert(WIFI_SECURITY, security);
     }
     let _ = slint::spawn_local(async move {
         let call = (settings, path(&device), path("/"));
@@ -818,7 +841,7 @@ pub fn forget(name: &str) {
 }
 
 pub fn disconnect() {
-    if let Some(active) = wifi_active(&actives(), ACTIVATED) {
+    if let Some(active) = wifi_active(&actives(), Link::On) {
         nm().tell(ROOT, NM, "DeactivateConnection", (path(&active.path),));
     }
 }

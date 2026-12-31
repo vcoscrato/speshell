@@ -40,7 +40,7 @@ fn make() -> NotesWindow {
     );
     windows::add("notes", windows::Win::Notes(w.clone_strong()));
     crate::slint_set!(w,
-        set_tabs => ModelRc::from(TABS.with(Rc::clone)),
+        set_tabs => ModelRc::from(TABS.with(Rc::clone)), set_undo_time => super::UNDO_DELAY.as_millis() as i64,
         on_dismiss => close,
         on_escape => || {
             close();
@@ -170,7 +170,7 @@ fn place(w: &NotesWindow) {
     let room = w.global::<crate::Shadow>().get_room() as i32;
     w.set_screen_x((sw - GAP - width - room) as f32);
     w.set_screen_y((top - room) as f32);
-    let output = (!screen.is_empty()).then_some(screen);
+    let output = platform::output(screen);
     // Catch outside clicks without darkening the application behind the editor.
     behind::put("notes", Some([0.0; 4]), output.clone(), Some((sw - width - GAP, top, width, sh - top - bottom)));
     let keyboard = if behind::is_last("notes") { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None };
@@ -197,7 +197,7 @@ pub(crate) fn open(screen: &str, name: &str) {
     if crate::lock::engaged() {
         return;
     }
-    if !bar::panels::dashboard_on(screen) {
+    if !bar::dashboard::is_on(screen) {
         bar::panels::close();
     }
     crate::launcher::close();
@@ -236,7 +236,7 @@ pub(crate) fn follow() {
 pub(crate) fn close() {
     let Some(w) = window().filter(|w| w.get_entered()) else { return };
     if !super::flush() {
-        crate::notifications::toast("Note not saved", "Your edits are still in Notes. Reopen it to retry or copy the text.", &[], None);
+        crate::notifications::toast("Note not saved", "Your edits are still in Notes. Reopen it to retry or copy the text.");
     }
     bar::tooltip::hide_for(w.window());
     behind::remove("notes");
@@ -256,11 +256,7 @@ pub(super) fn start() {
             come_forward();
         }
     });
-    platform::on_closed(|closed| {
-        if window().is_some_and(|w| std::ptr::eq(w.window(), closed)) {
-            close();
-        }
-    });
+    windows::on_closed("notes", close);
     platform::on_outputs_changed(follow);
     settings::on_change(|_| follow());
 }

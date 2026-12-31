@@ -5,20 +5,27 @@
 
 use std::{
     cell::{Cell, RefCell},
-    ffi::c_void,
+    ffi::{CStr, c_void},
     num::NonZeroU32,
-    os::fd::{FromRawFd, OwnedFd},
+    path::{Path, PathBuf},
     rc::Rc,
 };
 
 use glow::HasContext;
 use khronos_egl as egl;
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, delegate_noop, globals::GlobalList, protocol::wl_surface::WlSurface};
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+    zwp_linux_dmabuf_feedback_v1::{self, ZwpLinuxDmabufFeedbackV1},
+    zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+};
+
+type Api = egl::DynamicInstance<egl::EGL1_4>;
 
 pub struct Egl {
-    pub api: egl::DynamicInstance<egl::EGL1_4>,
-    pub display: egl::Display,
-    pub config: egl::Config,
-    pub context: egl::Context,
+    pub(super) api: Api,
+    pub(super) display: egl::Display,
+    config: egl::Config,
+    pub(super) context: egl::Context,
     pub gl: Rc<glow::Context>,
     /// The surface the context is current with, `Some(None)` for none; `None` when unknown,
     /// after a failed switch. Only this module makes the context current, so it stays true.
@@ -69,14 +76,9 @@ thread_local! {
     static EGL: RefCell<Option<Rc<Egl>>> = const { RefCell::new(None) };
 }
 
-/// Whether to try GL: unless SPESHELL_RENDERER=software asks for the CPU.
-pub fn wanted() -> bool {
-    std::env::var("SPESHELL_RENDERER").as_deref() != Ok("software")
-}
-
 /// Whether windows draw with GL: EGL started.
 pub fn enabled() -> bool {
-    EGL.with(|e| e.borrow().is_some())
+    EGL.with_borrow(Option::is_some)
 }
 
 /// Desktop GL, which the themes' effect shaders are written for, unless SPESHELL_GL=es.
@@ -84,184 +86,129 @@ pub fn desktop() -> bool {
     std::env::var("SPESHELL_GL").as_deref() != Ok("es")
 }
 
-/// Points glvnd at the driver of the GPU the compositor draws with (linux-dmabuf's main
-/// device), unless the user chose one, so the shell loads only that vendor's EGL: on a
-/// hybrid laptop composited on the iGPU, NVIDIA's library stays unloaded and its GPU asleep.
-pub fn pick_vendor(conn: &wayland_client::Connection, globals: &wayland_client::globals::GlobalList) {
-    use wayland_client::{Dispatch, QueueHandle};
-    use wayland_protocols::wp::linux_dmabuf::zv1::client::{
-        zwp_linux_dmabuf_feedback_v1::{self, ZwpLinuxDmabufFeedbackV1},
-        zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
-    };
+/// What the kernel tells of a graphics card, by one of its devices.
+pub(super) fn device_dir(device: u64) -> PathBuf {
+    format!("/sys/dev/char/{}:{}/device", libc::major(device), libc::minor(device)).into()
+}
+
+pub(super) fn is_nvidia(device: u64) -> bool {
+    std::fs::read_to_string(device_dir(device).join("vendor")).is_ok_and(|vendor| vendor.trim() == "0x10de")
+}
+
+/// The device the compositor draws with, as linux-dmabuf tells.
+fn main_device(conn: &Connection, globals: &GlobalList) -> Option<u64> {
     #[derive(Default)]
     struct Probe {
         device: Option<u64>,
         done: bool,
     }
-    impl Dispatch<ZwpLinuxDmabufV1, ()> for Probe {
-        fn event(
-            _: &mut Self,
-            _: &ZwpLinuxDmabufV1,
-            _: <ZwpLinuxDmabufV1 as wayland_client::Proxy>::Event,
-            _: &(),
-            _: &wayland_client::Connection,
-            _: &QueueHandle<Self>,
-        ) {
-        }
-    }
     impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for Probe {
-        fn event(
-            state: &mut Self,
-            _: &ZwpLinuxDmabufFeedbackV1,
-            event: zwp_linux_dmabuf_feedback_v1::Event,
-            _: &(),
-            _: &wayland_client::Connection,
-            _: &QueueHandle<Self>,
-        ) {
+        fn event(probe: &mut Self, _: &ZwpLinuxDmabufFeedbackV1, event: zwp_linux_dmabuf_feedback_v1::Event, (): &(), _: &Connection, _: &QueueHandle<Self>) {
             match event {
-                zwp_linux_dmabuf_feedback_v1::Event::MainDevice { device } => {
-                    state.device = device.get(..8).and_then(|b| b.try_into().ok()).map(u64::from_ne_bytes);
-                }
-                zwp_linux_dmabuf_feedback_v1::Event::Done => state.done = true,
+                zwp_linux_dmabuf_feedback_v1::Event::MainDevice { device } => probe.device = device.first_chunk().map(|id| u64::from_ne_bytes(*id)),
+                zwp_linux_dmabuf_feedback_v1::Event::Done => probe.done = true,
                 _ => {}
             }
         }
     }
+    delegate_noop!(Probe: ignore ZwpLinuxDmabufV1);
+    let mut queue = conn.new_event_queue::<Probe>();
+    let qh = queue.handle();
+    let dmabuf: ZwpLinuxDmabufV1 = globals.bind(&qh, 4..=5, ()).ok()?;
+    let feedback = dmabuf.get_default_feedback(&qh, ());
+    let mut probe = Probe::default();
+    while !probe.done && queue.blocking_dispatch(&mut probe).is_ok() {}
+    feedback.destroy();
+    dmabuf.destroy();
+    probe.device
+}
+
+/// Points glvnd at the driver of the GPU the compositor draws with, unless the user chose one, so
+/// the shell loads only that vendor's EGL: on a hybrid laptop composited on the iGPU, NVIDIA's
+/// library stays unloaded and its GPU asleep.
+fn pick_vendor(conn: &Connection, globals: &GlobalList) {
     if std::env::var_os("__EGL_VENDOR_LIBRARY_FILENAMES").is_some() {
         return;
     }
-    let mut queue = conn.new_event_queue::<Probe>();
-    let qh = queue.handle();
-    let Ok(dmabuf) = globals.bind::<ZwpLinuxDmabufV1, Probe, ()>(&qh, 4..=5, ()) else { return };
-    let feedback = dmabuf.get_default_feedback(&qh, ());
-    let mut probe = Probe::default();
-    while !probe.done {
-        if queue.blocking_dispatch(&mut probe).is_err() {
-            break;
-        }
-    }
-    feedback.destroy();
-    dmabuf.destroy();
-    let Some(dev) = probe.device else { return };
-    let vendor = std::fs::read_to_string(format!("/sys/dev/char/{}:{}/device/vendor", libc::major(dev), libc::minor(dev))).unwrap_or_default();
-    let json = if vendor.trim() == "0x10de" { "10_nvidia.json" } else { "50_mesa.json" };
+    let Some(device) = main_device(conn, globals) else { return };
+    let json = if is_nvidia(device) { "10_nvidia.json" } else { "50_mesa.json" };
     let path = format!("/usr/share/glvnd/egl_vendor.d/{json}");
-    if std::path::Path::new(&path).exists() {
-        eprintln!("speshell: the compositor draws on GPU {}; EGL from {json}", vendor.trim());
+    if Path::new(&path).exists() {
+        eprintln!("speshell: EGL from {json}, for the card the compositor draws with");
         // SAFETY: at startup, before libEGL loads and before any thread reads the environment.
         unsafe { std::env::set_var("__EGL_VENDOR_LIBRARY_FILENAMES", path) };
     }
 }
 
-/// Starts EGL on the Wayland display, once; until it has, windows draw on the CPU.
-pub fn init(wl_display: *mut c_void) -> Result<(), String> {
-    let api = unsafe { egl::DynamicInstance::<egl::EGL1_4>::load_required() }.map_err(|e| format!("libEGL: {e}"))?;
-    let display = unsafe { api.get_display(wl_display as egl::NativeDisplayType) }.ok_or("no EGL display")?;
+/// The address of a GL function, null where there is none.
+fn function(api: &Api, name: &CStr) -> *const c_void {
+    name.to_str().ok().and_then(|name| api.get_proc_address(name)).map_or(std::ptr::null(), |f| f as *const c_void)
+}
+
+/// Starts EGL on the Wayland display, once, unless the CPU is to draw. Until it has, there is no GL.
+pub(super) fn start(conn: &Connection, globals: &GlobalList) -> Result<(), String> {
+    if std::env::var("SPESHELL_RENDERER").as_deref() == Ok("software") {
+        return Ok(());
+    }
+    pick_vendor(conn, globals);
+    let api = unsafe { Api::load_required() }.map_err(|e| format!("libEGL: {e}"))?;
+    let display = unsafe { api.get_display(conn.backend().display_ptr() as egl::NativeDisplayType) }.ok_or("no EGL display")?;
     api.initialize(display).map_err(|e| format!("initialize: {e}"))?;
-    let res = (|| {
-        let desktop = desktop();
-        api.bind_api(if desktop { egl::OPENGL_API } else { egl::OPENGL_ES_API }).map_err(|e| format!("bind API: {e}"))?;
-        let attrs = [
-            egl::SURFACE_TYPE,
-            egl::WINDOW_BIT,
-            egl::RENDERABLE_TYPE,
-            if desktop { egl::OPENGL_BIT } else { egl::OPENGL_ES3_BIT },
-            egl::RED_SIZE,
-            8,
-            egl::GREEN_SIZE,
-            8,
-            egl::BLUE_SIZE,
-            8,
-            egl::ALPHA_SIZE,
-            8,
-            egl::STENCIL_SIZE,
-            8,
-            egl::NONE,
-        ];
-        let config = api.choose_first_config(display, &attrs).ok().flatten().ok_or("no EGL config")?;
-        const CONTEXT_MINOR_VERSION: i32 = 0x30FB;
-        const CONTEXT_OPENGL_PROFILE_MASK: i32 = 0x30FD;
-        const CONTEXT_OPENGL_CORE_PROFILE_BIT: i32 = 1;
-        let context_attrs: &[i32] = if desktop {
-            &[egl::CONTEXT_MAJOR_VERSION, 4, CONTEXT_MINOR_VERSION, 5, CONTEXT_OPENGL_PROFILE_MASK, CONTEXT_OPENGL_CORE_PROFILE_BIT, egl::NONE]
-        } else {
-            &[egl::CONTEXT_MAJOR_VERSION, 3, egl::NONE]
-        };
-        let context = api.create_context(display, config, None, context_attrs).map_err(|e| format!("context: {e}"))?;
-        if let Err(e) = api.make_current(display, None, None, Some(context)) {
-            let _ = api.destroy_context(display, context);
-            return Err(format!("make current: {e}"));
-        }
-        Ok((config, context))
-    })();
-    let (config, context) = match res {
-        Ok(ok) => ok,
-        Err(e) => {
-            let _ = api.terminate(display);
-            return Err(e);
-        }
-    };
-    let gl = unsafe {
-        glow::Context::from_loader_function_cstr(|name| {
-            name.to_str().ok().and_then(|n| api.get_proc_address(n)).map_or(std::ptr::null(), |f| f as *const c_void)
-        })
-    };
+    let (config, context) = make_context(&api, display).inspect_err(|_| {
+        let _ = api.terminate(display);
+    })?;
+    let gl = unsafe { glow::Context::from_loader_function_cstr(|name| function(&api, name)) };
     let gl = Rc::new(gl);
     EGL.set(Some(Rc::new(Egl { api, display, config, context, gl, bound: Cell::new(Some(None)), back_pending: Cell::new(false) })));
     Ok(())
 }
 
+/// A context for all of the windows, current without a surface, and the config they share.
+fn make_context(api: &Api, display: egl::Display) -> Result<(egl::Config, egl::Context), String> {
+    let desktop = desktop();
+    api.bind_api(if desktop { egl::OPENGL_API } else { egl::OPENGL_ES_API }).map_err(|e| format!("bind API: {e}"))?;
+    let attrs = [
+        egl::SURFACE_TYPE,
+        egl::WINDOW_BIT,
+        egl::RENDERABLE_TYPE,
+        if desktop { egl::OPENGL_BIT } else { egl::OPENGL_ES3_BIT },
+        egl::RED_SIZE,
+        8,
+        egl::GREEN_SIZE,
+        8,
+        egl::BLUE_SIZE,
+        8,
+        egl::ALPHA_SIZE,
+        8,
+        egl::STENCIL_SIZE,
+        8,
+        egl::NONE,
+    ];
+    let config = api.choose_first_config(display, &attrs).ok().flatten().ok_or("no EGL config")?;
+    const CONTEXT_MINOR_VERSION: i32 = 0x30FB;
+    const CONTEXT_OPENGL_PROFILE_MASK: i32 = 0x30FD;
+    const CONTEXT_OPENGL_CORE_PROFILE_BIT: i32 = 1;
+    let context_attrs: &[i32] = if desktop {
+        &[egl::CONTEXT_MAJOR_VERSION, 4, CONTEXT_MINOR_VERSION, 5, CONTEXT_OPENGL_PROFILE_MASK, CONTEXT_OPENGL_CORE_PROFILE_BIT, egl::NONE]
+    } else {
+        &[egl::CONTEXT_MAJOR_VERSION, 3, egl::NONE]
+    };
+    let context = api.create_context(display, config, None, context_attrs).map_err(|e| format!("context: {e}"))?;
+    if let Err(e) = api.make_current(display, None, None, Some(context)) {
+        let _ = api.destroy_context(display, context);
+        return Err(format!("make current: {e}"));
+    }
+    Ok((config, context))
+}
+
 pub fn egl() -> Option<Rc<Egl>> {
-    EGL.with(|e| e.borrow().clone())
+    EGL.with_borrow(Clone::clone)
 }
 
 /// A texture of the shell's context, which Slint draws with too, for an image of it.
 pub fn borrow(texture: glow::Texture, size: (u32, u32)) -> slint::BorrowedOpenGLTextureBuilder {
     // SAFETY: the texture is the context's.
     unsafe { slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(texture.0, size.into()) }
-}
-
-/// Memory of the graphics card, for another program to draw into.
-pub struct Export {
-    pub fd: OwnedFd,
-    pub modifier: u64,
-    pub stride: u32,
-    pub offset: u32,
-}
-
-/// A texture's memory as a dmabuf; None where the driver can't, or keeps it in several parts. The context must be current.
-pub fn export(texture: glow::Texture) -> Option<Export> {
-    type Create = extern "system" fn(*mut c_void, *mut c_void, u32, *mut c_void, *const i32) -> *mut c_void;
-    type Destroy = extern "system" fn(*mut c_void, *mut c_void) -> u32;
-    type Query = extern "system" fn(*mut c_void, *mut c_void, *mut i32, *mut i32, *mut u64) -> u32;
-    type Get = extern "system" fn(*mut c_void, *mut c_void, *mut i32, *mut i32, *mut i32) -> u32;
-    const GL_TEXTURE_2D: u32 = 0x30B1;
-    let egl = egl()?;
-    let offered = egl.api.query_string(Some(egl.display), egl::EXTENSIONS).ok()?.to_str().ok()?;
-    if !["EGL_KHR_gl_texture_2D_image", "EGL_MESA_image_dma_buf_export"].iter().all(|e| offered.split(' ').any(|o| o == *e)) {
-        return None;
-    }
-    let find = |name| egl.api.get_proc_address(name);
-    let (display, context) = (egl.display.as_ptr(), egl.context.as_ptr());
-    let (mut parts, mut modifier) = (0, 0);
-    let (mut fd, mut stride, mut offset) = (-1, 0, 0);
-    // SAFETY: the extensions have these functions, with these signatures, and the image is of a texture of the current context.
-    // Only an image in one part is asked for its descriptor, so there is room for what comes.
-    unsafe {
-        let create: Create = std::mem::transmute(find("eglCreateImageKHR")?);
-        let destroy: Destroy = std::mem::transmute(find("eglDestroyImageKHR")?);
-        let query: Query = std::mem::transmute(find("eglExportDMABUFImageQueryMESA")?);
-        let get: Get = std::mem::transmute(find("eglExportDMABUFImageMESA")?);
-        let image = create(display, context, GL_TEXTURE_2D, texture.0.get() as usize as *mut c_void, std::ptr::null());
-        if image.is_null() {
-            return None;
-        }
-        let got = query(display, image, std::ptr::null_mut(), &mut parts, &mut modifier) != 0
-            && parts == 1
-            && get(display, image, &mut fd, &mut stride, &mut offset) != 0;
-        destroy(display, image);
-        (got && fd >= 0).then(|| Export { fd: OwnedFd::from_raw_fd(fd), modifier, stride: stride as u32, offset: offset as u32 })
-    }
 }
 
 /// Makes the context current if it isn't, without a surface.
@@ -276,7 +223,7 @@ pub fn make_current() {
 }
 
 /// Frees what the driver keeps between compiling shaders, which it makes again when it needs it.
-pub fn release_compiler() {
+pub(super) fn release_compiler() {
     let Some(egl) = egl() else { return };
     make_current();
     if let Some(release) = egl.api.get_proc_address("glReleaseShaderCompiler") {
@@ -296,8 +243,7 @@ pub struct Target {
 }
 
 impl Target {
-    pub fn new(wl_surface: &wayland_client::protocol::wl_surface::WlSurface, w: u32, h: u32) -> Option<Self> {
-        use wayland_client::Proxy;
+    pub(super) fn new(wl_surface: &WlSurface, w: u32, h: u32) -> Option<Self> {
         let egl = egl()?;
         let window = wayland_egl::WlEglSurface::new(wl_surface.id(), w.max(1) as i32, h.max(1) as i32).ok()?;
         let surface = unsafe { egl.api.create_window_surface(egl.display, egl.config, window.ptr() as egl::NativeWindowType, None) }.ok()?;
@@ -337,16 +283,16 @@ impl Drop for Target {
     }
 }
 
-pub type Slot = Rc<RefCell<Option<Target>>>;
+pub(super) type Slot = Rc<RefCell<Option<Target>>>;
 
 /// What Slint's FemtoVG renderer calls for its window.
-pub struct Context {
+pub(super) struct Context {
     egl: Rc<Egl>,
     target: Slot,
 }
 
 impl Context {
-    pub fn new(target: Slot) -> Option<Self> {
+    pub(super) fn new(target: Slot) -> Option<Self> {
         Some(Self { egl: egl()?, target })
     }
 }
@@ -373,7 +319,7 @@ unsafe impl slint::platform::femtovg_renderer::OpenGLInterface for Context {
         }
         Ok(())
     }
-    fn get_proc_address(&self, name: &std::ffi::CStr) -> *const c_void {
-        name.to_str().ok().and_then(|n| self.egl.api.get_proc_address(n)).map_or(std::ptr::null(), |f| f as *const c_void)
+    fn get_proc_address(&self, name: &CStr) -> *const c_void {
+        function(&self.egl.api, name)
     }
 }

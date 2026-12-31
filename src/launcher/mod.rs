@@ -2,10 +2,10 @@
 //! configured bangs, and `?` web searches, with optional themed transition stage.
 
 mod actions;
-pub mod apps;
 mod asks;
 mod calc;
 mod preview;
+mod rank;
 mod search;
 
 use std::{
@@ -16,7 +16,7 @@ use std::{
 use slint::{ComponentHandle, ModelRc, SharedString};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
-use crate::core::{Task, behind, compositor, icon_theme, launch, paths, settings, windows};
+use crate::core::{Task, behind, compositor, launch, paths, pictures::Decoded, settings, windows};
 use crate::platform::{self, LayerSpec, with_spec};
 use crate::themes::{self, fx};
 use crate::tools::{Tool, UNMAPPED};
@@ -48,12 +48,18 @@ thread_local! {
 }
 
 fn launcher() -> Option<Rc<Launcher>> {
-    LAUNCHER.with(|l| l.borrow().clone())
+    LAUNCHER.with_borrow(Clone::clone)
+}
+
+fn tell_failure<T>(what: &str, done: Result<T, String>) {
+    if let Err(why) = done {
+        crate::notifications::toast(what, &why);
+    }
 }
 
 fn screen_or_focused(name: &str) -> Option<String> {
     let name = if name.is_empty() { compositor::focused_output() } else { name.to_string() };
-    (!name.is_empty()).then_some(name)
+    platform::output(name)
 }
 
 /// A little above the middle, by the panel at about its tallest.
@@ -153,7 +159,7 @@ fn complete_to(l: &Launcher, text: &str) {
     l.search.borrow_mut().run(text, &l.window);
 }
 
-pub(super) fn icons_ready(decoded: Vec<(String, Option<icon_theme::Decoded>)>) {
+pub(super) fn icons_ready(decoded: Vec<(String, Option<Decoded>)>) {
     if let Some(l) = launcher()
         && l.search.borrow_mut().finish_icons(decoded)
     {
@@ -227,7 +233,9 @@ impl Launcher {
         }
         let _ = window.show();
         if !stage {
-            behind::put("launcher", Some(themes::backdrop()), screen, None);
+            // The shade is no part of the launcher to the compositor, so a recording that leaves this out would keep it.
+            let shade = if compositor::leaving_out() { [0.0; 4] } else { themes::backdrop() };
+            behind::put("launcher", Some(shade), screen, None);
         }
         self.publish();
     }
@@ -287,7 +295,7 @@ fn room(window: &LauncherWindow, stage: bool) -> (i32, i32, i32, i32) {
 }
 
 fn anchor(stage: bool) -> Anchor {
-    if stage { Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT } else { Anchor::TOP }
+    if stage { Anchor::all() } else { Anchor::TOP }
 }
 
 pub fn open(screen: &str) {
@@ -398,9 +406,8 @@ fn activate(i: i32, secondary: bool) {
             if secondary {
                 l.search.borrow_mut().navigate(&l.window, LauncherScope::Wallpapers, Some(id), "");
                 return;
-            } else if let Err(error) = themes::set_theme(&id, false) {
-                crate::notifications::toast("Couldn’t apply theme", &error, &[], None);
             }
+            tell_failure("Couldn’t apply theme", themes::set_theme(&id, false));
         }
         Action::ShowTheme(id) => {
             l.search.borrow_mut().show_theme(&l.window, &id);
@@ -410,7 +417,7 @@ fn activate(i: i32, secondary: bool) {
             let mut s = l.search.borrow_mut();
             let app = &s.apps[index];
             app.launch();
-            s.usage = apps::record_launch(&app.id);
+            s.usage = rank::record_launch(&app.id);
         }
         Action::Hidden(index) => l.search.borrow().apps[index].launch(),
         Action::Clipboard(id) => {
@@ -422,7 +429,7 @@ fn activate(i: i32, secondary: bool) {
                 let _ = slint::spawn_local(async move {
                     platform::settled().await;
                     if !crate::clipboard::paste_entry(id).await {
-                        crate::notifications::toast("Nothing was pasted", "No app took it. It's still on the clipboard.", &[], None);
+                        crate::notifications::toast("Nothing was pasted", "No app took it. It's still on the clipboard.");
                     }
                 });
             }
@@ -445,28 +452,18 @@ fn activate(i: i32, secondary: bool) {
             if sure && !l.search.borrow_mut().asked_again(i as usize) {
                 return;
             }
-            if let Err(why) = run() {
-                crate::notifications::toast("That didn’t work", &why, &[], None);
-            }
+            tell_failure("That didn’t work", run());
         }
         Action::NewTimer => crate::clock::timers::create_and_open(&screen()),
-        Action::Dashboard => crate::bar::panels::open_dashboard(PanelName::None, &screen()),
+        Action::Dashboard => crate::bar::dashboard::open(PanelName::None, &screen()),
         Action::Panel(name) => crate::bar::panels::open_at(name, &screen(), None),
-        Action::Wallpaper(path) => {
-            if let Err(error) = themes::set_wallpaper(&path, false) {
-                crate::notifications::toast("Couldn’t apply wallpaper", &error, &[], None);
-            }
-        }
+        Action::Wallpaper(path) => tell_failure("Couldn’t apply wallpaper", themes::set_wallpaper(&path, false)),
         Action::Terminal(command) => {
             if let Some(args) = shlex::split(&command) {
                 launch::in_terminal("launcher", &args, None);
             }
         }
-        Action::SwitchVersion => {
-            if let Err(error) = themes::switch_to(themes::active().version.other()) {
-                crate::notifications::toast("Couldn’t switch the theme", &error, &[], None);
-            }
-        }
+        Action::SwitchVersion => tell_failure("Couldn’t switch the theme", themes::switch_to(themes::active().version.other())),
         Action::Mirror => {
             crate::display::monitors::toggle_mirror();
         }
@@ -548,8 +545,8 @@ pub fn start() {
         let launcher = w.global::<crate::Launcher>();
         launcher.on_toggle(|screen| toggle(&screen));
     });
-    platform::on_closed(|closed| {
-        if let Some(l) = launcher().filter(|l| std::ptr::eq(l.window.window(), closed)) {
+    windows::on_closed("launcher", || {
+        if let Some(l) = launcher() {
             l.hide_immediately();
         }
     });

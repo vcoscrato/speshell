@@ -12,6 +12,7 @@ use crate::core::{
     bus::{self, Follow, Mirror, News, Part},
     settings, windows,
 };
+use crate::notifications::{self, Weight};
 use crate::{BatteryState, PanelName, PeripheralBattery, Tone};
 
 const UPOWER: &str = "org.freedesktop.UPower";
@@ -114,7 +115,7 @@ fn upower() -> Mirror {
     MIRROR.with(Clone::clone)
 }
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
-    STATE.with(|s| f(&mut s.borrow_mut()))
+    STATE.with_borrow_mut(f)
 }
 
 pub fn available() -> bool {
@@ -211,10 +212,10 @@ fn warn() {
     let left = minutes(d.to_empty);
     let body = if left.is_empty() { format!("{percent}% left. Plug in soon.") } else { format!("{percent}% left, about {left}. Plug in soon.") };
     match now {
-        Warned::None => crate::notifications::dismiss_notice("battery"),
-        Warned::Low => crate::notifications::notice("battery", "Battery low", &body, false, false),
+        Warned::None => notifications::dismiss_notice("battery"),
+        Warned::Low => notifications::notice("battery", "Battery low", &body, Weight::Usual),
         Warned::Critical => {
-            crate::notifications::notice("battery", "Battery critically low", &body, true, true);
+            notifications::notice("battery", "Battery critically low", &body, Weight::Critical);
             crate::audio::cues::critical_battery();
         }
     }

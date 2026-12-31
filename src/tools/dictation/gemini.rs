@@ -14,6 +14,7 @@ use futures_lite::{StreamExt, future};
 use serde_json::{Value, json};
 
 use crate::core::{settings::Tools, within};
+use crate::notifications::{self, Weight};
 
 const HOST: &str = "generativelanguage.googleapis.com";
 const PATH: &str = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
@@ -171,7 +172,7 @@ pub(super) async fn transcribe(audio: &RefCell<Vec<u8>>, over: &Receiver<()>, to
         if words.is_empty() {
             return Err(error);
         }
-        crate::notifications::notice("dictation", "Dictation stopped early", &error, false, false);
+        notifications::notice("dictation", "Dictation stopped early", &error, Weight::Usual);
         super::stop();
     }
     Ok(words)

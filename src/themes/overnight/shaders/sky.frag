@@ -1,15 +1,3 @@
-#version 440
-layout(location = 0) in vec2 qt_TexCoord0;
-layout(location = 0) out vec4 fragColor;
-layout(std140, binding = 0) uniform buf {
-    mat4 qt_Matrix;
-    float qt_Opacity;
-    vec2 resolution;
-} u;
-#include "../../fx/shaders/common.glsl"
-#include "../../fx/shaders/landscape.glsl"
-#include "../../fx/shaders/sky.glsl"
-
 #ifdef LIGHT
 Air AIR = Air(rgb(255, 250, 232),
         vec3[](rgb(240, 238, 248), rgb(224, 216, 242), rgb(202, 200, 238), rgb(166, 190, 230), rgb(134, 174, 222)),
@@ -19,7 +7,8 @@ Air AIR = Air(rgb(255, 250, 232),
 // Trees behind a street, its lawns, and the panel's edge.
 float land(float x, int layer) {
     x *= SPREAD.x;
-    float h = layer == 0 ? 0.225 + 0.05 * vnoise(vec2(x * 7.0, 2.0)) + 0.022 * abs(sin(x * 19.0)) : layer == 1 ? 0.140 + 0.004 * sin(x * 5.0) : 0.085 + 0.010 * sin(x * 2.4);
+    float h = layer == 0 ? 0.225 + 0.05 * vnoise(vec2(x * 7.0, 2.0)) + 0.022 * abs(sin(x * 19.0)) : layer == 1
+            ? 0.140 + 0.004 * sin(x * 5.0) : 0.085 + 0.010 * sin(x * 2.4);
     return h * SPREAD.y;
 }
 
@@ -43,7 +32,8 @@ void street(inout vec3 col, vec2 q) {
     col = mix(col, wall, fill(max(g - 0.44, max(-p.y, p.y - 0.70 - (0.44 - g) * 0.85))));
     col = mix(col, k < 2.0 ? rgb(51, 173, 150) : rgb(237, 120, 163), fill(slab(p, vec2(0.24, 0.0), vec2(0.50, 0.46))));
     col = mix(col, rgb(255, 250, 246), fill(min(slab(p, vec2(-0.68, 0.18), vec2(-0.20, 0.50)), slab(p, vec2(0.66, 0.18), vec2(0.94, 0.48)))));
-    col = mix(col, rgb(126, 184, 220), fill(max(min(slab(p, vec2(-0.63, 0.23), vec2(-0.25, 0.45)), slab(p, vec2(0.71, 0.23), vec2(0.89, 0.43))), 0.03 - abs(p.x + 0.44))));
+    col = mix(col, rgb(126, 184, 220), fill(max(min(slab(p, vec2(-0.63, 0.23), vec2(-0.25, 0.45)),
+                                                    slab(p, vec2(0.71, 0.23), vec2(0.89, 0.43))), 0.03 - abs(p.x + 0.44))));
     PX = px;
     float post = q.x * SPREAD.x / 0.026, up = q.y - 0.128 * SPREAD.y;
     float fence = min(max((abs(fract(post) - 0.5) - 0.30) * 0.026, up - 0.030 + 0.012 * abs(fract(post) - 0.5)), abs(up - 0.014) - 0.004);
@@ -85,17 +75,16 @@ void city(inout vec3 col, vec2 q) {
 }
 #endif
 
-void main() {
-    vec2 q = here();
+vec3 paint(vec2 q) {
     vec3 col = heaven(q, AIR);
     clouds(col, q, AIR);
 #ifdef LIGHT
     ground(col, q, AIR);
-    PX = 0.75 / u.resolution.y;
+    PX = 0.75 / resolution.y;
     street(col, q);
 #else
-    PX = 0.75 / u.resolution.y;
+    PX = 0.75 / resolution.y;
     city(col, q);
 #endif
-    fragColor = vec4(col, 1.0);
+    return col;
 }

@@ -13,14 +13,17 @@ use std::{
 use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::core::{compositor, desktop, files, launch, windows};
+use crate::core::{
+    accounts::{self, Account},
+    compositor, desktop, files, launch, windows,
+};
 use crate::gate::{self, Secret, Told};
 use crate::themes::{
     self, fx,
     library::{self, Library, Saved, Version},
     palette,
 };
-use crate::{GatePhase, SessionAction};
+use crate::{GatePhase, GatePrompt, SessionAction};
 use greetd::{Client, Request, Response};
 
 const STATE_DIR: &str = "/var/lib/speshell";
@@ -36,11 +39,6 @@ enum Phase {
     Starting,
     /// The session's start asked of greetd.
     Launching,
-}
-
-struct User {
-    name: String,
-    label: String,
 }
 
 #[derive(Clone)]
@@ -60,7 +58,7 @@ enum Step {
 
 #[derive(Default)]
 struct State {
-    users: Vec<User>,
+    users: Vec<Account>,
     sessions: Vec<Session>,
     user: usize,
     session: usize,
@@ -77,23 +75,7 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::default();
 }
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
-    STATE.with(|s| f(&mut s.borrow_mut()))
-}
-
-fn read_users() -> Vec<User> {
-    let text = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-    text.lines()
-        .filter_map(|line| {
-            let fields: Vec<&str> = line.split(':').collect();
-            let uid: u32 = fields.get(2)?.parse().ok()?;
-            let shell = fields.get(6)?.trim();
-            if !(1000..60000).contains(&uid) || shell.ends_with("nologin") || shell.ends_with("false") {
-                return None;
-            }
-            let full = fields[4].split(',').next().unwrap_or("").trim();
-            Some(User { name: fields[0].to_string(), label: if full.is_empty() { fields[0] } else { full }.to_string() })
-        })
-        .collect()
+    STATE.with_borrow_mut(f)
 }
 
 fn read_sessions() -> Vec<Session> {
@@ -125,25 +107,26 @@ fn read_sessions() -> Vec<Session> {
         .collect()
 }
 
-fn read_json(path: &Path) -> Value {
-    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
+fn state_path() -> PathBuf {
+    Path::new(STATE_DIR).join("greeter/state.json")
 }
 
 fn remembered() -> (String, String) {
-    let v = read_json(&Path::new(STATE_DIR).join("greeter/state.json"));
+    let v = files::read_json::<Value>(&state_path()).unwrap_or_default();
     let text = |key: &str| v[key].as_str().unwrap_or_default().to_string();
     (text("user"), text("session"))
 }
 
 fn remember(user: &str, session: &str) {
-    let path = Path::new(STATE_DIR).join("greeter/state.json");
-    if let Err(e) = files::write_atomic(&path, json!({ "user": user, "session": session }).to_string()) {
-        eprintln!("speshell-greeter: {}: {e}", path.display());
-    }
+    files::save_json(&state_path(), &json!({ "user": user, "session": session }));
 }
 
 fn user_theme(user: &str) -> themes::Active {
-    let v = if user.is_empty() || user.contains('/') { Value::Null } else { read_json(&Path::new(STATE_DIR).join("theme").join(user).join("theme.json")) };
+    let v = if user.is_empty() || user.contains('/') {
+        Value::Null
+    } else {
+        files::read_json::<Value>(&Path::new(STATE_DIR).join("theme").join(user).join("theme.json")).unwrap_or_default()
+    };
     let colors = v["colors"].as_object().into_iter().flatten().filter_map(|(k, c)| Some((k.as_str(), c.as_str()?)));
     let palette = palette::from_colors(colors);
     let id = v["theme"].as_str().filter(|t| !t.is_empty()).unwrap_or(library::DEFAULT);
@@ -345,19 +328,16 @@ async fn converse(steps: async_channel::Receiver<Step>) {
                     let _ = slint::quit_event_loop();
                     return;
                 }
-                Ok(Response::Error { description, .. }) => {
-                    let _ = greetd.send(Request::CancelSession).await;
+                reply => {
+                    let why = match reply {
+                        Ok(refusal) => {
+                            let _ = greetd.send(Request::CancelSession).await;
+                            if let Response::Error { description, .. } = refusal { description } else { "greetd asked something more".into() }
+                        }
+                        Err(e) => e,
+                    };
                     open = false;
-                    refused(serial, false, &description);
-                }
-                Ok(_) => {
-                    let _ = greetd.send(Request::CancelSession).await;
-                    open = false;
-                    refused(serial, false, "greetd asked something more");
-                }
-                Err(e) => {
-                    open = false;
-                    refused(serial, false, &e);
+                    refused(serial, false, &why);
                 }
             },
             _ => {}
@@ -436,16 +416,16 @@ fn power(action: SessionAction) {
     if matches!(with(|s| s.phase), Phase::Starting | Phase::Launching) {
         return;
     }
-    let (method, failure) = match action {
-        SessionAction::Sleep => ("Suspend", "Could not suspend the system."),
-        SessionAction::Restart => ("Reboot", "Could not restart the system."),
-        SessionAction::PowerOff => ("PowerOff", "Could not power off the system."),
+    let method = match action {
+        SessionAction::Sleep => "Suspend",
+        SessionAction::Restart => "Reboot",
+        SessionAction::PowerOff => "PowerOff",
         // The login has no buttons for these.
         SessionAction::None | SessionAction::Lock | SessionAction::Hibernate | SessionAction::LogOut => return,
     };
     let _ = slint::spawn_local(async move {
         if let Err(e) = crate::power::session::manager(method).await {
-            with(|s| s.told = Told::error(if e.is_empty() { failure.to_string() } else { e }));
+            with(|s| s.told = Told::error(if e.is_empty() { crate::power::failure(action).to_string() } else { e }));
             publish();
         }
     });
@@ -463,12 +443,15 @@ fn publish() {
         gate::set(|g| {
             g.user = if s.users.is_empty() { -1 } else { s.user as i32 };
             g.session = if s.sessions.is_empty() { -1 } else { s.session as i32 };
-            g.phase = phase;
-            g.prompt = s.prompt.as_str().into();
-            g.prompt_visible = s.prompt_visible;
-            g.message = if why.is_empty() { s.told.text.as_str() } else { why }.into();
-            g.message_is_error = !why.is_empty() || s.told.is_error;
-            g.failures = s.failures;
+            g.asked = GatePrompt {
+                phase,
+                prompt: s.prompt.as_str().into(),
+                prompt_visible: s.prompt_visible,
+                message: if why.is_empty() { s.told.text.as_str() } else { why }.into(),
+                message_is_error: !why.is_empty() || s.told.is_error,
+                failures: s.failures,
+                caps_lock: g.asked.caps_lock,
+            };
         });
     });
 }
@@ -478,7 +461,7 @@ pub fn start() {
     compositor::follow();
     crate::input::start();
     crate::power::start_login();
-    let (users, sessions, (last_user, last_session)) = (read_users(), read_sessions(), remembered());
+    let (users, sessions, (last_user, last_session)) = (accounts::people(), read_sessions(), remembered());
     let user = users.iter().position(|u| u.name == last_user).unwrap_or(0);
     let session = sessions.iter().position(|s| s.id == last_session).unwrap_or(0);
     themes::put_on(user_theme(users.get(user).map_or("", |u| u.name.as_str())));

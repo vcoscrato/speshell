@@ -8,7 +8,7 @@ use jiff::{
     tz::TimeZone,
 };
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Event {
     /// Shared by calendar copies. A moved occurrence keeps its original start.
     pub occurrence: Option<(String, Timestamp)>,

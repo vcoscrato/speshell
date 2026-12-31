@@ -52,6 +52,11 @@ pub fn set_night_light(kelvin: Option<u32>) {
     ask(Some("night"), move || screens::set_night_light(kelvin));
 }
 
+/// For the tools that record to say what they would do.
+pub fn film_supported() -> bool {
+    true
+}
+
 pub fn gamma_supported() -> bool {
     true
 }

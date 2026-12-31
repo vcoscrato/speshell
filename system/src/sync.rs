@@ -35,12 +35,11 @@ impl Host {
         show(&root, &["fetch", "--quiet"]).context("could not reach the remote. Nothing was changed")?;
         let base = git(&root, &["merge-base", "HEAD", "@{upstream}"])?;
         let base = base.trim_end();
-        let mut sending = changes(&git(&root, &["diff", "--name-status", "--no-renames", "-z", base])?);
+        let compare = |with: &[&str]| git(&root, &[&["diff", "--name-status", "--no-renames", "-z", base], with].concat());
+        let mut sending: Vec<_> = changes(&compare(&[])?).map(|(_, shown)| shown).collect();
         let new = git(&root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
         sending.extend(new.split_terminator('\0').map(|path| format!("{path} (new)")));
-        let receiving = changes(&git(&root, &["diff", "--name-status", "--no-renames", "-z", base, "@{upstream}"])?);
-        let received = git(&root, &["diff", "--name-only", "--no-renames", "-z", base, "@{upstream}"])?;
-        let received = received.split_terminator('\0').map(|path| root.join(path)).collect();
+        let (received, receiving) = changes(&compare(&["@{upstream}"])?).map(|(path, shown)| (root.join(path), shown)).unzip();
         let level = sending.is_empty() && git(&root, &["rev-parse", "HEAD"])? == git(&root, &["rev-parse", "@{upstream}"])?;
         Ok(Sync { root, config: self.config.clone(), computer: self.name.clone(), sending, receiving, received, level })
     }
@@ -93,15 +92,18 @@ impl Sync {
     }
 }
 
-/// The paths of `git diff --name-status -z`, saying which are new or gone.
-fn changes(listed: &str) -> Vec<String> {
-    let fields: Vec<_> = listed.split_terminator('\0').collect();
-    let note = |status| match status {
-        "A" => " (new)",
-        "D" => " (deleted)",
-        _ => "",
-    };
-    fields.as_chunks().0.iter().map(|[status, path]| format!("{path}{}", note(*status))).collect()
+/// The paths of `git diff --name-status -z`, and how to show each: with whether it is new or gone.
+fn changes(listed: &str) -> impl Iterator<Item = (&str, String)> {
+    let mut fields = listed.split_terminator('\0');
+    std::iter::from_fn(move || {
+        let (status, path) = (fields.next()?, fields.next()?);
+        let note = match status {
+            "A" => " (new)",
+            "D" => " (deleted)",
+            _ => "",
+        };
+        Some((path, format!("{path}{note}")))
+    })
 }
 
 fn output(dir: &Path, args: &[&str]) -> Result<std::process::Output> {

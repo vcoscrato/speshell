@@ -4,6 +4,7 @@ use crate::themes::fx::{
     InteractionEffect, Shader,
     knob::KnobEffect,
     shader::{Sprite, shaders},
+    smooth,
 };
 
 shaders! {
@@ -125,7 +126,7 @@ impl Phases {
 /// Smoothstep easing for the controls scene.
 fn ease(a: f32, b: f32, t0: f32, t1: f32, t: f32) -> f32 {
     let k = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0);
-    a + (b - a) * k * k * (3.0 - 2.0 * k)
+    a + (b - a) * smooth(k as f64) as f32
 }
 
 /// `fx-check controls THEME out=DIR [speed=K]` renders a 420 × 420 panel with a

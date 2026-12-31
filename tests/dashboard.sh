@@ -2,8 +2,6 @@
 # The dashboard, and the shell without its bar. smoke.sh sources this while a tiled window, which
 # keeps what is typed in /out/typed.txt, is all there is on the screen. Its bar is at the bottom.
 
-keys() { wtype -k Shift_L -s 400 -k Shift_L -s 150 "$@" -s 300; }
-
 # shellcheck disable=SC2154 # smoke.sh sets config
 set_bar() {
     sed "/^\[Bar\]/,/^\[/ s/^$1 = .*/$1 = $2/" "$config" > "$config.new"
@@ -27,6 +25,10 @@ else:
     print("bare" if flat(300, 0, 1920, 1070) else "other")
 '
 }
+
+# What is below the clock, which moves, and whether that is another page than before.
+below() { grim -g '0,280 460x800' - | sha256sum; }
+turned() { [[ $(below) == "$before" ]] || showing; }
 
 same() { [[ $(sha256sum < "$1") == $(sha256sum < "$2") ]]; }
 typed() { tail -n 1 /out/typed.txt; }
@@ -55,8 +57,6 @@ shell msg awake off > /dev/null
 [[ $(shell msg idle) == *inhibitor=false* ]]
 
 # Only what lasts and can't be seen otherwise brings the pill: not a timer.
-printf '%s\n' '#!/usr/bin/python' 'import signal' 'signal.signal(signal.SIGINT, lambda *_: exit())' 'signal.pause()' > /usr/local/bin/gpu-screen-recorder
-chmod +x /usr/local/bin/gpu-screen-recorder
 pill() {
     grim -g '760,1030 400x50' /out/pill.png
     python -c '
@@ -77,6 +77,9 @@ shell dashboard close
 wait_for_reply shown pill
 expect ok msg tool record stop
 wait_for_reply gone pill
+# It has the whole screen, and sound also where nothing plays any.
+mv /root/Videos/Recordings/*.mp4 /out/recording.mp4
+[[ $(ffprobe -v error -show_entries stream=codec_name,width,height -of csv=p=0 /out/recording.mp4) == $'h264,1920,1080\nopus' ]]
 shell timer stop Tea
 shell msg notifications clear
 
@@ -86,11 +89,11 @@ for theme in cosmos fire; do
     wait_for_reply overview showing
     cp /out/showing.png "/out/dashboard-$theme.png"
     for page in network power audio notifications; do
+        before=$(below)
         shell dashboard open "$page"
-        wait_for_reply page showing
+        wait_for_reply page turned
         cp /out/showing.png "/out/dashboard-$theme-$page.png"
     done
-    if same "/out/dashboard-$theme-network.png" "/out/dashboard-$theme-power.png"; then exit 1; fi
     shell dashboard close
     wait_for_reply bare showing
 done
@@ -211,7 +214,7 @@ expect ok msg media toggle
 python /fixtures.py Player >> /out/services.log 2>&1 &
 player=$!
 wait_for_reply 'playing: Moonlight Sonata' shell msg media
-[[ $(shell msg snap panel /out/dashboard-player.png) == *" saved"* ]]
+snap panel dashboard-player
 kill "$player"
 wait_for_reply 'paused: Test Tone' shell msg media
 expect ok msg media toggle
@@ -233,7 +236,7 @@ swaymsg -q output HEADLESS-1 mode 740x600
 sleep 0.5
 shell dashboard open clock
 sleep 0.5
-[[ $(shell msg snap panel /out/dashboard-narrow.png) == *" saved"* ]]
+snap panel dashboard-narrow
 swaymsg -q output HEADLESS-1 mode 1920x1080
 wait_for_reply overview showing
 

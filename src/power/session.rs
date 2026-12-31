@@ -22,7 +22,7 @@ const SESSION: &str = "org.freedesktop.login1.Session";
 #[derive(Default)]
 struct State {
     follow: Option<Follow>,
-    session: String,
+    session: Option<String>,
     can_hibernate: bool,
     /// As last heard, to tell a change of the lid from others.
     lid_closed: Option<bool>,
@@ -39,12 +39,13 @@ fn logind() -> Mirror {
     MIRROR.with(Clone::clone)
 }
 
-pub fn session() -> String {
-    STATE.with(|s| s.borrow().session.clone())
+/// This session's object at logind.
+fn session() -> Option<String> {
+    STATE.with_borrow(|s| s.session.clone())
 }
 
 pub fn can_hibernate() -> bool {
-    STATE.with(|s| s.borrow().can_hibernate)
+    STATE.with_borrow(|s| s.can_hibernate)
 }
 
 pub fn lid_closed() -> Option<bool> {
@@ -53,12 +54,12 @@ pub fn lid_closed() -> Option<bool> {
 
 /// Lets logind go on to sleep, closing the delay inhibitor.
 pub fn release_sleep() {
-    STATE.with(|s| s.borrow_mut().inhibitor = None);
+    STATE.with_borrow_mut(|s| s.inhibitor = None);
 }
 
 /// Whether sleep waits on the delay inhibitor.
 pub fn holds_sleep() -> bool {
-    STATE.with(|s| s.borrow().inhibitor.is_some())
+    STATE.with_borrow(|s| s.inhibitor.is_some())
 }
 
 /// How long logind waits on a delay inhibitor.
@@ -82,7 +83,7 @@ pub fn describe() -> String {
         let s = s.borrow();
         format!(
             "session={:?}, can_hibernate={}, lid_closed={:?}, inhibitor={}, sleep_delay={:?}",
-            s.session,
+            s.session.as_deref().unwrap_or_default(),
             s.can_hibernate,
             lid_closed(),
             s.inhibitor.is_some(),
@@ -92,10 +93,7 @@ pub fn describe() -> String {
 }
 
 pub fn set_locked_hint(locked: bool) {
-    let path = session();
-    if path.is_empty() {
-        return;
-    }
+    let Some(path) = session() else { return };
     let _ = slint::spawn_local(async move {
         if let Err(e) = logind().call::<()>(&path, SESSION, "SetLockedHint", &(locked,)).await {
             eprintln!("speshell: logind SetLockedHint: {e}");
@@ -108,11 +106,14 @@ pub async fn manager(method: &str) -> Result<(), String> {
 }
 
 pub async fn terminate() -> Result<(), String> {
-    let path = session();
-    if path.is_empty() {
-        return Err("No logind session.".into());
-    }
+    let path = session().ok_or("No logind session.")?;
     logind().call(&path, SESSION, "Terminate", &()).await.map_err(|e| message(&e))
+}
+
+/// Sets the level of a light in sysfs, which only logind may on the user's behalf.
+pub async fn set_brightness(subsystem: &str, name: &str, raw: u32) -> zbus::Result<()> {
+    let path = session().ok_or_else(|| zbus::Error::Failure("no logind session".into()))?;
+    logind().call(&path, SESSION, "SetBrightness", &(subsystem, name, raw)).await
 }
 
 fn message(e: &zbus::Error) -> String {
@@ -146,7 +147,7 @@ async fn session_path(conn: &Connection) -> Option<String> {
 async fn inhibit() {
     let held = logind().call(LOGIN_PATH, MANAGER, "Inhibit", &("sleep", "Speshell", "Locking the screen first", "delay")).await;
     let inhibitor = held.map_err(|e| eprintln!("speshell: logind Inhibit: {e}")).ok();
-    STATE.with(|s| s.borrow_mut().inhibitor = inhibitor);
+    STATE.with_borrow_mut(|s| s.inhibitor = inhibitor);
 }
 
 /// Asks logind for what its properties don't tell, and has sleep wait for the lock.
@@ -157,7 +158,7 @@ async fn sync() {
     let ((session, hibernate), ()) = zip(asked, inhibit()).await;
     STATE.with(|s| {
         let mut s = s.borrow_mut();
-        s.session = session.unwrap_or_default();
+        s.session = session;
         s.can_hibernate = hibernate.is_ok_and(|answer| answer == "yes");
     });
     super::publish();
@@ -179,7 +180,7 @@ fn heard(news: News) {
 
 fn signal(msg: &Message) {
     let header = msg.header();
-    let mine = header.path().is_some_and(|p| p.as_str() == session());
+    let mine = session().is_some_and(|own| header.path().is_some_and(|p| p.as_str() == own));
     match header.member().map_or("", |m| m.as_str()) {
         "Lock" if mine => crate::lock::lock(),
         "Unlock" if mine => crate::lock::open(),
@@ -201,7 +202,7 @@ fn signal(msg: &Message) {
 
 fn follow(parts: Vec<Part>, heard: fn(News)) {
     let follow = logind().follow(parts, heard);
-    STATE.with(|s| s.borrow_mut().follow = Some(follow));
+    STATE.with_borrow_mut(|s| s.follow = Some(follow));
 }
 
 const SLEEP: Part = Part::Signal(LOGIN_PATH, MANAGER, "PrepareForSleep");

@@ -86,7 +86,7 @@ fn time_of_day() -> (i32, i32, i32) {
     let offset = match UTC_OFFSET.get() {
         Some((at, offset)) if at == minute => offset,
         _ => {
-            let offset = chrono::Local::now().offset().local_minus_utc() as i64;
+            let offset = i64::from(crate::clock::now().offset().seconds());
             UTC_OFFSET.set(Some((minute, offset)));
             offset
         }
@@ -133,9 +133,7 @@ pub fn attach_dial<W: slint::ComponentHandle + 'static>(window: &W, showing: imp
             if !p.effect.shown {
                 return;
             }
-            let scale = w.window().scale_factor();
-            let size = w.window().size().to_logical(scale);
-            p.fit(size.width, size.height, scale);
+            p.fit_window(w.window());
             let DialFace { face, worn, .. } = &mut p.effect;
             wear(face, worn, Some(crate::themes::generation()), || crate::themes::active().look(), 0.0);
         },
@@ -276,10 +274,14 @@ impl Hosted {
     }
 }
 
+/// What is drawn in `window`, when anything is.
+fn hosted_by(window: &Rc<crate::platform::LayerWindow>) -> Option<Rc<Hosted>> {
+    HOSTS.with_borrow(|hosts| hosts.iter().find(|(w, _)| std::ptr::eq(w.as_ptr(), Rc::as_ptr(window))).map(|(_, hosted)| hosted.clone()))
+}
+
 /// Frees what was kept of Slint's drawing in `window`, whose surface goes.
 pub fn let_go(window: &Rc<crate::platform::LayerWindow>) {
-    let hosted = HOSTS.with_borrow(|hosts| hosts.iter().find(|(w, _)| std::ptr::eq(w.as_ptr(), Rc::as_ptr(window))).map(|(_, h)| h.clone()));
-    if hosted.is_some_and(|h| h.beneath.take().is_some()) {
+    if hosted_by(window).is_some_and(|h| h.beneath.take().is_some()) {
         crate::platform::gl::make_current();
         gpu().collect();
     }
@@ -288,9 +290,7 @@ pub fn let_go(window: &Rc<crate::platform::LayerWindow>) {
 /// Draws a frame of the effects alone over what Slint last drew in `window`; false when that
 /// wasn't kept, so Slint must draw.
 pub fn draw_over(window: &Rc<crate::platform::LayerWindow>, target: &crate::platform::gl::Target) -> bool {
-    let Some(hosted) = HOSTS.with_borrow(|hosts| hosts.iter().find(|(w, _)| std::ptr::eq(w.as_ptr(), Rc::as_ptr(window))).map(|(_, h)| h.clone())) else {
-        return false;
-    };
+    let Some(hosted) = hosted_by(window) else { return false };
     let kept = hosted.beneath.borrow().as_ref().map(|t| (t.surface(), Surface::window((t.width, t.height))));
     let Some((beneath, window)) = kept else { return false };
     let drawn = target.present(|| {
@@ -391,6 +391,13 @@ impl<E: Effect> Picture<E> {
         self.effect.render(&Frame::new(&gpu, &copy, self.size, self.scale).cleared());
         gpu.restore(saved);
         Some(copy)
+    }
+
+    /// Sizes the picture to fill `window`, once that has a size. True if the size changed.
+    pub fn fit_window(&mut self, window: &slint::Window) -> bool {
+        let scale = window.scale_factor();
+        let size = window.size().to_logical(scale);
+        size.width > 0.0 && size.height > 0.0 && self.fit(size.width, size.height, scale)
     }
 
     /// Sizes the picture in logical px, making its texture if needed. True if the size changed.

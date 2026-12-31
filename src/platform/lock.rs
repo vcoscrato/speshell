@@ -13,9 +13,12 @@ use wayland_protocols::ext::session_lock::v1::client::{
 };
 
 use super::{
-    ADAPTERS, Mapped, Noop, Role, Shell, WindowKind,
+    Noop, Shell,
     listeners::{self, LockEvent},
-    mark_sync, output_named,
+    mark_sync,
+    spec::WindowKind,
+    surface::{Mapped, Role},
+    window::{LayerWindow, adapters},
 };
 
 pub(super) struct LockSurface {
@@ -64,7 +67,7 @@ impl SessionLock {
         self.manager.is_some()
     }
 
-    pub(super) fn has_lock(&self) -> bool {
+    fn has_lock(&self) -> bool {
         !matches!(self.phase, Phase::Unlocked)
     }
 
@@ -102,10 +105,23 @@ impl Shell {
         }
     }
 
+    /// Maps or unmaps lock surface `i` as its window and the lock have it; whether it was given up.
+    pub(super) fn sync_lock(&mut self, i: usize, adapter: &LayerWindow, name: &str) -> bool {
+        let (want, mapped) = (adapter.visible.get(), self.surfaces[i].mapped.is_some());
+        if want && !mapped {
+            self.map_lock(i, name);
+        }
+        let unmap = mapped && (!want || !self.lock.has_lock());
+        if unmap {
+            self.unmap_surf(i);
+        }
+        unmap
+    }
+
     /// Maps lock window `i` on output `name` while the lock is held, one per output.
-    pub(super) fn map_lock(&mut self, i: usize, name: &str) {
+    fn map_lock(&mut self, i: usize, name: &str) {
         let Some(lock) = self.lock.active_lock().cloned() else { return };
-        let Some(output) = output_named(&self.output_state, name) else { return };
+        let Some(output) = self.output_named(name) else { return };
         if self.surfaces.iter().any(|s| s.lock().is_some_and(|l| l.output == output)) {
             return;
         }
@@ -123,8 +139,7 @@ impl Shell {
                 self.unmap_surf(i);
             }
         }
-        let shown: Vec<_> = ADAPTERS.with_borrow(|a| a.iter().filter(|w| matches!(w.kind, WindowKind::Lock(_)) && w.visible.get()).cloned().collect());
-        for w in shown {
+        for w in adapters().into_iter().filter(|w| matches!(w.kind, WindowKind::Lock(_)) && w.visible.get()) {
             let _ = w.window.hide();
         }
         let _ = self.conn.flush();
@@ -166,16 +181,7 @@ impl Shell {
     }
 }
 
-impl Drop for SessionLock {
-    fn drop(&mut self) {
-        // Deliberately do not send `unlock_and_destroy` on drop while locked (fail-secure).
-        if let Some(manager) = &self.manager {
-            manager.destroy();
-        }
-    }
-}
-
-pub struct LockData;
+struct LockData;
 
 impl Dispatch2<ExtSessionLockV1, Shell> for LockData {
     fn event(&self, shell: &mut Shell, lock: &ExtSessionLockV1, event: ext_session_lock_v1::Event, _: &Connection, _: &QueueHandle<Shell>) {
@@ -187,7 +193,7 @@ impl Dispatch2<ExtSessionLockV1, Shell> for LockData {
     }
 }
 
-pub struct LockSurfaceData(WlSurface);
+struct LockSurfaceData(WlSurface);
 
 impl Dispatch2<ExtSessionLockSurfaceV1, Shell> for LockSurfaceData {
     fn event(&self, shell: &mut Shell, _: &ExtSessionLockSurfaceV1, event: ext_session_lock_surface_v1::Event, _: &Connection, _: &QueueHandle<Shell>) {

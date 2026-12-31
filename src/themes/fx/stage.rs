@@ -346,7 +346,7 @@ impl<T: WallpaperBody> Effect for Wallpaper<T> {
         self.body.advance(real_dt, &mut self.stage);
     }
     fn render(&mut self, frame: &Frame) {
-        frame.scene(&self.look, self.body.time(&self.stage.clock) as f32, Rect::new(0.0, 0.0, frame.size.0, frame.size.1), 0.0);
+        frame.scene(&self.look, self.body.time(&self.stage.clock) as f32, frame.whole(), 0.0);
         self.body.render(frame, &self.stage);
     }
     fn animating(&self) -> bool {

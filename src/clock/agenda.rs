@@ -12,12 +12,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{Datelike, NaiveDate};
 use futures_lite::AsyncWriteExt;
 use jiff::{ToSpan, ZonedDateTime, civil::Date, tz::TimeZone};
 use slint::{ModelRc, VecModel};
 
-use super::ics::{self, Event};
+use super::{
+    hour,
+    ics::{self, Event},
+    now,
+};
 use crate::components::sync_rows;
 use crate::core::{self, Task, files, launch, paths, settings, windows};
 use crate::launcher::Ask;
@@ -75,7 +78,7 @@ thread_local! {
 }
 
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
-    STATE.with(|s| f(&mut s.borrow_mut()))
+    STATE.with_borrow_mut(f)
 }
 
 // ── Asking ──
@@ -135,7 +138,6 @@ fn answered(index: usize, got: Result<String, Trouble>) {
         };
         if c.text != text {
             if !text.is_empty() && c.source.starts_with("https://") {
-                let _ = std::fs::create_dir_all(cache_dir());
                 let _ = files::write_atomic(&cached(&c.source), &text);
             }
             c.text = text;
@@ -178,7 +180,7 @@ pub fn ask_as_opened() {
 
 /// At each minute's turn. Something new most likely begins on a quarter of an hour.
 pub fn tick() {
-    let now = ZonedDateTime::now();
+    let now = now();
     let begins = |minutes: i64| (i64::from(now.minute()) + minutes) % 15 == 0 || with(|s| s.events.iter().any(|e| !e.all_day && until(e, &now) == minutes));
     if LOOKS.into_iter().any(begins) { ask() } else { look(Duration::ZERO) }
 }
@@ -190,21 +192,9 @@ fn owner(source: &str) -> String {
     source.split_once("/ical/").and_then(|(_, rest)| rest.split('/').next()).unwrap_or("").replace("%40", "@").to_ascii_lowercase()
 }
 
-fn date(day: NaiveDate) -> Date {
-    Date::constant(day.year() as i16, day.month() as i8, day.day() as i8)
-}
-
-fn chrono_date(day: Date) -> NaiveDate {
-    NaiveDate::from_ymd_opt(day.year().into(), day.month() as u32, day.day() as u32).unwrap_or_default()
-}
-
 /// Whole minutes until it begins, the one that is running counted.
 fn until(e: &Event, now: &ZonedDateTime) -> i64 {
     (e.start.timestamp().as_second() - now.timestamp().as_second() + 59).div_euclid(60)
-}
-
-fn hour(at: &ZonedDateTime) -> String {
-    at.strftime("%H:%M").to_string()
 }
 
 impl State {
@@ -251,19 +241,23 @@ impl State {
     }
 }
 
-/// How a day is called, seen from today.
+fn full_date(day: Date) -> String {
+    day.strftime("%A, %-d %B").to_string()
+}
+
+/// How a day is called, seen from today: by its weekday alone within a week.
 fn day_name(day: Date, today: Date) -> String {
     match day.since(today).map_or(0, |d| d.get_days()) {
         0 => "Today".into(),
         1 => "Tomorrow".into(),
         2..7 => day.strftime("%A").to_string(),
-        _ => day.strftime("%A, %-d %B").to_string(),
+        _ => full_date(day),
     }
 }
 
 /// What the launcher finds: the next of each event to come. One of today is joined, another opens its day.
 pub fn asks() -> Vec<Ask> {
-    let now = ZonedDateTime::now();
+    let now = now();
     let today = now.date();
     let mut seen = HashSet::new();
     let coming: Vec<Event> = with(|s| s.events.iter().filter(|e| !e.alone && e.end > now && seen.insert(e.title.clone())).cloned().collect());
@@ -276,9 +270,9 @@ pub fn asks() -> Vec<Ask> {
         let title = e.title.clone();
         let run = move || {
             if call {
-                join(Some(e.clone()))
+                join(Some(e.clone()));
             } else {
-                super::open_day(chrono_date(day))
+                super::open_day(day);
             }
             Ok(())
         };
@@ -321,28 +315,19 @@ fn brief(title: &str) -> String {
 }
 
 /// Shows what's on that day, and works out the days of the month from `first` for `busy`.
-pub fn publish(first: NaiveDate, day: NaiveDate) {
+pub fn publish(first: Date, day: Date) {
     let state = with(|s| {
-        let (now, day) = (ZonedDateTime::now(), date(day));
+        let now = now();
         let today = now.date();
-        s.cover(date(first), today);
+        s.cover(first, today);
         s.listed = s.on(day).cloned().collect();
         let notes = if s.listed.is_empty() { Vec::new() } else { crate::notes::titles() };
         let rows: Vec<AgendaRow> = s.listed.iter().map(|e| row(e, &now, day, &notes)).collect();
         let current = rows.iter().position(|r| !r.over).unwrap_or(rows.len()) as i32;
         sync_rows(&s.rows, rows);
-        let name = |d: Date| match d.since(today).map_or(0, |d| d.get_days()) {
-            0 => "Today".to_string(),
-            1 => "Tomorrow".into(),
-            _ => d.strftime("%A, %-d %B").to_string(),
-        };
         let next = s.events.iter().find(|e| !e.all_day && !e.alone && e.start > now).filter(|_| day == today);
         let next = next.map(|e| {
-            let on = match e.start.date().since(today).map_or(0, |d| d.get_days()) {
-                1 => "tomorrow".into(),
-                2..7 => e.start.strftime("%A").to_string(),
-                _ => e.start.strftime("%A, %-d %B").to_string(),
-            };
+            let on = day_name(e.start.date(), today).replace("Tomorrow", "tomorrow");
             format!("Nothing today. Next is {}, {on} at {}.", e.title, hour(&e.start))
         });
         let was_soon = s.soon.is_some();
@@ -353,7 +338,7 @@ pub fn publish(first: NaiveDate, day: NaiveDate) {
         }
         let mut state = AgendaState {
             available: !s.calendars.is_empty(),
-            day: name(day).into(),
+            day: if (today..=today.saturating_add(1.days())).contains(&day) { day_name(day, today) } else { full_date(day) }.into(),
             empty: next.unwrap_or_else(|| "Nothing on.".into()).into(),
             current,
             trouble: s.trouble().into(),
@@ -372,8 +357,8 @@ pub fn publish(first: NaiveDate, day: NaiveDate) {
 }
 
 /// Whether anything is on that day.
-pub fn busy(day: NaiveDate) -> bool {
-    with(|s| s.on(date(day)).next().is_some())
+pub fn busy(day: Date) -> bool {
+    with(|s| s.on(day).next().is_some())
 }
 
 /// Opens an event's call, which has the bar's chip done with.

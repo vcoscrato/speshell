@@ -315,7 +315,7 @@ impl WallpaperBody for EarthWallpaper {
             None => Tables::new(frame, &self.outgoing, physical),
         };
         let t = self.tables.insert(tables);
-        let (full, shards) = (Rect::new(0.0, 0.0, w, h), (KX * N) as i32);
+        let (full, shards) = (frame.whole(), (KX * N) as i32);
         let (source, cells, cell_map, crack_map) = (self.outgoing.smooth(), t.cells.nearest(), t.cell_map.nearest(), t.crack_map.smooth());
         frame.draw(Standing { source, cells, cell_map, crack_map }.at(full));
         frame.draw_mesh(Dust { cells }.at(full), 4, shards);

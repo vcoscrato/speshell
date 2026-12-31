@@ -1,4 +1,4 @@
-//! Icons by name, from the desktop's icon theme (freedesktop icon theme spec) and decoding.
+//! Icons by name, from the desktop's icon theme (freedesktop icon theme spec).
 
 use std::{
     path::{Path, PathBuf},
@@ -6,9 +6,11 @@ use std::{
     time::Duration,
 };
 
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
-
-use super::{paths, settings::Ini};
+use super::{
+    ini::Ini,
+    paths,
+    pictures::{self, Decoded},
+};
 
 const EXTENSIONS: [&str; 2] = ["svg", "png"];
 
@@ -217,39 +219,9 @@ pub fn find(name: &str, size: u32, extra: Option<&Path>) -> Option<PathBuf> {
     chain.iter().find_map(|t| find_in(t, &t.roots, name, size)).or_else(|| loose(Path::new("/usr/share/pixmaps")))
 }
 
-pub enum Decoded {
-    Svg(PathBuf),
-    Pixels(SharedPixelBuffer<Rgba8Pixel>),
-}
-
-impl Decoded {
-    pub fn into_image(self) -> Option<Image> {
-        match self {
-            Self::Svg(path) => Image::load_from_path(&path).ok(),
-            Self::Pixels(pixels) => Some(Image::from_rgba8(pixels)),
-        }
-    }
-}
-
-pub fn pixels(image: image::RgbaImage, max: u32) -> Decoded {
-    let image = if image.width() > max || image.height() > max { image::DynamicImage::ImageRgba8(image).thumbnail(max, max).to_rgba8() } else { image };
-    Decoded::Pixels(SharedPixelBuffer::clone_from_slice(image.as_raw(), image.width(), image.height()))
-}
-
-pub fn decode_file(path: &Path, max: u32) -> Option<Decoded> {
-    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz")) {
-        return Some(Decoded::Svg(path.to_path_buf()));
-    }
-    Some(pixels(image::open(path).ok()?.into_rgba8(), max))
-}
-
 /// Finds an icon and decodes it, at most `max` pixels wide and high; slow, for a thread.
 pub fn load(name: &str, size: u32, extra: Option<&Path>, max: u32) -> Option<Decoded> {
-    decode_file(&find(name, size, extra)?, max)
-}
-
-pub fn decode_bytes(raw: &[u8], max: u32) -> Option<Decoded> {
-    Some(pixels(image::load_from_memory(raw).ok()?.into_rgba8(), max))
+    pictures::decode_file(&find(name, size, extra)?, max)
 }
 
 #[cfg(test)]

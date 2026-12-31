@@ -1,15 +1,3 @@
-#version 440
-layout(location = 0) in vec2 qt_TexCoord0;
-layout(location = 0) out vec4 fragColor;
-layout(std140, binding = 0) uniform buf {
-    mat4 qt_Matrix;
-    float qt_Opacity;
-    vec2 resolution;
-} u;
-#include "../../fx/shaders/common.glsl"
-#include "../../fx/shaders/landscape.glsl"
-#include "../../fx/shaders/sky.glsl"
-
 #ifdef LIGHT
 Air AIR = Air(rgb(255, 251, 230),
         vec3[](rgb(255, 236, 210), rgb(255, 210, 207), rgb(243, 182, 211), rgb(195, 164, 223), rgb(143, 140, 210)),
@@ -29,10 +17,4 @@ float land(float x, int layer) {
     return (0.06 + 0.05 * (2.0 - f) + 0.10 * billows(x + f * 2.3, 1.7, 12.0 + f)) * SPREAD.y;
 }
 
-void main() {
-    vec2 q = here();
-    vec3 col = heaven(q, AIR);
-    clouds(col, q, AIR);
-    ground(col, q, AIR);
-    fragColor = vec4(col, 1.0);
-}
+vec3 paint(vec2 q) { return panorama(q, AIR); }

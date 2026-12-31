@@ -1,25 +1,16 @@
-//! Strict INI parsing, typed settings and defaults. Themes and icon themes share `Ini`.
+//! Typed settings with their defaults, read strictly: what the schema doesn't have is an error.
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Diagnostic {
-    pub line: usize,
-    pub message: String,
-}
+use crate::BarWidget;
+use crate::core::ini::{Diagnostic, Ini, Section, trim};
 
-impl Diagnostic {
-    pub(super) fn new(line: usize, message: impl Into<String>) -> Self {
-        Self { line, message: message.into() }
-    }
-
-    pub fn text(&self) -> String {
-        if self.line > 0 { format!("line {}: {}", self.line, self.message) } else { self.message.clone() }
-    }
-}
-
+/// A setting that is one of these names. With `for`, its enum is one the views have.
 macro_rules! choice {
     ($name:ident { $($variant:ident = $text:literal),+ $(,)? }) => {
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
         pub enum $name { $($variant),+ }
+        choice!(for $name { $($variant = $text),+ });
+    };
+    (for $name:ident { $($variant:ident = $text:literal),+ $(,)? }) => {
         impl $name {
             const ALL: &'static [Self] = &[$(Self::$variant),+];
             pub fn parse(text: &str) -> Option<Self> { Self::ALL.iter().copied().find(|v| v.name() == text) }
@@ -35,7 +26,7 @@ choice!(ThemeMode { Auto = "auto", Light = "light", Dark = "dark" });
 choice!(Shuffle { Off = "off", Wallpaper = "wallpaper", Theme = "theme", Both = "both" });
 choice!(BarPosition { Top = "top", Bottom = "bottom" });
 choice!(BarOutline { Edges = "edges", Full = "full" });
-choice!(BarWidget {
+choice!(for BarWidget {
     Launcher = "launcher",
     Workspaces = "workspaces",
     Media = "media",
@@ -238,120 +229,6 @@ fn validate_bang(key: &str, url: &str) -> Vec<&'static str> {
     wrong
 }
 
-// ── Parsing ──
-
-pub(super) fn trim(s: &str) -> &str {
-    s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
-}
-
-pub(super) enum Line<'a> {
-    Blank,
-    Section(Result<&'a str, &'static str>),
-    Entry(Result<(&'a str, &'a str), &'static str>),
-}
-
-pub(super) fn parse_line(source: &str) -> Line<'_> {
-    let line = trim(source);
-    if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-        return Line::Blank;
-    }
-    if line.starts_with('[') {
-        let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')).filter(|n| !n.is_empty() && !n.contains(']')).map(trim) else {
-            return Line::Section(Err("Malformed section header."));
-        };
-        return Line::Section(if name.is_empty() { Err("Section names must not be empty.") } else { Ok(name) });
-    }
-    let Some((key, value)) = source.split_once('=') else {
-        return Line::Entry(Err("Expected 'key = value'."));
-    };
-    let key = trim(key);
-    Line::Entry(if key.is_empty() { Err("Property names must not be empty.") } else { Ok((key, trim(value))) })
-}
-
-struct Entry {
-    key: String,
-    value: String,
-    line: usize,
-    used: bool,
-}
-
-struct Section {
-    name: String,
-    line: usize,
-    entries: Vec<Entry>,
-    read: bool,
-}
-
-pub struct Ini {
-    sections: Vec<Section>,
-    errors: Vec<Diagnostic>,
-}
-
-impl Ini {
-    pub fn read(text: &str) -> Self {
-        let mut doc = Self { sections: Vec::new(), errors: Vec::new() };
-        enum Current {
-            None,
-            Section(usize),
-            Skipped,
-        }
-        let mut current = Current::None;
-        for (i, source) in text.strip_prefix('\u{feff}').unwrap_or(text).split('\n').enumerate() {
-            let source = source.strip_suffix('\r').unwrap_or(source);
-            let number = i + 1;
-            match parse_line(source) {
-                Line::Blank => {}
-                Line::Section(Err(msg)) => {
-                    doc.errors.push(Diagnostic::new(number, msg));
-                    current = Current::None;
-                }
-                Line::Section(Ok(name)) => {
-                    if let Some(first) = doc.sections.iter().find(|s| s.name == name) {
-                        doc.errors.push(Diagnostic::new(number, format!("[{name}] is there already, on line {}.", first.line)));
-                        current = Current::Skipped;
-                    } else {
-                        doc.sections.push(Section { name: name.to_string(), line: number, entries: Vec::new(), read: false });
-                        current = Current::Section(doc.sections.len() - 1);
-                    }
-                }
-                Line::Entry(entry) => {
-                    let section = match current {
-                        Current::Skipped => continue,
-                        Current::None => {
-                            doc.errors.push(Diagnostic::new(number, "Properties must appear inside a section."));
-                            continue;
-                        }
-                        Current::Section(index) => &mut doc.sections[index],
-                    };
-                    match entry {
-                        Err(msg) => doc.errors.push(Diagnostic::new(number, msg)),
-                        Ok((key, value)) => {
-                            if let Some(first) = section.entries.iter().find(|e| e.key == key) {
-                                doc.errors.push(Diagnostic::new(number, format!("'{key}' is set already, on line {}.", first.line)));
-                            } else {
-                                section.entries.push(Entry { key: key.to_string(), value: value.to_string(), line: number, used: false });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        doc
-    }
-
-    pub fn errors(&self) -> Vec<String> {
-        self.errors.iter().map(Diagnostic::text).collect()
-    }
-
-    pub fn section(&self, name: &str) -> impl Iterator<Item = (&str, &str, usize)> {
-        self.sections.iter().find(|s| s.name == name).into_iter().flat_map(|s| &s.entries).map(|e| (e.key.as_str(), e.value.as_str(), e.line))
-    }
-
-    pub fn value(&self, section: &str, key: &str) -> &str {
-        self.section(section).find(|e| e.0 == key).map_or("", |e| e.1)
-    }
-}
-
 fn text(value: &str, _: &String) -> Result<String, String> {
     Ok(value.to_string())
 }
@@ -372,7 +249,7 @@ fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn in_range<T: PartialOrd + std::fmt::Display>(value: T, min: T, max: T) -> Result<T, String> {
+fn in_range<T: Copy + PartialOrd + std::fmt::Display>(value: T, min: T, max: T) -> Result<T, String> {
     if min <= value && value <= max { Ok(value) } else { Err(format!("Expected a value from {min} to {max}.")) }
 }
 

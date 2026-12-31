@@ -1,6 +1,6 @@
 //! `com.canonical.dbusmenu` client rendered inside `PanelWindow` (`TrayMenuPanel`).
 //! Subscribes to menu signals only while the tray menu panel is open.
-use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc, time::Duration};
+use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
 
 use futures_lite::StreamExt;
 use slint::{Model, VecModel};
@@ -8,18 +8,15 @@ use zbus::zvariant::{OwnedValue, Value};
 
 use crate::bar::{
     panels,
-    tray::{Picture, picture},
+    tray::{Address, ICON_MAX_PX, ICON_PX, Picture, TIMEOUT, picture, tell},
 };
-use crate::core::{Task, bus, icon_theme, windows, within};
+use crate::core::{Task, bus, icon_theme, pictures, windows, within};
 use crate::drives;
 use crate::{TrayMenuEntry, TrayMenuState};
 
 const IFACE: &str = "com.canonical.dbusmenu";
-const TIMEOUT: Duration = Duration::from_secs(2);
-const ICON_PX: u32 = 24;
 /// Twice the size a row shows.
 const SHOWN_PX: u32 = 32;
-const ICON_MAX_PX: u32 = 64;
 
 /// The tray item whose menu it is, and where its app serves it.
 #[derive(Clone, Default)]
@@ -50,7 +47,7 @@ thread_local! {
     static MODEL: Rc<VecModel<TrayMenuEntry>> = Rc::new(VecModel::default());
 }
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
-    STATE.with(|m| f(&mut m.borrow_mut()))
+    STATE.with_borrow_mut(f)
 }
 
 /// Where an entry's icon comes from: its picture, else a name.
@@ -60,7 +57,7 @@ struct Icon {
     data: Vec<u8>,
 }
 
-fn entry(id: i32, props: &HashMap<String, OwnedValue>, has_children: bool) -> Option<TrayMenuEntry> {
+fn entry(id: i32, props: &bus::Props, has_children: bool) -> Option<TrayMenuEntry> {
     let text = |key| bus::get::<String>(props, key);
     let selectable = matches!(text("toggle-type").as_deref(), Some("checkmark" | "radio"));
     bus::get(props, "visible").unwrap_or(true).then(|| TrayMenuEntry {
@@ -97,7 +94,7 @@ fn parse_children(children: &[OwnedValue]) -> (Vec<TrayMenuEntry>, Vec<Icon>) {
     for child in children {
         let Value::Structure(s) = &**child else { continue };
         let [Value::I32(id), props, kids, ..] = s.fields() else { continue };
-        let props: HashMap<String, OwnedValue> = props.try_clone().ok().and_then(|p| p.try_into().ok()).unwrap_or_default();
+        let props: bus::Props = props.try_clone().ok().and_then(|p| p.try_into().ok()).unwrap_or_default();
         let has_children = matches!(kids, Value::Array(a) if !a.is_empty());
         let Some(entry) = entry(*id, &props, has_children) else { continue };
         entries.push(entry);
@@ -143,7 +140,7 @@ fn fetch(opens: bool) {
         if opens {
             let _ = within(Duration::from_secs(1), bus::call::<bool>(&conn, &owner, &path, IFACE, "AboutToShow", &(level,))).await;
         }
-        type Layout = (u32, (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>));
+        type Layout = (u32, (i32, bus::Props, Vec<OwnedValue>));
         let reply = within(TIMEOUT, bus::call::<Layout>(&conn, &owner, &path, IFACE, "GetLayout", &(level, 1i32, Vec::<&str>::new()))).await;
         let (entries, icons) = match reply {
             Some(Ok((_, (_, _, kids)))) => parse_children(&kids),
@@ -156,7 +153,7 @@ fn fetch(opens: bool) {
         }
         let loaded: Vec<_> = blocking::unblock(move || {
             let load = |Icon { id, name, data }| {
-                let icon = icon_theme::decode_bytes(&data, ICON_MAX_PX).or_else(|| icon_theme::load(&name, ICON_PX, Some(Path::new(&theme_path)), ICON_MAX_PX));
+                let icon = pictures::decode_bytes(&data, ICON_MAX_PX).or_else(|| icon_theme::load(&name, ICON_PX, Some(Path::new(&theme_path)), ICON_MAX_PX));
                 Some((id, icon?))
             };
             icons.into_iter().filter_map(load).collect()
@@ -232,11 +229,7 @@ pub fn click(id: i32) {
         return;
     }
     panels::close();
-    let _ = slint::spawn_local(async move {
-        if let Ok(conn) = bus::session().await {
-            let _ = bus::tell(&conn, &owner, &path, IFACE, "Event", &(id, "clicked", Value::I32(0), 0u32)).await;
-        }
-    });
+    tell(Address { owner, path, iface: IFACE }, "Event", (id, "clicked", Value::I32(0), 0u32));
 }
 
 /// Shows the menu this one was opened from; false when it is the first.
@@ -258,7 +251,7 @@ mod tests {
     use zbus::zvariant::Structure;
 
     fn child(id: i32, pairs: &[(&str, Value<'_>)]) -> OwnedValue {
-        let map: HashMap<String, OwnedValue> = pairs.iter().map(|(k, v)| ((*k).to_string(), v.try_to_owned().unwrap())).collect();
+        let map: bus::Props = pairs.iter().map(|(k, v)| ((*k).to_string(), v.try_to_owned().unwrap())).collect();
         Value::Structure(Structure::from((id, map, Vec::<OwnedValue>::new()))).try_to_owned().unwrap()
     }
 

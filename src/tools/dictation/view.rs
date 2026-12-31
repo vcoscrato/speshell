@@ -56,14 +56,12 @@ fn sync_window() {
     let w = window().unwrap_or_else(|| {
         let spec = LayerSpec { namespace: "speshell-dictation".into(), layer: Layer::Overlay, ..Default::default() };
         let made = with_spec(spec, || DictationWindow::new().expect("dictation window"));
-        let room = made.global::<crate::Shadow>().get_room() as i32;
-        platform::update_spec(made.window(), |s| s.room = (room, room, room, room));
         made.on_resized(move_window);
-        windows::add("dictation", windows::Win::Dictation(made.clone_strong()));
+        windows::add_with_room("dictation", windows::Win::Dictation(made.clone_strong()));
         with(|s| s.view.window = Some(made.clone_strong()));
         made
     });
-    let ((anchor, margin), output) = (CARD.with(|card| card.place()), (!screen.is_empty()).then_some(screen));
+    let ((anchor, margin), output) = (CARD.with(|card| card.place()), platform::output(screen));
     platform::update_spec(w.window(), |s| (s.anchor, s.margin, s.keyboard, s.output) = (anchor, margin, keyboard, output));
     if !w.window().is_visible() {
         w.set_shown(false);
@@ -124,8 +122,8 @@ pub(super) fn start() {
         );
     });
     publish();
-    platform::on_closed(|closed| {
-        if with(|s| s.view.window.as_ref().is_some_and(|w| std::ptr::eq(w.window(), closed)) && s.shown.phase != Phase::Idle) {
+    windows::on_closed("dictation", || {
+        if with(|s| s.shown.phase != Phase::Idle) {
             with(|s| s.output.clear());
             sync_window();
         }

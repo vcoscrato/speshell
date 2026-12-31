@@ -15,7 +15,7 @@ pub use events::*;
 pub use follow::{Follow, follow_pointer};
 pub use listeners::{LockEvent, Rect, Shade, on_back, on_caps_lock, on_closed, on_dim_clicked, on_gamma_failed, on_lock, on_outputs_changed, on_clicked, on_wallpaper_shown};
 pub use screens::{Host, OUTPUT, host, outputs, paste, scale_of, screen, screen_size, set_host, type_text};
-pub use spec::{LayerSpec, with_lock, with_spec};
+pub use spec::{LayerSpec, output, with_lock, with_spec};
 
 use std::{
     cell::{Cell, RefCell},

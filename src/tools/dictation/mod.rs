@@ -17,6 +17,7 @@ use crate::core::{
     self, Listeners, Task, compositor,
     settings::{self, DictationModel},
 };
+use crate::notifications::{self, Weight};
 use crate::{DictationPhase as Phase, DictationState, clipboard, platform};
 use view::publish;
 
@@ -41,7 +42,7 @@ thread_local! {
 }
 
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
-    STATE.with(|s| f(&mut s.borrow_mut()))
+    STATE.with_borrow_mut(f)
 }
 
 fn listening() -> bool {
@@ -121,7 +122,7 @@ async fn transcribe(model: DictationModel, tools: &settings::Tools, microphone: 
             DictationModel::TinyAsr => tinyasr::transcribe(&audio, &over, tools).await,
         }
     };
-    future::try_zip(audio::listen(microphone, &audio, open), words).await.map(|(_, text)| text)
+    future::try_zip(audio::listen(microphone, &audio, open), words).await.map(|((), text)| text)
 }
 
 /// How much of the speech model has come, while it does.
@@ -162,7 +163,7 @@ pub fn stop() {
 
 /// The recorder ended by itself. The session goes on with what it heard.
 fn cut_off() {
-    crate::notifications::notice("dictation", "The recording stopped", "The microphone went away. What it heard until then is kept.", false, false);
+    notifications::notice("dictation", "The recording stopped", "The microphone went away. What it heard until then is kept.", Weight::Usual);
     stop();
 }
 
@@ -221,7 +222,7 @@ fn type_out() {
 /// Back to the card, which still has the text.
 fn not_typed(why: &str) {
     with(|s| s.shown.phase = Phase::Ready);
-    crate::notifications::notice("dictation", "Couldn't type the text", why, false, false);
+    notifications::notice("dictation", "Couldn't type the text", why, Weight::Usual);
     publish();
 }
 
@@ -230,7 +231,7 @@ fn copy_text() {
     if clipboard::copy_text(&text) {
         end();
     } else {
-        crate::notifications::notice("dictation", "Couldn't copy the text", "It is still in the card.", false, false);
+        notifications::notice("dictation", "Couldn't copy the text", "It is still in the card.", Weight::Usual);
     }
 }
 
@@ -254,7 +255,7 @@ pub fn reopen(text: String) {
 
 /// Tells what went wrong. What was heard until then stays in the card.
 fn fail(error: &str) {
-    crate::notifications::notice("dictation", "Dictation failed", error, false, false);
+    notifications::notice("dictation", "Dictation failed", error, Weight::Usual);
     finish(with(|s| {
         s.type_request = false;
         words(s)

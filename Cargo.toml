@@ -24,7 +24,6 @@ async-process = "2"
 async-signal = "0.2"
 futures-lite = "2"
 async-channel = "2"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 shlex = "2"
@@ -34,6 +33,7 @@ tempfile = "3"
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 libc = "0.2"
 khronos-egl = { version = "6", features = ["dynamic"] }
+libloading = "0.8"
 wayland-egl = "0.32"
 zbus = { version = "5", default-features = false, features = ["async-io"] }
 enumflags2 = "0.7"
@@ -45,6 +45,14 @@ pulseaudio = "0.3"
 tinyasr = "0.1"
 flate2 = "1"
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
+# For a protocol of Hyprland's own.
+wayland-backend = "0.3"
+wayland-scanner = "0.31"
+gbm = { version = "0.18", default-features = false }
+gstreamer = "0.25"
+gstreamer-allocators = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = { version = "0.25", features = ["v1_24"] }
 async-net = "2"
 async-native-tls = "0.6"
 async-tungstenite = "0.35"
@@ -53,6 +61,9 @@ rxing = { version = "0.9", default-features = false, features = ["decoders", "mu
 
 [build-dependencies]
 slint-build = "=1.19.1"
+
+[lints]
+workspace = true
 
 [profile.release]
 lto = "thin"
@@ -70,5 +81,16 @@ opt-level = "s"
 opt-level = 3
 
 [workspace]
-members = ["system", "recorder"]
+members = ["system"]
 resolver = "3"
+
+[workspace.lints.clippy]
+duration_suboptimal_units = "warn"
+explicit_iter_loop = "warn"
+ignored_unit_patterns = "warn"
+manual_let_else = "warn"
+needless_collect = "warn"
+needless_pass_by_ref_mut = "warn"
+redundant_clone = "warn"
+semicolon_if_nothing_returned = "warn"
+unnested_or_patterns = "warn"

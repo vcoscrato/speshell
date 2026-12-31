@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 
 use slint::ComponentHandle;
-use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
+use smithay_client_toolkit::shell::wlr_layer::{KeyboardInteractivity, Layer};
 
 use crate::core::settings::{self, Phase};
 use crate::core::{compositor, windows};
@@ -20,14 +20,7 @@ fn place(spec: &mut LayerSpec, behind: bool) {
 }
 
 fn make() -> ConfigErrorWindow {
-    let screen = compositor::focused_output();
-    let mut spec = LayerSpec {
-        namespace: "speshell-config-error".into(),
-        anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-        exclusive_zone: -1,
-        output: (!screen.is_empty()).then_some(screen),
-        ..Default::default()
-    };
+    let mut spec = LayerSpec::over("speshell-config-error", compositor::focused_output());
     place(&mut spec, false);
     let window = with_spec(spec, || ConfigErrorWindow::new().expect("config error window"));
     let w_open = window.as_weak();
@@ -48,16 +41,14 @@ fn make() -> ConfigErrorWindow {
 }
 
 fn drop_window() {
-    if let Some(window) = WINDOW.with(|w| w.borrow_mut().take()) {
-        let _ = window.hide();
-        windows::remove(window.window());
-        platform::release(window.window());
+    if let Some(window) = WINDOW.with_borrow_mut(|w| w.take()) {
+        windows::close(window.window());
     }
 }
 
 fn follow() {
     let invalid = settings::phase() == Phase::Invalid;
-    let shown = WINDOW.with(|w| w.borrow().as_ref().map(|w| w.clone_strong()));
+    let shown = WINDOW.with_borrow(|w| w.as_ref().map(|w| w.clone_strong()));
     match (invalid, shown) {
         (true, shown) => {
             let window = shown.unwrap_or_else(|| {
@@ -79,11 +70,9 @@ fn follow() {
 
 pub fn start() {
     settings::on_phase(follow);
-    platform::on_closed(|closed| {
-        if WINDOW.with(|w| w.borrow().as_ref().is_some_and(|w| std::ptr::eq(w.window(), closed))) {
-            drop_window();
-            follow();
-        }
+    windows::on_closed("config-error", || {
+        drop_window();
+        follow();
     });
     follow();
 }

@@ -37,6 +37,18 @@ impl Default for LayerSpec {
     }
 }
 
+impl LayerSpec {
+    /// Over all of an output, bars and all.
+    pub fn over(namespace: &str, screen: impl Into<String>) -> Self {
+        Self { namespace: namespace.into(), anchor: Anchor::all(), exclusive_zone: -1, output: output(screen), ..Self::default() }
+    }
+}
+
+/// The output of this name. Where it is empty, the compositor picks one.
+pub fn output(name: impl Into<String>) -> Option<String> {
+    Some(name.into()).filter(|name| !name.is_empty())
+}
+
 pub(super) enum WindowKind {
     Layer(RefCell<LayerSpec>),
     /// A lock screen, on the output named.

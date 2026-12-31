@@ -1,12 +1,12 @@
 // The windows and the globals the Rust side sets, for build.rs.
-export { Audio, AudioApp, AudioDevice, AudioEndpoint, AudioState } from "audio/audio.slint";
+export { Audio, AudioApp, AudioDevice, AudioEndpoint, AudioKind, AudioState } from "audio/audio.slint";
 export { Media, MediaState } from "audio/media.slint";
 export { BarWindow } from "bar/bar.slint";
-export { ActivityWindow } from "bar/activity.slint";
+export { PillWindow } from "bar/pill.slint";
 export { PanelName, Panels } from "bar/open.slint";
 export { PanelWindow } from "bar/panels.slint";
 export { Tray, TrayItemData, TrayMenuEntry, TrayMenuState } from "bar/tray.slint";
-export { Bar, BarState, BarWidgets } from "bar/widgets.slint";
+export { Bar, BarState, BarWidget, BarWidgets } from "bar/widgets.slint";
 export { Agenda, AgendaRow, AgendaState } from "clock/agenda.slint";
 export { Clock, ClockState, Day } from "clock/clock.slint";
 export { Timers, TimersState, TimerChipData } from "clock/timer.slint";
@@ -16,7 +16,7 @@ export { Theme, Tone, Icons, Sky, Skies, Versions } from "components/theme.slint
 export { Shadow, Tips, TooltipWindow } from "components/base.slint";
 export { ConfigErrorWindow } from "core/config_error.slint";
 export { Workspaces, Workspace } from "core/compositor.slint";
-export { Display, BacklightState, DisplayChange, DisplayTile, MonitorsState } from "display/display.slint";
+export { Display, BacklightState, DisplayChange, DisplaySide, DisplayTile, MonitorsState } from "display/display.slint";
 export { Gate, GatePhase, GateRole, GateState, GateWindow, VeilWindow } from "gate/gate.slint";
 export { Input, KeyboardLayout } from "input/input.slint";
 export { Launcher, LauncherResult, LauncherScope, LauncherSection, LauncherWindow } from "launcher/launcher.slint";
@@ -29,6 +29,7 @@ export { Notifications, NotificationsState, NotificationItem, Toast, ToastWindow
 export { Osd, OsdState, OsdWindow } from "notifications/osd.slint";
 export { Power, PowerState, BatteryState, PeripheralBattery, SessionAction } from "power/power.slint";
 export { AnnotateWindow, Mark, MarkKind } from "tools/annotate.slint";
+export { Dictation, DictationWindow } from "tools/dictation/dictation.slint";
 export { SelectArea, SelectWindow } from "tools/select.slint";
-export { Activity, ActivityChipData, ActivityKind, Dictation, DictationWindow } from "tools/tools.slint";
+export { Activity, ActivityChipData, ActivityKind } from "tools/activity.slint";
 export { Weather, WeatherState, WeatherPhase, WeatherSky, WeatherHour, WeatherDay } from "weather/weather.slint";

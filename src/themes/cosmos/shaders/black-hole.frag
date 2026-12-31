@@ -1,17 +1,5 @@
-#version 440
-layout(location = 0) in vec2 qt_TexCoord0;
-layout(location = 0) out vec4 fragColor;
-layout(std140, binding = 0) uniform buf {
-    mat4 qt_Matrix;
-    float qt_Opacity;
-    vec2 resolution;
-} u;
-#include "../../fx/shaders/common.glsl"
-
 // A black hole with a thin disc of hot gas about it, above a world lit by the disc. Each pixel's
 // ray is bent as the hole's mass bends light, so the disc's far side shows over and under it.
-
-vec3 rgb(float r, float g, float b) { return vec3(r, g, b) / 255.0; }
 
 float dustNoise(vec2 p) {
     float a = 0.5, s = 0.0;
@@ -143,9 +131,8 @@ vec3 world(vec3 col, vec2 q, float aspect) {
     return mix(TONES[int(clamp(v, 0.0, 0.99) * 7.0)] / 255.0, rgb(200, 226, 246), step(deep, 0.0025 + 0.004 * lit));
 }
 
-void main() {
-    float aspect = u.resolution.x / u.resolution.y;
-    vec2 q = vec2(qt_TexCoord0.x * aspect, 1.0 - qt_TexCoord0.y), center = vec2(aspect * 0.56, 0.60);
+vec3 paint(vec2 q) {
+    vec2 center = vec2(aspect * 0.56, 0.60);
     vec3 col = hole(space(q, center), q, center);
-    fragColor = vec4(world(col, q, aspect), 1.0);
+    return world(col, q, aspect);
 }

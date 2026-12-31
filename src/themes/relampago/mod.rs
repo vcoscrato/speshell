@@ -6,11 +6,11 @@ use crate::themes::fx::{
     Look, Rect, Shader,
     clock::EffectClock,
     gpu::{Sampler, Texture},
-    knob::{Hand, KnobEffect, KnobStage, Spring},
+    knob::{Hand, KnobEffect, SimpleKnob, Spring, Thumb, Trail},
     particles::{Particle, Particles, Spawn},
     random, rnd,
     shader::{lighter, mix, shaders},
-    stage::{Animated, Hands, LauncherBody, LauncherStage, Owed, ParticlesOnly, WallpaperBody, WallpaperStage, switch_thumb},
+    stage::{Hands, LauncherBody, LauncherStage, Owed, ParticlesOnly, WallpaperBody, WallpaperStage, switch_thumb},
     target::{Frame, InteractionEffect},
 };
 
@@ -22,17 +22,7 @@ shaders! {
     }
 
     Clock: Hands = "Clock.frag" {}
-    Knob = "Knob.frag" {
-        center: (f32, f32),
-        size: f32,
-        travel: f32,
-        lag: f32,
-        glow: f32,
-        dim: f32,
-        /// Which way the car faces, -1 to 1 as it turns round.
-        face: f32,
-        slider: bool,
-    }
+    Knob: Thumb = "Knob.frag" {}
     /// Sparks, smoke, starbursts and strikes.
     Bit[many]: Particle = "Star.glsl" "Bits.frag" {}
     /// What the panel leaves and strikes: speed lines, arcs along its border, skid marks and fire.
@@ -75,85 +65,18 @@ const STRIKE: f64 = 3.0;
 const GLINT: f64 = 4.0;
 const BARE_STRIKE: f64 = 5.0;
 
-struct RaceKnob {
-    stage: KnobStage,
-    dim: Animated,
-    trail: Spring,
-    face: Animated,
-}
-
-fn dim(hand: &Hand) -> f32 {
-    if hand.checked { 0.0 } else { 1.0 }
-}
-
-impl KnobEffect for RaceKnob {
-    fn set(&mut self, hand: &Hand) {
-        let moved = hand.travel - self.stage.hand.travel;
-        if moved.abs() > 0.4 {
-            self.face.set(moved.signum());
-        }
-        self.stage.set(hand);
-        self.dim.set(dim(hand));
-        self.trail.set(hand.travel);
-    }
-
-    fn advance(&mut self, dt: f64) {
-        self.stage.advance(dt);
-        self.dim.advance(dt);
-        self.trail.advance(dt);
-        self.face.advance(dt);
-    }
-
-    fn animating(&self) -> bool {
-        self.stage.animating() || self.dim.running() || self.trail.running() || self.face.running()
-    }
-
-    fn set_frame_rate(&mut self, fps: u32) {
-        self.stage.set_frame_rate(fps);
-    }
-
-    fn time(&self) -> f32 {
-        self.stage.time()
-    }
-
-    fn bounds(&self) -> Rect {
-        let h = self.stage.hand;
-        // The rail runs back along the track.
-        let r = if h.slides() { (h.travel + h.size / 2.0).max(h.size * 1.2) } else { h.size };
-        Rect::new(h.size / 2.0 - r - 4.0, h.size / 2.0 - h.size * 1.2, r + 4.0 + h.size * 1.3, h.size * 2.2)
-    }
-
-    fn render(&mut self, frame: &Frame, at: (f32, f32)) {
-        let (h, b) = (self.stage.hand, self.bounds());
-        let knob = Knob {
-            center: (at.0 + h.size / 2.0, at.1 + h.size / 2.0),
-            size: h.size,
-            travel: h.travel,
-            lag: h.travel - self.trail.value,
-            glow: self.stage.glow.value,
-            dim: self.dim.value,
-            face: self.face.value,
-            slider: h.slides(),
-        };
-        frame.draw(knob.at(Rect::new(at.0 + b.x, at.1 + b.y, b.w, b.h)));
-    }
+fn bounds(h: &Hand) -> Rect {
+    // The rail runs back along the track.
+    let r = if h.slides() { (h.travel + h.size / 2.0).max(h.size * 1.2) } else { h.size };
+    Rect::new(h.size / 2.0 - r - 4.0, h.size / 2.0 - h.size * 1.2, r + 4.0 + h.size * 1.3, h.size * 2.2)
 }
 
 pub fn knob(hand: &Hand) -> impl KnobEffect + use<> {
-    RaceKnob {
-        stage: KnobStage::new(hand, true),
-        dim: Animated::new(dim(hand), 0.0),
-        trail: Spring::new(hand.travel, 0.96, 0.22),
-        face: Animated::new(1.0, 0.24),
-    }
+    let trail = Trail::Spring(Spring::new(hand.travel, 0.96, 0.22));
+    SimpleKnob::new::<Knob>(hand, bounds).animated().turns_over(0.24).trailed(trail)
 }
 
 // ── Interactions ──
-
-#[derive(Default)]
-struct RelampagoInteract {
-    spark: Owed,
-}
 
 fn sparks(bits: &mut Particles<Bit>, p: Spawn, count: u32, longest: f64, velocity: impl Fn() -> (f64, f64)) {
     for _ in 0..count {
@@ -162,11 +85,11 @@ fn sparks(bits: &mut Particles<Bit>, p: Spawn, count: u32, longest: f64, velocit
     }
 }
 
-impl InteractionEffect for ParticlesOnly<Bit, RelampagoInteract> {
+impl InteractionEffect for ParticlesOnly<Bit, Owed> {
     fn slide(&mut self, at: (f32, f32), dx: f32) {
         let ((x, y), fwd, d) = ((at.0 as f64, at.1 as f64), if dx > 0.0 { 1.0 } else { -1.0 }, dx.abs() as f64);
         // Off the road behind the rear wheel, low and fast.
-        for _ in 0..self.state.spark.drain(d, 40.0, 1.9) {
+        for _ in 0..self.state.drain(d, 40.0, 1.9) {
             let p = Spawn::at(x - fwd * rnd(9.0, 13.0), y + rnd(5.0, 8.0), rnd(0.14, 0.38), rnd(14.0, 28.0).round())
                 .vel(-fwd * rnd(120.0, 520.0), -rnd(0.0, 250.0))
                 .gravity(900.0)
@@ -205,7 +128,7 @@ impl InteractionEffect for ParticlesOnly<Bit, RelampagoInteract> {
 }
 
 pub fn interactions(look: Look, clock: EffectClock) -> impl InteractionEffect {
-    ParticlesOnly::<Bit, RelampagoInteract>::new(look, Particles::new(Bit {}, clock))
+    ParticlesOnly::<Bit, Owed>::new(look, Particles::new(Bit {}, clock))
 }
 
 // ── Launcher transition ──
@@ -410,11 +333,8 @@ impl LauncherBody for RelampagoLauncher {
         let fire = if self.fire_age < 0.0 { 0.0 } else { (1.0 - (self.fire_age - 0.18) / 0.42).clamp(0.0, 1.0) };
         if lines > 0.0 || skid > 0.0 || fire > 0.0 || self.hits.iter().any(|hit| hit[2] < 0.75) {
             let from_x = (rect.x - 700.0).max(0.0);
-            let area = if leave == 0.0 && calm >= 1.0 {
-                Rect::new(from_x, rect.y - 50.0, rect.x + rect.w + 50.0 - from_x, rect.h + 100.0)
-            } else {
-                Rect::new(0.0, 0.0, frame.size.0, frame.size.1)
-            };
+            let area =
+                if leave == 0.0 && calm >= 1.0 { Rect::new(from_x, rect.y - 50.0, rect.x + rect.w + 50.0 - from_x, rect.h + 100.0) } else { frame.whole() };
             let track = Track {
                 drive: self.drive_x as f32,
                 travel: (self.travel % 1e6) as f32,
@@ -482,7 +402,7 @@ struct RelampagoWallpaper {
 impl WallpaperBody for RelampagoWallpaper {
     fn render(&mut self, frame: &Frame, stage: &WallpaperStage) {
         let progress = stage.clock.clock / SPLIT_TIME;
-        let (w, h) = frame.size;
+        let h = frame.size.1;
         let (_, tear, embers) = match self.tables.take().filter(|t| t.0 == frame.size) {
             Some(tables) => self.tables.insert(tables),
             None => {
@@ -497,7 +417,7 @@ impl WallpaperBody for RelampagoWallpaper {
         }
         let halves =
             Split { source: self.outgoing.smooth(), tear: tear.nearest(), embers: embers.nearest(), progress: progress as f32, split, seed: self.seed };
-        frame.draw(halves.at(Rect::new(0.0, 0.0, w, h)));
+        frame.draw(halves.at(frame.whole()));
     }
 }
 

@@ -15,14 +15,18 @@ use std::{
 use async_io::Async;
 use futures_lite::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, StreamExt, io::BufReader};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
-use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
+use smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity;
 use zbus::zvariant::{OwnedValue, Value};
 
-use super::pam;
-use crate::core::{self, Task, bus, compositor, windows};
+use super::pam::{Event, Outcome};
+use crate::core::{
+    self, Task,
+    accounts::{self, Account},
+    bus, compositor, windows,
+};
 use crate::gate::{self, Secret, Told};
 use crate::platform::{self, LayerSpec, with_spec};
-use crate::{GatePhase, PolkitWindow};
+use crate::{GatePhase, GatePrompt, PolkitWindow};
 
 const AUTHORITY: &str = "org.freedesktop.PolicyKit1";
 const AUTHORITY_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
@@ -31,6 +35,7 @@ const HELPER_SOCKET: &str = "/run/polkit/agent-helper.socket";
 const HELPERS: [&str; 2] = ["/usr/lib/polkit-1/polkit-agent-helper-1", "/usr/libexec/polkit-agent-helper-1"];
 /// How long the helper may take to read a line.
 const WRITE_LIMIT: Duration = Duration::from_secs(5);
+const UNCHECKED: &str = "Could not check the password.";
 /// How long the prompt takes to fade out: `Theme.anim`.
 const LEAVE: Duration = Duration::from_millis(200);
 
@@ -86,7 +91,7 @@ enum Step {
 
 struct Flow {
     request: Request,
-    identities: Vec<(u32, String, String)>,
+    identities: Vec<Account>,
     identity: usize,
     helper: Option<Helper>,
     step: Step,
@@ -125,7 +130,7 @@ thread_local! {
     static AGENT: RefCell<Agent> = RefCell::default();
 }
 fn with<T>(f: impl FnOnce(&mut Agent) -> T) -> T {
-    AGENT.with(|a| f(&mut a.borrow_mut()))
+    AGENT.with_borrow_mut(f)
 }
 
 struct Listener {
@@ -160,7 +165,7 @@ impl Listener {
             let id = |key| details.get(key).and_then(|v| u32::try_from(v).ok());
             let found = match kind.as_str() {
                 "unix-user" => id("uid").into_iter().collect(),
-                "unix-group" => id("gid").map(pam::group_members).unwrap_or_default(),
+                "unix-group" => id("gid").map(accounts::group_members).unwrap_or_default(),
                 _ => Vec::new(),
             };
             for uid in found {
@@ -201,9 +206,8 @@ fn next() {
     loop {
         let Some(request) = with(|a| a.queue.pop_front()) else { return leave_window() };
         let me = unsafe { libc::getuid() };
-        let mut identities: Vec<(u32, String, String)> =
-            request.uids.iter().filter_map(|&uid| pam::user_by_uid(uid).map(|(name, full)| (uid, name, full))).collect();
-        identities.sort_by_key(|(uid, ..)| *uid != me);
+        let mut identities: Vec<Account> = request.uids.iter().filter_map(|&uid| accounts::by_uid(uid)).collect();
+        identities.sort_by_key(|account| account.uid != me);
         if identities.is_empty() {
             let _ = request.done.try_send(Err(Refusal::Failed("No user here may answer this request.".into())));
             continue;
@@ -219,7 +223,7 @@ fn next() {
                 prompt_visible: false,
                 note: Told::default(),
                 answered: false,
-            })
+            });
         });
         open_window();
         attempt();
@@ -233,7 +237,7 @@ fn attempt() {
         let serial = a.serial;
         let flow = a.flow.as_mut()?;
         (flow.helper, flow.step, flow.answered) = (None, Step::Starting, false);
-        let user = flow.identities[flow.identity].1.clone();
+        let user = flow.identities[flow.identity].name.clone();
         match spawn_helper(&user, &flow.request.cookie, serial) {
             Ok(helper) => flow.helper = Some(helper),
             Err(e) => {
@@ -248,26 +252,20 @@ fn attempt() {
     }
 }
 
-enum Line {
-    Asks(String, bool),
-    Said(String, bool),
-    Done(bool),
-}
-
-fn parse(line: &str) -> Option<Line> {
+/// What a line of the helper's tells, as PAM would.
+fn parse(line: &str) -> Option<Event> {
     let line = unescape(line);
-    for (head, asks, flag) in
-        [("PAM_PROMPT_ECHO_OFF ", true, false), ("PAM_PROMPT_ECHO_ON ", true, true), ("PAM_ERROR_MSG ", false, true), ("PAM_TEXT_INFO ", false, false)]
-    {
-        if let Some(rest) = line.strip_prefix(head) {
-            return Some(if asks { Line::Asks(rest.to_string(), flag) } else { Line::Said(rest.to_string(), flag) });
-        }
-    }
-    match line.trim() {
-        "SUCCESS" => Some(Line::Done(true)),
-        "FAILURE" => Some(Line::Done(false)),
-        _ => None,
-    }
+    let (kind, text) = line.split_once(' ').unwrap_or((&line, ""));
+    let text = text.to_string();
+    Some(match kind {
+        "PAM_PROMPT_ECHO_OFF" => Event::Asks { prompt: text, visible: false },
+        "PAM_PROMPT_ECHO_ON" => Event::Asks { prompt: text, visible: true },
+        "PAM_ERROR_MSG" => Event::Said { text, error: true },
+        "PAM_TEXT_INFO" => Event::Said { text, error: false },
+        "SUCCESS" => Event::Done(Outcome::Success),
+        "FAILURE" => Event::Done(Outcome::Failed),
+        _ => return None,
+    })
 }
 
 fn unescape(line: &str) -> String {
@@ -362,7 +360,7 @@ fn broke(serial: u64, error: &io::Error) {
     let ended = with(|a| {
         let Some(flow) = a.flow.as_mut().filter(|f| f.helper.as_ref().is_some_and(|h| h.serial == serial)) else { return false };
         eprintln!("speshell: polkit helper: {error}");
-        flow.fail("Could not check the password.");
+        flow.fail(UNCHECKED);
         true
     });
     if ended {
@@ -374,38 +372,38 @@ fn read_lines(from: impl AsyncRead + Unpin + 'static, serial: u64) -> Task {
     core::spawn(async move {
         let mut lines = BufReader::new(from).lines();
         while let Some(Ok(line)) = lines.next().await {
-            let Some(line) = parse(line.trim_end_matches('\n')) else { continue };
-            let ended = matches!(line, Line::Done(_));
-            heard(serial, line);
+            let Some(event) = parse(line.trim_end_matches('\n')) else { continue };
+            let ended = matches!(event, Event::Done(_));
+            heard(serial, event);
             if ended {
                 return;
             }
         }
-        heard(serial, Line::Done(false));
+        heard(serial, Event::Done(Outcome::Error));
     })
 }
 
-fn heard(serial: u64, line: Line) {
+fn heard(serial: u64, event: Event) {
     if !with(|a| a.flow.as_ref().and_then(|f| f.helper.as_ref()).is_some_and(|h| h.serial == serial)) {
         return;
     }
-    match line {
-        Line::Asks(prompt, visible) => with(|a| {
+    match event {
+        Event::Asks { prompt, visible } => with(|a| {
             if let Some(flow) = a.flow.as_mut() {
                 (flow.step, flow.prompt, flow.prompt_visible) = (Step::Asking, gate::clean_prompt(&prompt), visible);
             }
         }),
-        Line::Said(text, error) => with(|a| {
+        Event::Said { text, error } => with(|a| {
             if let Some(flow) = a.flow.as_mut() {
                 flow.note.add(&text, error);
             }
         }),
-        Line::Done(true) => return finish(Ok(())),
-        Line::Done(false) => {
+        Event::Done(Outcome::Success) => return finish(Ok(())),
+        Event::Done(_) => {
             let again = with(|a| {
                 let Some(flow) = a.flow.as_mut() else { return false };
                 if !flow.answered {
-                    let why = if flow.note.is_error { std::mem::take(&mut flow.note.text) } else { "Could not check the password.".into() };
+                    let why = if flow.note.is_error { std::mem::take(&mut flow.note.text) } else { UNCHECKED.into() };
                     flow.fail(&why);
                     return false;
                 }
@@ -439,7 +437,7 @@ fn submit(text: SharedString) {
         if helper.send(answer) {
             (flow.step, flow.answered, flow.note) = (Step::Checking, true, Told::default());
         } else {
-            flow.fail("Could not check the password.");
+            flow.fail(UNCHECKED);
         }
         true
     });
@@ -499,18 +497,13 @@ fn open_window() {
     if with(|a| a.window.is_some()) || crate::lock::engaged() {
         return;
     }
-    let focused = compositor::focused_output();
-    let window = with_spec(
-        LayerSpec {
-            namespace: "speshell-auth".into(),
-            layer: Layer::Overlay,
-            anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-            keyboard: KeyboardInteractivity::Exclusive,
-            output: (!focused.is_empty()).then_some(focused),
-            ..Default::default()
-        },
-        || PolkitWindow::new().expect("polkit window"),
-    );
+    let spec = LayerSpec {
+        keyboard: KeyboardInteractivity::Exclusive,
+        // It leaves the bar in sight.
+        exclusive_zone: 0,
+        ..LayerSpec::over("speshell-auth", compositor::focused_output())
+    };
+    let window = with_spec(spec, || PolkitWindow::new().expect("polkit window"));
     windows::add("polkit", windows::Win::Polkit(window.clone_strong()));
     with(|a| a.window = Some(window.clone_strong()));
     publish();
@@ -526,39 +519,40 @@ fn leave_window() {
     let Some(window) = with(|a| a.window.take()) else { return };
     window.set_leaving(true);
     platform::update_spec(window.window(), |s| (s.keyboard, s.input) = (KeyboardInteractivity::None, false));
-    slint::Timer::single_shot(LEAVE, move || release(&window));
+    slint::Timer::single_shot(LEAVE, move || windows::close(window.window()));
 }
 
 fn close_window() {
     if let Some(window) = with(|a| a.window.take()) {
-        release(&window);
+        windows::close(window.window());
     }
-}
-
-fn release(window: &PolkitWindow) {
-    let _ = window.hide();
-    windows::remove(window.window());
-    platform::release(window.window());
 }
 
 fn publish() {
     let Some(window) = with(|a| a.window.as_ref().map(|w| w.clone_strong())) else { return };
     let g = window.global::<crate::Polkit>();
     with(|a| {
-        g.set_failures(a.failures);
         let Some(flow) = &a.flow else { return };
         let names: Vec<SharedString> =
-            flow.identities.iter().map(|(_, name, full)| if full != name { format!("{full} ({name})") } else { name.clone() }.into()).collect();
+            flow.identities.iter().map(|a| if a.label != a.name { format!("{} ({})", a.label, a.name) } else { a.name.clone() }.into()).collect();
         let phase = match flow.step {
             Step::Starting | Step::Failed => GatePhase::Idle,
             Step::Asking => GatePhase::Prompt,
             Step::Checking => GatePhase::Checking,
         };
-        crate::slint_set!(g,
-            set_message => flow.request.message.as_str().into(), set_identities => ModelRc::new(VecModel::from(names)),
-            set_identity => flow.identity as i32, set_phase => phase, set_failed => flow.step == Step::Failed, set_prompt => flow.prompt.as_str().into(),
-            set_prompt_visible => flow.prompt_visible, set_note => flow.note.text.as_str().into(), set_note_is_error => flow.note.is_error,
-        );
+        g.set_message(flow.request.message.as_str().into());
+        g.set_identities(ModelRc::new(VecModel::from(names)));
+        g.set_identity(flow.identity as i32);
+        g.set_failed(flow.step == Step::Failed);
+        g.set_asked(GatePrompt {
+            phase,
+            prompt: flow.prompt.as_str().into(),
+            prompt_visible: flow.prompt_visible,
+            message: flow.note.text.as_str().into(),
+            message_is_error: flow.note.is_error,
+            failures: a.failures,
+            caps_lock: platform::caps_lock(),
+        });
     });
 }
 
@@ -576,7 +570,7 @@ pub fn describe() -> String {
                 Step::Checking => "checking",
                 Step::Failed => "failed",
             };
-            format!("a request as {} ({step})", f.identities[f.identity].1)
+            format!("a request as {} ({step})", f.identities[f.identity].name)
         });
         format!("{registration}; showing {flow}; {} waiting; {} wrong", a.queue.len(), a.failures)
     })
@@ -660,25 +654,15 @@ pub fn start() {
             );
         }
     });
-    let caps = |on: bool| {
-        windows::publish("polkit.caps", move |w| {
-            if let windows::Win::Polkit(w) = w {
-                w.global::<crate::Polkit>().set_caps_lock(on);
-            }
-        })
-    };
-    caps(platform::caps_lock());
-    platform::on_caps_lock(caps);
+    platform::on_caps_lock(|_| publish());
     // Re-home the prompt if its output is unplugged while active.
-    platform::on_closed(|closed| {
-        if with(|a| a.window.as_ref().is_some_and(|w| std::ptr::eq(w.window(), closed))) {
-            close_window();
-            if with(|a| a.flow.is_some()) {
-                if platform::outputs().is_empty() {
-                    finish(Err(Refusal::Cancelled("Display disconnected.".into())));
-                } else {
-                    open_window();
-                }
+    windows::on_closed("polkit", || {
+        close_window();
+        if with(|a| a.flow.is_some()) {
+            if platform::outputs().is_empty() {
+                finish(Err(Refusal::Cancelled("Display disconnected.".into())));
+            } else {
+                open_window();
             }
         }
     });

@@ -4,6 +4,7 @@
 //! airplane commands.
 
 mod bluetooth;
+mod http;
 mod nm;
 mod radio;
 mod tailscale;
@@ -98,7 +99,7 @@ pub fn start() {
         );
     });
     nm::start();
-    tailscale::start();
+    tailscale::refresh();
     bluetooth::start();
     vpn::publish();
 }

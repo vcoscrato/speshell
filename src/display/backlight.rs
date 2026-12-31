@@ -15,17 +15,18 @@ use std::{
 use async_io::Async;
 use slint::{ModelRc, SharedString, VecModel};
 
-use super::{ddc, monitors};
+use super::{arrangement, ddc, monitors};
 use crate::BacklightState;
 use crate::components::sync_rows;
-use crate::core::{self, Coalesce, bus, compositor, settings, windows};
+use crate::core::{self, Coalesce, compositor, settings, windows};
 use crate::notifications::osd;
 use crate::platform;
+use crate::power::session;
 
 /// How long a monitor's level is taken to be what it was set to, as asking is slow.
 const FRESH: Duration = Duration::from_secs(2);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// The laptop's own.
     Screen,
@@ -164,13 +165,13 @@ fn has(kind: &Kind) -> bool {
 
 /// What sets the brightness of the display on an output.
 fn of(output: &str) -> Option<Kind> {
-    let own = || monitors::internal(output) || platform::outputs().len() <= 1;
+    let own = || arrangement::internal(output) || platform::outputs().len() <= 1;
     Some(Kind::Monitor(output.into())).filter(has).or_else(|| Some(Kind::Screen).filter(|k| has(k) && own()))
 }
 
 /// What the keys and the bar set: the display in use, or else one that can be.
 fn current() -> Option<Kind> {
-    let any = || STATE.with(|s| s.borrow().monitors.keys().next().cloned()).map(Kind::Monitor);
+    let any = || STATE.with_borrow(|s| s.monitors.keys().next().cloned()).map(Kind::Monitor);
     of(&compositor::focused_output()).or_else(|| Some(Kind::Screen).filter(has)).or_else(any)
 }
 
@@ -217,19 +218,10 @@ async fn write(kind: Kind) {
 }
 
 async fn set_brightness(device: &Device, raw: u32) -> zbus::Result<()> {
-    let (subsystem, name) = match &device.at {
-        At::Sys { subsystem, name } => (*subsystem, name.as_str()),
-        At::Wire(wire) => {
-            let wire = wire.clone();
-            return Ok(blocking::unblock(move || wire.write(raw)).await?);
-        }
-    };
-    let session = crate::power::session::session();
-    if session.is_empty() {
-        return Err(zbus::Error::Failure("no logind session".into()));
+    match device.at.clone() {
+        At::Sys { subsystem, name } => session::set_brightness(subsystem, &name, raw).await,
+        At::Wire(wire) => Ok(blocking::unblock(move || wire.write(raw)).await?),
     }
-    let conn = bus::system().await?;
-    bus::call(&conn, "org.freedesktop.login1", &session, "org.freedesktop.login1.Session", "SetBrightness", &(subsystem, name, raw)).await
 }
 
 async fn read_now(kind: &Kind) {
@@ -248,7 +240,7 @@ async fn read_now(kind: &Kind) {
     });
     let Some((value, before, first)) = read else { return };
     // Nothing tells of a monitor's own buttons, so its news is old by the time it is read.
-    if !monitor && osd::changed(kind.key(), Some(value as f64)) {
+    if !monitor && osd::changed(kind.key(), Some((value, false))) {
         osd::show_level(kind.key(), Some(before as f32));
     }
     publish();
@@ -270,7 +262,7 @@ fn reread(kind: &Kind) {
 }
 
 pub fn refresh() {
-    let monitors: Vec<Kind> = STATE.with(|s| s.borrow().monitors.keys().cloned().map(Kind::Monitor).collect());
+    let monitors: Vec<Kind> = STATE.with_borrow(|s| s.monitors.keys().cloned().map(Kind::Monitor).collect());
     for kind in [Kind::Screen, Kind::Keyboard].iter().chain(&monitors) {
         reread(kind);
     }
@@ -280,7 +272,7 @@ pub fn refresh() {
 /// Finds the external monitors that take commands, asking again those that didn't answer.
 fn look() {
     let looking = || async {
-        let outputs: Vec<String> = platform::outputs().into_iter().filter(|o| !monitors::internal(o)).collect();
+        let outputs: Vec<String> = platform::outputs().into_iter().filter(|o| !arrangement::internal(o)).collect();
         let new: Vec<String> = STATE.with(|s| {
             let known = &mut s.borrow_mut().monitors;
             known.retain(|output, _| outputs.contains(output));
@@ -291,12 +283,12 @@ fn look() {
             if let Some((wire, raw, max)) = blocking::unblock(move || ddc::find(&asked)).await {
                 let mut level = Level { device: Some(Device { at: At::Wire(wire), max }), known: true, touched: Some(Instant::now()), ..Level::default() };
                 level.value = level.value_of(&Kind::Monitor(output.clone()), raw);
-                STATE.with(|s| s.borrow_mut().monitors.insert(output, level));
+                STATE.with_borrow_mut(|s| s.monitors.insert(output, level));
             }
         }
         publish();
     };
-    STATE.with(|s| s.borrow().looking.run(looking));
+    STATE.with_borrow(|s| s.looking.run(looking));
 }
 
 fn value(kind: &Kind) -> i32 {
@@ -363,12 +355,15 @@ pub fn power_source_changed() {
     }
 }
 
+fn percent(value: i32, max: u32) -> String {
+    if value == 0 { "Off".into() } else { format!("{}%", (value as f64 * 100.0 / max as f64).round()) }
+}
+
 fn osd_level(kind: &Kind) -> Option<osd::Level> {
     level(kind, |l| {
         let device = l.device.as_ref().filter(|_| l.known)?;
         let (header, icon, max) = if *kind == Kind::Keyboard { ("Keyboard", "keyboard", device.max) } else { ("Displays", "brightness", 100) };
-        let text = if l.value == 0 { "Off".into() } else { format!("{}%", (l.value as f64 * 100.0 / max as f64).round()) };
-        Some(osd::Level { header, icon, value: l.value as f32, maximum: max as f32, muted: false, text })
+        Some(osd::Level { header, icon, value: l.value as f32, maximum: max as f32, muted: false, text: percent(l.value, max) })
     })
     .flatten()
 }
@@ -376,8 +371,7 @@ fn osd_level(kind: &Kind) -> Option<osd::Level> {
 fn steps(max: u32) -> Vec<SharedString> {
     let named: [&[&str]; 3] = [&["Off", "On"], &["Off", "Low", "High"], &["Off", "Low", "Medium", "High"]];
     let names = (max as usize).checked_sub(1).and_then(|i| named.get(i)).copied().unwrap_or_default();
-    let percent = |i| if i == 0 { "Off".into() } else { format!("{}%", (i as f64 * 100.0 / max as f64).round()) };
-    (0..=max).map(|i| names.get(i as usize).map_or_else(|| percent(i), |n| n.to_string()).into()).collect()
+    (0..=max).map(|i| names.get(i as usize).map_or_else(|| percent(i as i32, max), |n| n.to_string()).into()).collect()
 }
 
 pub fn publish() {
@@ -505,7 +499,7 @@ fn follow(prefixes: Vec<(Kind, Vec<u8>)>) -> Option<core::Task> {
 
 fn find() {
     let wanted = settings::get().backlight.device.clone();
-    if STATE.with(|s| s.borrow_mut().wanted.replace(wanted.clone())).as_ref() == Some(&wanted) {
+    if STATE.with_borrow_mut(|s| s.wanted.replace(wanted.clone())).as_ref() == Some(&wanted) {
         return;
     }
     let _ = slint::spawn_local(async move {
